@@ -45,10 +45,8 @@ import kotlin.test.assertTrue
  * AND mocks for `findProjectForWindow`, AccentResolver, AyuVariant, the
  * settings state, AccentApplicator's two methods, and the message-bus
  * publish — heavy and brittle. Assertion 4 reads the actual plugin.xml
- * manifest (REAL-ARTIFACT). Pending a working `integrationTest` task
- * (currently misconfigured in CI), these checks are the cheapest assertions
- * that catch the regression. Do not delete in future "remove theater"
- * passes without replacing with an equivalent behavioral or integration test.
+ * manifest. Keep these checks until a behavioral test covers the same
+ * cross-project focus changes and integration updates.
  */
 class ProjectAccentSwapServiceHexGateShapeTest {
     private val source: String by lazy {
