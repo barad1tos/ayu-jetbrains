@@ -1,6 +1,5 @@
 package dev.ayuislands.studio.session
 
-import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.rotation.RotationResume
 import dev.ayuislands.rotation.RotationResumePlan
 import dev.ayuislands.rotation.RuntimeOwner
@@ -14,6 +13,7 @@ import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.DraftTracking
 import dev.ayuislands.studio.model.EffectObservation
+import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioRuntimeState
@@ -107,9 +107,11 @@ internal object StudioAcceptancePlanner {
         candidate: ApplyCandidate.Ready,
         current: AcceptedAppearance,
         observed: TargetObservation,
-        availability: RotationAvailability?,
+        observation: RotationAvailabilityObservation?,
     ): RotationResumePlan? {
-        if (observed.presence != TargetPresence.ACTIVE || availability == null) return null
+        if (observed.presence != TargetPresence.ACTIVE || observation == null) return null
+        val confirmed = observation.current.copy(entitlement = observation.lastConfirmedEntitlement)
+        val availability = observation.current.retainDefinitiveEntitlement(confirmed)
         val previous = requireNotNull(StudioTargets.current(latest, observed.target))
         val owner = RuntimeOwner(observed.target, previous.revision)
         val saved =

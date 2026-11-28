@@ -9,6 +9,7 @@ import dev.ayuislands.rotation.RotationResume
 import dev.ayuislands.rotation.RotationResumePlan
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.planRotationAppointment
+import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.ApplyContext
@@ -27,6 +28,7 @@ import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.SessionAvailability
 import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioDocument
@@ -287,6 +289,15 @@ class StudioAcceptancePlanTest {
     }
 
     @Test
+    fun `active enable waits for a qualified rotation observation`() {
+        val latest = catalogTestDocument()
+        val session = enable(journalRecord(latest))
+
+        assertEquals(AcceptancePlan.Blocked(AcceptanceBlock.ROTATION_REFRESH), plan(latest, session, rotation = null))
+        assertIs<AcceptancePlan.Commit>(plan(latest, session))
+    }
+
+    @Test
     fun `an enabled profile with a different interval retains the appointment`() {
         val latest = enabledDocument()
         val session = journalRecord(latest)
@@ -307,6 +318,23 @@ class StudioAcceptancePlanTest {
         val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
         assertEquals(RotationResume.KeepDeadline, rotation.resume)
         assertEquals(latest.runtime, proposal.document.runtime)
+    }
+
+    @Test
+    fun `a transient Unknown entitlement preserves the confirmed rotation appointment across profile activation`() {
+        val latest = enabledDocument()
+        val session = journalRecord(latest)
+        val appearance = latest.currents.global.appearance
+        val profile = ProfileDefinition.User(ProfileId("other-enabled"), "Other", appearance, 1)
+        val catalog = latest.copy(catalog = StudioList(latest.catalog + profile))
+        val work = StudioDraftPolicy.select(session.work, profile, DraftId("activate"), latest.currents.global)
+        val transient = rotationObservation.copy(current = availability.copy(entitlement = LicenseEntitlement.UNKNOWN))
+
+        val proposal = assertIs<AcceptancePlan.Commit>(plan(catalog, session.copy(work = work), rotation = transient))
+
+        val timing = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        assertEquals(RotationResume.KeepDeadline, timing.resume)
+        assertEquals(LicenseEntitlement.LICENSED, timing.availability.entitlement)
     }
 
     @Test
@@ -364,6 +392,20 @@ class StudioAcceptancePlanTest {
     }
 
     @Test
+    fun `shared Follow alone requires a rotation observation while rotation is on`() {
+        val latest = enabledDocument()
+        val opened = journalRecord(latest)
+        val policy = SharedIntent.SystemPolicy(latest.shared.systemAccentPolicy, SystemAccentPolicy.FORCE_ON)
+        val session = opened.copy(work = opened.work.copy(shared = StudioList(listOf(policy))))
+
+        assertEquals(AcceptancePlan.Blocked(AcceptanceBlock.ROTATION_REFRESH), plan(latest, session, rotation = null))
+        val accepted = accept(latest, session)
+        val timing = assertIs<RotationResumePlan.Reconcile>(accepted.rotationResume)
+        assertEquals(RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM), timing.resume)
+        assertEquals(latest.currents, accepted.document.currents)
+    }
+
+    @Test
     fun `an unrelated Apply does not borrow an immediate resume from accepted history`() {
         val latest = enabledDocument()
         val checkpoint = requireNotNull(latest.runtime.rotation).copy(resume = RotationResume.ImmediateEnable)
@@ -387,6 +429,7 @@ class StudioAcceptancePlanTest {
         assertEquals(draft.appearance, proposal.document.currents.global.appearance)
         assertNull(proposal.rotationResume)
         assertEquals(latest.runtime, proposal.document.runtime)
+        assertEquals(proposal, plan(latest, session, TargetPresence.INACTIVE, rotation = null))
     }
 
     private fun enabledDocument(): StudioDocument {
@@ -440,10 +483,13 @@ class StudioAcceptancePlanTest {
             recoveryPending = false,
         )
 
+    private val rotationObservation = RotationAvailabilityObservation(availability, LicenseEntitlement.LICENSED)
+
     private fun plan(
         latest: StudioDocument,
         session: StudioSessionRecord,
         presence: TargetPresence = TargetPresence.ACTIVE,
+        rotation: RotationAvailabilityObservation? = rotationObservation,
     ): AcceptancePlan =
         StudioAcceptancePlanner.plan(
             ApplyRequest(session, 1),
@@ -455,7 +501,7 @@ class StudioAcceptancePlanTest {
                 ),
                 StudioList(emptyList()),
             ),
-            EffectObservation(1, rotationAvailability = availability),
+            EffectObservation(1, rotationAvailability = rotation),
             transaction,
         )
 

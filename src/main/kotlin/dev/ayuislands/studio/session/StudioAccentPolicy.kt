@@ -12,6 +12,11 @@ import dev.ayuislands.studio.model.SystemAccentPolicy
 
 /** Global compatibility policy gates the profile choice without replacing it. */
 internal object StudioAccentPolicy {
+    data class RotationPreferences(
+        val intent: RotationIntent,
+        val followsSystem: Boolean,
+    )
+
     fun followsSystem(
         appearance: AppearanceSnapshot,
         policy: SystemAccentPolicy,
@@ -27,15 +32,26 @@ internal object StudioAccentPolicy {
         policy: SystemAccentPolicy,
         observed: RotationAvailability,
     ): RotationResumeInput {
-        val interval = appearance.accentValue("accentRotationIntervalHours") as RawValue.Integer
+        val preferences = rotationPreferences(appearance, policy)
         return RotationResumeInput(
+            preferences.intent,
+            observed.copy(effectiveFollowSystem = preferences.followsSystem),
+        )
+    }
+
+    fun rotationPreferences(
+        appearance: AppearanceSnapshot,
+        policy: SystemAccentPolicy,
+    ): RotationPreferences {
+        val interval = appearance.accentValue("accentRotationIntervalHours") as RawValue.Integer
+        return RotationPreferences(
             intent =
                 RotationIntent(
                     enabled = (appearance.accentValue("accentRotationEnabled") as RawValue.BooleanValue).value,
                     modeRaw = (appearance.accentValue("accentRotationMode") as? RawValue.Text)?.value,
                     intervalHoursRaw = interval.value,
                 ),
-            availability = observed.copy(effectiveFollowSystem = followsSystem(appearance, policy)),
+            followsSystem = followsSystem(appearance, policy),
         )
     }
 
