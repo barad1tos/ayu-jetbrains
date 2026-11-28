@@ -264,6 +264,44 @@ class StudioApplyCoordinatorTest {
         }
 
     @Test
+    fun `applying Glow after a rotation keeps its color with the new Current revision`() =
+        verifyGlowApplyKeepsRotation(restoreStep = false)
+
+    @Test
+    fun `applying Glow after a restored rotation keeps the same retry and retained Accent`() =
+        verifyGlowApplyKeepsRotation(restoreStep = true)
+
+    private fun verifyGlowApplyKeepsRotation(restoreStep: Boolean) =
+        exercise(document = rotationDocument(retainAccent = true)) { fixture ->
+            fixture.failApply = restoreStep
+            val step = fixture.applyRotation(fixture.prepareRotation())
+            val before = assertIs<ApplySettlement.Accepted>(step.settlement).document
+            val previous = requireNotNull(before.runtime.rotation)
+            if (restoreStep) {
+                requireNotNull(previous.retry)
+                requireNotNull(before.runtime.effectiveContinuation?.accent)
+            } else {
+                requireNotNull(previous.output)
+            }
+
+            fixture.failApply = false
+            val result = fixture.applyDraft(editedJournalRecord(before), NEXT)
+            val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            val revision = accepted.currents.global.revision
+            assertEquals(before.currents.global.revision + 1, revision)
+            assertEquals(before.currents.global.appearance.accent, accepted.currents.global.appearance.accent)
+            val owner = RuntimeOwner(StudioTarget.Global, revision)
+            val expected =
+                previous.copy(
+                    owner = owner,
+                    output = previous.output?.copy(owner = owner),
+                    retry = previous.retry?.let { it.copy(candidate = it.candidate.copy(owner = owner)) },
+                )
+            assertEquals(before.runtime.copy(rotation = expected), accepted.runtime)
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+        }
+
+    @Test
     fun `a failed Accent write restores the recorded field and leaves accepted rotation history alone`() =
         exercise(document = rotationDocument()) { fixture ->
             val prepared = fixture.prepareRotation()
@@ -895,8 +933,11 @@ class StudioApplyCoordinatorTest {
             assertEquals(listOf("acquire", "apply", "accept", "release"), fixture.events)
         }
 
-    private suspend fun Fixture.applyDraft(edit: StudioSessionRecord): ApplyExecution =
-        assertIs<Submission.Admitted<ApplyExecution>>(coordinator.submit(ApplyRequest(edit, 1), APPLY)).result
+    private suspend fun Fixture.applyDraft(
+        edit: StudioSessionRecord,
+        operation: UUID = APPLY,
+    ): ApplyExecution =
+        assertIs<Submission.Admitted<ApplyExecution>>(coordinator.submit(ApplyRequest(edit, 1), operation)).result
 
     private suspend fun Fixture.applyAndAssertRollback(): ApplyFailure? {
         val edit = editedJournalRecord(initial)

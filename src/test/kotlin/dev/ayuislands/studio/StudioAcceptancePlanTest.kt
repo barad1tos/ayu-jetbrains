@@ -1,6 +1,7 @@
 package dev.ayuislands.studio
 
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
+import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.ApplyContext
@@ -22,7 +23,10 @@ import dev.ayuislands.studio.model.SessionAvailability
 import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioSessionRecord
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.DecodeResult
@@ -180,6 +184,44 @@ class StudioAcceptancePlanTest {
     }
 
     @Test
+    fun `choosing the same appearance as a full profile is not a local rotation rebind`() {
+        val latest = catalogTestDocument()
+        val session = journalRecord(latest)
+        val work =
+            StudioDraftPolicy.select(session.work, latest.catalog.last(), DraftId("activate"), latest.currents.global)
+        val accepted = assertIs<AcceptancePlan.Commit>(plan(latest, session.copy(work = work)))
+
+        assertEquals(RotationAcceptanceOrigin.PROFILE_ACTIVATION, accepted.rotationOrigin)
+        assertEquals(latest.currents.global.revision + 1, accepted.document.currents.global.revision)
+        assertEquals(latest.runtime, accepted.document.runtime)
+    }
+
+    @Test
+    fun `an inactive project can save Glow without rebinding the outgoing rotation owner`() {
+        val initial = catalogTestDocument()
+        val target = StudioTarget.Project(StudioProjectKey("background"))
+        val project = StudioProjectRecord(target.key, "Background", initial.currents.global)
+        val initialRotation = requireNotNull(initial.runtime.rotation)
+        val rotation = initialRotation.copy(owner = RuntimeOwner(target, project.current.revision))
+        val latest =
+            initial.copy(
+                currents = initial.currents.copy(projects = StudioList(listOf(project))),
+                runtime = initial.runtime.copy(rotation = rotation),
+            )
+        val session = editedJournalRecord(latest).copy(target = target)
+        val accepted = assertIs<AcceptancePlan.Commit>(plan(latest, session, TargetPresence.INACTIVE))
+
+        assertEquals(
+            project.current.revision + 1,
+            accepted.document.currents.projects
+                .single()
+                .current.revision,
+        )
+        assertTrue(accepted.route.owners.isEmpty())
+        assertEquals(latest.runtime, accepted.document.runtime)
+    }
+
+    @Test
     fun `pending review leaves the exact draft and staged work eligible for retry`() {
         val latest = catalogTestDocument()
         val edited = editedJournalRecord(latest)
@@ -202,6 +244,7 @@ class StudioAcceptancePlanTest {
     private fun plan(
         latest: StudioDocument,
         session: StudioSessionRecord,
+        presence: TargetPresence = TargetPresence.ACTIVE,
     ): AcceptancePlan =
         StudioAcceptancePlanner.plan(
             ApplyRequest(session, 1),
@@ -209,7 +252,7 @@ class StudioAcceptancePlanTest {
             ApplyContext(
                 AcceptanceObservation(
                     AuthorityStatus.READY,
-                    TargetObservation(session.target, 1, TargetPresence.ACTIVE),
+                    TargetObservation(session.target, 1, presence),
                 ),
                 StudioList(emptyList()),
             ),

@@ -1,15 +1,22 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptedAppearance
+import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyPreflight
 import dev.ayuislands.studio.model.ApplyRequest
+import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.DraftTracking
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioRuntimeState
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.runtime.rebindRotationOwner
 import java.util.UUID
 
 internal object StudioAcceptancePlanner {
@@ -24,7 +31,11 @@ internal object StudioAcceptancePlanner {
             is ApplyPreflight.Blocked -> AcceptancePlan.Blocked(result.reason)
             is ApplyPreflight.Review -> AcceptancePlan.Review(result.items)
             is ApplyPreflight.Ready -> {
-                if (!result.candidate.hasWork) AcceptancePlan.NoChanges else prepare(result, request, operation)
+                if (!result.candidate.hasWork) {
+                    AcceptancePlan.NoChanges
+                } else {
+                    prepare(result, request, operation, latest, context.observation.target)
+                }
             }
         }
 
@@ -32,6 +43,8 @@ internal object StudioAcceptancePlanner {
         ready: ApplyPreflight.Ready,
         request: ApplyRequest,
         operation: UUID,
+        latest: StudioDocument,
+        observed: TargetObservation,
     ): AcceptancePlan.Commit {
         val candidate = ready.candidate.document
         val target = request.session.target
@@ -75,12 +88,38 @@ internal object StudioAcceptancePlanner {
                 candidate.copy(
                     header = candidate.header.copy(revision = revision, transactionId = operation.toString()),
                     sessions = StudioList(sessions),
+                    runtime = runtimeAfterLocalEdit(latest, ready.candidate, current, observed),
                 ),
             route = ready.route,
             limitations = ready.limitations,
             native = ready.native,
             lease = ready.lease,
             rotationOrigin = if (appliesAppearance) ready.candidate.draft.tracking.rotationOrigin else null,
+        )
+    }
+
+    private fun runtimeAfterLocalEdit(
+        latest: StudioDocument,
+        candidate: ApplyCandidate.Ready,
+        current: AcceptedAppearance,
+        observed: TargetObservation,
+    ): StudioRuntimeState {
+        val runtime = candidate.document.runtime
+        if (observed.presence != TargetPresence.ACTIVE ||
+            candidate.draft.tracking.intent != DraftIntent.EDITS
+        ) {
+            return runtime
+        }
+        val previous = requireNotNull(StudioTargets.current(latest, observed.target))
+        if (previous.revision == current.revision ||
+            StudioAcceptanceMerge.changed(previous.appearance.accent, current.appearance.accent)
+        ) {
+            return runtime
+        }
+        return rebindRotationOwner(
+            runtime,
+            RuntimeOwner(observed.target, previous.revision),
+            RuntimeOwner(observed.target, current.revision),
         )
     }
 
