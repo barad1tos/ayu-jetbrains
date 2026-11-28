@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.rotation.RotationCompletionPlan
+import dev.ayuislands.rotation.RotationStepBlock
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.ApplyRequest
@@ -20,6 +22,7 @@ import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.recoveryPlanFor
+import dev.ayuislands.studio.runtime.RotationApplyPreparation
 import dev.ayuislands.studio.runtime.RotationCommandOutcome
 import dev.ayuislands.studio.runtime.RotationEffectsOutcome
 import dev.ayuislands.studio.runtime.RotationScheduleWrite
@@ -27,6 +30,7 @@ import dev.ayuislands.studio.runtime.RotationStepAdmission
 import dev.ayuislands.studio.runtime.RotationStepPhase
 import dev.ayuislands.studio.runtime.RotationStepRestoration
 import dev.ayuislands.studio.runtime.RotationStepWork
+import dev.ayuislands.studio.runtime.StudioRotationApply
 import dev.ayuislands.studio.runtime.admitRotationEffects
 import dev.ayuislands.studio.runtime.commitRotationRetry
 import dev.ayuislands.studio.runtime.settleRotationEffects
@@ -50,9 +54,9 @@ internal class StudioApplyCoordinator(
     private val ioDispatcher: CoroutineDispatcher,
     flush: suspend (StudioSessionRecord) -> DraftWriteResult,
     observe: suspend (ApplyRequest, StudioDocument) -> ApplyInputs,
-    private val acquire: suspend (AcceptancePlan.Commit) -> StudioApplyLease,
-    private val recover: suspend (PendingJournal, CommitResolution) -> StudioRecoveryLease?,
+    private val leases: StudioApplyLeases,
     private val cancelSettlementTimeout: Duration = 5.seconds,
+    private val rotationApply: StudioRotationApply = StudioRotationApply(),
 ) {
     private val admission = StudioSubmitAdmission(store, queue, flush, observe, ioDispatcher)
     private val owners = StudioOwnerJournal(store, ioDispatcher)
@@ -222,12 +226,22 @@ internal class StudioApplyCoordinator(
         plan: AcceptancePlan.Commit,
     ): ApplyExecution =
         try {
-            val work =
-                withContext(NonCancellable) {
-                    ActiveApply(request, operation, plan, acquire(plan)).also { activeApply = it }
+            when (val prepared = rotationApply.prepare(plan, operation)) {
+                is RotationApplyPreparation.Blocked -> {
+                    val failure = rotationFailure(prepared.reason)
+                    record(request, operation, ApplyExecution(ApplySettlement.NotAccepted, failure))
                 }
-            work.failure = apply(work)
-            settle(work)
+                is RotationApplyPreparation.Ready -> {
+                    val admitted = prepared.plan
+                    val work =
+                        withContext(NonCancellable) {
+                            val lease = leases.acquire(admitted)
+                            ActiveApply(request, operation, admitted, lease).also { activeApply = it }
+                        }
+                    work.failure = apply(work)
+                    settle(work)
+                }
+            }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
                 val pending = activeApply as? ActiveApply
@@ -259,7 +273,14 @@ internal class StudioApplyCoordinator(
             }
         val work = bind(active, journal)
         applyOwners(work, active.lease)?.let { return it }
-        return commit(journal.token, active.lease, active.lease.settledRuntime(journal.candidate))
+        val runtime = active.lease.settledRuntime(journal.candidate)
+        val completed =
+            when (val rotation = rotationApply.complete(active.plan)) {
+                is RotationCompletionPlan.Blocked -> return rotationFailure(rotation.reason)
+                is RotationCompletionPlan.Ready -> runtime.copy(rotation = rotation.checkpoint)
+                null -> runtime
+            }
+        return commit(journal.token, active.lease, completed)
     }
 
     private suspend fun executeRotation(
@@ -391,7 +412,7 @@ internal class StudioApplyCoordinator(
         journal: PendingJournal,
         decision: CommitResolution,
     ): RecoveredApply? {
-        val lease = recover(journal, decision) ?: return null
+        val lease = leases.recover(journal, decision) ?: return null
         val work = StudioOwnerWork(journal, lease::recover)
         val settlement = StudioApplySettlement(store, owners, ioDispatcher, work, release = lease::release)
         return RecoveredApply(operation, journal.recovery.purpose, settlement).also { activeApply = it }
@@ -565,6 +586,9 @@ internal class StudioApplyCoordinator(
 private fun unsettledRotation(problem: SettlementProblem = SettlementProblem.Unconfirmed): ApplyExecution =
     ApplyExecution(ApplySettlement.RecoveryRequired(problem), null)
 
+private fun rotationFailure(reason: RotationStepBlock): ApplyFailure =
+    ApplyFailure.Rotation(RotationStepRestoration.CompletionBlocked(reason))
+
 private fun ApplyFailure?.canRetryRotation(): Boolean =
     when (this) {
         is ApplyFailure.Native, is ApplyFailure.Commit -> true
@@ -590,6 +614,11 @@ internal interface StudioRecoveryLease {
 
     suspend fun release(accepted: StudioDocument?)
 }
+
+internal class StudioApplyLeases(
+    val acquire: suspend (AcceptancePlan.Commit) -> StudioApplyLease,
+    val recover: suspend (PendingJournal, CommitResolution) -> StudioRecoveryLease?,
+)
 
 /** A returned lease is retained even if it has already lost qualification. */
 internal interface StudioApplyLease {

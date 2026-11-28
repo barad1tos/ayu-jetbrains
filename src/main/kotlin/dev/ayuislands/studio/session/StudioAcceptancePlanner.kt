@@ -1,7 +1,6 @@
 package dev.ayuislands.studio.session
 
 import dev.ayuislands.rotation.RotationResume
-import dev.ayuislands.rotation.RotationResumePlan
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptedAppearance
@@ -13,6 +12,7 @@ import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.DraftTracking
 import dev.ayuislands.studio.model.EffectObservation
+import dev.ayuislands.studio.model.RotationApplyPlan
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
@@ -98,7 +98,7 @@ internal object StudioAcceptancePlanner {
             limitations = ready.limitations,
             native = ready.native,
             lease = ready.lease,
-            rotationResume = rotationAfterApply(latest, ready.candidate, current, observed, ready.rotationAvailability),
+            rotation = rotationAfterApply(latest, ready.candidate, current, observed, ready.rotationAvailability),
         )
     }
 
@@ -108,24 +108,24 @@ internal object StudioAcceptancePlanner {
         current: AcceptedAppearance,
         observed: TargetObservation,
         observation: RotationAvailabilityObservation?,
-    ): RotationResumePlan? {
+    ): RotationApplyPlan? {
         if (observed.presence != TargetPresence.ACTIVE || observation == null) return null
         val confirmed = observation.current.copy(entitlement = observation.lastConfirmedEntitlement)
         val availability = observation.current.retainDefinitiveEntitlement(confirmed)
         val previous = requireNotNull(StudioTargets.current(latest, observed.target))
-        val owner = RuntimeOwner(observed.target, previous.revision)
+        val previousOwner = RuntimeOwner(observed.target, previous.revision)
         val saved =
             latest.runtime.rotation
-                ?.takeIf { it.owner == owner }
+                ?.takeIf { it.owner == previousOwner }
                 ?.resume ?: RotationResume.KeepDeadline
         val previousPolicy = latest.shared.systemAccentPolicy
         val proposedPolicy = candidate.document.shared.systemAccentPolicy
-        return planAcceptedRotation(
-            previous = StudioAccentPolicy.rotationInput(previous.appearance, previousPolicy, availability),
-            proposed = StudioAccentPolicy.rotationInput(current.appearance, proposedPolicy, availability),
-            saved = saved,
-            fullProfile = candidate.draft.tracking.intent == DraftIntent.FULL_PROFILE,
-        )
+        val before = StudioAccentPolicy.rotationInput(previous.appearance, previousPolicy, availability)
+        val proposed = StudioAccentPolicy.rotationInput(current.appearance, proposedPolicy, availability)
+        val fullProfile = candidate.draft.tracking.intent == DraftIntent.FULL_PROFILE
+        val timing = planAcceptedRotation(before, proposed, saved, fullProfile) ?: return null
+        val owner = RuntimeOwner(observed.target, current.revision)
+        return RotationApplyPlan(previousOwner, owner, proposed.intent, timing)
     }
 
     private fun runtimeAfterLocalEdit(

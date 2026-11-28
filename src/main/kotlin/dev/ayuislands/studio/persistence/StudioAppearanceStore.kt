@@ -291,7 +291,7 @@ internal class StudioAppearanceStore(
 }
 
 internal fun recoveryPlanFor(plan: AcceptancePlan.Commit): RecoveryPlan =
-    RecoveryPlan(plan.target, plan.route.owners, plan.limitations)
+    RecoveryPlan(plan.target, plan.route.owners, plan.limitations, rotationStep = plan.rotation?.candidate)
 
 private sealed interface StorePhase {
     data object Unloaded : StorePhase

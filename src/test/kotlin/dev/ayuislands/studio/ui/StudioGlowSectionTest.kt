@@ -51,6 +51,7 @@ import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
+import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowEditing
 import dev.ayuislands.studio.session.StudioGlowHolds
@@ -401,8 +402,11 @@ class StudioGlowSectionTest {
                     EffectObservation(1),
                 )
             },
-            acquire = acquire,
-            recover = { _, _ -> error("The fixture retains the native Glow owner") },
+            leases =
+                StudioApplyLeases(
+                    acquire = acquire,
+                    recover = { _, _ -> error("The fixture retains the native Glow owner") },
+                ),
         )
     }
 

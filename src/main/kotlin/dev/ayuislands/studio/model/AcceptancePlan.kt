@@ -1,6 +1,9 @@
 package dev.ayuislands.studio.model
 
+import dev.ayuislands.rotation.RotationCandidate
+import dev.ayuislands.rotation.RotationIntent
 import dev.ayuislands.rotation.RotationResumePlan
+import dev.ayuislands.rotation.RuntimeOwner
 
 internal sealed interface AcceptancePlan {
     data object NoChanges : AcceptancePlan
@@ -21,6 +24,14 @@ internal sealed interface AcceptancePlan {
         val limitations: StudioList<EffectLimitation>,
         val native: StudioList<NativeResolution>,
         val lease: AcceptanceLease,
-        val rotationResume: RotationResumePlan?,
+        val rotation: RotationApplyPlan?,
     ) : AcceptancePlan
 }
+
+internal data class RotationApplyPlan(
+    val previous: RuntimeOwner,
+    val owner: RuntimeOwner,
+    val intent: RotationIntent,
+    val resume: RotationResumePlan,
+    val candidate: RotationCandidate? = null,
+)

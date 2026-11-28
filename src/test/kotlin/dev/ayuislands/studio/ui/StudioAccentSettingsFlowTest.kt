@@ -39,6 +39,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentUiOperation
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
+import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CoroutineDispatcher
@@ -341,8 +342,11 @@ internal object StudioAccentSettingsScenarios {
                         EffectObservation(GENERATION),
                     )
                 },
-                acquire = { plan -> lease(plan.document) },
-                recover = { _, _ -> error("The open fixture owns its native handles") },
+                leases =
+                    StudioApplyLeases(
+                        acquire = { plan -> lease(plan.document) },
+                        recover = { _, _ -> error("The open fixture owns its native handles") },
+                    ),
             )
 
         private fun lease(candidate: StudioDocument): StudioApplyLease =

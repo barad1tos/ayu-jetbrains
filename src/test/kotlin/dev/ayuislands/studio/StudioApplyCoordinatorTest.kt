@@ -7,7 +7,9 @@ import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.AccentRotationMode
 import dev.ayuislands.rotation.ClockSample
 import dev.ayuislands.rotation.FullIntervalReason
+import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.rotation.RotationCandidate
 import dev.ayuislands.rotation.RotationIntent
 import dev.ayuislands.rotation.RotationResume
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
@@ -15,6 +17,7 @@ import dev.ayuislands.rotation.RotationRuntimeCommand
 import dev.ayuislands.rotation.RotationRuntimeEvent
 import dev.ayuislands.rotation.RotationRuntimeSnapshot
 import dev.ayuislands.rotation.RotationRuntimeState
+import dev.ayuislands.rotation.RotationStepBlock
 import dev.ayuislands.rotation.RotationTimerGeneration
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.transitionRotationRuntime
@@ -27,12 +30,18 @@ import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftTracking
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.FieldValue
+import dev.ayuislands.studio.model.LegacyFieldKey
+import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectiveContinuation
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.model.StudioSessionRecord
 import dev.ayuislands.studio.model.StudioTarget
@@ -56,6 +65,8 @@ import dev.ayuislands.studio.runtime.RotationCommandOutcome
 import dev.ayuislands.studio.runtime.RotationObservation
 import dev.ayuislands.studio.runtime.RotationStepAdmission
 import dev.ayuislands.studio.runtime.RotationStepAttempt
+import dev.ayuislands.studio.runtime.RotationStepRestoration
+import dev.ayuislands.studio.runtime.StudioRotationApply
 import dev.ayuislands.studio.runtime.StudioRotationCommands
 import dev.ayuislands.studio.runtime.StudioRuntimeCoordinator
 import dev.ayuislands.studio.runtime.prepareRotationStep
@@ -67,6 +78,8 @@ import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
+import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioOwnerOperation
 import dev.ayuislands.studio.session.Submission
@@ -232,6 +245,123 @@ class StudioApplyCoordinatorTest {
             val edit = editedJournalRecord(fixture.initial)
             fixture.assertAccepted(edit, fixture.applyDraft(edit))
         }
+
+    @Test
+    fun `enabling rotation journals the color before the native write and commits it once with Current`() =
+        exercise(document = rotationDocument(retainAccent = true)) { fixture ->
+            val edit = fixture.enableRotation()
+
+            val execution = fixture.applyDraft(edit)
+
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            val frozen = requireNotNull(fixture.preparedRotation) { "The Accent write had no frozen candidate" }
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            val owner = RuntimeOwner(edit.target, accepted.currents.global.revision)
+            assertEquals(APPLY, frozen.operationId)
+            assertEquals(owner, frozen.owner)
+            assertEquals(owner, checkpoint.owner)
+            assertEquals(frozen.hex, checkpoint.output?.hex)
+            assertEquals(frozen.hex, fixture.nativeAccentHex)
+            assertEquals(frozen.nextCursor, checkpoint.sequenceCursorRaw)
+            assertEquals(1L, checkpoint.successfulStepSerial)
+            val schedule = requireNotNull(checkpoint.schedule)
+            assertEquals(ROTATION_COMPLETED_AT, schedule.scheduledAtEpochMillis)
+            assertEquals(schedule.scheduledAtEpochMillis + 21_600_000, schedule.deadlineEpochMillis)
+            val draft = edit.work.drafts.single()
+            assertEquals(draft.appearance, accepted.currents.global.appearance)
+            val continuation = requireNotNull(fixture.initial.runtime.effectiveContinuation)
+            assertEquals(continuation.copy(accent = null), accepted.runtime.effectiveContinuation)
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+            assertEquals(execution, fixture.applyDraft(edit))
+            assertEquals(1, fixture.events.count { it == "apply" })
+        }
+
+    @Test
+    fun `rejected Apply restores the prepared rotation without an automatic retry`() =
+        exercise(document = rotationDocument(retainAccent = true)) { fixture ->
+            val edit = fixture.enableRotation()
+            fixture.publicationFault = PublicationFault.REJECTED
+
+            val execution = fixture.applyDraft(edit)
+
+            assertEquals(ApplySettlement.NotAccepted, execution.settlement)
+            requireNotNull(fixture.preparedRotation) { "The Accent write had no frozen candidate" }
+            fixture.assertUnchanged(edit)
+            assertNull(fixture.nativeAccentHex)
+            val stored = assertIs<StoreLoad.Ready>(fixture.store.load()).document
+            assertEquals(fixture.initial.runtime, stored.runtime)
+            assertEquals(listOf("flush", "acquire", "apply", "restore", "release"), fixture.events)
+        }
+
+    @Test
+    fun `accepted mode and interval edits use one random color and the new appointment`() =
+        exercise { fixture ->
+            val enabled = fixture.applyDraft(fixture.enableRotation())
+            val previous = assertIs<ApplySettlement.Accepted>(enabled.settlement).document
+            val session = previous.sessions.single()
+            val mode = editRotation(session, "accentRotationMode", RawValue.Text("RANDOM"))
+            val edit = editRotation(mode, "accentRotationIntervalHours", RawValue.Integer(1))
+
+            val execution = fixture.applyDraft(edit, NEXT)
+
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            val frozen = requireNotNull(fixture.preparedRotation)
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            val expectedCursor = requireNotNull(previous.runtime.rotation).sequenceCursorRaw
+            assertEquals(NEXT, frozen.operationId)
+            assertEquals(AccentRotationMode.RANDOM, frozen.mode)
+            assertEquals(FIXTURE_ROTATION_COLOR, fixture.nativeAccentHex)
+            assertEquals(FIXTURE_ROTATION_COLOR, checkpoint.output?.hex)
+            assertEquals(expectedCursor, checkpoint.sequenceCursorRaw)
+            assertEquals(2L, checkpoint.successfulStepSerial)
+            assertEquals(ROTATION_COMPLETED_AT + 3_600_000, checkpoint.schedule?.deadlineEpochMillis)
+            assertEquals(execution, fixture.applyDraft(edit, NEXT))
+            assertEquals(1, fixture.colorDraws)
+        }
+
+    @Test
+    fun `enable with Follow already required saves the requested preference without a step`() =
+        exercise { fixture ->
+            val enabled = fixture.enableRotation()
+            val edit = editRotation(enabled, "followSystemAccent", RawValue.BooleanValue(true))
+
+            val execution = fixture.applyDraft(edit)
+
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            val draft = edit.work.drafts.single()
+            assertEquals(draft.appearance, accepted.currents.global.appearance)
+            assertNull(fixture.preparedRotation)
+            assertNull(accepted.runtime.rotation?.output)
+            assertEquals(0, fixture.colorDraws)
+        }
+
+    @Test
+    fun `a checkpoint for the previously focused project cannot drive a new Apply`() {
+        val initial = rotationDocument()
+        val project = StudioProjectRecord(StudioProjectKey("previous"), "Previous", initial.currents.global)
+        val owner = RuntimeOwner(StudioTarget.Project(project.key), project.current.revision)
+        val checkpoint = requireNotNull(initial.runtime.rotation).copy(owner = owner)
+        val document =
+            initial.copy(
+                currents = initial.currents.copy(projects = StudioList(listOf(project))),
+                runtime = initial.runtime.copy(rotation = checkpoint),
+            )
+        exercise(document) { fixture ->
+            val enabled = fixture.enableRotation()
+            val edit = editRotation(enabled, "accentRotationMode", RawValue.Text("RANDOM"))
+
+            val execution = fixture.applyDraft(edit)
+
+            val reason = RotationStepRestoration.CompletionBlocked(RotationStepBlock.OWNER_CHANGED)
+            assertEquals(ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.Rotation(reason)), execution)
+            assertEquals(listOf("flush"), fixture.events)
+            assertEquals(0, fixture.colorDraws)
+            assertNull(fixture.preparedRotation)
+            fixture.assertUnchanged(edit)
+            val stored = assertIs<StoreLoad.Ready>(fixture.store.load()).document
+            assertEquals(document.runtime, stored.runtime)
+        }
+    }
 
     @Test
     fun `a journaled rotation keeps its output after a lost commit acknowledgement and applies once`() =
@@ -939,6 +1069,43 @@ class StudioApplyCoordinatorTest {
     ): ApplyExecution =
         assertIs<Submission.Admitted<ApplyExecution>>(coordinator.submit(ApplyRequest(edit, 1), operation)).result
 
+    private fun Fixture.enableRotation(): StudioSessionRecord {
+        val availability =
+            RotationAvailability(
+                entitlement = LicenseEntitlement.LICENSED,
+                effectiveFollowSystem = false,
+                variant = AyuVariant.MIRAGE,
+                targetValid = true,
+                recoveryPending = false,
+            )
+        rotationAvailability = RotationAvailabilityObservation(availability, LicenseEntitlement.LICENSED)
+        return editRotation(
+            journalRecord(initial),
+            "accentRotationEnabled",
+            RawValue.BooleanValue(true),
+            RotationAcceptanceOrigin.EXPLICIT_ROTATION_ENABLE,
+        )
+    }
+
+    private fun editRotation(
+        session: StudioSessionRecord,
+        field: String,
+        value: RawValue,
+        origin: RotationAcceptanceOrigin = RotationAcceptanceOrigin.LOCAL_ROTATION_EDIT,
+    ): StudioSessionRecord {
+        val edited =
+            StudioDraftPolicy.edit(
+                session.work.drafts.single(),
+                FieldAddress(LegacyFieldKey(LegacyStore.SETTINGS, field)),
+                FieldValue.Present(value),
+                origin,
+            )
+        return session.copy(
+            generation = session.generation + 1,
+            work = session.work.copy(drafts = StudioList(listOf(edited))),
+        )
+    }
+
     private suspend fun Fixture.applyAndAssertRollback(): ApplyFailure? {
         val edit = editedJournalRecord(initial)
         val execution = applyDraft(edit)
@@ -1037,6 +1204,10 @@ class StudioApplyCoordinatorTest {
         val store = StudioAppearanceStore(files)
         val events = mutableListOf<String>()
         var native = false
+        var rotationAvailability: RotationAvailabilityObservation? = null
+        var preparedRotation: RotationCandidate? = null
+        var nativeAccentHex: String? = null
+        var colorDraws = 0
         var failApply = false
         var cancelAcceptance = false
         var loseApplyCleanup = false
@@ -1108,21 +1279,38 @@ class StudioApplyCoordinatorTest {
                                 ),
                                 StudioList(emptyList()),
                             ),
-                            EffectObservation(1),
+                            EffectObservation(1, rotationAvailability = rotationAvailability),
                         )
                     },
-                    acquire = {
-                        assertTrue(queue.isLocked)
-                        events.add("acquire")
-                        files.losePrepare = loseApplyPrepare
-                        if (expireLeaseBeforePrepare) {
-                            leaseValid = false
-                            files.readFailurePath = "state.xml"
-                        }
-                        lease()
-                    },
-                    recover = { _, _ -> error("Live Apply still owns the recovery handles") },
+                    leases =
+                        StudioApplyLeases(
+                            acquire = { plan ->
+                                assertTrue(queue.isLocked)
+                                events.add("acquire")
+                                files.losePrepare = loseApplyPrepare
+                                if (expireLeaseBeforePrepare) {
+                                    leaseValid = false
+                                    files.readFailurePath = "state.xml"
+                                }
+                                if (rotationAvailability == null) {
+                                    lease()
+                                } else {
+                                    val checkpoint = plan.document.runtime.rotation
+                                    val output = checkpoint?.output
+                                    lease(EffectOwner.ACCENT, output?.hex)
+                                }
+                            },
+                            recover = { _, _ -> error("Live Apply still owns the recovery handles") },
+                        ),
                     cancelSettlementTimeout = 250.milliseconds,
+                    rotationApply =
+                        StudioRotationApply(
+                            wallTime = { ROTATION_COMPLETED_AT },
+                            randomColor = {
+                                colorDraws += 1
+                                FIXTURE_ROTATION_COLOR
+                            },
+                        ),
                 )
         }
 
@@ -1216,13 +1404,18 @@ class StudioApplyCoordinatorTest {
             return lease(EffectOwner.ACCENT)
         }
 
-        private fun lease(effect: EffectOwner = EffectOwner.GLOW): StudioApplyLease =
+        private fun lease(
+            effect: EffectOwner = EffectOwner.GLOW,
+            accentHex: String? = null,
+        ): StudioApplyLease =
             object : StudioApplyLease {
                 override suspend fun qualifies(): Boolean = leaseValid
 
-                override suspend fun capture(owner: EffectOwner): StudioOwnerOperation {
+                override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
+                    val rotationApply = rotationAvailability != null && effect == EffectOwner.ACCENT
+                    if (rotationApply && owner == EffectOwner.GLOW) return null
                     assertEquals(effect, owner)
-                    return nativeOperation(owner)
+                    return nativeOperation(owner, accentHex)
                 }
 
                 override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
@@ -1243,7 +1436,10 @@ class StudioApplyCoordinatorTest {
                 }
             }
 
-        private fun nativeOperation(owner: EffectOwner): StudioOwnerOperation =
+        private fun nativeOperation(
+            owner: EffectOwner,
+            accentHex: String?,
+        ): StudioOwnerOperation =
             object : StudioOwnerOperation {
                 private var receipt =
                     PortableReceipt(
@@ -1260,6 +1456,10 @@ class StudioApplyCoordinatorTest {
                     writes.execute(dispatcher) {
                         val pending = assertIs<StoreLoad.Recovering>(store.load())
                         assertEquals(receipt, pending.journal.receipts.single())
+                        if (owner == EffectOwner.ACCENT) {
+                            preparedRotation = pending.journal.recovery.rotationStep
+                            nativeAccentHex = accentHex
+                        }
                         events.add("apply")
                         native = true
                         if (owner == EffectOwner.ACCENT && loseLeaseBeforeCommit) leaseValid = false
@@ -1270,6 +1470,7 @@ class StudioApplyCoordinatorTest {
                 override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation {
                     events.add("restore")
                     native = false
+                    if (owner == EffectOwner.ACCENT) nativeAccentHex = null
                     receipt = receipt.copy(status = RestoreStatus.RESTORED)
                     return RestoreContinuation.COMPLETE
                 }
@@ -1378,6 +1579,7 @@ class StudioApplyCoordinatorTest {
     }
 
     private companion object {
+        const val FIXTURE_ROTATION_COLOR = "#7D9AE8"
         const val ROTATION_COMPLETED_AT = 2_000L
         val APPLY: UUID = UUID.fromString("0b4677ae-29f5-4c0d-993d-63e0122c2839")
         val NEXT: UUID = UUID.fromString("1b4677ae-29f5-4c0d-993d-63e0122c2839")
