@@ -1274,9 +1274,10 @@ class StudioApplyCoordinatorTest {
     @Test
     fun `scheduled rotation reads accepted parameters and executes through the store`() =
         exercise { fixture ->
+            fixture.capabilityRevision = 4
             val draft = fixture.enableRotation()
             val edited = editRotation(draft, "accentRotationIntervalHours", RawValue.Integer(1))
-            val readback = fixture.rotationReadback(fixture::rotationContext)
+            val readback = fixture.rotationReadback(context = fixture::rotationContext)
             val initial = requireNotNull(readback.observe())
             assertFalse(initial.snapshot.intent.enabled)
 
@@ -1285,7 +1286,7 @@ class StudioApplyCoordinatorTest {
             val checkpoint = requireNotNull(accepted.runtime.rotation)
             assertEquals(checkpoint, observed.snapshot.checkpoint)
             assertEquals(RotationIntent(true, "PRESET", 1), observed.snapshot.intent)
-            assertEquals(AcceptanceLease(accepted.header.revision, 1, 1), observed.lease)
+            assertEquals(AcceptanceLease(accepted.header.revision, 1, 4), observed.lease)
 
             val due = requireNotNull(checkpoint.schedule).deadlineEpochMillis
             val result = assertIs<RotationCommandOutcome.Executed>(fixture.runDueRotation(readback, due))
@@ -1357,7 +1358,7 @@ class StudioApplyCoordinatorTest {
     fun `readback supplies no lease while an actual rotation is pending recovery`() =
         exercise { fixture ->
             fixture.acceptDraft(fixture.enableRotation())
-            val reader = fixture.rotationReadback(fixture::rotationContext)
+            val reader = fixture.rotationReadback(context = fixture::rotationContext)
             val observed = requireNotNull(reader.observe())
             val due = requireNotNull(observed.snapshot.checkpoint.schedule).deadlineEpochMillis
             val transition =
@@ -1379,6 +1380,20 @@ class StudioApplyCoordinatorTest {
             assertIs<StoreLoad.Recovering>(fixture.store.load())
 
             assertNull(reader.observe())
+        }
+
+    @Test
+    fun `a read only rotation store reports the issue without a lease`() =
+        exercise { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation())
+            val issues = mutableListOf<StoreIssue>()
+            val reader = fixture.rotationReadback(issues::add, fixture::rotationContext)
+            fixture.failNextCleanupRead()
+
+            assertNull(reader.observe())
+
+            assertEquals(listOf(StoreIssue.IO), issues)
+            assertEquals(accepted.runtime.rotation, requireNotNull(reader.observe()).snapshot.checkpoint)
         }
 
     private suspend fun Fixture.applyDraft(
@@ -1566,6 +1581,7 @@ class StudioApplyCoordinatorTest {
         var rotationAvailability: RotationAvailabilityObservation? = null
         var preparedRotation: RotationCandidate? = null
         var nativeAccentHex: String? = null
+        var capabilityRevision = 1L
         var colorDraws = 0
         var failApply = false
         var cancelAcceptance = false
@@ -1638,7 +1654,7 @@ class StudioApplyCoordinatorTest {
                                 ),
                                 StudioList(emptyList()),
                             ),
-                            EffectObservation(1, rotationAvailability = rotationAvailability),
+                            EffectObservation(capabilityRevision, rotationAvailability = rotationAvailability),
                         )
                     },
                     leases =
@@ -1713,13 +1729,15 @@ class StudioApplyCoordinatorTest {
         fun rotationContext(): RotationReadbackContext =
             RotationReadbackContext(
                 target = TargetObservation(StudioTarget.Global, 1, TargetPresence.ACTIVE),
-                capabilityRevision = 1,
+                capabilityRevision = capabilityRevision,
                 availability = requireNotNull(rotationAvailability),
                 serviceGeneration = 1,
             )
 
-        fun rotationReadback(context: suspend () -> RotationReadbackContext?) =
-            StudioRotationReadback(store, ioDispatcher, context)
+        fun rotationReadback(
+            reportUnavailable: (StoreIssue) -> Unit = {},
+            context: suspend () -> RotationReadbackContext?,
+        ) = StudioRotationReadback(store, ioDispatcher, context, reportUnavailable)
 
         fun issueRotation(
             mode: AccentRotationMode,

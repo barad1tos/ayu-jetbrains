@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.runtime
 
+import com.intellij.openapi.diagnostic.logger
 import dev.ayuislands.rotation.RotationRuntimeSnapshot
 import dev.ayuislands.rotation.RotationTimerGeneration
 import dev.ayuislands.rotation.RuntimeOwner
@@ -8,6 +9,7 @@ import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.session.StudioAccentPolicy
@@ -27,14 +29,27 @@ internal class StudioRotationReadback(
     private val store: StudioAppearanceStore,
     private val ioDispatcher: CoroutineDispatcher,
     private val readContext: suspend () -> RotationReadbackContext?,
+    private val reportUnavailable: (StoreIssue) -> Unit = ::logUnavailableRotationStore,
 ) {
     suspend fun observe(): RotationObservation? {
         val context = readContext() ?: return null
         val loaded = withContext(ioDispatcher) { store.load() }
-        val accepted = (loaded as? StoreLoad.Ready)?.document ?: return null
+        val accepted =
+            when (loaded) {
+                is StoreLoad.Ready -> loaded.document
+                is StoreLoad.ReadOnly -> {
+                    reportUnavailable(loaded.issue)
+                    return null
+                }
+                StoreLoad.Empty, is StoreLoad.Recovering -> return null
+            }
         if (readContext() != context) return null
         return rotationObservation(accepted, context)
     }
+}
+
+private fun logUnavailableRotationStore(issue: StoreIssue) {
+    logger<StudioRotationReadback>().warn("Studio rotation store is read-only: $issue")
 }
 
 private fun rotationObservation(
