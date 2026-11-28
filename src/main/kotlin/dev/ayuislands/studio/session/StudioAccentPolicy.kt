@@ -1,13 +1,13 @@
 package dev.ayuislands.studio.session
 
 import dev.ayuislands.accent.LanguageDetectionRules
-import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.rotation.RotationIntent
 import dev.ayuislands.rotation.RotationResumeInput
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.settings.mappings.toStoredDouble
 import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.SystemAccentPolicy
 
@@ -31,12 +31,15 @@ internal object StudioAccentPolicy {
     fun rotationInput(
         appearance: AppearanceSnapshot,
         policy: SystemAccentPolicy,
-        observed: RotationAvailability,
+        observed: RotationAvailabilityObservation,
     ): RotationResumeInput {
         val preferences = rotationPreferences(appearance, policy)
+        val availability = observed.current
+        val confirmed = availability.copy(entitlement = observed.lastConfirmedEntitlement)
+        val effective = availability.retainDefinitiveEntitlement(confirmed)
         return RotationResumeInput(
             preferences.intent,
-            observed.copy(effectiveFollowSystem = preferences.followsSystem),
+            effective.copy(effectiveFollowSystem = preferences.followsSystem),
         )
     }
 

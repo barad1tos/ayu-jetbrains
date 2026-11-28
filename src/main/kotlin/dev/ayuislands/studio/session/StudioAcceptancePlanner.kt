@@ -115,8 +115,6 @@ internal object StudioAcceptancePlanner {
         observation: RotationAvailabilityObservation?,
     ): RotationApplyPlan? {
         if (observed.presence != TargetPresence.ACTIVE || observation == null) return null
-        val confirmed = observation.current.copy(entitlement = observation.lastConfirmedEntitlement)
-        val availability = observation.current.retainDefinitiveEntitlement(confirmed)
         val previous = requireNotNull(StudioTargets.current(latest, observed.target))
         val previousOwner = RuntimeOwner(observed.target, previous.revision)
         val saved =
@@ -125,8 +123,8 @@ internal object StudioAcceptancePlanner {
                 ?.resume ?: RotationResume.KeepDeadline
         val previousPolicy = latest.shared.systemAccentPolicy
         val proposedPolicy = candidate.document.shared.systemAccentPolicy
-        val before = StudioAccentPolicy.rotationInput(previous.appearance, previousPolicy, availability)
-        val proposed = StudioAccentPolicy.rotationInput(current.appearance, proposedPolicy, availability)
+        val before = StudioAccentPolicy.rotationInput(previous.appearance, previousPolicy, observation)
+        val proposed = StudioAccentPolicy.rotationInput(current.appearance, proposedPolicy, observation)
         val fullProfile = candidate.draft.tracking.intent == DraftIntent.FULL_PROFILE
         val origin = rotationAcceptanceOrigin(before, proposed, fullProfile) ?: return null
         val timing = planRotationResume(saved, before, proposed, RotationResumeChange.Accepted(origin))

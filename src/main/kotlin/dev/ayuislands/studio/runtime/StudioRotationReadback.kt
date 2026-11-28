@@ -1,0 +1,68 @@
+package dev.ayuislands.studio.runtime
+
+import dev.ayuislands.rotation.RotationRuntimeSnapshot
+import dev.ayuislands.rotation.RotationTimerGeneration
+import dev.ayuislands.rotation.RuntimeOwner
+import dev.ayuislands.studio.model.AcceptanceLease
+import dev.ayuislands.studio.model.RotationAvailabilityObservation
+import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.persistence.StoreLoad
+import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.session.StudioAccentPolicy
+import dev.ayuislands.studio.session.StudioTargets
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+
+internal data class RotationReadbackContext(
+    val target: TargetObservation,
+    val capabilityRevision: Long,
+    val availability: RotationAvailabilityObservation,
+    val serviceGeneration: Long,
+)
+
+/** Reads one accepted checkpoint and the live context used by its timer and Apply lease. */
+internal class StudioRotationReadback(
+    private val store: StudioAppearanceStore,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val readContext: suspend () -> RotationReadbackContext?,
+) {
+    suspend fun observe(): RotationObservation? {
+        val context = readContext() ?: return null
+        val loaded = withContext(ioDispatcher) { store.load() }
+        val accepted = (loaded as? StoreLoad.Ready)?.document ?: return null
+        if (readContext() != context) return null
+        return rotationObservation(accepted, context)
+    }
+}
+
+private fun rotationObservation(
+    document: StudioDocument,
+    context: RotationReadbackContext,
+): RotationObservation? {
+    val target = context.target
+    val accepted = StudioTargets.current(document, target.target) ?: return null
+    val checkpoint = document.runtime.rotation ?: return null
+    if (checkpoint.owner != RuntimeOwner(target.target, accepted.revision)) return null
+
+    val availability = context.availability.current
+    val targetValid = availability.targetValid && target.presence == TargetPresence.ACTIVE
+    val observation = context.availability.copy(current = availability.copy(targetValid = targetValid))
+    val rotation =
+        StudioAccentPolicy.rotationInput(
+            accepted.appearance,
+            document.shared.systemAccentPolicy,
+            observation,
+        )
+    return RotationObservation(
+        snapshot =
+            RotationRuntimeSnapshot(
+                checkpoint = checkpoint,
+                intent = rotation.intent,
+                availability = rotation.availability,
+                generation = RotationTimerGeneration(context.serviceGeneration, target.generation),
+            ),
+        lease = AcceptanceLease(document.header.revision, target.generation, context.capabilityRevision),
+    )
+}

@@ -69,11 +69,13 @@ import dev.ayuislands.studio.persistence.StudioFiles
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.RotationCommandOutcome
 import dev.ayuislands.studio.runtime.RotationObservation
+import dev.ayuislands.studio.runtime.RotationReadbackContext
 import dev.ayuislands.studio.runtime.RotationStepAdmission
 import dev.ayuislands.studio.runtime.RotationStepAttempt
 import dev.ayuislands.studio.runtime.RotationStepRestoration
 import dev.ayuislands.studio.runtime.StudioRotationApply
 import dev.ayuislands.studio.runtime.StudioRotationCommands
+import dev.ayuislands.studio.runtime.StudioRotationReadback
 import dev.ayuislands.studio.runtime.StudioRuntimeCoordinator
 import dev.ayuislands.studio.runtime.prepareRotationStep
 import dev.ayuislands.studio.session.ApplyExecution
@@ -1269,6 +1271,116 @@ class StudioApplyCoordinatorTest {
             assertEquals(listOf("acquire", "apply", "accept", "release"), fixture.events)
         }
 
+    @Test
+    fun `scheduled rotation reads accepted parameters and executes through the store`() =
+        exercise { fixture ->
+            val draft = fixture.enableRotation()
+            val edited = editRotation(draft, "accentRotationIntervalHours", RawValue.Integer(1))
+            val readback = fixture.rotationReadback(fixture::rotationContext)
+            val initial = requireNotNull(readback.observe())
+            assertFalse(initial.snapshot.intent.enabled)
+
+            val accepted = fixture.acceptDraft(edited)
+            val observed = requireNotNull(readback.observe())
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            assertEquals(checkpoint, observed.snapshot.checkpoint)
+            assertEquals(RotationIntent(true, "PRESET", 1), observed.snapshot.intent)
+            assertEquals(AcceptanceLease(accepted.header.revision, 1, 1), observed.lease)
+
+            val due = requireNotNull(checkpoint.schedule).deadlineEpochMillis
+            val result = assertIs<RotationCommandOutcome.Executed>(fixture.runDueRotation(readback, due))
+            val settled = assertIs<ApplySettlement.Accepted>(result.execution.settlement).document
+            val readAfterStep = requireNotNull(readback.observe())
+            assertEquals(checkpoint.successfulStepSerial + 1, readAfterStep.snapshot.checkpoint.successfulStepSerial)
+            assertEquals(settled.header.revision, readAfterStep.lease.documentRevision)
+            assertEquals(StoreLoad.Ready(settled), fixture.store.load())
+        }
+
+    @Test
+    fun `readback uses accepted Follow and the last confirmed entitlement`() =
+        exercise { fixture ->
+            val enabled = fixture.enableRotation()
+            val following = editRotation(enabled, "followSystemAccent", RawValue.BooleanValue(true))
+            val accepted = fixture.acceptDraft(following)
+            val context = fixture.rotationContext()
+            val observation = context.availability
+            val unknown = observation.current.copy(entitlement = LicenseEntitlement.UNKNOWN)
+            val refreshed = context.copy(availability = observation.copy(current = unknown))
+            val readback = fixture.rotationReadback { refreshed }
+
+            val observed = requireNotNull(readback.observe())
+
+            assertEquals(accepted.runtime.rotation, observed.snapshot.checkpoint)
+            assertEquals(LicenseEntitlement.LICENSED, observed.snapshot.availability.entitlement)
+            assertTrue(observed.snapshot.availability.effectiveFollowSystem)
+        }
+
+    @Test
+    fun `readback rejects an observation superseded by a new focus generation`() =
+        exercise { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation())
+            val original = fixture.rotationContext()
+            val moved = original.copy(target = original.target.copy(generation = 2))
+            var observed = original
+            val readback = fixture.rotationReadback { observed.also { observed = moved } }
+
+            assertNull(readback.observe())
+
+            val stable = requireNotNull(readback.observe())
+            assertEquals(accepted.runtime.rotation, stable.snapshot.checkpoint)
+            assertEquals(RotationTimerGeneration(service = 1, target = 2), stable.snapshot.generation)
+            assertEquals(2L, stable.lease.targetGeneration)
+
+            val unavailable = moved.copy(target = moved.target.copy(presence = TargetPresence.UNAVAILABLE))
+            val paused = requireNotNull(fixture.rotationReadback { unavailable }.observe())
+            assertFalse(paused.snapshot.availability.targetValid)
+            assertEquals(stable.snapshot.checkpoint, paused.snapshot.checkpoint)
+        }
+
+    @Test
+    fun `readback holds rotation while focus moves to another accepted project`() {
+        val initial = catalogTestDocument()
+        val project = StudioProjectRecord(StudioProjectKey("focused"), "Focused", initial.currents.global)
+        val document = initial.copy(currents = initial.currents.copy(projects = StudioList(listOf(project))))
+        exercise(document) { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation())
+            val context = fixture.rotationContext()
+            val focused = TargetObservation(StudioTarget.Project(project.key), 2, TargetPresence.ACTIVE)
+            val readback = fixture.rotationReadback { context.copy(target = focused) }
+
+            assertNull(readback.observe())
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+        }
+    }
+
+    @Test
+    fun `readback supplies no lease while an actual rotation is pending recovery`() =
+        exercise { fixture ->
+            fixture.acceptDraft(fixture.enableRotation())
+            val reader = fixture.rotationReadback(fixture::rotationContext)
+            val observed = requireNotNull(reader.observe())
+            val due = requireNotNull(observed.snapshot.checkpoint.schedule).deadlineEpochMillis
+            val transition =
+                transitionRotationRuntime(
+                    RotationRuntimeState.Loading,
+                    RotationRuntimeEvent.Reconcile(observed.snapshot),
+                    ClockSample(due, 0),
+                )
+            val command = assertIs<RotationRuntimeCommand.StepDue>(transition.commands.single())
+            val prepared =
+                prepareRotationStep(
+                    fixture.store,
+                    command,
+                    observed.snapshot,
+                    observed.lease,
+                    RotationStepAttempt(NEXT),
+                )
+            assertIs<RotationStepAdmission.Prepared>(prepared)
+            assertIs<StoreLoad.Recovering>(fixture.store.load())
+
+            assertNull(reader.observe())
+        }
+
     private suspend fun Fixture.applyDraft(
         edit: StudioSessionRecord,
         operation: UUID = APPLY,
@@ -1598,6 +1710,17 @@ class StudioApplyCoordinatorTest {
             return RotationObservation(snapshot, stamp)
         }
 
+        fun rotationContext(): RotationReadbackContext =
+            RotationReadbackContext(
+                target = TargetObservation(StudioTarget.Global, 1, TargetPresence.ACTIVE),
+                capabilityRevision = 1,
+                availability = requireNotNull(rotationAvailability),
+                serviceGeneration = 1,
+            )
+
+        fun rotationReadback(context: suspend () -> RotationReadbackContext?) =
+            StudioRotationReadback(store, ioDispatcher, context)
+
         fun issueRotation(
             mode: AccentRotationMode,
             epochMillis: Long = 0L,
@@ -1616,6 +1739,7 @@ class StudioApplyCoordinatorTest {
             observe: suspend () -> RotationObservation?,
             randomColor: (AyuVariant) -> String = { error("Preset rotation does not require a color draw") },
             operationId: () -> UUID = { APPLY },
+            completedAt: () -> Long = { ROTATION_COMPLETED_AT },
         ): StudioRotationCommands =
             StudioRotationCommands(
                 store = store,
@@ -1626,12 +1750,39 @@ class StudioApplyCoordinatorTest {
                     coordinator.submitRotation(
                         prepare,
                         acquire = { rotationLease() },
-                        completedAt = { ROTATION_COMPLETED_AT },
+                        completedAt = completedAt,
                     )
                 },
                 operationId = operationId,
                 randomColor = randomColor,
             )
+
+        suspend fun runDueRotation(
+            readback: StudioRotationReadback,
+            deadline: Long,
+        ): RotationCommandOutcome =
+            coroutineScope {
+                val settled = CompletableDeferred<RotationCommandOutcome>()
+                val commands = rotationCommands(readback::observe, operationId = { NEXT }, completedAt = { deadline })
+                val scheduler = ScheduledThreadPoolExecutor(1)
+                val runtime =
+                    StudioRuntimeCoordinator(
+                        queue = queue,
+                        scope = this,
+                        observeRotation = readback::observe,
+                        clock = { ClockSample(deadline, 0) },
+                        scheduler = scheduler,
+                        execute = { command -> commands.execute(command).also(settled::complete) },
+                        reportFault = { fault -> settled.completeExceptionally(AssertionError(fault)) },
+                    )
+                try {
+                    runtime.refreshRotation()
+                    settled.await()
+                } finally {
+                    runtime.disposeRotation()
+                    scheduler.shutdownNow()
+                }
+            }
 
         suspend fun applyRotation(prepared: RotationStepAdmission.Prepared): ApplyExecution =
             coordinator.submitPreparedRotation(
