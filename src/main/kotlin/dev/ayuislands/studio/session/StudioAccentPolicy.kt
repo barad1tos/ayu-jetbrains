@@ -1,6 +1,9 @@
 package dev.ayuislands.studio.session
 
 import dev.ayuislands.accent.LanguageDetectionRules
+import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.rotation.RotationIntent
+import dev.ayuislands.rotation.RotationResumeInput
 import dev.ayuislands.settings.mappings.toStoredDouble
 import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.RawValue
@@ -16,11 +19,25 @@ internal object StudioAccentPolicy {
         when (policy) {
             SystemAccentPolicy.FORCE_ON -> true
             SystemAccentPolicy.FORCE_OFF -> false
-            SystemAccentPolicy.BY_PROFILE ->
-                appearance.accent.records
-                    .single { it.key.name == "followSystemAccent" }
-                    .value == RawValue.BooleanValue(true)
+            SystemAccentPolicy.BY_PROFILE -> appearance.accentValue("followSystemAccent") == RawValue.BooleanValue(true)
         }
+
+    fun rotationInput(
+        appearance: AppearanceSnapshot,
+        policy: SystemAccentPolicy,
+        observed: RotationAvailability,
+    ): RotationResumeInput {
+        val interval = appearance.accentValue("accentRotationIntervalHours") as RawValue.Integer
+        return RotationResumeInput(
+            intent =
+                RotationIntent(
+                    enabled = (appearance.accentValue("accentRotationEnabled") as RawValue.BooleanValue).value,
+                    modeRaw = (appearance.accentValue("accentRotationMode") as? RawValue.Text)?.value,
+                    intervalHoursRaw = interval.value,
+                ),
+            availability = observed.copy(effectiveFollowSystem = followsSystem(appearance, policy)),
+        )
+    }
 
     /** Existing language weights need reclassification only when the mapping keys or effective rules change. */
     fun reclassifiesLanguage(
@@ -45,4 +62,7 @@ internal object StudioAccentPolicy {
         )
 
     private fun number(value: RawValue): Double = Float.fromBits((value as RawValue.FloatBits).bits).toStoredDouble()
+
+    private fun AppearanceSnapshot.accentValue(name: String): RawValue =
+        accent.records.single { it.key.name == name }.value
 }

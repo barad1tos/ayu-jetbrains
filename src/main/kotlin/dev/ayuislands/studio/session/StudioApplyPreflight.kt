@@ -64,6 +64,7 @@ internal object StudioApplyPreflight {
             limitations = StudioList(limitations),
             native = StudioList(approved.values.filterNotNull()),
             lease = AcceptanceLease(latest.header.revision, target.generation, effects.capabilityRevision),
+            rotationAvailability = effects.rotationAvailability,
         )
     }
 

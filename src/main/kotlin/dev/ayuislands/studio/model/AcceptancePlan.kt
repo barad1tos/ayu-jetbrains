@@ -1,6 +1,6 @@
 package dev.ayuislands.studio.model
 
-import dev.ayuislands.rotation.RotationAcceptanceOrigin
+import dev.ayuislands.rotation.RotationResumePlan
 
 internal sealed interface AcceptancePlan {
     data object NoChanges : AcceptancePlan
@@ -21,6 +21,6 @@ internal sealed interface AcceptancePlan {
         val limitations: StudioList<EffectLimitation>,
         val native: StudioList<NativeResolution>,
         val lease: AcceptanceLease,
-        val rotationOrigin: RotationAcceptanceOrigin?,
+        val rotationResume: RotationResumePlan?,
     ) : AcceptancePlan
 }

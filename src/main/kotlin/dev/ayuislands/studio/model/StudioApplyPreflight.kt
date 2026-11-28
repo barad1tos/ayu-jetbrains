@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.model
 
+import dev.ayuislands.rotation.RotationAvailability
+
 internal enum class FontAvailability {
     AVAILABLE,
     MISSING_CURATED,
@@ -19,6 +21,7 @@ internal data class EffectObservation(
     val font: FontObservation? = null,
     val limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
     val native: StudioList<NativeSurfaceChange> = StudioList(emptyList()),
+    val rotationAvailability: RotationAvailability? = null,
 )
 
 internal data class NativeSurfaceChange(
@@ -56,5 +59,6 @@ internal sealed interface ApplyPreflight {
         val limitations: StudioList<EffectLimitation>,
         val native: StudioList<NativeResolution>,
         val lease: AcceptanceLease,
+        val rotationAvailability: RotationAvailability?,
     ) : ApplyPreflight
 }

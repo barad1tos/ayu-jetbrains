@@ -1,7 +1,14 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.rotation.FullIntervalReason
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
+import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.rotation.RotationResume
+import dev.ayuislands.rotation.RotationResumePlan
 import dev.ayuislands.rotation.RuntimeOwner
+import dev.ayuislands.rotation.planRotationAppointment
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.ApplyContext
@@ -17,6 +24,7 @@ import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
+import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.SessionAvailability
@@ -27,6 +35,7 @@ import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioSessionRecord
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.DecodeResult
@@ -40,6 +49,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StudioAcceptancePlanTest {
@@ -134,6 +144,7 @@ class StudioAcceptancePlanTest {
                 .appearance,
         )
         assertTrue(accepted.route.owners.isEmpty())
+        assertNull(accepted.rotationResume)
         val finalized =
             accepted.document.sessions
                 .single()
@@ -179,7 +190,7 @@ class StudioAcceptancePlanTest {
             )
 
         val accepted = assertIs<AcceptancePlan.Commit>(plan(latest, current.copy(work = work)))
-        assertEquals(null, accepted.rotationOrigin)
+        assertNull(accepted.rotationResume)
         assertEquals(listOf(EffectOwner.WORKSPACE), accepted.route.owners)
     }
 
@@ -191,7 +202,7 @@ class StudioAcceptancePlanTest {
             StudioDraftPolicy.select(session.work, latest.catalog.last(), DraftId("activate"), latest.currents.global)
         val accepted = assertIs<AcceptancePlan.Commit>(plan(latest, session.copy(work = work)))
 
-        assertEquals(RotationAcceptanceOrigin.PROFILE_ACTIVATION, accepted.rotationOrigin)
+        assertIs<RotationResumePlan.Off>(accepted.rotationResume)
         assertEquals(latest.currents.global.revision + 1, accepted.document.currents.global.revision)
         assertEquals(latest.runtime, accepted.document.runtime)
     }
@@ -218,6 +229,7 @@ class StudioAcceptancePlanTest {
                 .current.revision,
         )
         assertTrue(accepted.route.owners.isEmpty())
+        assertNull(accepted.rotationResume)
         assertEquals(latest.runtime, accepted.document.runtime)
     }
 
@@ -241,6 +253,193 @@ class StudioAcceptancePlanTest {
         assertTrue(latest.sessions.isEmpty())
     }
 
+    @Test
+    fun `an explicit enable prepares one immediate step from the applied draft`() {
+        val latest = catalogTestDocument()
+        val enabled = enable(journalRecord(latest))
+
+        val proposal = accept(latest, enabled)
+
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        assertEquals(RotationResume.ImmediateEnable, rotation.resume)
+        assertEquals(availability, rotation.availability)
+        assertEquals(latest.runtime, proposal.document.runtime)
+    }
+
+    @Test
+    fun `a later palette edit preserves the configuration step for an accepted mode change`() {
+        val latest = enabledDocument()
+        val mode =
+            editAccent(
+                journalRecord(latest),
+                "accentRotationMode",
+                RawValue.Text("RANDOM"),
+                RotationAcceptanceOrigin.LOCAL_ROTATION_EDIT,
+            )
+        val edited =
+            editAccent(mode, "mirageAccent", RawValue.Text("#FEDCBA"), RotationAcceptanceOrigin.LOCAL_APPEARANCE_EDIT)
+
+        val proposal = accept(latest, edited)
+
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        assertEquals(RotationResume.ImmediateConfiguration, rotation.resume)
+        assertEquals(latest.runtime, proposal.document.runtime)
+    }
+
+    @Test
+    fun `an enabled profile with a different interval retains the appointment`() {
+        val latest = enabledDocument()
+        val session = journalRecord(latest)
+        val edited =
+            editAccent(
+                session,
+                "accentRotationIntervalHours",
+                RawValue.Integer(23),
+                RotationAcceptanceOrigin.LOCAL_ROTATION_EDIT,
+            )
+        val selected = edited.work.drafts.single()
+        val profile = ProfileDefinition.User(ProfileId("other-enabled"), "Other", selected.appearance, 1)
+        val catalog = latest.copy(catalog = StudioList(latest.catalog + profile))
+        val work = StudioDraftPolicy.select(session.work, profile, DraftId("activate"), latest.currents.global)
+
+        val proposal = accept(catalog, session.copy(work = work))
+
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        assertEquals(RotationResume.KeepDeadline, rotation.resume)
+        assertEquals(latest.runtime, proposal.document.runtime)
+    }
+
+    @Test
+    fun `activating an enabled profile from Off waits a full interval`() {
+        val latest = catalogTestDocument()
+        val session = journalRecord(latest)
+        val enabled = enable(session)
+        val enabledAppearance =
+            enabled.work.drafts
+                .single()
+                .appearance
+        val profile = ProfileDefinition.User(ProfileId("rotation-on"), "Rotation on", enabledAppearance, 1)
+        val catalog = latest.copy(catalog = StudioList(latest.catalog + profile))
+        val work = StudioDraftPolicy.select(session.work, profile, DraftId("activate"), latest.currents.global)
+
+        val proposal = accept(catalog, session.copy(work = work))
+
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), rotation.resume)
+    }
+
+    @Test
+    fun `disabling rotation keeps its raw mode and interval`() {
+        val latest = enabledDocument()
+        val session = journalRecord(latest)
+        val parameters = rotationParameters(session)
+        val disabled =
+            editAccent(
+                session,
+                "accentRotationEnabled",
+                RawValue.BooleanValue(false),
+                RotationAcceptanceOrigin.LOCAL_ROTATION_EDIT,
+            )
+
+        val proposal = accept(latest, disabled)
+
+        assertIs<RotationResumePlan.Off>(proposal.rotationResume)
+        assertEquals(parameters, rotationParameters(journalRecord(proposal.document)))
+    }
+
+    @Test
+    fun `shared Follow accepted with enable pauses rotation and retains granular values`() {
+        val latest = catalogTestDocument()
+        val enabled = enable(journalRecord(latest))
+        val policy = SharedIntent.SystemPolicy(latest.shared.systemAccentPolicy, SystemAccentPolicy.FORCE_ON)
+        val session = enabled.copy(work = enabled.work.copy(shared = StudioList(listOf(policy))))
+
+        val proposal = accept(latest, session)
+
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        assertEquals(RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM), rotation.resume)
+        assertTrue(rotation.availability.effectiveFollowSystem)
+        val draft = enabled.work.drafts.single()
+        assertEquals(draft.appearance, proposal.document.currents.global.appearance)
+    }
+
+    @Test
+    fun `an unrelated Apply does not borrow an immediate resume from accepted history`() {
+        val latest = enabledDocument()
+        val checkpoint = requireNotNull(latest.runtime.rotation).copy(resume = RotationResume.ImmediateEnable)
+        val loaded = latest.copy(runtime = latest.runtime.copy(rotation = checkpoint))
+
+        val proposal = accept(loaded, editedJournalRecord(loaded))
+
+        assertNull(proposal.rotationResume)
+        val retained = proposal.document.runtime.rotation
+        assertEquals(checkpoint.resume, retained?.resume)
+    }
+
+    @Test
+    fun `an inactive target can save rotation preferences without preparing a step`() {
+        val latest = catalogTestDocument()
+        val session = enable(journalRecord(latest))
+
+        val proposal = assertIs<AcceptancePlan.Commit>(plan(latest, session, TargetPresence.INACTIVE))
+
+        val draft = session.work.drafts.single()
+        assertEquals(draft.appearance, proposal.document.currents.global.appearance)
+        assertNull(proposal.rotationResume)
+        assertEquals(latest.runtime, proposal.document.runtime)
+    }
+
+    private fun enabledDocument(): StudioDocument {
+        val initial = catalogTestDocument()
+        val session = enable(journalRecord(initial))
+        val accepted = accept(initial, session).document
+        val checkpoint = requireNotNull(accepted.runtime.rotation)
+        val scheduled =
+            checkpoint.copy(
+                owner = RuntimeOwner(session.target, accepted.currents.global.revision),
+                schedule = requireNotNull(planRotationAppointment(43_200_000, 21_600_000, 0)),
+            )
+        return accepted.copy(sessions = StudioList(emptyList()), runtime = accepted.runtime.copy(rotation = scheduled))
+    }
+
+    private fun enable(session: StudioSessionRecord): StudioSessionRecord =
+        editAccent(
+            session,
+            "accentRotationEnabled",
+            RawValue.BooleanValue(true),
+            RotationAcceptanceOrigin.EXPLICIT_ROTATION_ENABLE,
+        )
+
+    private fun editAccent(
+        session: StudioSessionRecord,
+        field: String,
+        value: RawValue,
+        origin: RotationAcceptanceOrigin,
+    ): StudioSessionRecord {
+        val address = FieldAddress(LegacyFieldKey(LegacyStore.SETTINGS, field))
+        val edited = StudioDraftPolicy.edit(session.work.drafts.single(), address, FieldValue.Present(value), origin)
+        return session.copy(work = session.work.copy(drafts = StudioList(listOf(edited))))
+    }
+
+    private fun rotationParameters(session: StudioSessionRecord) =
+        session.work.drafts.single().appearance.accent.records.filter {
+            it.key.name == "accentRotationMode" || it.key.name == "accentRotationIntervalHours"
+        }
+
+    private fun accept(
+        latest: StudioDocument,
+        session: StudioSessionRecord,
+    ): AcceptancePlan.Commit = assertIs<AcceptancePlan.Commit>(plan(latest, session))
+
+    private val availability =
+        RotationAvailability(
+            entitlement = LicenseEntitlement.LICENSED,
+            effectiveFollowSystem = false,
+            variant = AyuVariant.MIRAGE,
+            targetValid = true,
+            recoveryPending = false,
+        )
+
     private fun plan(
         latest: StudioDocument,
         session: StudioSessionRecord,
@@ -256,7 +455,7 @@ class StudioAcceptancePlanTest {
                 ),
                 StudioList(emptyList()),
             ),
-            EffectObservation(1),
+            EffectObservation(1, rotationAvailability = availability),
             transaction,
         )
 
