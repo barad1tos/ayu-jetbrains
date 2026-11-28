@@ -7,7 +7,14 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
 class RotationResumePolicyTest {
-    private val eligible = RotationAvailability(LicenseEntitlement.LICENSED, false, AyuVariant.MIRAGE, true, false)
+    private val eligible =
+        RotationAvailability(
+            entitlement = LicenseEntitlement.LICENSED,
+            effectiveFollowSystem = false,
+            variant = AyuVariant.MIRAGE,
+            targetValid = true,
+            recoveryPending = false,
+        )
     private val on = RotationIntent(true, "PRESET", 6)
     private val off = on.copy(enabled = false)
     private val follow = RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM)
@@ -122,6 +129,26 @@ class RotationResumePolicyTest {
             decide(RotationResume.ImmediateConfiguration, input(on, withoutPro), input(shorter, withoutPro), activate)
         assertEquals(interrupted, deferred.resume)
         assertEquals(interrupted, decide(deferred.resume, input(shorter, withoutPro), input(shorter)).resume)
+
+        val following = eligible.copy(effectiveFollowSystem = true)
+        val followHandoff = decide(RotationResume.KeepDeadline, input(on), input(shorter, following), activate)
+        assertEquals(follow, followHandoff.resume)
+    }
+
+    @Test
+    fun `profile activation after eligibility returns starts its own full interval`() {
+        val withoutPro = eligible.copy(entitlement = LicenseEntitlement.UNLICENSED)
+        val external = eligible.copy(variant = null)
+        val firstEnable = decide(RotationResume.KeepDeadline, input(off), input(on, withoutPro), enable)
+        val externalPause = decide(RotationResume.KeepDeadline, input(on), input(on, external))
+        val shorter = on.copy(intervalHoursRaw = 1)
+
+        assertEquals(RotationResume.ImmediateEnable, firstEnable.resume)
+        assertEquals(RotationResume.ExternalCadence, externalPause.resume)
+        for (outgoing in listOf(firstEnable, externalPause)) {
+            val incoming = decide(outgoing.resume, input(on), input(shorter), activate)
+            assertEquals(interrupted, incoming.resume)
+        }
     }
 
     @Test
