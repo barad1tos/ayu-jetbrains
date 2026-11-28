@@ -41,13 +41,19 @@ import dev.ayuislands.settings.AyuIslandsState
 import io.mockk.Runs
 import io.mockk.clearAllMocks
 import io.mockk.every
+import io.mockk.junit5.MockKExtension
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
+import io.mockk.unmockkObject
+import io.mockk.unmockkStatic
 import io.mockk.verify
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.parallel.Isolated
 import java.awt.Color
 import java.awt.EventQueue
 import java.awt.KeyboardFocusManager
@@ -81,6 +87,8 @@ import kotlin.test.assertTrue
  * `updateGlow()` — overlays get disposed when no accent context is active, and
  * the three fallbacks are gone (regression-locked by [GlowFallbackBannedApiGuardTest]).
  */
+@Isolated
+@MockKExtension.KeepMocks
 class GlowOverlayManagerLifecycleTest {
     private val mockApplication = mockk<com.intellij.openapi.application.Application>(relaxed = true)
     private val mockSettings = mockk<AyuIslandsSettings>(relaxed = true)
@@ -89,14 +97,11 @@ class GlowOverlayManagerLifecycleTest {
 
     @BeforeTest
     fun setUp() {
-        mockkStatic(SwingUtilities::class)
         every { SwingUtilities.isEventDispatchThread() } returns true
 
-        mockkStatic(ApplicationManager::class)
         every { ApplicationManager.getApplication() } returns mockApplication
         every { mockApplication.isActive } returns true
 
-        mockkObject(AyuIslandsSettings.Companion)
         every { AyuIslandsSettings.getInstance() } returns mockSettings
         every { mockSettings.state } returns state
         state.glowEnabled = true
@@ -104,26 +109,21 @@ class GlowOverlayManagerLifecycleTest {
         state.lastAppliedAccentHex = null
         state.lastApplyOk = false
 
-        mockkObject(LicenseChecker)
         every { LicenseChecker.isLicensedOrGrace() } returns true
 
-        mockkStatic(PowerSaveMode::class)
         every { PowerSaveMode.isEnabled() } returns false
 
-        mockkStatic(ProjectManager::class)
         every { ProjectManager.getInstance() } returns mockProjectManager
         every { mockProjectManager.openProjects } returns emptyArray()
 
-        mockkObject(AccentResolver)
         every { AccentResolver.resolve(any(), any<AccentContext>()) } returns "#5CCFE6"
         every { AccentResolver.resolve(any(), any<AyuVariant>()) } returns "#5CCFE6"
-
-        mockkObject(AyuVariant.Companion)
     }
 
     @AfterTest
     fun tearDown() {
-        unmockkAll()
+        unmockkStatic(KeyboardFocusManager::class, FileEditorManager::class, FileEditorManagerEx::class)
+        unmockkObject(EditorTabGeometry, ComponentHierarchyUtils)
         clearAllMocks()
     }
 
@@ -136,7 +136,7 @@ class GlowOverlayManagerLifecycleTest {
         // state.
         //
         // Seed the overlay map with explicit glassPane/host/layeredPane mocks
-        // so we can assert `detachOverlayEntry`'s expected side-effects fire —
+        // so we can assert `detachOverlayEntry`'s expected side effects fire —
         // `stopAnimation` on the glassPane, `remove` + `repaint` on the
         // layeredPane. Map-empty stays as the sanity net but is no longer the
         // only signal.
@@ -158,7 +158,7 @@ class GlowOverlayManagerLifecycleTest {
             overlaysAfter.isEmpty(),
             "updateGlow with isAyuActive=false MUST leave overlays map empty (disposal contract)",
         )
-        // `detachOverlayEntry` side-effects must fire on each entry — proves
+        // `detachOverlayEntry` side effects must fire on each entry — proves
         // the disposal path actually walked the map rather than just clearing
         // it.
         verify { glassPane.stopAnimation() }
@@ -2516,7 +2516,7 @@ class GlowOverlayManagerLifecycleTest {
     /**
      * Seed the overlays map with EXPLICIT mocks (rather than the relaxed-mock
      * anonymous trio inside [makeOverlayEntry]) so tests can verify
-     * `detachOverlayEntry`'s side-effects against the same mock instances they
+     * `detachOverlayEntry`'s side effects against the same mock instances they
      * passed in. The non-disposal-path `updateOverlayStyles` iteration just
      * assigns properties on the glassPane mock, which relaxed-mock no-ops.
      *
@@ -2600,6 +2600,20 @@ class GlowOverlayManagerLifecycleTest {
 
         /** Sentinel key for the late-overlay attach-path test. */
         private const val LATE_OVERLAY_KEY = "LateOverlay"
+
+        // Keep instrumentation across methods. Each test gets fresh fixture instances, answers, and call history.
+        @BeforeAll
+        @JvmStatic
+        fun installSharedMocks() {
+            mockkStatic(SwingUtilities::class, ApplicationManager::class, PowerSaveMode::class, ProjectManager::class)
+            mockkObject(AyuIslandsSettings.Companion, LicenseChecker, AccentResolver, AyuVariant.Companion)
+        }
+
+        @AfterAll
+        @JvmStatic
+        fun uninstallSharedMocks() {
+            unmockkAll()
+        }
     }
 
     private class SettlingEditorHost : javax.swing.JComponent() {
