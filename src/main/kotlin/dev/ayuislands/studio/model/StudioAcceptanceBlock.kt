@@ -20,4 +20,5 @@ internal enum class AcceptanceBlock {
     FONT_REINSTALL,
     FONT_RESTART,
     FONT_REFRESH,
+    ROTATION_REFRESH,
 }

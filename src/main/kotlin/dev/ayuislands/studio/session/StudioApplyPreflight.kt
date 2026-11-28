@@ -7,6 +7,7 @@ import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyPreflight
 import dev.ayuislands.studio.model.ApplyRequest
+import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
@@ -20,6 +21,8 @@ import dev.ayuislands.studio.model.StudioGlowSelection
 import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
 
 internal object StudioApplyPreflight {
     fun plan(
@@ -57,6 +60,9 @@ internal object StudioApplyPreflight {
         if (font != null) {
             fontRequirement(requireNotNull(effects.font).availability)?.let { return ApplyPreflight.Blocked(it) }
         }
+        if (effects.rotationAvailability == null && rotationObservationRequired(latest, candidate, target)) {
+            return ApplyPreflight.Blocked(AcceptanceBlock.ROTATION_REFRESH)
+        }
 
         return ApplyPreflight.Ready(
             candidate = candidate,
@@ -64,7 +70,23 @@ internal object StudioApplyPreflight {
             limitations = StudioList(limitations),
             native = StudioList(approved.values.filterNotNull()),
             lease = AcceptanceLease(latest.header.revision, target.generation, effects.capabilityRevision),
+            rotationAvailability = effects.rotationAvailability,
         )
+    }
+
+    private fun rotationObservationRequired(
+        latest: StudioDocument,
+        candidate: ApplyCandidate.Ready,
+        target: TargetObservation,
+    ): Boolean {
+        if (target.presence != TargetPresence.ACTIVE) return false
+        val previous = requireNotNull(StudioTargets.current(latest, target.target))
+        val proposed = requireNotNull(StudioTargets.current(candidate.document, target.target))
+        val before = StudioAccentPolicy.rotationPreferences(previous.appearance, latest.shared.systemAccentPolicy)
+        val policy = candidate.document.shared.systemAccentPolicy
+        val after = StudioAccentPolicy.rotationPreferences(proposed.appearance, policy)
+        return (before.intent.enabled || after.intent.enabled) &&
+            (before != after || candidate.draft.tracking.intent == DraftIntent.FULL_PROFILE)
     }
 
     private fun allowedRoute(
