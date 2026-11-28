@@ -19,7 +19,9 @@ import dev.ayuislands.rotation.RotationRuntimeSnapshot
 import dev.ayuislands.rotation.RotationRuntimeState
 import dev.ayuislands.rotation.RotationStepBlock
 import dev.ayuislands.rotation.RotationTimerGeneration
+import dev.ayuislands.rotation.RotationTimingPlan
 import dev.ayuislands.rotation.RuntimeOwner
+import dev.ayuislands.rotation.planRotationTiming
 import dev.ayuislands.rotation.transitionRotationRuntime
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
@@ -317,8 +319,10 @@ class StudioApplyCoordinatorTest {
             val execution = fixture.applyDraft(request)
 
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
             assertNull(fixture.preparedRotation)
-            assertEquals(initial.runtime, accepted.runtime)
+            assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), checkpoint.resume)
+            assertEquals(RuntimeOwner(StudioTarget.Global, accepted.currents.global.revision), checkpoint.owner)
         }
     }
 
@@ -378,7 +382,98 @@ class StudioApplyCoordinatorTest {
             val follow = accent.records.single { it.key.name == "followSystemAccent" }
             assertEquals(RawValue.BooleanValue(true), follow.value)
             assertNull(fixture.preparedRotation)
-            assertNull(accepted.runtime.rotation?.output)
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            assertNull(checkpoint.output)
+            assertEquals(RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM), checkpoint.resume)
+            assertEquals(0, fixture.colorDraws)
+        }
+
+    @Test
+    fun `paused first enable survives reopening and remains due when Pro returns`() {
+        exercise { fixture ->
+            val edit = fixture.enableRotation(entitlement = LicenseEntitlement.UNLICENSED)
+            val accepted = fixture.acceptDraft(edit)
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            assertEquals(RotationResume.ImmediateEnable, checkpoint.resume)
+            assertEquals(RuntimeOwner(edit.target, accepted.currents.global.revision), checkpoint.owner)
+            assertNull(fixture.preparedRotation)
+            assertEquals(0, fixture.colorDraws)
+        }
+
+        StudioAppearanceStore(openStudioFiles(directory)).use { reopened ->
+            val document = assertIs<StoreLoad.Ready>(reopened.load()).document
+            val checkpoint = requireNotNull(document.runtime.rotation)
+            assertEquals(RotationResume.ImmediateEnable, checkpoint.resume)
+            assertEquals(RotationTimingPlan.StepDue, planRotationTiming(checkpoint, 6, ROTATION_COMPLETED_AT))
+        }
+    }
+
+    @Test
+    fun `enabled profile handoff retains the appointment and discards the outgoing color`() =
+        exercise(document = rotationProfilesDocument()) { fixture ->
+            val before = fixture.acceptDraft(fixture.enableRotation())
+            val previous = requireNotNull(before.runtime.rotation)
+            requireNotNull(previous.output)
+
+            val incoming = fixture.acceptDraft(selectRotationProfile(before, ENABLED_PROFILE), NEXT)
+
+            val checkpoint = requireNotNull(incoming.runtime.rotation)
+            assertEquals(previous.schedule, checkpoint.schedule)
+            assertEquals(previous.sequenceCursorRaw, checkpoint.sequenceCursorRaw)
+            assertEquals(previous.successfulStepSerial, checkpoint.successfulStepSerial)
+            assertEquals(RuntimeOwner(StudioTarget.Global, incoming.currents.global.revision), checkpoint.owner)
+            assertNull(checkpoint.output)
+            assertNull(fixture.preparedRotation)
+        }
+
+    @Test
+    fun `profile Off then On switches to a full interval without an immediate step`() =
+        exercise(document = rotationProfilesDocument()) { fixture ->
+            val before = fixture.acceptDraft(fixture.enableRotation())
+            val off = fixture.acceptDraft(selectRotationProfile(before, DISABLED_PROFILE), NEXT)
+            val on = fixture.acceptDraft(selectRotationProfile(off, ENABLED_PROFILE), AFTER)
+
+            val checkpoint = requireNotNull(on.runtime.rotation)
+            val previous = requireNotNull(before.runtime.rotation)
+            assertEquals(previous.sequenceCursorRaw, checkpoint.sequenceCursorRaw)
+            assertEquals(previous.successfulStepSerial, checkpoint.successfulStepSerial)
+            assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), checkpoint.resume)
+            assertNull(fixture.preparedRotation)
+            val resumed = assertIs<RotationTimingPlan.Persist>(planRotationTiming(checkpoint, 1, ROTATION_COMPLETED_AT))
+            assertEquals(ROTATION_COMPLETED_AT + 3_600_000, resumed.checkpoint.schedule?.deadlineEpochMillis)
+        }
+
+    @Test
+    fun `Follow release leaves the full interval for the eligible scheduler`() =
+        exercise { fixture ->
+            val enabled = fixture.enableRotation()
+            val followEdit = editRotation(enabled, "followSystemAccent", RawValue.BooleanValue(true))
+            val following = fixture.acceptDraft(followEdit)
+            val session = following.sessions.single()
+            val edit = editRotation(session, "followSystemAccent", RawValue.BooleanValue(false))
+
+            val accepted = fixture.acceptDraft(edit, NEXT)
+
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            assertEquals(RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM), checkpoint.resume)
+            assertNull(fixture.preparedRotation)
+            assertEquals(0L, checkpoint.successfulStepSerial)
+            val resumed = assertIs<RotationTimingPlan.Persist>(planRotationTiming(checkpoint, 6, ROTATION_COMPLETED_AT))
+            assertEquals(ROTATION_COMPLETED_AT + 21_600_000, resumed.checkpoint.schedule?.deadlineEpochMillis)
+        }
+
+    @Test
+    fun `enabling on another theme accepts a cadence without drawing a color`() =
+        exercise { fixture ->
+            val edit = fixture.enableRotation(variant = null)
+            val accepted = fixture.acceptDraft(edit)
+
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            assertEquals(RotationResume.ExternalCadence, checkpoint.resume)
+            val schedule = requireNotNull(checkpoint.schedule)
+            assertEquals(ROTATION_COMPLETED_AT, schedule.scheduledAtEpochMillis)
+            assertEquals(ROTATION_COMPLETED_AT + 21_600_000, schedule.deadlineEpochMillis)
+            assertNull(fixture.preparedRotation)
             assertEquals(0, fixture.colorDraws)
         }
 
@@ -1116,16 +1211,45 @@ class StudioApplyCoordinatorTest {
     ): ApplyExecution =
         assertIs<Submission.Admitted<ApplyExecution>>(coordinator.submit(ApplyRequest(edit, 1), operation)).result
 
-    private fun Fixture.enableRotation(): StudioSessionRecord {
+    private suspend fun Fixture.acceptDraft(
+        edit: StudioSessionRecord,
+        operation: UUID = APPLY,
+    ): StudioDocument = assertIs<ApplySettlement.Accepted>(applyDraft(edit, operation).settlement).document
+
+    private fun rotationProfilesDocument(): StudioDocument {
+        val initial = rotationDocument()
+        val session = journalRecord(initial)
+        val enabled = editRotation(session, "accentRotationEnabled", RawValue.BooleanValue(true))
+        val shorter = editRotation(enabled, "accentRotationIntervalHours", RawValue.Integer(1))
+        val draft = shorter.work.drafts.single()
+        val enabledProfile = ProfileDefinition.User(ENABLED_PROFILE, "Active", draft.appearance, 1)
+        val disabledProfile = ProfileDefinition.User(DISABLED_PROFILE, "Paused", initial.currents.global.appearance, 1)
+        return initial.copy(catalog = StudioList(initial.catalog + listOf(enabledProfile, disabledProfile)))
+    }
+
+    private fun selectRotationProfile(
+        document: StudioDocument,
+        profileId: ProfileId,
+    ): StudioSessionRecord {
+        val session = document.sessions.single()
+        val profile = document.catalog.single { it.id == profileId }
+        val work = StudioDraftPolicy.select(session.work, profile, DraftId(profileId.value), document.currents.global)
+        return session.copy(generation = session.generation + 1, work = work)
+    }
+
+    private fun Fixture.enableRotation(
+        entitlement: LicenseEntitlement = LicenseEntitlement.LICENSED,
+        variant: AyuVariant? = AyuVariant.MIRAGE,
+    ): StudioSessionRecord {
         val availability =
             RotationAvailability(
-                entitlement = LicenseEntitlement.LICENSED,
+                entitlement = entitlement,
                 effectiveFollowSystem = false,
-                variant = AyuVariant.MIRAGE,
+                variant = variant,
                 targetValid = true,
                 recoveryPending = false,
             )
-        rotationAvailability = RotationAvailabilityObservation(availability, LicenseEntitlement.LICENSED)
+        rotationAvailability = RotationAvailabilityObservation(availability, entitlement)
         return editRotation(
             journalRecord(initial),
             "accentRotationEnabled",
@@ -1630,6 +1754,9 @@ class StudioApplyCoordinatorTest {
         const val ROTATION_COMPLETED_AT = 2_000L
         val APPLY: UUID = UUID.fromString("0b4677ae-29f5-4c0d-993d-63e0122c2839")
         val NEXT: UUID = UUID.fromString("1b4677ae-29f5-4c0d-993d-63e0122c2839")
+        val AFTER: UUID = UUID.fromString("2b4677ae-29f5-4c0d-993d-63e0122c2839")
+        val ENABLED_PROFILE = ProfileId("enabled-rotation")
+        val DISABLED_PROFILE = ProfileId("disabled-rotation")
 
         fun rotationDocument(
             retainAccent: Boolean = false,

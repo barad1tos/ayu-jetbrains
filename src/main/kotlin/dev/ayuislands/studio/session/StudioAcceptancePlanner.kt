@@ -55,6 +55,13 @@ internal object StudioAcceptancePlanner {
         val candidate = ready.candidate.document
         val target = request.session.target
         val current = requireNotNull(StudioTargets.current(candidate, target))
+        val rotation = rotationAfterApply(latest, ready.candidate, current, observed, ready.rotationAvailability)
+        val runtime =
+            if (rotation == null) {
+                runtimeAfterLocalEdit(latest, ready.candidate, current, observed)
+            } else {
+                candidate.runtime
+            }
         val revision = ready.lease.documentRevision + 1
         val appliesAppearance = StudioAcceptanceMerge.hasAppearanceIntent(ready.candidate.draft)
         val sessions =
@@ -94,13 +101,13 @@ internal object StudioAcceptancePlanner {
                 candidate.copy(
                     header = candidate.header.copy(revision = revision, transactionId = operation.toString()),
                     sessions = StudioList(sessions),
-                    runtime = runtimeAfterLocalEdit(latest, ready.candidate, current, observed),
+                    runtime = runtime,
                 ),
             route = ready.route,
             limitations = ready.limitations,
             native = ready.native,
             lease = ready.lease,
-            rotation = rotationAfterApply(latest, ready.candidate, current, observed, ready.rotationAvailability),
+            rotation = rotation,
         )
     }
 

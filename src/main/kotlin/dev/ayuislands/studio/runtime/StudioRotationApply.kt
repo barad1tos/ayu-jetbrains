@@ -2,6 +2,7 @@ package dev.ayuislands.studio.runtime
 
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.rotation.ContrastAwareColorGenerator
+import dev.ayuislands.rotation.ExternalCadencePlan
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.rotation.RotationCompletionPlan
 import dev.ayuislands.rotation.RotationOutput
@@ -12,6 +13,7 @@ import dev.ayuislands.rotation.RotationStepBlock
 import dev.ayuislands.rotation.RotationStepInputs
 import dev.ayuislands.rotation.RotationStepPlan
 import dev.ayuislands.rotation.RotationStepPlanner
+import dev.ayuislands.rotation.rotationIntervalMillis
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RotationApplyPlan
@@ -37,13 +39,15 @@ internal class StudioRotationApply(
         operationId: UUID,
     ): RotationApplyPreparation {
         val rotation = plan.rotation ?: return RotationApplyPreparation.Ready(plan)
-        val timing = rotation.resume as? RotationResumePlan.Reconcile ?: return RotationApplyPreparation.Ready(plan)
-        if (!timing.requestsStep(rotation.origin) || EffectOwner.ACCENT !in plan.route.owners) {
-            return RotationApplyPreparation.Ready(plan)
-        }
+        if (rotation.resume == RotationResumePlan.Preserve) return RotationApplyPreparation.Ready(plan)
         val runtime = plan.document.runtime
+        val step =
+            (rotation.resume as? RotationResumePlan.Reconcile)?.takeIf {
+                it.requestsStep(rotation.origin) && EffectOwner.ACCENT in plan.route.owners
+            }
+        val canStartHistory = step == null || rotation.origin == RotationAcceptanceOrigin.EXPLICIT_ROTATION_ENABLE
         val before =
-            runtime.rotation ?: if (rotation.origin == RotationAcceptanceOrigin.EXPLICIT_ROTATION_ENABLE) {
+            runtime.rotation ?: if (canStartHistory) {
                 RotationRuntimeCheckpoint(rotation.previous, sequenceCursorRaw = 0, successfulStepSerial = 0)
             } else {
                 null
@@ -51,8 +55,22 @@ internal class StudioRotationApply(
         if (before == null || before.owner != rotation.previous) {
             return RotationApplyPreparation.Blocked(RotationStepBlock.OWNER_CHANGED)
         }
+        if (step == null) {
+            val updated = applyRotationResume(runtime, rotation, before)
+            return RotationApplyPreparation.Ready(plan.copy(document = plan.document.copy(runtime = updated)))
+        }
+        return prepareStep(plan, rotation, before, rotation.inputs(step.availability.variant), operationId)
+    }
+
+    private fun prepareStep(
+        plan: AcceptancePlan.Commit,
+        rotation: RotationApplyPlan,
+        before: RotationRuntimeCheckpoint,
+        inputs: RotationStepInputs,
+        operationId: UUID,
+    ): RotationApplyPreparation {
+        val runtime = plan.document.runtime
         val checkpoint = before.copy(owner = rotation.owner, retry = null)
-        val inputs = rotation.inputs(timing.availability.variant)
         val proposed = RotationStepPlanner.planStep(checkpoint, inputs, operationId)
         val selected =
             if (proposed is RotationStepPlan.RandomRequired) {
@@ -82,9 +100,23 @@ internal class StudioRotationApply(
 
     fun complete(plan: AcceptancePlan.Commit): RotationCompletionPlan? {
         val rotation = plan.rotation ?: return null
-        val candidate = rotation.candidate ?: return null
+        if (rotation.resume == RotationResumePlan.Preserve) return null
         val checkpoint = requireNotNull(plan.document.runtime.rotation)
-        return RotationStepPlanner.planCompletion(checkpoint, rotation.inputs(candidate.variant), candidate, wallTime())
+        val candidate = rotation.candidate
+        if (candidate != null) {
+            val inputs = rotation.inputs(candidate.variant)
+            return RotationStepPlanner.planCompletion(checkpoint, inputs, candidate, wallTime())
+        }
+        val timing = rotation.resume as? RotationResumePlan.Reconcile
+        if (timing?.externalCadence != ExternalCadencePlan.START_AT_ACCEPTANCE) {
+            return RotationCompletionPlan.Ready(checkpoint)
+        }
+        val interval = rotationIntervalMillis(rotation.intent.intervalHoursRaw)
+        return when (val scheduled = RotationStepPlanner.planSchedule(checkpoint, interval, wallTime())) {
+            is RotationCompletionPlan.Blocked -> scheduled
+            is RotationCompletionPlan.Ready ->
+                RotationCompletionPlan.Ready(scheduled.checkpoint.copy(resume = timing.resume))
+        }
     }
 
     private fun RotationResumePlan.Reconcile.requestsStep(origin: RotationAcceptanceOrigin): Boolean {

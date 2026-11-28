@@ -55,7 +55,9 @@ internal fun planRotationResume(
     if (!current.intent.enabled) return RotationResumePlan.Off(availability)
     val requested = requestedRotationResume(previous.intent, current.intent, origin)
     val switchesContext = handoff == RotationHandoffKind.FOCUS || origin == RotationAcceptanceOrigin.PROFILE_ACTIVATION
-    val interrupted = switchesContext && (!previous.isEligible() || availability.pauseReasons.isNotEmpty())
+    val interrupted =
+        switchesContext &&
+            (!previous.isEligible() || availability.pauseReasons.isNotEmpty() || saved.requiresSameContext())
     val resume = selectRotationResume(saved, requested, availability, interrupted)
     val cadence =
         if (resume == RotationResume.ExternalCadence && availability.variant == null && requested != null) {
@@ -68,17 +70,28 @@ internal fun planRotationResume(
 
 private fun RotationResumeInput.isEligible(): Boolean = intent.enabled && availability.pauseReasons.isEmpty()
 
+private fun RotationResume.requiresSameContext(): Boolean =
+    when (this) {
+        RotationResume.ImmediateEnable,
+        RotationResume.ImmediateConfiguration,
+        RotationResume.ExternalCadence,
+        RotationResume.NoHistory,
+        -> true
+        RotationResume.KeepDeadline, is RotationResume.FullInterval -> false
+    }
+
 private fun requestedRotationResume(
     previous: RotationIntent,
     current: RotationIntent,
     origin: RotationAcceptanceOrigin?,
 ): RotationResume? =
-    when {
-        origin == RotationAcceptanceOrigin.EXPLICIT_ROTATION_ENABLE && !previous.enabled ->
-            RotationResume.ImmediateEnable
-        origin == RotationAcceptanceOrigin.LOCAL_ROTATION_EDIT &&
-            (previous.modeRaw != current.modeRaw || previous.intervalHoursRaw != current.intervalHoursRaw) ->
-            RotationResume.ImmediateConfiguration
+    when (origin) {
+        RotationAcceptanceOrigin.EXPLICIT_ROTATION_ENABLE ->
+            RotationResume.ImmediateEnable.takeUnless { previous.enabled }
+        RotationAcceptanceOrigin.LOCAL_ROTATION_EDIT ->
+            RotationResume.ImmediateConfiguration.takeIf {
+                previous.modeRaw != current.modeRaw || previous.intervalHoursRaw != current.intervalHoursRaw
+            }
         else -> null
     }
 
