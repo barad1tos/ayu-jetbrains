@@ -8,18 +8,29 @@ import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.glow.GlowTabMode
+import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.rotation.RotationAcceptanceOrigin
+import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.studio.FaultingStudioFiles
 import dev.ayuislands.studio.IoBoundary
 import dev.ayuislands.studio.IoEvent
 import dev.ayuislands.studio.IoOperation
 import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioBootstrapResult
+import dev.ayuislands.studio.journalRecord
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
+import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.FieldValue
+import dev.ayuislands.studio.model.LegacyFieldKey
+import dev.ayuislands.studio.model.LegacyStore
+import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.SessionAvailability
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
@@ -39,6 +50,8 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentUiOperation
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
+import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CoroutineDispatcher
@@ -77,6 +90,10 @@ import kotlin.test.assertTrue
 
 class StudioAccentSettingsFlowTest {
     @Test
+    fun `rotation Apply writes the prepared color to native Swing defaults`() =
+        StudioAccentSettingsScenarios.applyRotationToSwing()
+
+    @Test
     fun `profile preview cancel manual apply and reopen`() = StudioAccentSettingsScenarios.previewApplyAndReopen()
 
     @Test
@@ -109,6 +126,20 @@ internal object StudioAccentSettingsScenarios {
                 context: CoroutineContext,
                 block: Runnable,
             ) = SwingUtilities.invokeLater(block)
+        }
+
+    fun applyRotationToSwing() =
+        exercise { fixture, _ ->
+            val initial = fixture.document
+            fixture.afterEffects = {
+                assertNotEquals(fixture.originalUnderline.rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            }
+            val accepted = fixture.applyRotationInterval()
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            val output = requireNotNull(checkpoint.output)
+            assertEquals(Color.decode(output.hex).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            assertEquals(currentAccent(initial), currentAccent(accepted))
+            assertEquals(accepted, fixture.stored())
         }
 
     fun previewApplyAndReopen() =
@@ -323,7 +354,7 @@ internal object StudioAccentSettingsScenarios {
             document = assertIs<StudioBootstrapResult.Ready>(bootstrap(store).load("migration")).document
         }
 
-        private fun coordinator() =
+        private fun coordinator(rotation: RotationAvailabilityObservation? = null) =
             StudioApplyCoordinator(
                 store,
                 queue,
@@ -338,12 +369,40 @@ internal object StudioAccentSettingsScenarios {
                             ),
                             StudioList(emptyList()),
                         ),
-                        EffectObservation(GENERATION),
+                        EffectObservation(GENERATION, rotationAvailability = rotation),
                     )
                 },
-                acquire = { plan -> lease(plan.document) },
-                recover = { _, _ -> error("The open fixture owns its native handles") },
+                leases =
+                    StudioApplyLeases(
+                        acquire = { plan -> lease(plan.document) },
+                        recover = { _, _ -> error("The open fixture owns its native handles") },
+                    ),
             )
+
+        suspend fun applyRotationInterval(): StudioDocument {
+            val session = journalRecord(document)
+            val draft =
+                StudioDraftPolicy.edit(
+                    session.work.drafts.single(),
+                    FieldAddress(LegacyFieldKey(LegacyStore.SETTINGS, "accentRotationIntervalHours")),
+                    FieldValue.Present(RawValue.Integer(1)),
+                    RotationAcceptanceOrigin.LOCAL_ROTATION_EDIT,
+                )
+            val work = session.work.copy(drafts = StudioList(listOf(draft)))
+            val request = ApplyRequest(session.copy(generation = session.generation + 1, work = work), GENERATION)
+            val availability =
+                RotationAvailability(
+                    entitlement = LicenseEntitlement.LICENSED,
+                    effectiveFollowSystem = false,
+                    variant = AyuVariant.MIRAGE,
+                    targetValid = true,
+                    recoveryPending = false,
+                )
+            val observation = RotationAvailabilityObservation(availability, LicenseEntitlement.LICENSED)
+            val applied = coordinator(observation).submit(request, UUID.randomUUID())
+            val result = assertIs<Submission.Admitted<ApplyExecution>>(applied).result
+            return assertIs<ApplySettlement.Accepted>(result.settlement).document
+        }
 
         private fun lease(candidate: StudioDocument): StudioApplyLease =
             object : StudioApplyLease {
@@ -450,9 +509,10 @@ internal object StudioAccentSettingsScenarios {
     private fun currentAccent(document: StudioDocument): String =
         StudioAccentEditing.sample(document.currents.global.appearance, AyuVariant.MIRAGE).value
 
-    private fun accentInput(document: StudioDocument): AccentUiInput =
-        AccentUiInput(
-            Color.decode(currentAccent(document)),
+    private fun accentInput(document: StudioDocument): AccentUiInput {
+        val output = document.runtime.rotation?.output
+        return AccentUiInput(
+            Color.decode(output?.hex ?: currentAccent(document)),
             Color.decode(AyuVariant.MIRAGE.neutralGray),
             GlowTabMode.MINIMAL,
             Color.WHITE.rgb,
@@ -463,6 +523,7 @@ internal object StudioAccentSettingsScenarios {
                 tabMode = GlowTabMode.MINIMAL,
             ),
         )
+    }
 
     private fun components(root: Component): List<Component> =
         listOf(root) + if (root is Container) root.components.flatMap(::components) else emptyList()

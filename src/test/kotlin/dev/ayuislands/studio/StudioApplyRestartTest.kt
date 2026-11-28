@@ -62,6 +62,7 @@ import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioApplyCoordinator
+import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowFocusReceipts
 import dev.ayuislands.studio.session.StudioGlowPaneReceipts
@@ -604,7 +605,14 @@ class StudioApplyRestartTest {
             RotationRuntimeSnapshot(
                 checkpoint = checkpoint,
                 intent = RotationIntent(true, "PRESET", 6),
-                availability = RotationAvailability(LicenseEntitlement.LICENSED, false, AyuVariant.MIRAGE, true, false),
+                availability =
+                    RotationAvailability(
+                        entitlement = LicenseEntitlement.LICENSED,
+                        effectiveFollowSystem = false,
+                        variant = AyuVariant.MIRAGE,
+                        targetValid = true,
+                        recoveryPending = false,
+                    ),
                 generation = RotationTimerGeneration(service = 1, target = 1),
             )
         val request = RotationRuntimeCommand.StepDue(snapshot)
@@ -669,11 +677,14 @@ class StudioApplyRestartTest {
             dispatcher,
             flush = { error("Recovery must not flush another draft") },
             observe = { _, _ -> error("Recovery must not plan a new Apply") },
-            acquire = { error("Recovery must not acquire a new Apply") },
-            recover = { journal, decision ->
-                assertTrue(queue.isLocked)
-                resume(journal, decision).also { afterResume() }
-            },
+            leases =
+                StudioApplyLeases(
+                    acquire = { error("Recovery must not acquire a new Apply") },
+                    recover = { journal, decision ->
+                        assertTrue(queue.isLocked)
+                        resume(journal, decision).also { afterResume() }
+                    },
+                ),
         )
 
     private class NativeState(

@@ -146,7 +146,7 @@ class StudioAcceptancePlanTest {
                 .appearance,
         )
         assertTrue(accepted.route.owners.isEmpty())
-        assertNull(accepted.rotationResume)
+        assertNull(accepted.rotation?.resume)
         val finalized =
             accepted.document.sessions
                 .single()
@@ -192,7 +192,7 @@ class StudioAcceptancePlanTest {
             )
 
         val accepted = assertIs<AcceptancePlan.Commit>(plan(latest, current.copy(work = work)))
-        assertNull(accepted.rotationResume)
+        assertNull(accepted.rotation?.resume)
         assertEquals(listOf(EffectOwner.WORKSPACE), accepted.route.owners)
     }
 
@@ -204,7 +204,7 @@ class StudioAcceptancePlanTest {
             StudioDraftPolicy.select(session.work, latest.catalog.last(), DraftId("activate"), latest.currents.global)
         val accepted = assertIs<AcceptancePlan.Commit>(plan(latest, session.copy(work = work)))
 
-        assertIs<RotationResumePlan.Off>(accepted.rotationResume)
+        assertIs<RotationResumePlan.Off>(accepted.rotation?.resume)
         assertEquals(latest.currents.global.revision + 1, accepted.document.currents.global.revision)
         assertEquals(latest.runtime, accepted.document.runtime)
     }
@@ -231,7 +231,7 @@ class StudioAcceptancePlanTest {
                 .current.revision,
         )
         assertTrue(accepted.route.owners.isEmpty())
-        assertNull(accepted.rotationResume)
+        assertNull(accepted.rotation?.resume)
         assertEquals(latest.runtime, accepted.document.runtime)
     }
 
@@ -262,7 +262,7 @@ class StudioAcceptancePlanTest {
 
         val proposal = accept(latest, enabled)
 
-        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotation?.resume)
         assertEquals(RotationResume.ImmediateEnable, rotation.resume)
         assertEquals(availability, rotation.availability)
         assertEquals(latest.runtime, proposal.document.runtime)
@@ -283,7 +283,7 @@ class StudioAcceptancePlanTest {
 
         val proposal = accept(latest, edited)
 
-        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotation?.resume)
         assertEquals(RotationResume.ImmediateConfiguration, rotation.resume)
         assertEquals(latest.runtime, proposal.document.runtime)
     }
@@ -315,7 +315,7 @@ class StudioAcceptancePlanTest {
 
         val proposal = accept(catalog, session.copy(work = work))
 
-        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotation?.resume)
         assertEquals(RotationResume.KeepDeadline, rotation.resume)
         assertEquals(latest.runtime, proposal.document.runtime)
     }
@@ -332,7 +332,7 @@ class StudioAcceptancePlanTest {
 
         val proposal = assertIs<AcceptancePlan.Commit>(plan(catalog, session.copy(work = work), rotation = transient))
 
-        val timing = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        val timing = assertIs<RotationResumePlan.Reconcile>(proposal.rotation?.resume)
         assertEquals(RotationResume.KeepDeadline, timing.resume)
         assertEquals(LicenseEntitlement.LICENSED, timing.availability.entitlement)
     }
@@ -352,7 +352,7 @@ class StudioAcceptancePlanTest {
 
         val proposal = accept(catalog, session.copy(work = work))
 
-        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotation?.resume)
         assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), rotation.resume)
     }
 
@@ -371,7 +371,7 @@ class StudioAcceptancePlanTest {
 
         val proposal = accept(latest, disabled)
 
-        assertIs<RotationResumePlan.Off>(proposal.rotationResume)
+        assertIs<RotationResumePlan.Off>(proposal.rotation?.resume)
         assertEquals(parameters, rotationParameters(journalRecord(proposal.document)))
     }
 
@@ -384,7 +384,7 @@ class StudioAcceptancePlanTest {
 
         val proposal = accept(latest, session)
 
-        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotationResume)
+        val rotation = assertIs<RotationResumePlan.Reconcile>(proposal.rotation?.resume)
         assertEquals(RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM), rotation.resume)
         assertTrue(rotation.availability.effectiveFollowSystem)
         val draft = enabled.work.drafts.single()
@@ -400,7 +400,7 @@ class StudioAcceptancePlanTest {
 
         assertEquals(AcceptancePlan.Blocked(AcceptanceBlock.ROTATION_REFRESH), plan(latest, session, rotation = null))
         val accepted = accept(latest, session)
-        val timing = assertIs<RotationResumePlan.Reconcile>(accepted.rotationResume)
+        val timing = assertIs<RotationResumePlan.Reconcile>(accepted.rotation?.resume)
         assertEquals(RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM), timing.resume)
         assertEquals(latest.currents, accepted.document.currents)
     }
@@ -413,7 +413,7 @@ class StudioAcceptancePlanTest {
 
         val proposal = accept(loaded, editedJournalRecord(loaded))
 
-        assertNull(proposal.rotationResume)
+        assertNull(proposal.rotation?.resume)
         val retained = proposal.document.runtime.rotation
         assertEquals(checkpoint.resume, retained?.resume)
     }
@@ -427,7 +427,7 @@ class StudioAcceptancePlanTest {
 
         val draft = session.work.drafts.single()
         assertEquals(draft.appearance, proposal.document.currents.global.appearance)
-        assertNull(proposal.rotationResume)
+        assertNull(proposal.rotation?.resume)
         assertEquals(latest.runtime, proposal.document.runtime)
         assertEquals(proposal, plan(latest, session, TargetPresence.INACTIVE, rotation = null))
     }

@@ -67,6 +67,7 @@ import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
+import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioApplySettlement
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowApplyLease
@@ -1627,24 +1628,8 @@ class StudioOwnerJournalTest {
                             releases++
                         }
                     }
-                val coordinator =
-                    StudioApplyCoordinator(
-                        store,
-                        queue,
-                        ioDispatcher,
-                        flush = { queue.withLock { drafts.save(it, "glow-draft") } },
-                        observe = { apply, _ ->
-                            ApplyInputs(
-                                ApplyContext(
-                                    AcceptanceObservation(
-                                        AuthorityStatus.READY,
-                                        TargetObservation(apply.session.target, 1, TargetPresence.ACTIVE),
-                                    ),
-                                    StudioList(emptyList()),
-                                ),
-                                EffectObservation(1),
-                            )
-                        },
+                val leases =
+                    StudioApplyLeases(
                         acquire = { plan ->
                             StudioGlowApplyLease(
                                 lease,
@@ -1680,6 +1665,26 @@ class StudioOwnerJournalTest {
                             )
                         },
                         recover = { _, _ -> error("Apply must settle the live Glow owner") },
+                    )
+                val coordinator =
+                    StudioApplyCoordinator(
+                        store,
+                        queue,
+                        ioDispatcher,
+                        flush = { queue.withLock { drafts.save(it, "glow-draft") } },
+                        observe = { apply, _ ->
+                            ApplyInputs(
+                                ApplyContext(
+                                    AcceptanceObservation(
+                                        AuthorityStatus.READY,
+                                        TargetObservation(apply.session.target, 1, TargetPresence.ACTIVE),
+                                    ),
+                                    StudioList(emptyList()),
+                                ),
+                                EffectObservation(1),
+                            )
+                        },
+                        leases = leases,
                     )
                 val submission = coordinator.submit(request, operation)
                 val pending = assertIs<Submission.Admitted<ApplyExecution>>(submission).result.settlement
