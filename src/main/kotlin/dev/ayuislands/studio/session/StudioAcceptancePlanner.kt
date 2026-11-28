@@ -56,12 +56,8 @@ internal object StudioAcceptancePlanner {
         val target = request.session.target
         val current = requireNotNull(StudioTargets.current(candidate, target))
         val rotation = rotationAfterApply(latest, ready.candidate, current, observed, ready.rotationAvailability)
-        val runtime =
-            if (rotation == null) {
-                runtimeAfterLocalEdit(latest, ready.candidate, current, observed)
-            } else {
-                candidate.runtime
-            }
+        val rotationOwnsRebind = rotation != null
+        val runtime = runtimeAfterLocalEdit(latest, ready.candidate, current, observed, rotationOwnsRebind)
         val revision = ready.lease.documentRevision + 1
         val appliesAppearance = StudioAcceptanceMerge.hasAppearanceIntent(ready.candidate.draft)
         val sessions =
@@ -143,6 +139,7 @@ internal object StudioAcceptancePlanner {
         candidate: ApplyCandidate.Ready,
         current: AcceptedAppearance,
         observed: TargetObservation,
+        rotationOwnsRebind: Boolean,
     ): StudioRuntimeState {
         val runtime = candidate.document.runtime
         if (observed.presence != TargetPresence.ACTIVE ||
@@ -151,14 +148,20 @@ internal object StudioAcceptancePlanner {
             return runtime
         }
         val previous = requireNotNull(StudioTargets.current(latest, observed.target))
-        if (previous.revision == current.revision ||
-            StudioAcceptanceMerge.changed(previous.appearance.accent, current.appearance.accent)
-        ) {
-            return runtime
-        }
+        if (previous.revision == current.revision) return runtime
+        val previousOwner = RuntimeOwner(observed.target, previous.revision)
+        val checkpoint = runtime.rotation?.takeIf { it.owner == previousOwner } ?: return runtime
+        val nextCheckpoint =
+            StudioAccentPolicy.clearSupersededRotationOutput(
+                checkpoint,
+                previous.appearance,
+                current.appearance,
+            )
+        val updated = runtime.copy(rotation = nextCheckpoint)
+        if (rotationOwnsRebind) return updated
         return rebindRotationOwner(
-            runtime,
-            RuntimeOwner(observed.target, previous.revision),
+            updated,
+            previousOwner,
             RuntimeOwner(observed.target, current.revision),
         )
     }

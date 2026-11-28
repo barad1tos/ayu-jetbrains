@@ -4,6 +4,7 @@ import dev.ayuislands.accent.LanguageDetectionRules
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.rotation.RotationIntent
 import dev.ayuislands.rotation.RotationResumeInput
+import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.settings.mappings.toStoredDouble
 import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.RawValue
@@ -53,6 +54,19 @@ internal object StudioAccentPolicy {
                 ),
             followsSystem = followsSystem(appearance, policy),
         )
+    }
+
+    /** A manual swatch replaces the generated accent for the same variant only. */
+    fun clearSupersededRotationOutput(
+        checkpoint: RotationRuntimeCheckpoint,
+        before: AppearanceSnapshot,
+        after: AppearanceSnapshot,
+    ): RotationRuntimeCheckpoint {
+        val output = checkpoint.output ?: return checkpoint
+        if (output.owner != checkpoint.owner) return checkpoint
+        val previous = StudioAccentEditing.stored(before, output.variant)
+        val selected = StudioAccentEditing.stored(after, output.variant)
+        return if (previous == selected) checkpoint else checkpoint.copy(output = null)
     }
 
     /** Existing language weights need reclassification only when the mapping keys or effective rules change. */

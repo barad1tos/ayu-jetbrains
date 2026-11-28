@@ -11,6 +11,7 @@ import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.FaultingStudioFiles
 import dev.ayuislands.studio.IoBoundary
 import dev.ayuislands.studio.IoEvent
@@ -174,7 +175,9 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(Color.decode(chosen).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             assertEquals(initial.currents.global.appearance.glow, accepted.currents.global.appearance.glow)
             assertEquals(initial.shared, accepted.shared)
-            assertEquals(initial.runtime.rotation, accepted.runtime.rotation)
+            val rotation = requireNotNull(initial.runtime.rotation)
+            val owner = RuntimeOwner(StudioTarget.Global, accepted.currents.global.revision)
+            assertEquals(rotation.copy(owner = owner), accepted.runtime.rotation)
             val reopened = fixture.host(fixture.reopen())
             assertEquals(chosen, previewHex(reopened))
             assertContentEquals(fixture.legacy, fixture.readLegacy())

@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ResolvedAccent
@@ -81,6 +82,7 @@ import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
+import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
@@ -475,6 +477,68 @@ class StudioApplyCoordinatorTest {
             assertEquals(ROTATION_COMPLETED_AT + 21_600_000, schedule.deadlineEpochMillis)
             assertNull(fixture.preparedRotation)
             assertEquals(0, fixture.colorDraws)
+        }
+
+    @Test
+    fun `choosing an enabled profile under an external theme defers the full interval`() =
+        exercise(document = rotationProfilesDocument()) { fixture ->
+            fixture.enableRotation(variant = null)
+            val opened = journalRecord(fixture.initial)
+            val profile = fixture.initial.catalog.single { it.id == ENABLED_PROFILE }
+            val current = fixture.initial.currents.global
+            val work = StudioDraftPolicy.select(opened.work, profile, DraftId(profile.id.value), current)
+
+            val accepted = fixture.acceptDraft(opened.copy(work = work))
+
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), checkpoint.resume)
+            assertNull(checkpoint.schedule)
+            assertNull(fixture.preparedRotation)
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+        }
+
+    @Test
+    fun `disabling rotation after a manual accent keeps the last appointment and color preference`() =
+        exercise { fixture ->
+            val rotating = fixture.acceptDraft(fixture.enableRotation())
+            val checkpoint = requireNotNull(rotating.runtime.rotation)
+            val color = AccentHex.unsafeOf("#5CCFE6")
+            val edited = chooseAccent(rotating.sessions.single(), AyuVariant.MIRAGE, color)
+            val recolored = fixture.acceptDraft(edited, NEXT)
+            val acceptedSession = recolored.sessions.single()
+            val disable = editRotation(acceptedSession, "accentRotationEnabled", RawValue.BooleanValue(false))
+
+            val disabled = fixture.acceptDraft(disable, AFTER)
+
+            val updated = requireNotNull(disabled.runtime.rotation)
+            val manualCheckpoint = requireNotNull(recolored.runtime.rotation)
+            assertNull(manualCheckpoint.output)
+            assertEquals(RuntimeOwner(StudioTarget.Global, recolored.currents.global.revision), manualCheckpoint.owner)
+            assertEquals(RuntimeOwner(StudioTarget.Global, disabled.currents.global.revision), updated.owner)
+            assertEquals(checkpoint.schedule, updated.schedule)
+            assertEquals(checkpoint.sequenceCursorRaw, updated.sequenceCursorRaw)
+            assertEquals(checkpoint.successfulStepSerial, updated.successfulStepSerial)
+            assertNull(updated.output)
+            assertEquals(color, StudioAccentEditing.sample(disabled.currents.global.appearance, AyuVariant.MIRAGE))
+            assertEquals(StoreLoad.Ready(disabled), fixture.store.load())
+        }
+
+    @Test
+    fun `editing another variant keeps the generated accent bound to the accepted appearance`() =
+        exercise { fixture ->
+            val rotating = fixture.acceptDraft(fixture.enableRotation())
+            val checkpoint = requireNotNull(rotating.runtime.rotation)
+            val previous = requireNotNull(checkpoint.output)
+            val color = AccentHex.unsafeOf("#DFBFFF")
+            val edited = chooseAccent(rotating.sessions.single(), AyuVariant.DARK, color)
+
+            val accepted = fixture.acceptDraft(edited, NEXT)
+
+            val updated = requireNotNull(accepted.runtime.rotation)
+            val owner = RuntimeOwner(StudioTarget.Global, accepted.currents.global.revision)
+            assertEquals(checkpoint.copy(owner = owner, output = previous.copy(owner = owner)), updated)
+            assertEquals(color, StudioAccentEditing.sample(accepted.currents.global.appearance, AyuVariant.DARK))
+            assertNull(fixture.preparedRotation)
         }
 
     @Test
@@ -1274,6 +1338,18 @@ class StudioApplyCoordinatorTest {
         return session.copy(
             generation = session.generation + 1,
             work = session.work.copy(drafts = StudioList(listOf(edited))),
+        )
+    }
+
+    private fun chooseAccent(
+        session: StudioSessionRecord,
+        variant: AyuVariant,
+        color: AccentHex,
+    ): StudioSessionRecord {
+        val draft = StudioAccentEditing.choose(session.work.drafts.single(), variant, color)
+        return session.copy(
+            generation = session.generation + 1,
+            work = session.work.copy(drafts = StudioList(listOf(draft))),
         )
     }
 
