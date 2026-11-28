@@ -50,7 +50,9 @@ import dev.ayuislands.settings.mappings.ProjectAccentSwapService
 import dev.ayuislands.theme.AyuEditorSchemeScope
 import dev.ayuislands.theme.EditorSchemeOwner
 import dev.ayuislands.ui.ComponentTreeRefresher
+import io.mockk.clearAllMocks
 import io.mockk.every
+import io.mockk.junit5.MockKExtension
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
@@ -58,6 +60,9 @@ import io.mockk.unmockkAll
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import io.mockk.verify
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.parallel.Isolated
 import java.awt.Color
 import java.awt.Window
 import java.beans.PropertyChangeListener
@@ -95,6 +100,8 @@ import kotlin.test.assertTrue
  * Mirrors `AccentChangedPublishTest`'s platform-static mock harness so the
  * test runs headless without booting the IntelliJ application.
  */
+@Isolated
+@MockKExtension.KeepMocks
 class AccentApplicatorTornApplyTest {
     private val mockScheme = mockk<EditorColorsScheme>(relaxed = true)
     private val mockColorsManager = mockk<EditorColorsManager>(relaxed = true)
@@ -112,17 +119,13 @@ class AccentApplicatorTornApplyTest {
         saveOriginalEpName()
         mockEpExtensionList(emptyList())
 
-        mockkStatic(SwingUtilities::class)
+        mockkStatic(SwingUtilities::class, UIManager::class)
         every { SwingUtilities.isEventDispatchThread() } returns true
 
-        mockkStatic(UIManager::class)
-
-        mockkStatic(EditorColorsManager::class)
         every { EditorColorsManager.getInstance() } returns mockColorsManager
         every { mockColorsManager.globalScheme } returns mockScheme
         every { mockScheme.getAttributes(any<TextAttributesKey>()) } returns TextAttributes()
 
-        mockkStatic(ApplicationManager::class)
         every { ApplicationManager.getApplication() } returns mockApplication
         every { mockApplication.messageBus } returns mockMessageBus
         every { mockApplication.getService(ProjectAccentSwapService::class.java) } returns ProjectAccentSwapService()
@@ -130,20 +133,15 @@ class AccentApplicatorTornApplyTest {
         listener = mockk(relaxed = true)
         every { mockMessageBus.syncPublisher(AccentChangedTopic.TOPIC) } returns listener
 
-        mockkObject(AyuIslandsSettings.Companion)
         every { AyuIslandsSettings.getInstance() } returns mockSettings
         every { mockSettings.state } returns state
 
-        mockkObject(AyuVariant.Companion)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
 
-        mockkObject(ConflictRegistry)
         every { ConflictRegistry.getConflictFor(any()) } returns null
 
-        mockkStatic(Window::class)
         every { Window.getWindows() } returns emptyArray()
 
-        mockkObject(AyuPlugin)
         every { AyuPlugin.findLoadedPlugin(any()) } returns null
 
         project =
@@ -153,11 +151,9 @@ class AccentApplicatorTornApplyTest {
                 every { name } returns "torn-project"
                 every { basePath } returns "/tmp/torn-project"
             }
-        mockkStatic(ProjectManager::class)
         every { ProjectManager.getInstance() } returns mockProjectManager
         every { mockProjectManager.openProjects } returns arrayOf(project)
 
-        mockkObject(ComponentTreeRefresher)
         every { ComponentTreeRefresher.notifyOnly(any()) } returns Unit
 
         // The synthetic tear: SyncIndentRainbow is the third apply step, so
@@ -171,7 +167,15 @@ class AccentApplicatorTornApplyTest {
     @AfterTest
     fun tearDown() {
         restoreOriginalEpName()
-        unmockkAll()
+        unmockkStatic(SwingUtilities::class, UIManager::class, WindowManager::class, EditorFactory::class)
+        unmockkObject(
+            IndentRainbowSync,
+            LicenseChecker,
+            AccentResolver,
+            AccentRotationService.Companion,
+            AccentApplicator,
+        )
+        clearAllMocks()
     }
 
     private fun saveOriginalEpName() {
@@ -1637,5 +1641,26 @@ class AccentApplicatorTornApplyTest {
                 .error.message,
         )
         assertFalse(state.lastApplyOk)
+    }
+
+    private companion object {
+        @BeforeAll
+        @JvmStatic
+        fun installSharedMocks() {
+            mockkStatic(EditorColorsManager::class, ApplicationManager::class, Window::class, ProjectManager::class)
+            mockkObject(
+                AyuIslandsSettings.Companion,
+                AyuVariant.Companion,
+                ConflictRegistry,
+                AyuPlugin,
+                ComponentTreeRefresher,
+            )
+        }
+
+        @AfterAll
+        @JvmStatic
+        fun uninstallSharedMocks() {
+            unmockkAll()
+        }
     }
 }
