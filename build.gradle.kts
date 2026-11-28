@@ -37,6 +37,8 @@ val integrationPlugins: List<Pair<String, String>> =
         "indent-rainbow.indent-rainbow" to "2.2.0",
     )
 
+val integrationPluginIds = integrationPlugins.map { (pluginId, _) -> pluginId }
+
 val syntaxPreviewTestPlugins: List<String> =
     listOf(
         "com.intellij.modules.json",
@@ -277,34 +279,31 @@ tasks.test {
     }
 }
 
-tasks.register<Test>("integrationTest") {
-    val unitTest = tasks.named<Test>("test").get()
-    val syntaxRuntimeId = providers.systemProperty("syntaxRuntimeId").orElse("idea-community")
+intellijPlatformTesting.testIde.register("integrationTest") {
+    prepareSandboxTask {
+        disabledPlugins.addAll(integrationPluginIds)
+    }
+    task {
+        val unitTest = tasks.test.get()
+        val syntaxRuntimeId = providers.systemProperty("syntaxRuntimeId").orElse("idea-community")
 
-    useJUnitPlatform()
-    include("**/integration/**")
-    testClassesDirs = unitTest.testClassesDirs
-    classpath =
-        unitTest.classpath.filter {
-            !it.name.startsWith("kotlinx-coroutines-") || it.name.contains("-intellij")
-        }
-    jvmArgs(unitTest.jvmArgs)
-    jvmArgumentProviders.addAll(
-        unitTest.jvmArgumentProviders.filterNot {
-            it.javaClass.name.contains("kover", ignoreCase = true)
-        },
-    )
-    systemProperties(unitTest.systemProperties)
-    systemProperty("syntaxRuntimeId", syntaxRuntimeId.get())
-    group = "verification"
-    description = "Run integration tests with IDE fixtures"
-    dependsOn("prepareTest")
-    shouldRunAfter(tasks.test)
+        group = "verification"
+        description = "Run integration tests with IDE fixtures"
+        useJUnitPlatform()
+        include("**/integration/**")
+        testClassesDirs = unitTest.testClassesDirs
+        classpath =
+            unitTest.classpath.filter {
+                !it.name.startsWith("kotlinx-coroutines-") || it.name.contains("-intellij")
+            }
+        javaLauncher = javaToolchains.launcherFor(java.toolchain)
+        systemProperty("syntaxRuntimeId", syntaxRuntimeId.get())
+    }
 }
 
 tasks {
     named<PrepareSandboxTask>("prepareTestSandbox") {
-        disabledPlugins.addAll(integrationPlugins.map { (pluginId, _) -> pluginId })
+        disabledPlugins.addAll(integrationPluginIds)
     }
 
     named<JavaExec>("runIde") {
@@ -351,9 +350,7 @@ intellijPlatformTesting {
                         disablePlugin("Pythonid")
                     }
                     disablePlugins(
-                        integrationPlugins
-                            .map { (pluginId, _) -> pluginId }
-                            .filterNot(runtime.enabledMarketplacePlugins::contains),
+                        integrationPluginIds.filterNot(runtime.enabledMarketplacePlugins::contains),
                     )
                 }
                 task {
@@ -550,7 +547,7 @@ kover {
                     // isEligible, normalizeVersion, centerInRow, gaussianBlur, toBufferedImage,
                     // readImageScale, readString, half-CTA WARN, per-slide try/catch contract)
                     // lives in companion objects / top-level helpers with dedicated red/green
-                    // tests. These excludes only cover the Swing lifecycle scaffolding:
+                    // tests. These exclusions only cover the Swing lifecycle scaffolding:
                     //   - WhatsNewPanel: JBScrollPane assembly, AncestorListener/ComponentListener
                     //     wiring, FileEditorManager.closeFile invocation, Swing paint
                     //   - WhatsNewSlideCard: JBLabel/HTML body construction, BoxLayout wiring,

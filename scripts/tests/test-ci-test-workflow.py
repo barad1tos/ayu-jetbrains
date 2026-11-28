@@ -70,7 +70,8 @@ class CiTestWorkflowTest(unittest.TestCase):
     def test_timing_steps_require_success(self) -> None:
         steps = named_steps(load_jobs()["test"])
         self.assertEqual(
-            "xvfb-run -a scripts/gradle-retry.sh test integrationTest koverXmlReport koverVerify",
+            "xvfb-run -a scripts/gradle-retry.sh --configuration-cache "
+            "test integrationTest koverXmlReport koverVerify",
             steps["Run tests with coverage"]["run"],
         )
         self.assertEqual(
