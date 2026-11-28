@@ -1,7 +1,9 @@
 package dev.ayuislands.studio.session
 
 import dev.ayuislands.rotation.RotationResume
+import dev.ayuislands.rotation.RotationResumeChange
 import dev.ayuislands.rotation.RuntimeOwner
+import dev.ayuislands.rotation.planRotationResume
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptedAppearance
 import dev.ayuislands.studio.model.ApplyCandidate
@@ -19,8 +21,8 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
-import dev.ayuislands.studio.runtime.planAcceptedRotation
 import dev.ayuislands.studio.runtime.rebindRotationOwner
+import dev.ayuislands.studio.runtime.rotationAcceptanceOrigin
 import java.util.UUID
 
 internal object StudioAcceptancePlanner {
@@ -123,9 +125,10 @@ internal object StudioAcceptancePlanner {
         val before = StudioAccentPolicy.rotationInput(previous.appearance, previousPolicy, availability)
         val proposed = StudioAccentPolicy.rotationInput(current.appearance, proposedPolicy, availability)
         val fullProfile = candidate.draft.tracking.intent == DraftIntent.FULL_PROFILE
-        val timing = planAcceptedRotation(before, proposed, saved, fullProfile) ?: return null
+        val origin = rotationAcceptanceOrigin(before, proposed, fullProfile) ?: return null
+        val timing = planRotationResume(saved, before, proposed, RotationResumeChange.Accepted(origin))
         val owner = RuntimeOwner(observed.target, current.revision)
-        return RotationApplyPlan(previousOwner, owner, proposed.intent, timing)
+        return RotationApplyPlan(previousOwner, owner, proposed.intent, origin, timing)
     }
 
     private fun runtimeAfterLocalEdit(

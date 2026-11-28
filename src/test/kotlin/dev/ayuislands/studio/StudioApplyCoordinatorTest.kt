@@ -27,6 +27,7 @@ import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
+import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftTracking
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
@@ -34,6 +35,8 @@ import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
+import dev.ayuislands.studio.model.ProfileDefinition
+import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioAccentContinuation
@@ -277,6 +280,49 @@ class StudioApplyCoordinatorTest {
         }
 
     @Test
+    fun `first enable seeds the missing history for an older Studio document`() {
+        val initial = catalogTestDocument()
+        val document = initial.copy(runtime = initial.runtime.copy(rotation = null))
+        exercise(document) { fixture ->
+            val edit = fixture.enableRotation()
+            val execution = fixture.applyDraft(edit)
+
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            val owner = RuntimeOwner(edit.target, accepted.currents.global.revision)
+            assertEquals(owner, checkpoint.owner)
+            assertEquals(1L, checkpoint.successfulStepSerial)
+            assertEquals(requireNotNull(fixture.preparedRotation).hex, checkpoint.output?.hex)
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+        }
+    }
+
+    @Test
+    fun `profile selection does not run a ready deferred step of the outgoing profile`() {
+        val base = rotationDocument(resume = RotationResume.ImmediateConfiguration)
+        val session = journalRecord(base)
+        val enabled = editRotation(session, "accentRotationEnabled", RawValue.BooleanValue(true))
+        val draft = enabled.work.drafts.single()
+        val profile = ProfileDefinition.User(ProfileId("handoff"), "Handoff", draft.appearance, 1)
+        val initial =
+            base.copy(
+                catalog = StudioList(base.catalog + profile),
+                currents = base.currents.copy(global = base.currents.global.copy(appearance = draft.appearance)),
+            )
+        exercise(initial) { fixture ->
+            val opened = fixture.enableRotation()
+            val work = StudioDraftPolicy.select(opened.work, profile, DraftId("handoff"), initial.currents.global)
+            val request = opened.copy(work = work)
+
+            val execution = fixture.applyDraft(request)
+
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            assertNull(fixture.preparedRotation)
+            assertEquals(initial.runtime, accepted.runtime)
+        }
+    }
+
+    @Test
     fun `rejected Apply restores the prepared rotation without an automatic retry`() =
         exercise(document = rotationDocument(retainAccent = true)) { fixture ->
             val edit = fixture.enableRotation()
@@ -328,8 +374,9 @@ class StudioApplyCoordinatorTest {
             val execution = fixture.applyDraft(edit)
 
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
-            val draft = edit.work.drafts.single()
-            assertEquals(draft.appearance, accepted.currents.global.appearance)
+            val accent = accepted.currents.global.appearance.accent
+            val follow = accent.records.single { it.key.name == "followSystemAccent" }
+            assertEquals(RawValue.BooleanValue(true), follow.value)
             assertNull(fixture.preparedRotation)
             assertNull(accepted.runtime.rotation?.output)
             assertEquals(0, fixture.colorDraws)
@@ -1413,7 +1460,7 @@ class StudioApplyCoordinatorTest {
 
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     val rotationApply = rotationAvailability != null && effect == EffectOwner.ACCENT
-                    if (rotationApply && owner == EffectOwner.GLOW) return null
+                    if (rotationApply && owner != effect) return null
                     assertEquals(effect, owner)
                     return nativeOperation(owner, accentHex)
                 }

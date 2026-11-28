@@ -2,10 +2,12 @@ package dev.ayuislands.studio.runtime
 
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.rotation.ContrastAwareColorGenerator
+import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.rotation.RotationCompletionPlan
 import dev.ayuislands.rotation.RotationOutput
 import dev.ayuislands.rotation.RotationResume
 import dev.ayuislands.rotation.RotationResumePlan
+import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.rotation.RotationStepBlock
 import dev.ayuislands.rotation.RotationStepInputs
 import dev.ayuislands.rotation.RotationStepPlan
@@ -36,11 +38,16 @@ internal class StudioRotationApply(
     ): RotationApplyPreparation {
         val rotation = plan.rotation ?: return RotationApplyPreparation.Ready(plan)
         val timing = rotation.resume as? RotationResumePlan.Reconcile ?: return RotationApplyPreparation.Ready(plan)
-        if (!timing.requestsStep() || EffectOwner.ACCENT !in plan.route.owners) {
+        if (!timing.requestsStep(rotation.origin) || EffectOwner.ACCENT !in plan.route.owners) {
             return RotationApplyPreparation.Ready(plan)
         }
         val runtime = plan.document.runtime
-        val before = runtime.rotation
+        val before =
+            runtime.rotation ?: if (rotation.origin == RotationAcceptanceOrigin.EXPLICIT_ROTATION_ENABLE) {
+                RotationRuntimeCheckpoint(rotation.previous, sequenceCursorRaw = 0, successfulStepSerial = 0)
+            } else {
+                null
+            }
         if (before == null || before.owner != rotation.previous) {
             return RotationApplyPreparation.Blocked(RotationStepBlock.OWNER_CHANGED)
         }
@@ -80,9 +87,15 @@ internal class StudioRotationApply(
         return RotationStepPlanner.planCompletion(checkpoint, rotation.inputs(candidate.variant), candidate, wallTime())
     }
 
-    private fun RotationResumePlan.Reconcile.requestsStep(): Boolean =
-        pauseReasons.isEmpty() &&
-            (resume == RotationResume.ImmediateEnable || resume == RotationResume.ImmediateConfiguration)
+    private fun RotationResumePlan.Reconcile.requestsStep(origin: RotationAcceptanceOrigin): Boolean {
+        val requested =
+            when (origin) {
+                RotationAcceptanceOrigin.EXPLICIT_ROTATION_ENABLE -> RotationResume.ImmediateEnable
+                RotationAcceptanceOrigin.LOCAL_ROTATION_EDIT -> RotationResume.ImmediateConfiguration
+                else -> return false
+            }
+        return resume == requested && pauseReasons.isEmpty()
+    }
 
     private fun RotationApplyPlan.inputs(variant: AyuVariant?): RotationStepInputs =
         RotationStepInputs(owner, intent, variant)

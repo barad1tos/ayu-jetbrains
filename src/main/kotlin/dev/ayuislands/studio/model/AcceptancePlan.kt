@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.model
 
+import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.rotation.RotationCandidate
 import dev.ayuislands.rotation.RotationIntent
 import dev.ayuislands.rotation.RotationResumePlan
@@ -32,6 +33,7 @@ internal data class RotationApplyPlan(
     val previous: RuntimeOwner,
     val owner: RuntimeOwner,
     val intent: RotationIntent,
+    val origin: RotationAcceptanceOrigin,
     val resume: RotationResumePlan,
     val candidate: RotationCandidate? = null,
 )
