@@ -35,11 +35,13 @@ import dev.ayuislands.studio.persistence.StudioDraftStore
 import dev.ayuislands.studio.persistence.StudioFiles
 import dev.ayuislands.studio.persistence.StudioProjectStore
 import dev.ayuislands.studio.persistence.StudioTargetLifetime
+import dev.ayuislands.studio.persistence.StudioUiPreferenceStore
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.rebindRotationOwner
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioLastProjectClose
 import dev.ayuislands.studio.session.StudioLastProjectObservation
 import dev.ayuislands.studio.session.StudioProjectOpen
@@ -61,6 +63,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -345,6 +348,29 @@ class StudioProjectStoreTest {
         }
 
     @Test
+    fun `last close retains its continuation after an independent System disclosure save`() =
+        runBlocking {
+            val observation = lastProjectObservation()
+            val lifetime = StudioTargetLifetime(observation)
+            StudioAppearanceStore(openStudioFiles(studio)).use { store ->
+                val before = activateProject(store)
+                val close = lastProject(before, observation)
+                val queue = Mutex()
+                val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
+                assertEquals(StudioDisclosureSave.Saved(true), preferences.setSystemExpanded(true, UUID.randomUUID()))
+                val disclosed = assertIs<StoreLoad.Ready>(store.load()).document
+                assertNotEquals(before.auxiliary.ui, disclosed.auxiliary.ui)
+
+                val writer = StudioProjectStore(store, queue, ioDispatcher)
+                val result = writer.closeLast(close, UUID.randomUUID(), lifetime)
+                val after = assertIs<Submission.Admitted<StudioDocument>>(result).result
+                val continuation = requireNotNull(after.runtime.effectiveContinuation)
+                assertEquals(close.accent, continuation.accent)
+                assertEquals(disclosed.auxiliary.ui, after.auxiliary.ui)
+            }
+        }
+
+    @Test
     fun `last close cannot replace Global from an old appearance or newer focus`() =
         runBlocking {
             val observation = lastProjectObservation()
@@ -379,15 +405,22 @@ class StudioProjectStoreTest {
                         StudioTargetLifetime(replacement),
                     )
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), stillOpen)
-                val stale = close.copy(documentRevision = before.header.revision - 1)
-                assertEquals(
-                    Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
-                    writer.closeLast(stale, UUID.randomUUID(), lifetime),
-                )
                 reopenDuringStaging = true
                 val interrupted = writer.closeLast(close, UUID.randomUUID(), lifetime)
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), interrupted)
                 assertEquals(StoreLoad.Ready(before), store.load())
+
+                reopenDuringStaging = false
+                lifetime.update(observation)
+                val saved = editedJournalRecord(before)
+                assertIs<DraftWriteResult.Saved>(StudioDraftStore(store).save(saved, "new-draft"))
+                val latest = assertIs<StoreLoad.Ready>(store.load())
+                assertNotEquals(before, latest.document)
+                assertEquals(
+                    Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
+                    writer.closeLast(close, UUID.randomUUID(), lifetime),
+                )
+                assertEquals(latest, store.load())
             }
         }
 
@@ -412,7 +445,7 @@ class StudioProjectStoreTest {
                     assertIs<StudioBootstrapResult.Ready>(
                         StudioBootstrap(reopened, options, "/work").load("restart"),
                     )
-                assertEquals(close.documentRevision + 1, recovered.document.header.revision)
+                assertEquals(close.baseline.header.revision + 1, recovered.document.header.revision)
                 assertEquals(operation.toString(), recovered.document.header.transactionId)
                 assertEquals(
                     close.accent,
@@ -601,7 +634,7 @@ class StudioProjectStoreTest {
                 ResolvedAccent(AccentResolver.Source.PROJECT_OVERRIDE, pin.value),
                 StudioList(listOf(StudioAcceptedInput(address, FieldValue.Present(pin)))),
             )
-        return StudioLastProjectClose(owner, observation, document.header.revision, accent)
+        return StudioLastProjectClose(owner, observation, document, accent)
     }
 
     private fun lastProjectObservation() =

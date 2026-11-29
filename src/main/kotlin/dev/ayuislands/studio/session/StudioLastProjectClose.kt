@@ -17,7 +17,7 @@ import java.util.UUID
 internal data class StudioLastProjectClose(
     val owner: RuntimeOwner,
     val observation: StudioLastProjectObservation,
-    val documentRevision: Long,
+    val baseline: StudioDocument,
     val accent: StudioAccentContinuation?,
 )
 
@@ -50,7 +50,7 @@ internal fun planLastProjectClose(
         return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
     }
     val outgoing = StudioTargets.current(document, source.target)
-    if (document.header.revision != request.documentRevision || outgoing?.revision != source.appearanceRevision) {
+    if (outgoing?.revision != source.appearanceRevision || !document.matchesCloseBaseline(request.baseline)) {
         return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
     }
 
@@ -66,3 +66,9 @@ internal fun planLastProjectClose(
         StudioTargets.replace(document, global, current).copy(header = header, runtime = nextRuntime),
     )
 }
+
+private fun StudioDocument.matchesCloseBaseline(baseline: StudioDocument): Boolean =
+    copy(
+        header = header.copy(revision = baseline.header.revision, transactionId = baseline.header.transactionId),
+        auxiliary = auxiliary.copy(ui = baseline.auxiliary.ui),
+    ) == baseline

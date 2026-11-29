@@ -2,6 +2,8 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.dsl.builder.CollapsibleRow
 import com.intellij.ui.dsl.builder.Row
 import com.intellij.ui.dsl.builder.panel
 import dev.ayuislands.studio.model.SystemAccentPolicy
@@ -9,6 +11,7 @@ import dev.ayuislands.studio.session.StudioNightTheme
 import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeSettings
 import java.awt.Rectangle
+import javax.swing.SwingUtilities
 
 internal val SystemAccentPolicy.settingsLabel: String
     get() =
@@ -21,8 +24,10 @@ internal val SystemAccentPolicy.settingsLabel: String
 /** Native Theme & System controls. Rendering updates the local view without emitting edits. */
 internal class StudioThemeControls(
     systemAppearanceAvailable: Boolean,
+    systemExpanded: Boolean,
     private val onEdit: (StudioThemeEdit) -> Unit,
     private val onPolicyChanged: (SystemAccentPolicy) -> Unit,
+    onSystemExpanded: (Boolean) -> Unit,
 ) {
     private var rendering = false
     private val syncScheme = JBCheckBox("Sync editor color scheme with active Ayu theme")
@@ -30,6 +35,9 @@ internal class StudioThemeControls(
     private val nightTheme = ComboBox(StudioNightTheme.entries.map { it.label }.toTypedArray())
     private val accentRule = ComboBox(SystemAccentPolicy.entries.map { it.settingsLabel }.toTypedArray())
     private var nightThemeRow: Row? = null
+    private var systemGroup: CollapsibleRow? = null
+    private val systemSaveNotice = JBLabel()
+    private var systemSaveRow: Row? = null
 
     val component =
         panel {
@@ -37,11 +45,16 @@ internal class StudioThemeControls(
                 row { cell(syncScheme).comment("Off respects your custom editor color scheme.") }
             }
             if (systemAppearanceAvailable) {
-                group("System") {
-                    row { cell(followAppearance) }
-                    nightThemeRow = row("Night theme:") { cell(nightTheme) }
-                    row("System accent rule:") { cell(accentRule) }
-                }
+                systemGroup =
+                    collapsibleGroup("System") {
+                        row { cell(followAppearance) }
+                        nightThemeRow = row("Night theme:") { cell(nightTheme) }
+                        row("System accent rule:") { cell(accentRule) }
+                    }.apply {
+                        expanded = systemExpanded
+                        addExpandedListener { expanded -> if (!rendering) onSystemExpanded(expanded) }
+                    }
+                systemSaveRow = row { cell(systemSaveNotice) }.visible(false)
             }
         }
 
@@ -84,7 +97,26 @@ internal class StudioThemeControls(
     }
 
     fun focusAccentRule() {
-        accentRule.scrollRectToVisible(Rectangle(0, 0, accentRule.width, accentRule.height))
-        accentRule.requestFocusInWindow()
+        systemGroup?.expanded = true
+        SwingUtilities.invokeLater {
+            accentRule.scrollRectToVisible(Rectangle(0, 0, accentRule.width, accentRule.height))
+            accentRule.requestFocusInWindow()
+        }
+    }
+
+    fun renderSystemSave(
+        message: String?,
+        restore: Boolean? = null,
+    ) {
+        systemSaveNotice.text = message.orEmpty()
+        systemSaveRow?.visible(message != null)
+        if (restore != null) {
+            rendering = true
+            try {
+                systemGroup?.expanded = restore
+            } finally {
+                rendering = false
+            }
+        }
     }
 }

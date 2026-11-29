@@ -28,8 +28,10 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
+import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioSessionRecords
+import dev.ayuislands.studio.session.StudioSystemDisclosure
 import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
@@ -43,13 +45,19 @@ import java.util.UUID
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
+/** Disclosure completions are delivered in submission order on the EDT. */
+internal data class StudioSettingsWrites(
+    val retireDraft: suspend (String) -> DraftWriteResult,
+    val rememberSystemExpanded: (Boolean, (StudioDisclosureSave) -> Unit) -> Unit,
+)
+
 /** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
 internal class StudioAccentSettingsHost(
     initial: StudioDocument,
     private val variant: AyuVariant,
     otherSections: List<StudioSectionContent>,
     private val coordinator: StudioApplyCoordinator,
-    private val retireDraft: suspend (String) -> DraftWriteResult,
+    private val writes: StudioSettingsWrites,
     createAccentSection: (editAccent: (DraftRecord) -> Unit, revealSystemRule: () -> Unit) -> StudioAccentSection,
     version: String,
     openCommunityLink: (StudioCommunityLink) -> Unit,
@@ -68,8 +76,17 @@ internal class StudioAccentSettingsHost(
     private var pendingAcceptance: Submission.Retained? = null
     private var pendingRetirement: String? = null
     private var isBusy = false
+    private var savedSystemExpanded = StudioSystemDisclosure.expanded(initial.auxiliary.ui)
+    private var systemSaveGeneration = 0L
     private val accent = createAccentSection(::editAccent, ::focusAccentRule)
-    private val theme = StudioThemeControls(accent.systemAppearanceAvailable, ::editTheme, ::editAccentRule)
+    private val theme =
+        StudioThemeControls(
+            accent.systemAppearanceAvailable,
+            savedSystemExpanded,
+            ::editTheme,
+            ::editAccentRule,
+            ::rememberSystemExpanded,
+        )
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -174,7 +191,7 @@ internal class StudioAccentSettingsHost(
         }
 
     private suspend fun finishRetirement(sessionId: String): DraftWriteResult =
-        retireDraft(sessionId).also { result ->
+        writes.retireDraft(sessionId).also { result ->
             pendingRetirement = if (result is DraftWriteResult.Failed) sessionId else null
         }
 
@@ -244,6 +261,21 @@ internal class StudioAccentSettingsHost(
 
     private fun focusAccentRule() {
         theme.focusAccentRule()
+    }
+
+    private fun rememberSystemExpanded(expanded: Boolean) {
+        val generation = ++systemSaveGeneration
+        writes.rememberSystemExpanded(expanded) { result ->
+            result.confirmedExpansion?.let { savedSystemExpanded = it }
+            if (generation == systemSaveGeneration) {
+                when (result) {
+                    is StudioDisclosureSave.Saved -> theme.renderSystemSave(null)
+                    StudioDisclosureSave.Pending -> theme.renderSystemSave("System expansion save pending")
+                    is StudioDisclosureSave.Failed ->
+                        theme.renderSystemSave("Couldn't save System expansion", savedSystemExpanded)
+                }
+            }
+        }
     }
 
     private fun selectProfile(choice: StudioProfileChoice) {
