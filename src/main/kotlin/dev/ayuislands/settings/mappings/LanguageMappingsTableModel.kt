@@ -104,6 +104,6 @@ internal class LanguageMappingsTableModel(
     companion object {
         const val COLUMN_COLOR = 0
         const val COLUMN_LANGUAGE = 1
-        private val COLUMN_NAMES = listOf("Color", "Language")
+        internal val COLUMN_NAMES = listOf("Color", "Language")
     }
 }
