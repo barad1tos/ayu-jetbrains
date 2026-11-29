@@ -26,12 +26,15 @@ import dev.ayuislands.accent.toolbar.actions.LighterAccentAction
 import dev.ayuislands.accent.toolbar.actions.PinAccentAction
 import dev.ayuislands.accent.toolbar.actions.RandomAccentAction
 import dev.ayuislands.accent.toolbar.popup.IconPillButton
+import dev.ayuislands.accent.toolbar.popup.IslandsUiPill
 import dev.ayuislands.accent.toolbar.popup.PopupSwatch
+import dev.ayuislands.accent.toolbar.popup.SegmentedControl
 import dev.ayuislands.accent.toolbar.popup.ToggleTile
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.ProfileDefinition
@@ -389,8 +392,7 @@ class QuickSwitcherPopupTest {
                         ),
                         content.captured.actionTypes(),
                     )
-                    val legacyLabels = setOf("VARIANT", "More…")
-                    assertTrue(content.captured.visibleTexts().none { it in legacyLabels })
+                    assertFalse("More…" in content.captured.visibleTexts())
                     assertTrue("Glow" in content.captured.visibleTexts())
                     return content.captured
                         .descendants()
@@ -526,6 +528,151 @@ class QuickSwitcherPopupTest {
             chip.isPopupAttached,
             "Chip must clear attached ring after popup closes",
         )
+    }
+
+    @Test
+    fun `Studio confirms the theme from the IDE and lets a failed choice be retried`() {
+        stubPopupBodyDependencies()
+        val content = slot<JComponent>()
+        stubPopupBuilder(content)
+        val document = catalogTestDocument()
+        val coordinator = mockk<StudioApplyCoordinator>()
+        val outcome = CompletableDeferred<Submission<ApplyExecution>>()
+        val requested = slot<ApplyRequest>()
+        val accepted = Submission.Admitted(ApplyExecution(ApplySettlement.Accepted(document), failure = null))
+        var admission: suspend () -> Submission<ApplyExecution> = { outcome.await() }
+        coEvery { coordinator.submit(capture(requested), any()) } coAnswers { admission() }
+        coEvery { coordinator.acknowledge(any()) } returns true
+        var activeTheme = "Ayu Mirage"
+        val switchedTheme = "Ayu Mirage (Islands UI)"
+        var shouldSelectTheme = false
+        val lafManager = LafManager.getInstance()
+        var uiRefreshed = false
+        lateinit var retry: AbstractButton
+        every { lafManager.updateUI() } answers {
+            assertFalse(retry.isEnabled)
+            uiRefreshed = true
+        }
+        every { AyuLaf.currentThemeName(any()) } answers { activeTheme }
+        every {
+            AyuLaf.switchToThemeByName(switchedTheme, shouldLockEditorScheme = false, shouldApplyLater = false)
+        } answers {
+            assertTrue(SwingUtilities.isEventDispatchThread())
+            if (!shouldSelectTheme) {
+                false
+            } else {
+                activeTheme = switchedTheme
+                error("The IDE could not finish refreshing its UI")
+            }
+        }
+        val session =
+            StudioQuickSwitcherSession(
+                document,
+                TargetObservation(StudioTarget.Global, 7, TargetPresence.ACTIVE),
+                coordinator,
+                readAccent = { _, _, _ -> polyglotFallbackChain() },
+            )
+        val scope = CoroutineScope(edt)
+        lateinit var pill: IslandsUiPill
+        lateinit var variant: SegmentedControl
+        try {
+            SwingUtilities.invokeAndWait {
+                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope) {})
+                pill =
+                    content.captured
+                        .descendants()
+                        .filterIsInstance<IslandsUiPill>()
+                        .single()
+                variant =
+                    content.captured
+                        .descendants()
+                        .filterIsInstance<SegmentedControl>()
+                        .single()
+                pill.click()
+                val request = requested.captured
+                assertEquals(ApplyOrigin.QUICK_SWITCHER, request.origin)
+                assertEquals(7L, request.targetGeneration)
+                val intent =
+                    assertIs<SharedIntent.Field>(
+                        request.session.work.shared
+                            .single(),
+                    )
+                assertEquals("lastDarkAppearanceTheme", intent.after.key.name)
+                assertEquals(RawValue.Text(switchedTheme), intent.after.value)
+                assertFalse(pill.isSelected)
+                assertFalse(pill.isEnabled)
+                assertTrue(variant.components.none { it.isEnabled })
+                verify(exactly = 0) { AyuLaf.switchToThemeByName(any(), any(), any()) }
+                outcome.complete(accepted)
+            }
+            SwingUtilities.invokeAndWait {
+                assertFalse(pill.isSelected)
+                assertTrue(pill.isEnabled)
+                assertTrue(content.captured.visibleTexts().any { it.contains("retry", ignoreCase = true) })
+                admission = { Submission.Review(StudioList(listOf(AcceptanceReview.LiveSession("settings")))) }
+                pill.click()
+            }
+            SwingUtilities.invokeAndWait {
+                assertFalse(pill.isSelected)
+                assertTrue("Review required" in content.captured.visibleTexts())
+                verify(exactly = 1) { AyuLaf.switchToThemeByName(any(), any(), any()) }
+                val pending = CompletableDeferred<Submission<ApplyExecution>>()
+                admission = { pending.await() }
+                pill.click()
+                activeTheme = "Ayu Light"
+                pending.complete(accepted)
+            }
+            SwingUtilities.invokeAndWait {
+                assertEquals(AyuVariant.LIGHT, variant.selectedVariant)
+                assertFalse(pill.isEnabled)
+                verify(exactly = 1) { AyuLaf.switchToThemeByName(any(), any(), any()) }
+                activeTheme = "Ayu Mirage"
+                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope) {})
+                pill =
+                    content.captured
+                        .descendants()
+                        .filterIsInstance<IslandsUiPill>()
+                        .single()
+                admission = { accepted }
+                shouldSelectTheme = true
+                pill.click()
+            }
+            SwingUtilities.invokeAndWait {
+                assertEquals(switchedTheme, activeTheme)
+                assertTrue(pill.isSelected)
+                assertFalse(pill.isEnabled)
+                retry =
+                    content.captured
+                        .descendants()
+                        .filterIsInstance<AbstractButton>()
+                        .single { it.text == "Retry refresh" }
+                retry.doClick()
+                assertTrue(uiRefreshed)
+                assertTrue(content.captured.visibleTexts().any { it.startsWith("Theme active.") })
+                verify(exactly = 2) { AyuLaf.switchToThemeByName(any(), any(), any()) }
+
+                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope) {})
+                val opened =
+                    content.captured
+                        .descendants()
+                        .filterIsInstance<SegmentedControl>()
+                        .single()
+                val mirage =
+                    opened.components.filterIsInstance<JComponent>().single {
+                        it.accessibleContext.accessibleName == "Variant: Mirage"
+                    }
+                activeTheme = "Ayu Light"
+                mirage.click()
+                assertEquals(AyuVariant.LIGHT, opened.selectedVariant)
+                assertFalse(mirage.isEnabled)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private fun JComponent.click() {
+        dispatchEvent(MouseEvent(this, MouseEvent.MOUSE_CLICKED, 0, 0, 4, 4, 1, false))
     }
 
     private fun stubPopupBodyDependencies(
