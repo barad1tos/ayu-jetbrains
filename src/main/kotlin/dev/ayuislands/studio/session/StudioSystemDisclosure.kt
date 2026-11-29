@@ -9,6 +9,22 @@ import dev.ayuislands.studio.model.StudioField
 import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioList
 
+internal sealed interface StudioDisclosureSave {
+    val confirmedExpansion: Boolean?
+
+    data class Saved(
+        override val confirmedExpansion: Boolean,
+    ) : StudioDisclosureSave
+
+    data class Failed(
+        override val confirmedExpansion: Boolean?,
+    ) : StudioDisclosureSave
+
+    data object Pending : StudioDisclosureSave {
+        override val confirmedExpansion: Boolean? = null
+    }
+}
+
 /** One user-owned disclosure flag, independent of appearance drafts. */
 internal object StudioSystemDisclosure {
     fun expanded(ui: StudioFields): Boolean = (field(ui).value as RawValue.BooleanValue).value

@@ -28,6 +28,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
+import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioSystemDisclosure
@@ -47,7 +48,7 @@ import javax.swing.SwingUtilities
 /** Disclosure completions are delivered in submission order on the EDT. */
 internal data class StudioSettingsWrites(
     val retireDraft: suspend (String) -> DraftWriteResult,
-    val rememberSystemExpanded: (Boolean, (Submission<StudioDocument>) -> Unit) -> Unit,
+    val rememberSystemExpanded: (Boolean, (StudioDisclosureSave) -> Unit) -> Unit,
 )
 
 /** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
@@ -265,14 +266,13 @@ internal class StudioAccentSettingsHost(
     private fun rememberSystemExpanded(expanded: Boolean) {
         val generation = ++systemSaveGeneration
         writes.rememberSystemExpanded(expanded) { result ->
-            if (result is Submission.Admitted) {
-                savedSystemExpanded = StudioSystemDisclosure.expanded(result.result.auxiliary.ui)
-            }
+            result.confirmedExpansion?.let { savedSystemExpanded = it }
             if (generation == systemSaveGeneration) {
                 when (result) {
-                    is Submission.Admitted -> theme.renderSystemSave(null)
-                    is Submission.Recovery -> theme.renderSystemSave("System expansion save pending")
-                    else -> theme.renderSystemSave("Couldn't save System expansion", savedSystemExpanded)
+                    is StudioDisclosureSave.Saved -> theme.renderSystemSave(null)
+                    StudioDisclosureSave.Pending -> theme.renderSystemSave("System expansion save pending")
+                    is StudioDisclosureSave.Failed ->
+                        theme.renderSystemSave("Couldn't save System expansion", savedSystemExpanded)
                 }
             }
         }

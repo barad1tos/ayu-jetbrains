@@ -41,6 +41,7 @@ import dev.ayuislands.studio.runtime.rebindRotationOwner
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioLastProjectClose
 import dev.ayuislands.studio.session.StudioLastProjectObservation
 import dev.ayuislands.studio.session.StudioProjectOpen
@@ -356,10 +357,8 @@ class StudioProjectStoreTest {
                 val close = lastProject(before, observation)
                 val queue = Mutex()
                 val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
-                val disclosed =
-                    assertIs<Submission.Admitted<StudioDocument>>(
-                        preferences.setSystemExpanded(true, UUID.randomUUID()),
-                    ).result
+                assertEquals(StudioDisclosureSave.Saved(true), preferences.setSystemExpanded(true, UUID.randomUUID()))
+                val disclosed = assertIs<StoreLoad.Ready>(store.load()).document
                 assertNotEquals(before.auxiliary.ui, disclosed.auxiliary.ui)
 
                 val writer = StudioProjectStore(store, queue, ioDispatcher)

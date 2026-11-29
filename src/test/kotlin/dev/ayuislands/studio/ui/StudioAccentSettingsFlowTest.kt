@@ -513,6 +513,12 @@ internal object StudioAccentSettingsScenarios {
             assertTrue(host.hasVisibleText("System expansion save pending"))
             assertFalse(host.schemeSyncButton().isSelected)
             assertTrue(host.isModified)
+
+            fixture.failNextMetadataCommit()
+            host.toggleSystemDisclosure()
+            assertTrue(host.hasVisibleText("Couldn't save System expansion"))
+            assertTrue(host.shows(follow))
+            assertTrue(host.isModified)
             val restored = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
             assertTrue(restored.shows(restored.button("Follow system appearance (Light / Dark)")))
         }
