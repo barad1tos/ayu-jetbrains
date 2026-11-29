@@ -29,6 +29,7 @@ import dev.ayuislands.studio.journalRecord
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ApplyContext
+import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
@@ -127,6 +128,9 @@ import kotlin.time.Duration.Companion.seconds
 
 class StudioAccentSettingsFlowTest {
     @Test
+    fun `Quick Switcher reviews an unsaved edit in open Settings`() = StudioAccentSettingsScenarios.reviewOpenSettings()
+
+    @Test
     fun `Global keeps the visible pin through an unrelated repaint and a failed color change`() =
         StudioAccentSettingsScenarios.applyRetainedAccentToSwing()
 
@@ -186,6 +190,35 @@ internal object StudioAccentSettingsScenarios {
                 context: CoroutineContext,
                 block: Runnable,
             ) = SwingUtilities.invokeLater(block)
+        }
+
+    fun reviewOpenSettings() =
+        exercise { fixture, host ->
+            val before = fixture.document
+            val coral = AYU_ACCENT_PRESETS.first().hex
+            host.clickSwatch(coral)
+            assertEquals(coral, previewHex(host))
+            assertEquals(before, fixture.stored())
+
+            val cyan = "#5CCFE6"
+            val request = fixture.popupAccent(before, cyan)
+            val blocked = assertIs<Submission.Review>(fixture.submitPopup(request))
+            val open = assertIs<AcceptanceReview.LiveSession>(blocked.items.single()).session
+            assertEquals(before.currents, fixture.stored().currents)
+            assertEquals(fixture.originalUnderline.rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            assertTrue(host.isModified)
+
+            assertIs<DraftWriteResult.Saved>(host.cancel())
+            host.clickSwatch(coral)
+            val reopened = assertIs<Submission.Review>(fixture.submitPopup(request))
+            val renewed = assertIs<AcceptanceReview.LiveSession>(reopened.items.single()).session
+            assertNotEquals(open, renewed)
+
+            host.close()
+            val admission = assertIs<Submission.Admitted<ApplyExecution>>(fixture.submitPopup(request))
+            val accepted = assertIs<ApplySettlement.Accepted>(admission.result.settlement).document
+            assertEquals(cyan, currentAccent(accepted))
+            assertEquals(Color.decode(cyan).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
         }
 
     fun applyRetainedAccentToSwing() =
@@ -560,6 +593,8 @@ internal object StudioAccentSettingsScenarios {
             document = assertIs<StudioBootstrapResult.Ready>(bootstrap(store).load("migration")).document
         }
 
+        private var settingsCoordinator = coordinator()
+
         private fun coordinator(rotation: RotationAvailabilityObservation? = null) =
             StudioApplyCoordinator(
                 store,
@@ -584,6 +619,26 @@ internal object StudioAccentSettingsScenarios {
                         recover = { _, _ -> error("The open fixture owns its native handles") },
                     ),
             )
+
+        fun popupAccent(
+            document: StudioDocument,
+            hex: String,
+        ): ApplyRequest {
+            val target = StudioTarget.Global
+            val id = UUID.randomUUID().toString()
+            val session = requireNotNull(StudioSessionRecords.current(document, target, id, DraftId("current")))
+            val draft =
+                StudioAccentEditing.choose(
+                    session.work.drafts.single(),
+                    AyuVariant.MIRAGE,
+                    AccentHex.unsafeOf(hex),
+                )
+            val work = session.work.copy(drafts = StudioList(listOf(draft)))
+            return ApplyRequest(session.copy(generation = 1, work = work), GENERATION, ApplyOrigin.QUICK_SWITCHER)
+        }
+
+        suspend fun submitPopup(request: ApplyRequest): Submission<ApplyExecution> =
+            settingsCoordinator.submit(request, UUID.randomUUID())
 
         suspend fun closePinnedProject(rotatedColor: String? = null): StudioDocument {
             val key = StudioProjectKey("/work/a")
@@ -799,7 +854,7 @@ internal object StudioAccentSettingsScenarios {
                 StudioSettingsSection.entries.filterNot { it == StudioSettingsSection.ACCENT }.map {
                     StudioSectionContent(it, JPanel()) {}
                 },
-                coordinator(),
+                settingsCoordinator,
                 retireDraft = { id ->
                     write {
                         val result = drafts.finish(id, SessionAvailability.RETIRED, UUID.randomUUID().toString())
@@ -837,6 +892,7 @@ internal object StudioAccentSettingsScenarios {
                 files = openFiles()
                 store = StudioAppearanceStore(files)
                 drafts = StudioDraftStore(store)
+                settingsCoordinator = coordinator()
                 assertIs<StudioBootstrapResult.Ready>(bootstrap(store).load("reopen")).document
             }
 

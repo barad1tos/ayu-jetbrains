@@ -47,9 +47,14 @@ internal class StudioAccentSettingsHost(
     createAccentSection: (editAccent: (DraftRecord) -> Unit) -> StudioAccentSection,
     version: String,
     openCommunityLink: (StudioCommunityLink) -> Unit,
-) {
+) : AutoCloseable {
     private var document = initial
     private var session = newSession()
+        set(value) {
+            field = value
+            registration.update(value)
+        }
+    private val registration = coordinator.liveSettings.track(session)
     private var currentDraft = session.work.selected
     private var preview = PreviewMode.CURRENT
     private var section = StudioSettingsSection.ACCENT
@@ -80,6 +85,8 @@ internal class StudioAccentSettingsHost(
 
     private val hasAcceptedCleanup: Boolean
         get() = pendingAcceptance?.execution?.settlement is ApplySettlement.AcceptedCleanupPending
+
+    override fun close() = registration.close()
 
     suspend fun apply(
         operation: UUID,
