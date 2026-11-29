@@ -44,9 +44,10 @@ import java.util.UUID
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
+/** Disclosure completions are delivered in submission order on the EDT. */
 internal data class StudioSettingsWrites(
     val retireDraft: suspend (String) -> DraftWriteResult,
-    val rememberSystemExpanded: (Boolean) -> Unit,
+    val rememberSystemExpanded: (Boolean, (Submission<StudioDocument>) -> Unit) -> Unit,
 )
 
 /** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
@@ -74,14 +75,16 @@ internal class StudioAccentSettingsHost(
     private var pendingAcceptance: Submission.Retained? = null
     private var pendingRetirement: String? = null
     private var isBusy = false
+    private var savedSystemExpanded = StudioSystemDisclosure.expanded(initial.auxiliary.ui)
+    private var systemSaveGeneration = 0L
     private val accent = createAccentSection(::editAccent, ::focusAccentRule)
     private val theme =
         StudioThemeControls(
             accent.systemAppearanceAvailable,
-            StudioSystemDisclosure.expanded(initial.auxiliary.ui),
+            savedSystemExpanded,
             ::editTheme,
             ::editAccentRule,
-            writes.rememberSystemExpanded,
+            ::rememberSystemExpanded,
         )
     private val accentContent =
         StudioSectionContent(
@@ -257,6 +260,22 @@ internal class StudioAccentSettingsHost(
 
     private fun focusAccentRule() {
         theme.focusAccentRule()
+    }
+
+    private fun rememberSystemExpanded(expanded: Boolean) {
+        val generation = ++systemSaveGeneration
+        writes.rememberSystemExpanded(expanded) { result ->
+            if (result is Submission.Admitted) {
+                savedSystemExpanded = StudioSystemDisclosure.expanded(result.result.auxiliary.ui)
+            }
+            if (generation == systemSaveGeneration) {
+                when (result) {
+                    is Submission.Admitted -> theme.renderSystemSave(null)
+                    is Submission.Recovery -> theme.renderSystemSave("System expansion save pending")
+                    else -> theme.renderSystemSave("Couldn't save System expansion", savedSystemExpanded)
+                }
+            }
+        }
     }
 
     private fun selectProfile(choice: StudioProfileChoice) {

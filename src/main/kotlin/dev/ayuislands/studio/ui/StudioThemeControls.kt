@@ -2,6 +2,7 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.components.JBLabel
 import com.intellij.ui.dsl.builder.CollapsibleRow
 import com.intellij.ui.dsl.builder.Row
 import com.intellij.ui.dsl.builder.panel
@@ -35,6 +36,8 @@ internal class StudioThemeControls(
     private val accentRule = ComboBox(SystemAccentPolicy.entries.map { it.settingsLabel }.toTypedArray())
     private var nightThemeRow: Row? = null
     private var systemGroup: CollapsibleRow? = null
+    private val systemSaveNotice = JBLabel()
+    private var systemSaveRow: Row? = null
 
     val component =
         panel {
@@ -49,8 +52,9 @@ internal class StudioThemeControls(
                         row("System accent rule:") { cell(accentRule) }
                     }.apply {
                         expanded = systemExpanded
-                        addExpandedListener(onSystemExpanded)
+                        addExpandedListener { expanded -> if (!rendering) onSystemExpanded(expanded) }
                     }
+                systemSaveRow = row { cell(systemSaveNotice) }.visible(false)
             }
         }
 
@@ -97,6 +101,22 @@ internal class StudioThemeControls(
         SwingUtilities.invokeLater {
             accentRule.scrollRectToVisible(Rectangle(0, 0, accentRule.width, accentRule.height))
             accentRule.requestFocusInWindow()
+        }
+    }
+
+    fun renderSystemSave(
+        message: String?,
+        restore: Boolean? = null,
+    ) {
+        systemSaveNotice.text = message.orEmpty()
+        systemSaveRow?.visible(message != null)
+        if (restore != null) {
+            rendering = true
+            try {
+                systemGroup?.expanded = restore
+            } finally {
+                rendering = false
+            }
         }
     }
 }

@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.ActionLink
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
 import dev.ayuislands.accent.AccentContext
@@ -114,6 +115,7 @@ import kotlinx.coroutines.yield
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.event.MouseEvent
 import java.beans.PropertyChangeListener
 import java.nio.file.Files
 import java.nio.file.Path
@@ -464,7 +466,64 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(saved, fixture.stored())
             val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
             assertTrue(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
+
+            reopened.toggleSystemDisclosure()
+            assertFalse(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
+            val collapsed = fixture.reopen()
+            val collapsedRecords = collapsed.auxiliary.ui.records
+            assertEquals(RawValue.BooleanValue(false), collapsedRecords.single { it.key == expansion.key }.value)
+            assertEquals(otherUi, collapsedRecords.filterNot { it.key == expansion.key })
+            assertEquals(before.copy(header = collapsed.header, auxiliary = collapsed.auxiliary), collapsed)
+            val restored = fixture.host(collapsed, systemAppearanceAvailable = true)
+            assertFalse(restored.shows(restored.button("Follow system appearance (Light / Dark)")))
         }
+
+    fun applyAfterSystemDisclosure() =
+        exercise { fixture, _ ->
+            val before = fixture.stored()
+            val host = fixture.host(before, systemAppearanceAvailable = true)
+            host.schemeSyncButton().doClick()
+            host.toggleSystemDisclosure()
+            val afterDisclosure = fixture.stored()
+            assertNotEquals(before.auxiliary.ui, afterDisclosure.auxiliary.ui)
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(afterDisclosure.auxiliary, accepted.auxiliary)
+            val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
+            assertFalse(reopened.schemeSyncButton().isSelected)
+            assertTrue(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
+        }
+
+    fun reportUnconfirmedSystemDisclosure() =
+        exercise { fixture, _ ->
+            val before = fixture.stored()
+            val host = fixture.host(before, systemAppearanceAvailable = true)
+            val follow = host.button("Follow system appearance (Light / Dark)")
+            host.schemeSyncButton().doClick()
+            fixture.failNextMetadataCommit()
+            host.toggleSystemDisclosure()
+            assertFalse(host.shows(follow))
+            assertTrue(host.hasVisibleText("Couldn't save System expansion"))
+            assertFalse(host.schemeSyncButton().isSelected)
+            assertTrue(host.isModified)
+            assertEquals(before, fixture.stored())
+
+            fixture.failNextMetadataCleanup()
+            host.toggleSystemDisclosure()
+            assertTrue(host.shows(follow))
+            assertTrue(host.hasVisibleText("System expansion save pending"))
+            assertFalse(host.schemeSyncButton().isSelected)
+            assertTrue(host.isModified)
+            val restored = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
+            assertTrue(restored.shows(restored.button("Follow system appearance (Light / Dark)")))
+        }
+
+    private fun StudioAccentSettingsHost.toggleSystemDisclosure() {
+        val group = components(panel).filterIsInstance<TitledSeparator>().single { it.text == "System" }
+        group.dispatchEvent(MouseEvent(group, MouseEvent.MOUSE_RELEASED, 0, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
+    }
+
+    private fun StudioAccentSettingsHost.hasVisibleText(text: String): Boolean =
+        components(panel).filterIsInstance<JLabel>().any { it.text == text && shows(it) }
 
     private fun StudioAccentSettingsHost.shows(component: Component): Boolean =
         generateSequence(component) { it.parent }.takeWhile { it !== panel }.all { it.isVisible }
@@ -1344,7 +1403,7 @@ internal object StudioAccentSettingsScenarios {
                     StudioList(listOf(StudioAcceptedInput(source, FieldValue.Present(RawValue.Text(PINNED_ACCENT))))),
                 )
             val owner = RuntimeOwner(target, current.revision)
-            val close = StudioLastProjectClose(owner, observation, before.header.revision, accepted)
+            val close = StudioLastProjectClose(owner, observation, before, accepted)
             val result = coordinator().projects.closeLast(close, UUID.randomUUID(), StudioTargetLifetime(observation))
             return assertIs<Submission.Admitted<StudioDocument>>(result).result
         }
@@ -1553,13 +1612,9 @@ internal object StudioAccentSettingsScenarios {
                             result
                         }
                     },
-                    rememberSystemExpanded = { expanded ->
-                        runBlocking {
-                            val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
-                            assertIs<Submission.Admitted<StudioDocument>>(
-                                preferences.setSystemExpanded(expanded, UUID.randomUUID()),
-                            )
-                        }
+                    rememberSystemExpanded = { expanded, completed ->
+                        val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
+                        completed(runBlocking { preferences.setSystemExpanded(expanded, UUID.randomUUID()) })
                     },
                 ),
                 createAccentSection = { editAccent, revealSystemRule ->
@@ -1592,6 +1647,12 @@ internal object StudioAccentSettingsScenarios {
                     IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
                 )
             }
+
+        suspend fun failNextMetadataCommit() =
+            withContext(ioDispatcher) { files.arm(IoEvent(IoOperation.REPLACE, "state.xml", IoBoundary.BEFORE)) }
+
+        suspend fun failNextMetadataCleanup() =
+            withContext(ioDispatcher) { files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE)) }
 
         suspend fun reopen(): StudioDocument =
             withContext(ioDispatcher) {

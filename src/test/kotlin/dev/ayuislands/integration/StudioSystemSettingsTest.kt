@@ -24,4 +24,12 @@ class StudioSystemSettingsTest {
     @Test
     fun `the System rule reveals and persists the migrated disclosure independently of Cancel`() =
         StudioAccentSettingsScenarios.restoreSystemDisclosure()
+
+    @Test
+    fun `Apply accepts the existing draft after saving System disclosure`() =
+        StudioAccentSettingsScenarios.applyAfterSystemDisclosure()
+
+    @Test
+    fun `System disclosure reports failed or unconfirmed saves and preserves the appearance draft`() =
+        StudioAccentSettingsScenarios.reportUnconfirmedSystemDisclosure()
 }
