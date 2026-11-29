@@ -23,6 +23,8 @@ import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.StudioProjectStore
+import dev.ayuislands.studio.persistence.publishImmediately
 import dev.ayuislands.studio.persistence.recoveryPlanFor
 import dev.ayuislands.studio.runtime.RotationApplyPreparation
 import dev.ayuislands.studio.runtime.RotationCommandOutcome
@@ -65,6 +67,7 @@ internal class StudioApplyCoordinator(
     private val cancelSettlementTimeout: Duration = 5.seconds,
     private val rotationApply: StudioRotationApply = StudioRotationApply(),
 ) {
+    val projects = StudioProjectStore(store, queue, ioDispatcher)
     private val admission = StudioSubmitAdmission(store, queue, flush, observe, ioDispatcher)
     private val owners = StudioOwnerJournal(store, ioDispatcher)
     private var activeApply: ActiveOperation? = null
@@ -415,8 +418,11 @@ internal class StudioApplyCoordinator(
     ): ApplyFailure? =
         withContext(ioDispatcher) {
             if (!qualifies(lease)) return@withContext ApplyFailure.LeaseLost
-            val mayPublish = (lease as? FocusApplyLease)?.hasFocus ?: { true }
-            when (val committed = store.commit(token, runtime, mayPublish)) {
+            val committed =
+                store.commit(token, runtime) { replace ->
+                    if ((lease as? FocusApplyLease)?.hasFocus?.invoke() == false) false else publishImmediately(replace)
+                }
+            when (committed) {
                 is CommitResult.Committed -> null
                 is CommitResult.NotCommitted -> ApplyFailure.Commit(committed.issue)
                 is CommitResult.OutcomeUnknown -> ApplyFailure.Commit(committed.issue)

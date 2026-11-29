@@ -6,22 +6,29 @@ internal val transactionFileId = Regex("[A-Za-z0-9_-]{1,128}")
 
 internal fun stagePrefix(name: String): String = "$name.tmp."
 
+/** Runs the supplied move synchronously once, or returns false before moving. */
+internal typealias StatePublication = (() -> Unit) -> Boolean
+
+internal fun publishImmediately(replace: () -> Unit): Boolean {
+    replace()
+    return true
+}
+
 /** The caller validates the payload before writing. Only exact staged and replaced bytes acknowledge it. */
 internal fun StudioFiles.writeVerified(
     name: String,
     bytes: ByteArray,
     transactionId: String,
-    mayPublish: () -> Boolean = { true },
+    publish: StatePublication = ::publishImmediately,
 ) = whileWritable {
     require(transactionFileId.matches(transactionId)) { "Invalid transaction identifier" }
     removeStages(name)
     val temporary = stagePrefix(name) + transactionId
     writeStaged(temporary, bytes)
-    if (!mayPublish()) {
+    if (!publish { replace(temporary, name) }) {
         remove(temporary)
         throw StoreDataException(StoreIssue.STALE)
     }
-    replace(temporary, name)
     requireExact(name, bytes)
 }
 
