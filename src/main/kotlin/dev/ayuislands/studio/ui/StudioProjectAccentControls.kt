@@ -37,9 +37,7 @@ internal class StudioProjectAccentControls(
         project.messageBus.connect().apply {
             subscribe(
                 ProjectLanguageDetectionListener.TOPIC,
-                ProjectLanguageDetectionListener {
-                    if (component.isDisplayable) refresh()
-                },
+                ProjectLanguageDetectionListener { refresh() },
             )
         }
 
@@ -62,6 +60,7 @@ internal class StudioProjectAccentControls(
                 canMutate = canEdit,
                 canRescan = canEdit,
                 canSetFallbackToCurrentAccent = canEdit && (pinned == null || AccentHex.of(pinned) != null),
+                hasForcedLanguageEntry = mappings.hasForcedLanguageEntry(projectKey),
             ),
         )
     }

@@ -15,6 +15,9 @@ import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ExternalAccentSource
+import dev.ayuislands.accent.ProjectLanguageDetectionListener
+import dev.ayuislands.accent.ProjectLanguageDetector
+import dev.ayuislands.accent.ProjectLanguageVerdict
 import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
@@ -695,8 +698,7 @@ internal object StudioAccentSettingsScenarios {
             fixture.host(saved, overrideContext = context).use { host ->
                 host.toggleDisclosure("Overrides")
                 val before = fixture.stored()
-                val diagnostics =
-                    components(host.panel).filterIsInstance<ProjectLanguageResolutionPanel>().single { host.shows(it) }
+                val diagnostics = host.visibleDiagnostics()
                 assertTrue("Accent source: Project override" in diagnostics.currentSummaryForTest())
                 assertTrue("Kotlin (manual)" in diagnostics.currentSummaryForTest())
                 host.visiblePinTable().selectKey(key)
@@ -719,6 +721,60 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals("#73D0FF", mappings.projectAccent(key))
             }
         }
+
+    fun clearBlankLanguageRule(project: Project) =
+        exercise { fixture, _ ->
+            val key = requireNotNull(AccentResolver.projectKey(project))
+            val baseline = fixture.stored()
+            val stored =
+                fixture.applyGlobal(baseline) { work ->
+                    val blank = StudioOverrideEdit.ForceLanguage(key, "  ")
+                    work.copy(shared = StudioOverrideEdits.edit(baseline.shared.mappings, work.shared, blank))
+                }
+            val context = StudioOverrideContext(project, isLicensed = { true })
+            fixture.host(stored, overrideContext = context).use { host ->
+                host.toggleDisclosure("Overrides")
+                val before = fixture.stored().shared.mappings
+                assertTrue(StudioMappingsSnapshot(before, emptyList()).hasForcedLanguageEntry(key))
+                val diagnostics = host.visibleDiagnostics()
+                diagnostics.triggerActionForTest(ProjectLanguageResolutionPanel.CLEAR_FORCED_LANGUAGE_LABEL)
+                assertEquals(before, fixture.stored().shared.mappings)
+                assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement)
+                val reopened = StudioMappingsSnapshot(fixture.reopen().shared.mappings, emptyList())
+                assertFalse(reopened.hasForcedLanguageEntry(key))
+            }
+        }
+
+    fun refreshUnshownDiagnostics(project: Project) =
+        exercise { fixture, _ ->
+            val context = StudioOverrideContext(project, isLicensed = { true })
+            ProjectLanguageDetector.invalidate(project)
+            fixture.host(fixture.stored(), overrideContext = context).use { host ->
+                host.toggleDisclosure("Overrides")
+                val diagnostics = host.visibleDiagnostics()
+                assertFalse(diagnostics.isDisplayable)
+                assertTrue("Detection pending" in diagnostics.currentSummaryForTest())
+                val completed = CompletableDeferred<Unit>()
+                val connection = project.messageBus.connect()
+                connection.subscribe(
+                    ProjectLanguageDetectionListener.TOPIC,
+                    ProjectLanguageDetectionListener { completed.complete(Unit) },
+                )
+                try {
+                    diagnostics.triggerActionForTest(ProjectLanguageResolutionPanel.RESCAN_LABEL)
+                    withTimeout(15.seconds) { completed.await() }
+                    yield()
+                    assertNotEquals(ProjectLanguageVerdict.Cold, ProjectLanguageDetector.verdict(project))
+                    assertFalse("Detection pending" in diagnostics.currentSummaryForTest())
+                } finally {
+                    connection.disconnect()
+                    ProjectLanguageDetector.invalidate(project)
+                }
+            }
+        }
+
+    private fun StudioAccentSettingsHost.visibleDiagnostics(): ProjectLanguageResolutionPanel =
+        components(panel).filterIsInstance<ProjectLanguageResolutionPanel>().single { shows(it) }
 
     private fun StudioAccentSettingsHost.visiblePinTable(): StudioPinTable =
         components(panel).filterIsInstance<StudioPinTable>().single { shows(it) }
