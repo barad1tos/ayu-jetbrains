@@ -240,6 +240,10 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.editSystemAccentRule()
 
     @Test
+    fun `a pending system accent rule replaces a retained color only in draft`() =
+        StudioAccentSettingsScenarios.previewChangedSystemRule()
+
+    @Test
     fun `failed apply preserves newer native values`() = StudioAccentSettingsScenarios.restoreOwnedValues()
 
     @Test
@@ -408,6 +412,26 @@ internal object StudioAccentSettingsScenarios {
             val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
             assertEquals("By profile", reopened.systemAccentRule().selectedItem)
             assertTrue(reopened.button(label).isSelected)
+        }
+
+    fun previewChangedSystemRule() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject()
+            val host = fixture.host(before, systemAppearanceAvailable = true)
+            val rule = host.systemAccentRule()
+            assertEquals(PINNED_ACCENT, previewHex(host))
+
+            rule.selectedItem = "By profile"
+            assertEquals(MIGRATED_ACCENT, previewHex(host))
+            rule.selectedItem = "Off for all profiles"
+            assertEquals(PINNED_ACCENT, previewHex(host))
+            rule.selectedItem = "By profile"
+            host.button("Current").doClick()
+            assertEquals(PINNED_ACCENT, previewHex(host))
+
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertNull(requireNotNull(accepted.runtime.effectiveContinuation).accent)
+            assertEquals(MIGRATED_ACCENT, previewHex(host))
         }
 
     private fun StudioAccentSettingsHost.systemAccentRule(): JComboBox<*> =

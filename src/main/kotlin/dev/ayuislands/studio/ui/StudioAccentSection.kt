@@ -133,7 +133,7 @@ internal class StudioAccentSection(
             return view.retainedAccent ?: StudioAccentEditing.sample(view.accepted, view.variant)
         }
         val draft = view.draft
-        val retained = view.retainedAccent
+        val retained = view.retainedAccent?.takeIf { view.acceptedSystemPolicy == view.systemPolicy }
         if (retained != null && draft.tracking.intent != DraftIntent.FULL_PROFILE) {
             val changesSource =
                 StudioAccentContinuationPolicy.replacesAccent(
