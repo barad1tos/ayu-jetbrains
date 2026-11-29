@@ -6,10 +6,14 @@ import dev.ayuislands.rotation.RotationResumeInput
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.settings.mappings.toStoredDouble
 import dev.ayuislands.studio.model.AppearanceSnapshot
+import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
+import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioFields
+import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.SystemAccentPolicy
 
 /** Global compatibility policy gates the profile choice without replacing it. */
@@ -26,8 +30,40 @@ internal object StudioAccentPolicy {
         when (policy) {
             SystemAccentPolicy.FORCE_ON -> true
             SystemAccentPolicy.FORCE_OFF -> false
-            SystemAccentPolicy.BY_PROFILE -> appearance.accentValue("followSystemAccent") == RawValue.BooleanValue(true)
+            SystemAccentPolicy.BY_PROFILE -> profileFollowsSystem(appearance)
         }
+
+    fun profileFollowsSystem(appearance: AppearanceSnapshot): Boolean =
+        appearance.accentValue(FOLLOW_SYSTEM) == RawValue.BooleanValue(true)
+
+    fun editProfileFollow(
+        draft: DraftRecord,
+        followsSystem: Boolean,
+    ): DraftRecord {
+        val field =
+            draft.appearance.accent.records
+                .single { it.key.name == FOLLOW_SYSTEM }
+        return StudioDraftPolicy.edit(
+            draft,
+            FieldAddress(field.key),
+            FieldValue.Present(RawValue.BooleanValue(followsSystem)),
+        )
+    }
+
+    fun draftPolicy(
+        accepted: SystemAccentPolicy,
+        pending: StudioList<SharedIntent>,
+    ): SystemAccentPolicy = pending.filterIsInstance<SharedIntent.SystemPolicy>().lastOrNull()?.after ?: accepted
+
+    fun editPolicy(
+        accepted: SystemAccentPolicy,
+        pending: StudioList<SharedIntent>,
+        selected: SystemAccentPolicy,
+    ): StudioList<SharedIntent> {
+        val remaining = pending.filterNot { it is SharedIntent.SystemPolicy }
+        val intents = if (selected == accepted) remaining else remaining + SharedIntent.SystemPolicy(accepted, selected)
+        return StudioList(intents)
+    }
 
     fun rotationInput(
         appearance: AppearanceSnapshot,
@@ -101,4 +137,6 @@ internal object StudioAccentPolicy {
 
     private fun AppearanceSnapshot.accentValue(name: String): RawValue =
         accent.records.single { it.key.name == name }.value
+
+    private const val FOLLOW_SYSTEM = "followSystemAccent"
 }

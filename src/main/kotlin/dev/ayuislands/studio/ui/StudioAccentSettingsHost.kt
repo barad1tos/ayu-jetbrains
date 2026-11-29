@@ -20,10 +20,12 @@ import dev.ayuislands.studio.model.StudioProfileView
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioSettingsView
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
+import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioDraftPolicy
@@ -48,7 +50,7 @@ internal class StudioAccentSettingsHost(
     otherSections: List<StudioSectionContent>,
     private val coordinator: StudioApplyCoordinator,
     private val retireDraft: suspend (String) -> DraftWriteResult,
-    createAccentSection: (editAccent: (DraftRecord) -> Unit) -> StudioAccentSection,
+    createAccentSection: (editAccent: (DraftRecord) -> Unit, revealSystemRule: () -> Unit) -> StudioAccentSection,
     version: String,
     openCommunityLink: (StudioCommunityLink) -> Unit,
 ) : AutoCloseable {
@@ -66,8 +68,8 @@ internal class StudioAccentSettingsHost(
     private var pendingAcceptance: Submission.Retained? = null
     private var pendingRetirement: String? = null
     private var isBusy = false
-    private val accent = createAccentSection(::editAccent)
-    private val theme = StudioThemeControls(accent.systemAppearanceAvailable, ::editTheme)
+    private val accent = createAccentSection(::editAccent, ::focusAccentRule)
+    private val theme = StudioThemeControls(accent.systemAppearanceAvailable, ::editTheme, ::editAccentRule)
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -234,6 +236,16 @@ internal class StudioAccentSettingsHost(
         if (pending != work.shared) update(work.copy(shared = pending))
     }
 
+    private fun editAccentRule(selected: SystemAccentPolicy) {
+        val work = session.work
+        val pending = StudioAccentPolicy.editPolicy(document.shared.systemAccentPolicy, work.shared, selected)
+        if (pending != work.shared) update(work.copy(shared = pending))
+    }
+
+    private fun focusAccentRule() {
+        theme.focusAccentRule()
+    }
+
     private fun selectProfile(choice: StudioProfileChoice) {
         val work = session.work
         val selected =
@@ -259,17 +271,20 @@ internal class StudioAccentSettingsHost(
         val accepted = document.currents.global
         val isEditable = !isBusy && (authority == AuthorityStatus.READY || hasAcceptedCleanup)
         val retainedAccent = StudioAccentContinuationPolicy.retainedColor(document, StudioTarget.Global, variant)
+        val acceptedPolicy = document.shared.systemAccentPolicy
+        val draftPolicy = StudioAccentPolicy.draftPolicy(acceptedPolicy, work.shared)
         accent.render(
             StudioAccentView(
                 variant,
                 selected,
                 accepted.appearance,
-                document.shared.systemAccentPolicy,
+                draftPolicy,
                 isEditable,
                 retainedAccent,
+                acceptedPolicy,
             ),
         )
-        theme.render(StudioThemeEditing.project(document.shared.system, work.shared), isEditable)
+        theme.render(StudioThemeEditing.project(document.shared.system, work.shared), draftPolicy, isEditable)
         val profiles = profileView(selected, isEditable)
         target.render(
             StudioSettingsView(
