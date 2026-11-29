@@ -69,9 +69,14 @@ def main() -> int:
     for task in TEST_TASKS:
         try:
             reports = list((results_dir / task).glob("TEST-*.xml"))
+            if task == "test":
+                reports.extend((results_dir / "balancedUnit").glob("TEST-*.xml"))
             if not reports:
                 raise ValueError("No suite reports")
-            timings.extend(read_suite_timing(task, report) for report in reports)
+            suites = [read_suite_timing(task, report) for report in reports]
+            if len({suite["suite"] for suite in suites}) != len(suites):
+                raise ValueError("A suite was reported more than once")
+            timings.extend(suites)
         except (ParseError, KeyError, OSError, ValueError):
             print(f"Could not summarize {task} JUnit reports.", file=sys.stderr)
             return 1

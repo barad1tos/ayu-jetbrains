@@ -70,7 +70,9 @@ class CiTestWorkflowTest(unittest.TestCase):
     def test_timing_steps_require_success(self) -> None:
         steps = named_steps(load_jobs()["test"])
         self.assertEqual(
-            "xvfb-run -a scripts/gradle-retry.sh test integrationTest koverXmlReport koverVerify",
+            "xvfb-run -a scripts/gradle-retry.sh --parallel --max-workers=4 "
+            '-I scripts/ci-unit-tests.init.gradle -Dci.unitPlan="$RUNNER_TEMP/unit-balance/second.txt" '
+            "test :integrationTest :koverXmlReport :koverVerify",
             steps["Run tests with coverage"]["run"],
         )
         self.assertEqual(
@@ -192,6 +194,27 @@ class TestTimingReportTest(unittest.TestCase):
         ):
             self.assertNotIn(marker, report + result.stdout + result.stderr)
 
+    def test_second_worker_timings_are_exported_as_unit_tests(self) -> None:
+        results, output = self.timing_paths()
+        write_report(results, "test", junit_report("example.First"))
+        write_report(results, "balancedUnit", junit_report("example.Second"))
+        write_report(results, "integrationTest", junit_report("example.Integration"))
+
+        result = summarize(results, output)
+        self.assertEqual(0, result.returncode, result.stderr)
+        unit = [
+            row["suite"]
+            for row in json.loads(output.read_text())
+            if row["task"] == "test"
+        ]
+        self.assertEqual(["example.First", "example.Second"], unit)
+
+        write_report(results, "balancedUnit", junit_report("example.First"))
+        self.assertNotEqual(0, summarize(results, output).returncode)
+
+        (results / "test" / "TEST-fixture.xml").unlink()
+        self.assertEqual(0, summarize(results, output).returncode)
+
     def test_rejects_doctype_declarations(self) -> None:
         results, output = self.timing_paths()
         write_report(results, "test", junit_report("dev.ayuislands.UnitTest"))
@@ -226,6 +249,54 @@ class TestTimingReportTest(unittest.TestCase):
                 self.assertIn("integrationTest JUnit reports", result.stderr)
                 self.assertNotIn("private-", result.stdout + result.stderr)
                 self.assertFalse(output.exists())
+
+
+class UnitBalancePlanTest(unittest.TestCase):
+    def test_plan_handles_prior_timings_and_missing_history(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            seed = path / "ci-test-timings.json"
+            output = path / "second.txt"
+
+            def plan() -> list[str]:
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPTS_DIR / "plan-unit-tests.py"),
+                        str(path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(0, result.returncode, result.stderr)
+                return output.read_text().splitlines()
+
+            seed.write_text(
+                json.dumps(
+                    [
+                        {"task": "test", "suite": name, "seconds": seconds}
+                        for name, seconds in (
+                            ("example.A", 7),
+                            ("example.A$Nested", 2),
+                            ("example.B", 6),
+                            ("example.C", 3),
+                        )
+                    ]
+                    + [
+                        {
+                            "task": "integrationTest",
+                            "suite": "example.I",
+                            "seconds": 100,
+                        }
+                    ]
+                )
+            )
+            self.assertEqual(["example.B", "example.C"], plan())
+            seed.unlink()
+            self.assertEqual([], plan())
+            seed.write_text("invalid")
+            self.assertEqual([], plan())
 
 
 if __name__ == "__main__":

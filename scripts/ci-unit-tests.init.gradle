@@ -1,0 +1,52 @@
+// The root worker runs the complement, including all classes absent from history.
+def plan = new File(providers.systemProperty('ci.unitPlan').get())
+def selected = plan.readLines('UTF-8').collectMany { name ->
+    def prefix = name.replace('.', '/')
+    [prefix + '.class', prefix + '$*.class']
+}
+if (selected.empty) return
+
+settingsEvaluated { settings ->
+    def directory = new File(plan.parentFile, 'worker-project')
+    directory.mkdirs()
+    settings.include('balancedWorker')
+    settings.project(':balancedWorker').projectDir = directory
+}
+
+gradle.rootProject { root ->
+    root.afterEvaluate {
+        def second = root.project(':balancedWorker')
+        second.pluginManager.apply('org.jetbrains.kotlin.jvm')
+        second.repositories.mavenCentral()
+        second.pluginManager.apply('org.jetbrains.kotlinx.kover')
+        root.dependencies.add('kover', root.dependencies.project(path: ':balancedWorker'))
+
+        def original = root.tasks.named('test', Test).get()
+        def unitExcludes = original.excludes.toList()
+        // Resolve the IntelliJ classpath while the root project owns its configuration.
+        def classes = original.testClassesDirs.files
+        def runtime = original.classpath.files
+        original.maxParallelForks = 1
+        original.exclude(selected)
+        def worker = second.tasks.named('test', Test) {
+            useJUnitPlatform()
+            include(selected)
+            exclude(unitExcludes)
+            maxParallelForks = 1
+            workingDir = root.projectDir
+            javaLauncher = original.javaLauncher
+            testClassesDirs = second.files(classes)
+            classpath = second.files(runtime)
+            minHeapSize = original.minHeapSize
+            maxHeapSize = original.maxHeapSize
+            jvmArgs(original.jvmArgs)
+            jvmArgumentProviders.addAll(original.jvmArgumentProviders.findAll {
+                !it.class.name.toLowerCase(Locale.ROOT).contains('kover')
+            })
+            systemProperties(original.systemProperties)
+            dependsOn(root.tasks.named('prepareTest'), root.tasks.named('instrumentTestCode'))
+            reports.junitXml.outputLocation.set(root.layout.buildDirectory.dir('test-results/balancedUnit'))
+        }
+        root.tasks.named('integrationTest') { mustRunAfter(original, worker) }
+    }
+}

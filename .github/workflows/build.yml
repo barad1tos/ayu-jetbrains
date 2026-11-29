@@ -235,6 +235,9 @@ jobs:
 
   test:
     name: Test
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: ci
@@ -247,8 +250,31 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - name: Read unit timings from the latest successful main CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          history="$RUNNER_TEMP/unit-balance"
+          mkdir -p "$history"
+          if run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --branch main --event push \
+              --status success --limit 1 --json databaseId,attempt --jq '.[0] | select(. != null) | "\(.databaseId) \(.attempt)"') && [[ -n "$run" ]]; then
+            read -r id attempt <<< "$run"
+            if gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "ci-test-timings-$attempt" --dir "$history/download" &&
+                [[ -f "$history/download/ci-test-timings.json" ]]; then
+              mv "$history/download/ci-test-timings.json" "$history/"
+            else
+              echo "::warning::Unit timing artifact unavailable. Using the default test schedule."
+            fi
+          else
+            echo "::notice::No successful main timing history available."
+          fi
+      - name: Plan unit tests
+        run: python3 scripts/plan-unit-tests.py "$RUNNER_TEMP/unit-balance"
       - name: Run tests with coverage
-        run: xvfb-run -a scripts/gradle-retry.sh test integrationTest koverXmlReport koverVerify
+        run: >-
+          xvfb-run -a scripts/gradle-retry.sh --parallel --max-workers=4
+          -I scripts/ci-unit-tests.init.gradle -Dci.unitPlan="$RUNNER_TEMP/unit-balance/second.txt"
+          test :integrationTest :koverXmlReport :koverVerify
       - name: Upload coverage to Codecov
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
