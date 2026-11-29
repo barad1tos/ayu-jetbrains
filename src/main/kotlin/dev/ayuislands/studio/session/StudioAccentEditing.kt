@@ -45,9 +45,11 @@ internal object StudioAccentEditing {
                 )
             }
         val tracking = chosen.tracking
-        val recorded = address in tracking.touched || address in tracking.reapply
-        if (retained == null || retained == color || recorded) return chosen
-        return chosen.copy(tracking = tracking.copy(reapply = StudioList(tracking.reapply + address)))
+        if (retained == null || retained == color || address in tracking.touched) return chosen
+        val reapply = if (address in tracking.reapply) tracking.reapply else StudioList(tracking.reapply + address)
+        return chosen.copy(
+            tracking = tracking.copy(touched = StudioList(tracking.touched + address), reapply = reapply),
+        )
     }
 
     fun reapplies(

@@ -1,27 +1,34 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.FullIntervalReason
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.rotation.RotationOutput
 import dev.ayuislands.rotation.RotationResume
 import dev.ayuislands.rotation.RotationResumePlan
+import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.planRotationAppointment
 import dev.ayuislands.studio.model.AcceptanceBlock
+import dev.ayuislands.studio.model.AcceptanceChoices
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.CatalogCommand
 import dev.ayuislands.studio.model.CatalogStage
+import dev.ayuislands.studio.model.ConflictChoice
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftTracking
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.FieldResolution
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
@@ -42,6 +49,7 @@ import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.DecodeResult
 import dev.ayuislands.studio.persistence.StudioStateCodec
+import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioCatalogPolicy
@@ -253,6 +261,41 @@ class StudioAcceptancePlanTest {
         assertEquals(1, review.items.size)
         assertTrue(StudioApplyCandidate.hasPending(session.work))
         assertTrue(latest.sessions.isEmpty())
+    }
+
+    @Test
+    fun `keeping the newer swatch during review leaves its rotation output untouched`() {
+        val document = catalogTestDocument()
+        val base = journalRecord(document).work.drafts.single()
+        val saved = AccentHex.unsafeOf("#FFCD66")
+        val retained = AccentHex.unsafeOf("#F07178")
+        val original = StudioAccentEditing.choose(base, AyuVariant.MIRAGE, saved).appearance
+        val current = document.currents.global.copy(appearance = original)
+        val start = document.copy(currents = document.currents.copy(global = current))
+        val session = journalRecord(start)
+        val draft = StudioAccentEditing.choose(session.work.drafts.single(), AyuVariant.MIRAGE, saved, retained)
+        val pending = session.copy(work = session.work.copy(drafts = StudioList(listOf(draft))))
+        val replacement = AccentHex.unsafeOf("#F28779")
+        val coral = StudioAccentEditing.choose(session.work.drafts.single(), AyuVariant.MIRAGE, replacement)
+        val accepted = current.copy(appearance = coral.appearance, revision = current.revision + 1)
+        val owner = RuntimeOwner(StudioTarget.Global, accepted.revision)
+        val output = RotationOutput(owner, AyuVariant.MIRAGE, "#5CCFE6")
+        val rotation = RotationRuntimeCheckpoint(owner, 2, 1, 1000, output)
+        val latest =
+            start.copy(
+                currents = start.currents.copy(global = accepted),
+                runtime = start.runtime.copy(rotation = rotation),
+            )
+
+        val review = assertIs<AcceptancePlan.Review>(plan(latest, pending))
+        val conflict = assertIs<AcceptanceReview.Field>(review.items.single()).conflict
+        val decision = FieldResolution(conflict, ConflictChoice.KEEP_LATEST)
+        val choices = AcceptanceChoices(fields = StudioList(listOf(decision)))
+        val result = assertIs<AcceptancePlan.Commit>(plan(latest, pending, choices = choices))
+
+        assertEquals(accepted, result.document.currents.global)
+        assertEquals(rotation, result.document.runtime.rotation)
+        assertTrue(result.route.owners.isEmpty())
     }
 
     @Test
@@ -490,9 +533,10 @@ class StudioAcceptancePlanTest {
         session: StudioSessionRecord,
         presence: TargetPresence = TargetPresence.ACTIVE,
         rotation: RotationAvailabilityObservation? = rotationObservation,
+        choices: AcceptanceChoices = AcceptanceChoices(),
     ): AcceptancePlan =
         StudioAcceptancePlanner.plan(
-            ApplyRequest(session, 1),
+            ApplyRequest(session, 1, choices = choices),
             latest,
             ApplyContext(
                 AcceptanceObservation(

@@ -150,7 +150,7 @@ internal object StudioAcceptancePlanner {
         }
         val previous = requireNotNull(StudioTargets.current(latest, observed.target))
         val revisionChanged = previous.revision != current.revision
-        val reapply = candidate.draft.tracking.reapply
+        val reapply = StudioAcceptanceMerge.reappliedFields(candidate.draft, current.appearance)
         if (!revisionChanged && reapply.isEmpty()) return runtime
         val previousOwner = RuntimeOwner(observed.target, previous.revision)
         val checkpoint = runtime.rotation?.takeIf { it.owner == previousOwner } ?: return runtime

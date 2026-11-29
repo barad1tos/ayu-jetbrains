@@ -27,6 +27,7 @@ import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioBootstrapResult
 import dev.ayuislands.studio.journalRecord
 import dev.ayuislands.studio.model.AcceptanceObservation
+import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
@@ -134,6 +135,10 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.chooseSavedSwatch()
 
     @Test
+    fun `choosing the saved swatch requires review when Current changes`() =
+        StudioAccentSettingsScenarios.reviewSavedSwatch()
+
+    @Test
     fun `editing the retained pin replaces only the held accent`() = StudioAccentSettingsScenarios.replaceRetainedPin()
 
     @Test
@@ -232,6 +237,28 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(MIGRATED_ACCENT, currentAccent(accepted))
             assertEquals(Color.decode(MIGRATED_ACCENT).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             assertEquals(accepted, fixture.reopen())
+        }
+
+    fun reviewSavedSwatch() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject()
+            val original = fixture.host(before)
+            val concurrent = fixture.host(before)
+            val coral = AYU_ACCENT_PRESETS.first().hex
+            concurrent.clickSwatch(coral)
+            val latest = assertIs<ApplySettlement.Accepted>(concurrent.applyDraft().settlement).document
+            assertEquals(coral, currentAccent(latest))
+
+            original.clickSwatch(MIGRATED_ACCENT)
+            assertEquals(MIGRATED_ACCENT, previewHex(original))
+            val reviewed = assertIs<Submission.Review>(original.apply(UUID.randomUUID(), GENERATION))
+            val conflict = assertIs<AcceptanceReview.Field>(reviewed.items.single()).conflict
+            assertEquals(FieldAddress(LegacyFieldKey(LegacyStore.SETTINGS, "mirageAccent")), conflict.address)
+            assertEquals(FieldValue.Present(RawValue.Text(coral)), conflict.latest)
+            assertEquals(FieldValue.Present(RawValue.Text(MIGRATED_ACCENT)), conflict.mine)
+            assertEquals(coral, currentAccent(fixture.stored()))
+            assertEquals(Color.decode(coral).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            assertTrue(original.isModified)
         }
 
     fun replaceRetainedPin() =

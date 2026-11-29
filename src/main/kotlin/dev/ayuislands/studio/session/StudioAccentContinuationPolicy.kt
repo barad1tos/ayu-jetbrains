@@ -42,7 +42,8 @@ internal object StudioAccentContinuationPolicy {
         val previous = before.currents.global.appearance
         val current = after.currents.global.appearance
         val sourceChanged = before.shared.systemAccentPolicy != policy
-        val colorChanged = replacesAccent(previous, current, candidate.draft.tracking.reapply, accent.variant, policy)
+        val reapply = StudioAcceptanceMerge.reappliedFields(candidate.draft, current)
+        val colorChanged = replacesAccent(previous, current, reapply, accent.variant, policy)
         val dependencyChanged =
             accent.dependencies.any { input ->
                 sharedValue(before.shared, input.address) != sharedValue(after.shared, input.address)
