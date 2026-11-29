@@ -7,6 +7,7 @@ import dev.ayuislands.accent.toolbar.actions.CopyHexAction
 import dev.ayuislands.accent.toolbar.actions.DarkerAccentAction
 import dev.ayuislands.accent.toolbar.actions.LighterAccentAction
 import dev.ayuislands.accent.toolbar.actions.PinAccentAction
+import dev.ayuislands.accent.toolbar.actions.QuickSwitcherAccentAccess
 import dev.ayuislands.accent.toolbar.actions.RandomAccentAction
 import dev.ayuislands.accent.toolbar.popup.Density
 import dev.ayuislands.accent.toolbar.popup.IconPillButton
@@ -31,6 +32,7 @@ internal class QuickSwitcherQuickActionsRow(
     context: AccentContext,
     private val showPremiumActions: Boolean = true,
     submitPin: (() -> Unit)? = null,
+    capturedAccent: QuickSwitcherAccentAccess? = null,
 ) {
     private val pin =
         if (showPremiumActions && context is AccentContext.Ayu) {
@@ -43,16 +45,26 @@ internal class QuickSwitcherQuickActionsRow(
         JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(Density.ACTION_GAP), 0)).apply {
             isOpaque = false
             pin?.let { add(it) }
-            if (submitPin != null) return@apply
             if (showPremiumActions) {
-                add(IconPillButton(RandomAccentAction(), anchor, AllIcons.Actions.Refresh))
-                add(IconPillButton(LighterAccentAction(), anchor, AllIcons.General.ChevronUp))
-                add(IconPillButton(DarkerAccentAction(), anchor, AllIcons.General.ChevronDown))
+                add(IconPillButton(RandomAccentAction(capturedAccent), anchor, AllIcons.Actions.Refresh))
+                add(IconPillButton(LighterAccentAction(capturedAccent), anchor, AllIcons.General.ChevronUp))
+                add(IconPillButton(DarkerAccentAction(capturedAccent), anchor, AllIcons.General.ChevronDown))
             }
-            add(IconPillButton(CopyHexAction(), anchor, AllIcons.Actions.Copy))
+            add(IconPillButton(CopyHexAction(capturedAccent), anchor, AllIcons.Actions.Copy))
         }
 
-    fun setPinEnabled(enabled: Boolean) {
-        pin?.isEnabled = enabled
+    fun setCommandsEnabled(
+        enabled: Boolean,
+        hasColor: Boolean,
+        hasProject: Boolean,
+    ) {
+        component.components.filterIsInstance<IconPillButton>().forEach { button ->
+            button.isEnabled = enabled &&
+                when (button.action) {
+                    is PinAccentAction -> hasProject && hasColor
+                    is RandomAccentAction -> true
+                    else -> hasColor
+                }
+        }
     }
 }

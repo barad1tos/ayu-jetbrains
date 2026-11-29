@@ -3,11 +3,13 @@ package dev.ayuislands.studio.session
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolutionChain
+import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.studio.fields.StudioFieldEdits
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.ProfileId
@@ -15,9 +17,12 @@ import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioGlowEdit
+import dev.ayuislands.studio.model.StudioGlowField
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import kotlinx.coroutines.NonCancellable
@@ -42,10 +47,54 @@ internal class StudioQuickSwitcherSession(
     val hasProject = hasTarget && target.target is StudioTarget.Project
     val profiles = if (current == null) StudioList(emptyList()) else document.catalog
     val currentProfile = current?.source?.id
+    val systemAccentPolicy: SystemAccentPolicy get() = accepted.shared.systemAccentPolicy
+    val rotationPausedBySystemAccent: Boolean
+        get() {
+            val appearance = StudioTargets.current(accepted, target.target)?.appearance ?: return false
+            return toggleSelected(StudioQuickToggle.ROTATION) &&
+                StudioAccentPolicy.followsSystem(appearance, systemAccentPolicy)
+        }
 
-    /** The host reads confirmed runtime state for this accepted revision and captured target without blocking. */
+    /** The host returns null if the accepted revision and captured target can no longer be confirmed. */
     fun confirmedAccent(context: AccentContext): AccentResolutionChain? =
         if (hasTarget) readAccent(accepted, target, context) else null
+
+    fun toggleSelected(toggle: StudioQuickToggle): Boolean {
+        val appearance = StudioTargets.current(accepted, target.target)?.appearance ?: return false
+        val fields = if (toggle == StudioQuickToggle.GLOW) appearance.glow else appearance.accent
+        val enabled = fields.records.single { it.key.name == toggle.field }.value == RawValue.BooleanValue(true)
+        if (!enabled || toggle != StudioQuickToggle.CHROME) return enabled
+        return fields.records.any { it.key.name in chromeSurfaces && it.value == RawValue.BooleanValue(true) }
+    }
+
+    suspend fun setToggle(
+        toggle: StudioQuickToggle,
+        selected: Boolean,
+    ): Submission<ApplyExecution> =
+        submit { work, _ ->
+            val draft = work.drafts.single()
+            val next =
+                if (toggle == StudioQuickToggle.GLOW) {
+                    StudioGlowEditing.edit(draft, StudioGlowEdit.Enable(selected))
+                } else {
+                    val field =
+                        draft.appearance.accent.records
+                            .single { it.key.name == toggle.field }
+                    val origin =
+                        when {
+                            toggle != StudioQuickToggle.ROTATION -> null
+                            selected -> RotationAcceptanceOrigin.EXPLICIT_ROTATION_ENABLE
+                            else -> RotationAcceptanceOrigin.LOCAL_ROTATION_EDIT
+                        }
+                    StudioDraftPolicy.edit(
+                        draft,
+                        FieldAddress(field.key),
+                        FieldValue.Present(RawValue.BooleanValue(selected)),
+                        origin,
+                    )
+                }
+            work.copy(drafts = StudioList(listOf(next)))
+        }
 
     suspend fun activate(profileId: ProfileId): Submission<ApplyExecution> =
         submit { work, _ ->
@@ -117,4 +166,18 @@ internal class StudioQuickSwitcherSession(
         }
         return result
     }
+
+    private companion object {
+        val chromeSurfaces =
+            setOf("chromeStatusBar", "chromeMainToolbar", "chromeToolWindowStripe", "chromeNavBar", "chromePanelBorder")
+    }
+}
+
+internal enum class StudioQuickToggle(
+    val field: String,
+) {
+    CHROME("chromeTintingEnabled"),
+    GLOW(StudioGlowField.ENABLED.key.name),
+    ROTATION("accentRotationEnabled"),
+    FOLLOW_SYSTEM("followSystemAccent"),
 }

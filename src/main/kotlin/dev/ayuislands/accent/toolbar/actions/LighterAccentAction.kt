@@ -22,7 +22,11 @@ import dev.ayuislands.settings.mappings.ProjectAccentSwapService
  * unchanged hex — an "Already at maximum" balloon hint is a future
  * deliverable).
  */
-class LighterAccentAction : DumbAwareAction("Lighter", "Lighten the current accent by 5%", null) {
+class LighterAccentAction internal constructor(
+    private val capturedAccent: QuickSwitcherAccentAccess?,
+) : DumbAwareAction("Lighter", "Lighten the current accent by 5%", null) {
+    constructor() : this(null)
+
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(event: AnActionEvent) {
@@ -33,6 +37,10 @@ class LighterAccentAction : DumbAwareAction("Lighter", "Lighten the current acce
 
     override fun actionPerformed(event: AnActionEvent) {
         if (!LicenseChecker.isLicensedOrGrace()) return
+        if (capturedAccent != null) {
+            capturedAccent.transform(AccentHsl::lighten)
+            return
+        }
         val context = AccentContext.detectQuickSwitcher() ?: return
         val project = AccentApplicator.resolveFocusedProject()
         val currentHex =
