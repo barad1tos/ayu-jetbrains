@@ -102,6 +102,6 @@ internal class ProjectMappingsTableModel(
         const val COLUMN_COLOR = 0
         const val COLUMN_PROJECT = 1
         const val COLUMN_PATH = 2
-        private val COLUMN_NAMES = listOf("Color", "Project", "Path")
+        internal val COLUMN_NAMES = listOf("Color", "Project", "Path")
     }
 }

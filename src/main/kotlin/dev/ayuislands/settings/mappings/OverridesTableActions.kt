@@ -35,35 +35,11 @@ internal class OverridesTableActions(
     private val prompts: MappingPrompts = MappingPrompts(),
 ) {
     fun decorateProjectTable(showPinAction: Boolean): JComponent =
-        decorateTable(projectTable, projectActions(showPinAction))
+        decorateMappingTable(projectTable, projectActions(showPinAction))
 
-    fun decorateLanguageTable(): JComponent = decorateTable(languageTable, languageActions())
+    fun decorateLanguageTable(): JComponent = decorateMappingTable(languageTable, languageActions())
 
-    private fun decorateTable(
-        table: JBTable,
-        actions: TableActions,
-    ): JComponent {
-        val decorator =
-            ToolbarDecorator
-                .createDecorator(table)
-                .disableUpDownActions()
-                .setAddAction { actions.add() }
-                .setEditAction { actions.edit() }
-                .setRemoveAction { actions.remove() }
-                .setAddActionName("Add")
-                .setEditActionName("Edit Color")
-                .setRemoveActionName("Remove")
-                .setAddActionUpdater { _ -> actions.addEnabled() }
-                .setEditActionUpdater { _ -> actions.editEnabled() }
-                .setRemoveActionUpdater { _ -> actions.removeEnabled() }
-
-        actions.extraActions.forEach { decorator.addExtraAction(it) }
-        val wrapper = JPanel(BorderLayout())
-        wrapper.add(decorator.createPanel(), BorderLayout.CENTER)
-        return wrapper
-    }
-
-    private fun projectActions(showPinAction: Boolean): TableActions {
+    private fun projectActions(showPinAction: Boolean): MappingTableActions {
         val extras: List<AnAction> =
             if (showPinAction) {
                 listOf(
@@ -105,7 +81,7 @@ internal class OverridesTableActions(
                 emptyList()
             }
 
-        return TableActions(
+        return MappingTableActions(
             add = { mutateIfLicensed(::addProjectMapping) },
             edit = {
                 mutateIfLicensed {
@@ -130,8 +106,8 @@ internal class OverridesTableActions(
         )
     }
 
-    private fun languageActions(): TableActions =
-        TableActions(
+    private fun languageActions(): MappingTableActions =
+        MappingTableActions(
             add = { mutateIfLicensed(::addLanguageMapping) },
             edit = {
                 mutateIfLicensed {
@@ -199,16 +175,40 @@ internal class OverridesTableActions(
         remove(row)
         onChanged()
     }
+}
 
-    private data class TableActions(
-        val add: () -> Unit,
-        val edit: () -> Unit,
-        val remove: () -> Unit,
-        val addEnabled: () -> Boolean,
-        val editEnabled: () -> Boolean,
-        val removeEnabled: () -> Boolean,
-        val extraActions: List<AnAction>,
-    )
+internal data class MappingTableActions(
+    val add: () -> Unit,
+    val edit: () -> Unit,
+    val remove: () -> Unit,
+    val addEnabled: () -> Boolean,
+    val editEnabled: () -> Boolean,
+    val removeEnabled: () -> Boolean,
+    val extraActions: List<AnAction> = emptyList(),
+)
+
+internal fun decorateMappingTable(
+    table: JBTable,
+    actions: MappingTableActions,
+): JComponent {
+    val decorator =
+        ToolbarDecorator
+            .createDecorator(table)
+            .disableUpDownActions()
+            .setAddAction { actions.add() }
+            .setEditAction { actions.edit() }
+            .setRemoveAction { actions.remove() }
+            .setAddActionName("Add")
+            .setEditActionName("Edit Color")
+            .setRemoveActionName("Remove")
+            .setAddActionUpdater { _ -> actions.addEnabled() }
+            .setEditActionUpdater { _ -> actions.editEnabled() }
+            .setRemoveActionUpdater { _ -> actions.removeEnabled() }
+
+    actions.extraActions.forEach { decorator.addExtraAction(it) }
+    val wrapper = JPanel(BorderLayout())
+    wrapper.add(decorator.createPanel(), BorderLayout.CENTER)
+    return wrapper
 }
 
 internal class MappingPrompts(
