@@ -4,6 +4,7 @@ import com.intellij.ide.ui.LafManager
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.ui.popup.ComponentPopupBuilder
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
@@ -18,6 +19,7 @@ import dev.ayuislands.accent.AccentResolutionStep
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.StepOutcome
+import dev.ayuislands.accent.color.AccentHsl
 import dev.ayuislands.accent.toolbar.actions.CopyHexAction
 import dev.ayuislands.accent.toolbar.actions.DarkerAccentAction
 import dev.ayuislands.accent.toolbar.actions.LighterAccentAction
@@ -25,6 +27,7 @@ import dev.ayuislands.accent.toolbar.actions.PinAccentAction
 import dev.ayuislands.accent.toolbar.actions.RandomAccentAction
 import dev.ayuislands.accent.toolbar.popup.IconPillButton
 import dev.ayuislands.accent.toolbar.popup.PopupSwatch
+import dev.ayuislands.accent.toolbar.popup.ToggleTile
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
@@ -45,6 +48,7 @@ import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCoordinator
+import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.Submission
 import io.mockk.CapturingSlot
@@ -58,11 +62,13 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import java.awt.Component
 import java.awt.Container
+import java.awt.datatransfer.DataFlavor
 import java.awt.event.MouseEvent
 import javax.swing.AbstractButton
 import javax.swing.JComboBox
@@ -171,6 +177,9 @@ class QuickSwitcherPopupTest {
     @Test
     fun `the Free popup offers saved profiles in catalog order without activating them when browsing`() {
         stubPopupBodyDependencies()
+        mockkStatic(CopyPasteManager::class)
+        val clipboard = mockk<CopyPasteManager>(relaxed = true)
+        every { CopyPasteManager.getInstance() } returns clipboard
         val contentSlot = slot<JComponent>()
         val (_, popup) = stubPopupBuilder(contentSlot)
         val listener = slot<JBPopupListener>()
@@ -180,12 +189,14 @@ class QuickSwitcherPopupTest {
         val custom = assertIs<ProfileDefinition.User>(initial.catalog.last()).copy(name = factory.name)
         val document = initial.copy(catalog = StudioList(initial.catalog.dropLast(1) + custom))
         val current = document.currents.global.copy(source = ProfileReference(custom.id, 1))
+        val accent = polyglotFallbackChain()
+        var readbackAvailable = true
         val profiles =
             StudioQuickSwitcherSession(
                 document.copy(currents = document.currents.copy(global = current)),
                 TargetObservation(StudioTarget.Global, 1, TargetPresence.ACTIVE),
                 mockk(),
-                readAccent = { _, _, _ -> polyglotFallbackChain() },
+                readAccent = { _, _, _ -> accent.takeIf { readbackAvailable } },
             )
         val scope =
             object : CoroutineScope {
@@ -205,6 +216,18 @@ class QuickSwitcherPopupTest {
             picker.selectedIndex = 0
             assertTrue("Activate" in content.visibleTexts())
             assertTrue("PROFILE" in content.visibleTexts())
+            assertTrue("Follow system accent" in content.visibleTexts())
+            assertTrue("Glow" !in content.visibleTexts())
+            assertEquals(listOf("CopyHexAction"), content.actionTypes())
+            val copy = content.descendants().filterIsInstance<IconPillButton>().single()
+            assertIs<CopyHexAction>(copy.action).actionPerformed(mockk(relaxed = true))
+            readbackAvailable = false
+            assertIs<CopyHexAction>(copy.action).actionPerformed(mockk(relaxed = true))
+            verify(exactly = 1) {
+                (clipboard::setContents)(match { it.getTransferData(DataFlavor.stringFlavor) == accent.winner.hex })
+            }
+            verify(exactly = 1) { (clipboard::setContents)(any()) }
+            verify(exactly = 0) { AccentResolver.resolve(any(), any<AccentContext>()) }
             listener.captured.onClosed(mockk(relaxed = true))
             val activate = content.descendants().filterIsInstance<AbstractButton>().single { it.text == "Activate" }
             assertFalse(activate.isEnabled)
@@ -227,16 +250,19 @@ class QuickSwitcherPopupTest {
     }
 
     @Test
-    fun `the Studio popup swatch submits a scoped accent edit through Apply`() {
-        stubPopupBodyDependencies()
+    fun `the Studio popup swatch and premium controls submit scoped edits through Apply`() {
+        stubPopupBodyDependencies(licensed = true)
         every { AccentApplicator.applyFromHexString(any()) } answers { AccentApplyOutcome.Rejected(firstArg()) }
         val content = slot<JComponent>()
         stubPopupBuilder(content)
         val document = catalogTestDocument()
         val request = slot<ApplyRequest>()
         val coordinator = mockk<StudioApplyCoordinator>()
-        coEvery { coordinator.submit(capture(request), any()) } answers {
+        var holdApply = false
+        val allowApply = CompletableDeferred<Unit>()
+        coEvery { coordinator.submit(capture(request), any()) } coAnswers {
             val work = request.captured.session.work
+            if (holdApply) allowApply.await()
             val current = document.currents.global.copy(appearance = work.drafts.single().appearance)
             val accepted = document.copy(currents = document.currents.copy(global = current))
             Submission.Admitted(ApplyExecution(ApplySettlement.Accepted(accepted), failure = null))
@@ -258,6 +284,8 @@ class QuickSwitcherPopupTest {
             )
         val scope = CoroutineScope(edt)
         lateinit var swatch: PopupSwatch
+        lateinit var glow: ToggleTile
+        var initialGlow = false
         try {
             SwingUtilities.invokeAndWait {
                 val profiles = QuickSwitcherProfilesSection(popup, scope) {}
@@ -284,6 +312,38 @@ class QuickSwitcherPopupTest {
             }
             SwingUtilities.invokeAndWait {
                 assertTrue(swatch.selected, "The confirmed accent must replace the legacy swatch selection")
+                glow =
+                    content.captured
+                        .descendants()
+                        .filterIsInstance<ToggleTile>()
+                        .single { "Glow" in it.visibleTexts() }
+                initialGlow = glow.toggleSwitch.isSelected
+                holdApply = true
+                glow.toggleSwitch.flip()
+                val draft =
+                    request.captured.session.work.drafts
+                        .single()
+                assertEquals(!initialGlow, StudioGlowProjection.settings(draft.appearance).enabled)
+                assertEquals(initialGlow, glow.toggleSwitch.isSelected, "The indicator waits for Apply")
+                assertFalse(glow.isEnabled)
+                assertFalse(glow.toggleSwitch.isEnabled)
+                holdApply = false
+                allowApply.complete(Unit)
+            }
+            SwingUtilities.invokeAndWait {
+                assertEquals(!initialGlow, glow.toggleSwitch.isSelected)
+                val lighter =
+                    content.captured
+                        .descendants()
+                        .filterIsInstance<IconPillButton>()
+                        .single { it.action is LighterAccentAction }
+                assertIs<LighterAccentAction>(lighter.action).actionPerformed(mockk(relaxed = true))
+                val updated =
+                    request.captured.session.work.drafts
+                        .single()
+                        .appearance
+                assertEquals(AccentHsl.lighten(swatch.hex), StudioAccentEditing.sample(updated, AyuVariant.MIRAGE))
+                verify(exactly = 0) { AccentApplicator.applyFromHexString(any()) }
             }
         } finally {
             scope.cancel()
@@ -319,9 +379,19 @@ class QuickSwitcherPopupTest {
             SwingUtilities.invokeAndWait {
                 fun showPin(): IconPillButton {
                     QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(popup, scope) {})
-                    assertEquals(listOf("PinAccentAction"), content.captured.actionTypes())
-                    val legacyLabels = setOf("VARIANT", "TOGGLES", "More…")
+                    assertEquals(
+                        listOf(
+                            "PinAccentAction",
+                            "RandomAccentAction",
+                            "LighterAccentAction",
+                            "DarkerAccentAction",
+                            "CopyHexAction",
+                        ),
+                        content.captured.actionTypes(),
+                    )
+                    val legacyLabels = setOf("VARIANT", "More…")
                     assertTrue(content.captured.visibleTexts().none { it in legacyLabels })
+                    assertTrue("Glow" in content.captured.visibleTexts())
                     return content.captured
                         .descendants()
                         .filterIsInstance<IconPillButton>()

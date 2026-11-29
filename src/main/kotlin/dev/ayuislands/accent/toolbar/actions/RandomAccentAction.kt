@@ -7,6 +7,7 @@ import com.intellij.openapi.project.DumbAwareAction
 import dev.ayuislands.accent.AccentApplicator
 import dev.ayuislands.accent.AccentApplyOutcome
 import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.persistExternalManualAccentIfNeeded
 import dev.ayuislands.accent.rethrowIfCancelled
@@ -23,7 +24,11 @@ import dev.ayuislands.settings.mappings.ProjectAccentSwapService
  * around the generator + apply chain; Pattern D rejection gate on
  * `applyFromHexString` before publishing `notifyExternalApply`.
  */
-class RandomAccentAction : DumbAwareAction("Random Accent", "Pick a random readable accent", null) {
+class RandomAccentAction internal constructor(
+    private val capturedAccent: QuickSwitcherAccentAccess?,
+) : DumbAwareAction("Random Accent", "Pick a random readable accent", null) {
+    constructor() : this(null)
+
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(event: AnActionEvent) {
@@ -46,6 +51,10 @@ class RandomAccentAction : DumbAwareAction("Random Accent", "Pick a random reada
                 LOG.warn("Random: generate failed", exception)
                 return
             }
+        if (capturedAccent != null) {
+            capturedAccent.write(AccentHex.unsafeOf(hex))
+            return
+        }
         try {
             val outcome = AccentApplicator.applyFromHexString(hex)
             if (outcome !is AccentApplyOutcome.Rejected) {

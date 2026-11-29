@@ -16,7 +16,11 @@ import java.awt.datatransfer.StringSelection
  * programmatic burst across two windows never leaks a stale prior-window hex
  * (information-disclosure mitigation locked by `CopyHexActionTest`).
  */
-class CopyHexAction : DumbAwareAction("Copy Hex", "Copy the current accent hex to the clipboard", null) {
+class CopyHexAction internal constructor(
+    private val capturedAccent: QuickSwitcherAccentAccess?,
+) : DumbAwareAction("Copy Hex", "Copy the current accent hex to the clipboard", null) {
+    constructor() : this(null)
+
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(event: AnActionEvent) {
@@ -24,18 +28,19 @@ class CopyHexAction : DumbAwareAction("Copy Hex", "Copy the current accent hex t
     }
 
     override fun actionPerformed(event: AnActionEvent) {
-        val context = AccentContext.detectQuickSwitcher() ?: return
-        val project = AccentApplicator.resolveFocusedProject()
-        val hex =
-            try {
-                // Read at invocation time — no cached state. Avoids leaking
-                // a prior window's resolved hex on burst clipboard reads.
-                AccentResolver.resolve(project, context)
-            } catch (exception: RuntimeException) {
-                LOG.warn("CopyHex: resolve failed", exception)
-                return
-            }
+        val hex = (if (capturedAccent != null) capturedAccent.read()?.value else focusedAccent()) ?: return
         (CopyPasteManager.getInstance()::setContents)(StringSelection(hex))
+    }
+
+    private fun focusedAccent(): String? {
+        val context = AccentContext.detectQuickSwitcher() ?: return null
+        val project = AccentApplicator.resolveFocusedProject()
+        return try {
+            AccentResolver.resolve(project, context)
+        } catch (exception: RuntimeException) {
+            LOG.warn("CopyHex: resolve failed", exception)
+            null
+        }
     }
 
     private companion object {

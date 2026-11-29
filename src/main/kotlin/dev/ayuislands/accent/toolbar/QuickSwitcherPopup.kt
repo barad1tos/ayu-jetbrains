@@ -21,6 +21,7 @@ import dev.ayuislands.accent.AccentResolutionStep
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.StepOutcome
 import dev.ayuislands.accent.rethrowIfCancelled
+import dev.ayuislands.accent.toolbar.actions.QuickSwitcherAccentAccess
 import dev.ayuislands.accent.toolbar.popup.AccentStripe
 import dev.ayuislands.accent.toolbar.popup.BlockSeparator
 import dev.ayuislands.accent.toolbar.popup.Density
@@ -73,7 +74,7 @@ internal object QuickSwitcherPopup {
         val focusedProject = AccentApplicator.resolveFocusedProject()
 
         val isLicensed = LicenseChecker.isLicensedOrGrace()
-        val (stripe, colors, quickActions) = buildAccentControls(anchor, focusedProject, context, profiles, isLicensed)
+        val controls = buildAccentControls(anchor, focusedProject, context, profiles, isLicensed)
         val variantCard =
             when (context) {
                 is AccentContext.Ayu ->
@@ -84,22 +85,15 @@ internal object QuickSwitcherPopup {
             }
         val accentCard =
             SectionCard("Accent").apply {
-                setContent(colors)
+                setContent(controls.colors)
             }
-        val togglesCard =
-            SectionCard("Toggles").takeIf { profiles == null }?.apply {
-                setContent(
-                    QuickSwitcherRelatedTogglesSection(
-                        showPremiumToggles = isLicensed,
-                    ).component,
-                )
-            }
+        val togglesCard = SectionCard("Toggles").apply { setContent(controls.toggles) }
         val actionsCard =
-            SectionCard("Actions").takeIf { quickActions.componentCount > 0 }?.apply {
-                setContent(quickActions)
+            SectionCard("Actions").takeIf { controls.actions.componentCount > 0 }?.apply {
+                setContent(controls.actions)
             }
         val premiumCard =
-            if (isLicensed || profiles != null) {
+            if (isLicensed) {
                 null
             } else {
                 SectionCard("Premium").apply {
@@ -108,8 +102,15 @@ internal object QuickSwitcherPopup {
             }
 
         val sections =
-            listOfNotNull(stripe, profiles?.card, variantCard, accentCard, BlockSeparator(), togglesCard, actionsCard) +
-                premiumCard?.let { listOf(BlockSeparator(), it) }.orEmpty()
+            listOfNotNull(
+                controls.stripe,
+                profiles?.card,
+                variantCard,
+                accentCard,
+                BlockSeparator(),
+                togglesCard,
+                actionsCard,
+            ) + premiumCard?.let { listOf(BlockSeparator(), it) }.orEmpty()
 
         val content =
             panel {
@@ -179,6 +180,13 @@ internal object QuickSwitcherPopup {
                 initialAccent ?: fallbackChain(null)
             }
         val diagnosticsPanel = QuickSwitcherAccentDiagnosticsPanel(diagnostics)
+        val toggles =
+            QuickSwitcherRelatedTogglesSection(
+                context,
+                isLicensed,
+                profiles,
+                acceptedAccent = profiles?.let { { displayedAccent } },
+            )
         val quickActions =
             QuickSwitcherQuickActionsRow(
                 anchor = anchor,
@@ -188,12 +196,26 @@ internal object QuickSwitcherPopup {
                     profiles?.let { section ->
                         { confirmedColor?.let { section.pinAccent(context, it) } }
                     },
+                capturedAccent =
+                    profiles?.let { section ->
+                        QuickSwitcherAccentAccess(
+                            read = {
+                                if (section.canReadAccent(context)) {
+                                    AccentHex.of(confirmedAccent(section, context)?.winner?.hex)
+                                } else {
+                                    null
+                                }
+                            },
+                            write = { section.chooseAccent(context, it) },
+                        )
+                    },
             )
         val stripe = AccentStripe { if (profiles == null) resolveCurrentAccentHex(context) else displayedAccent }
         profiles?.bindAccentControls(
             updateEnabled = { enabled ->
                 accentGrid.setCommandsEnabled(enabled)
-                quickActions.setPinEnabled(enabled && profiles.canPinAccent && confirmedColor != null)
+                quickActions.setCommandsEnabled(enabled, confirmedColor != null, profiles.canPinAccent)
+                toggles.setCommandsEnabled(enabled)
             },
             refresh = {
                 val next = confirmedAccent(profiles, context)
@@ -205,16 +227,19 @@ internal object QuickSwitcherPopup {
                     accentGrid.showResolvedAccent(displayedAccent)
                     stripe.repaint()
                 }
+                toggles.refresh()
             },
         )
+        toggles.refresh()
         val colors = buildAccentContent(accentGrid.component, diagnosticsPanel)
-        return AccentControls(stripe, colors, quickActions.component)
+        return AccentControls(stripe, colors, quickActions.component, toggles.component)
     }
 
     private data class AccentControls(
         val stripe: AccentStripe,
         val colors: JComponent,
         val actions: JComponent,
+        val toggles: JComponent,
     )
 
     private fun resolveCurrentAccentHex(context: AccentContext): String =

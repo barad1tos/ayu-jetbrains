@@ -64,9 +64,13 @@ internal class ToggleSwitch(
         try {
             listener(!selectedSupplier())
         } finally {
-            isSelected = selectedSupplier()
-            repaint()
+            refreshSelection()
         }
+    }
+
+    fun refreshSelection() {
+        isSelected = selectedSupplier()
+        repaint()
     }
 
     override fun paintComponent(g: Graphics) {

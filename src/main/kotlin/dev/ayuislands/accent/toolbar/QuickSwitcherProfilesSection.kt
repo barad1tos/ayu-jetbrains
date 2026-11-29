@@ -17,6 +17,7 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
+import dev.ayuislands.studio.session.StudioQuickToggle
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -37,6 +38,8 @@ internal class QuickSwitcherProfilesSection(
     private var refreshAccent: () -> Unit = {}
     private var pendingReview = StudioList<AcceptanceReview>(emptyList())
     val canPinAccent = session.hasProject
+    val systemAccentPolicy get() = session.systemAccentPolicy
+    val rotationPausedBySystemAccent get() = session.rotationPausedBySystemAccent
     private val picker =
         ComboBox(session.profiles.toTypedArray()).apply {
             accessibleContext.accessibleName = "Saved profile"
@@ -93,6 +96,18 @@ internal class QuickSwitcherProfilesSection(
     }
 
     fun confirmedAccent(context: AccentContext) = session.confirmedAccent(context)
+
+    fun canReadAccent(context: AccentContext): Boolean = hasCurrentTheme(context)
+
+    fun toggleSelected(toggle: StudioQuickToggle): Boolean = session.toggleSelected(toggle)
+
+    fun setToggle(
+        context: AccentContext,
+        toggle: StudioQuickToggle,
+        selected: Boolean,
+    ) {
+        if (hasCurrentTheme(context)) runCommand(PopupCommand.TOGGLE) { session.setToggle(toggle, selected) }
+    }
 
     fun pinAccent(
         context: AccentContext,
@@ -259,6 +274,14 @@ private enum class PopupCommand(
         "Accent already pinned",
         "Accent could not be pinned",
         "Accent pin could not be confirmed",
+    ),
+    TOGGLE(
+        "Applying setting…",
+        "Setting saved",
+        "Setting saved",
+        "Setting already set",
+        "Setting could not be applied",
+        "Setting change could not be confirmed",
     ),
 }
 

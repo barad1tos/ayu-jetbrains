@@ -1,6 +1,7 @@
 package dev.ayuislands.accent.toolbar.actions
 
 import com.intellij.openapi.actionSystem.DefaultActionGroup
+import dev.ayuislands.accent.AccentHex
 
 /**
  * Canonical [DefaultActionGroup] for the quick-actions surface. Both the
@@ -22,4 +23,13 @@ object QuickSwitcherActionGroup {
             add(DarkerAccentAction())
             add(CopyHexAction())
         }
+}
+
+internal class QuickSwitcherAccentAccess(
+    val read: () -> AccentHex?,
+    val write: (AccentHex) -> Unit,
+) {
+    fun transform(change: (AccentHex) -> AccentHex) {
+        read()?.let { write(change(it)) }
+    }
 }

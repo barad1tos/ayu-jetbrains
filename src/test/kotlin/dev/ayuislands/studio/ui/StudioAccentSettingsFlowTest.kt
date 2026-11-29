@@ -93,6 +93,7 @@ import dev.ayuislands.studio.session.StudioLastProjectClose
 import dev.ayuislands.studio.session.StudioLastProjectObservation
 import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
+import dev.ayuislands.studio.session.StudioQuickToggle
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
@@ -183,6 +184,10 @@ class StudioAccentSettingsFlowTest {
     @Test
     fun `pinning from the popup preserves ordered mappings and survives rollback and reopen`() =
         StudioAccentSettingsScenarios.pinAccentFromPopup()
+
+    @Test
+    fun `quick system accent switch preserves the global rule through rejection and reopen`() =
+        StudioAccentSettingsScenarios.toggleSystemAccentFromPopup()
 
     @Test
     fun `Global keeps the visible pin through an unrelated repaint and a failed color change`() =
@@ -494,6 +499,35 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(before.currents, accepted.currents)
             assertEquals(before.catalog, accepted.catalog)
             assertEquals(before.sessions, accepted.sessions)
+            assertEquals(accepted, fixture.reopen())
+        }
+
+    fun toggleSystemAccentFromPopup() =
+        exercise { fixture, host ->
+            val before = fixture.document
+            val popup = fixture.openProfilePopup()
+            assertFalse(popup.toggleSelected(StudioQuickToggle.FOLLOW_SYSTEM))
+            host.clickSwatch(AYU_ACCENT_PRESETS.first().hex)
+            assertIs<Submission.Review>(popup.setToggle(StudioQuickToggle.FOLLOW_SYSTEM, true))
+            assertEquals(before.currents, fixture.stored().currents)
+            assertIs<DraftWriteResult.Saved>(host.cancel())
+            host.close()
+
+            fixture.afterEffects = { error("Native appearance change failed") }
+            assertEquals(
+                ApplySettlement.NotAccepted,
+                popup.setToggle(StudioQuickToggle.FOLLOW_SYSTEM, true).settlement(),
+            )
+            assertFalse(popup.toggleSelected(StudioQuickToggle.FOLLOW_SYSTEM))
+            assertEquals(before, fixture.stored())
+
+            fixture.afterEffects = {}
+            val settlement = popup.setToggle(StudioQuickToggle.FOLLOW_SYSTEM, true).settlement()
+            val accepted = assertIs<ApplySettlement.Accepted>(settlement).document
+            assertTrue(popup.toggleSelected(StudioQuickToggle.FOLLOW_SYSTEM))
+            assertFalse(popup.rotationPausedBySystemAccent)
+            assertEquals(before.currents.global.appearance.glow, accepted.currents.global.appearance.glow)
+            assertEquals(before.shared, accepted.shared)
             assertEquals(accepted, fixture.reopen())
         }
 
