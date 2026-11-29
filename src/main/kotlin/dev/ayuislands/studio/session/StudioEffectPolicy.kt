@@ -1,7 +1,9 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.DraftIntent
+import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.GlowDependency
@@ -10,6 +12,7 @@ import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioDomain
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioFields
+import dev.ayuislands.studio.model.StudioGlowSelection
 import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.TargetObservation
@@ -17,6 +20,53 @@ import dev.ayuislands.studio.model.TargetPresence
 
 /** Projects accepted values onto existing effect owners without accessing any native state. */
 internal object StudioEffectPolicy {
+    fun focusRoute(appearance: AppearanceSnapshot): StudioEffectRoute =
+        StudioEffectRoute(
+            owners = StudioList(StudioDomain.entries.map(::owner).sorted()),
+            glow =
+                StudioGlowSelection(
+                    fields = StudioList(appearance.glow.records.map { FieldAddress(it.key) }),
+                    dependencies = StudioList(listOf(GlowDependency.ACCENT)),
+                ),
+        )
+
+    fun allowedRoute(
+        requested: StudioEffectRoute,
+        limitations: List<EffectLimitation>,
+    ): StudioEffectRoute {
+        val blocked = limitations.filter { it.blocksEffect }.map { it.owner }.toSet()
+        val glow = allowedGlow(requested.glow, blocked)
+        val owners = requested.owners.filter { it !in blocked && (it != EffectOwner.GLOW || requiresGlow(glow)) }
+        return requested.copy(
+            owners = StudioList(owners),
+            workspace = if (EffectOwner.WORKSPACE in owners) requested.workspace else StudioList(emptyList()),
+            integrations = if (EffectOwner.ACCENT in owners) requested.integrations else StudioIntegrationSelection(),
+            glow = glow,
+            syncAppearance = EffectOwner.SYSTEM in owners && requested.syncAppearance,
+        )
+    }
+
+    private fun allowedGlow(
+        selection: StudioGlowSelection,
+        blocked: Set<EffectOwner>,
+    ): StudioGlowSelection {
+        val reclassify = EffectOwner.ACCENT !in blocked && selection.shouldReclassifyLanguage
+        if (EffectOwner.GLOW in blocked) return StudioGlowSelection(shouldReclassifyLanguage = reclassify)
+        return selection.copy(
+            dependencies =
+                StudioList(
+                    selection.dependencies.filter {
+                        it != GlowDependency.ACCENT ||
+                            EffectOwner.ACCENT !in blocked
+                    },
+                ),
+            shouldReclassifyLanguage = reclassify,
+        )
+    }
+
+    private fun requiresGlow(selection: StudioGlowSelection): Boolean =
+        selection.fields.isNotEmpty() || selection.dependencies.isNotEmpty()
+
     fun route(
         before: StudioDocument,
         candidate: ApplyCandidate.Ready,

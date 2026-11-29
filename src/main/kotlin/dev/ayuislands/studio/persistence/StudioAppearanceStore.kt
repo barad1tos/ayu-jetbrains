@@ -45,11 +45,14 @@ internal class StudioAppearanceStore(
     }
 
     /** Journals the admitted plan before the coordinator can write any of its native effects. */
-    fun prepare(plan: AcceptancePlan.Commit): PrepareResult =
+    fun prepare(
+        plan: AcceptancePlan.Commit,
+        purpose: RecoveryPurpose = RecoveryPurpose.UserAcceptance,
+    ): PrepareResult =
         prepare(
             plan.lease.documentRevision,
             plan.document,
-            recoveryPlanFor(plan),
+            recoveryPlanFor(plan, purpose),
         )
 
     @Synchronized
@@ -290,8 +293,17 @@ internal class StudioAppearanceStore(
         }
 }
 
-internal fun recoveryPlanFor(plan: AcceptancePlan.Commit): RecoveryPlan =
-    RecoveryPlan(plan.target, plan.route.owners, plan.limitations, rotationStep = plan.rotation?.candidate)
+internal fun recoveryPlanFor(
+    plan: AcceptancePlan.Commit,
+    purpose: RecoveryPurpose,
+): RecoveryPlan =
+    RecoveryPlan(
+        plan.target,
+        plan.route.owners,
+        plan.limitations,
+        rotationStep = plan.rotation?.candidate,
+        purpose = purpose,
+    )
 
 private sealed interface StorePhase {
     data object Unloaded : StorePhase

@@ -11,6 +11,7 @@ import dev.ayuislands.rotation.FullIntervalReason
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.rotation.RotationCandidate
+import dev.ayuislands.rotation.RotationHandoffKind
 import dev.ayuislands.rotation.RotationIntent
 import dev.ayuislands.rotation.RotationResume
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
@@ -32,12 +33,14 @@ import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftTracking
+import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
+import dev.ayuislands.studio.model.LimitationReason
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.RawValue
@@ -60,6 +63,7 @@ import dev.ayuislands.studio.persistence.NativeValue
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.PrepareResult
 import dev.ayuislands.studio.persistence.RecoveryPlan
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
@@ -1339,24 +1343,216 @@ class StudioApplyCoordinatorTest {
         }
 
     @Test
-    fun `readback holds rotation while focus moves to another accepted project`() {
-        val initial = catalogTestDocument()
-        val project = StudioProjectRecord(StudioProjectKey("focused"), "Focused", initial.currents.global)
-        val document = initial.copy(currents = initial.currents.copy(projects = StudioList(listOf(project))))
+    fun `focus hands the retained appointment to the incoming project without changing saved choices`() {
+        val (document, target) = focusDocument()
         exercise(document) { fixture ->
             val accepted = fixture.acceptDraft(fixture.enableRotation())
-            val context = fixture.rotationContext()
-            val focused = TargetObservation(StudioTarget.Project(project.key), 2, TargetPresence.ACTIVE)
-            val readback = fixture.rotationReadback { context.copy(target = focused) }
+            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            requireNotNull(checkpoint.output)
+            val previous = fixture.rotationContext()
+            val focused = previous.copy(target = TargetObservation(target, 2, TargetPresence.ACTIVE))
+            val readback = fixture.rotationReadback { focused }
 
             assertNull(readback.observe())
+            val execution =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitFocus(previous, focused, NEXT) { focused },
+                ).result
+            val handedOff = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            val current = requireNotNull(readback.observe()).snapshot
+            assertEquals(
+                checkpoint.copy(
+                    owner =
+                        RuntimeOwner(
+                            target,
+                            document.currents.projects
+                                .single()
+                                .current.revision,
+                        ),
+                    output = null,
+                ),
+                current.checkpoint,
+            )
+            assertEquals(1, current.intent.intervalHoursRaw)
+            assertEquals(accepted.currents, handedOff.currents)
+            assertEquals(accepted.sessions, handedOff.sessions)
+            assertEquals(accepted.shared, handedOff.shared)
+            assertEquals(StoreLoad.Ready(handedOff), fixture.store.load())
+            assertNull(fixture.preparedRotation)
+            assertEquals(Submission.NoChanges, fixture.coordinator.submitFocus(previous, focused, AFTER) { focused })
+
+            val deadline = requireNotNull(checkpoint.schedule).deadlineEpochMillis
+            val due =
+                transitionRotationRuntime(
+                    RotationRuntimeState.Loading,
+                    RotationRuntimeEvent.Reconcile(current),
+                    ClockSample(deadline, 0),
+                )
+            val command = assertIs<RotationRuntimeCommand.StepDue>(due.commands.single())
+            val commands =
+                fixture.rotationCommands(
+                    observe = readback::observe,
+                    operationId = { AFTER },
+                    completedAt = { deadline },
+                )
+            val step = assertIs<RotationCommandOutcome.Executed>(commands.execute(command))
+            val stepped = assertIs<ApplySettlement.Accepted>(step.execution.settlement).document
+            val next = requireNotNull(stepped.runtime.rotation)
+            assertEquals(current.checkpoint.owner, next.owner)
+            assertEquals(checkpoint.successfulStepSerial + 1, next.successfulStepSerial)
+            assertEquals(deadline + 3_600_000, next.schedule?.deadlineEpochMillis)
+            assertEquals(handedOff.currents, stepped.currents)
+        }
+    }
+
+    @Test
+    fun `focus after an external theme pause starts a full interval from the incoming profile`() {
+        val (document, target) = focusDocument()
+        exercise(document) { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation(variant = null))
+            val previous = fixture.rotationContext()
+            val available =
+                previous.availability.copy(
+                    current = previous.availability.current.copy(variant = AyuVariant.MIRAGE),
+                )
+            val focused =
+                previous.copy(
+                    target = TargetObservation(target, 2, TargetPresence.ACTIVE),
+                    availability = available,
+                )
+
+            val result =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitFocus(previous, focused, NEXT) { focused },
+                ).result
+
+            val handedOff = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            val checkpoint = requireNotNull(handedOff.runtime.rotation)
+            assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), checkpoint.resume)
+            assertEquals(accepted.runtime.rotation?.successfulStepSerial, checkpoint.successfulStepSerial)
+            assertNull(checkpoint.output)
+            assertNull(fixture.preparedRotation)
+            val resumed = assertIs<RotationTimingPlan.Persist>(planRotationTiming(checkpoint, 1, ROTATION_COMPLETED_AT))
+            assertEquals(ROTATION_COMPLETED_AT + 3_600_000, resumed.checkpoint.schedule?.deadlineEpochMillis)
+        }
+    }
+
+    @Test
+    fun `focus that moves again after prepare changes neither native appearance nor the appointment`() {
+        val (document, target) = focusDocument()
+        exercise(document) { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation())
+            val previous = fixture.rotationContext()
+            val requested = previous.copy(target = TargetObservation(target, 2, TargetPresence.ACTIVE))
+            var focused = requested
+            fixture.events.clear()
+            fixture.afterNextPreparation {
+                val journal = assertIs<StoreLoad.Recovering>(fixture.store.load()).journal
+                assertEquals(RecoveryPurpose.ContextHandoff(NEXT, RotationHandoffKind.FOCUS), journal.recovery.purpose)
+                focused = previous.copy(target = previous.target.copy(generation = 3))
+            }
+
+            val execution =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitFocus(previous, requested, NEXT) { focused },
+                ).result
+
+            assertEquals(ApplySettlement.NotAccepted, execution.settlement)
+            assertEquals(listOf("acquire", "release"), fixture.events)
             assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
         }
     }
 
     @Test
-    fun `readback supplies no lease while an actual rotation is pending recovery`() =
-        exercise { fixture ->
+    fun `focus onto a project with rotation Off retains the last appointment without issuing a step`() {
+        val (document, target) = focusDocument(DISABLED_PROFILE)
+        exercise(document) { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation())
+            val previous = fixture.rotationContext()
+            val focused = previous.copy(target = TargetObservation(target, 2, TargetPresence.ACTIVE))
+
+            val result =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitFocus(previous, focused, NEXT) { focused },
+                ).result
+
+            val handedOff = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            val checkpoint = requireNotNull(handedOff.runtime.rotation)
+            assertEquals(accepted.runtime.rotation?.schedule, checkpoint.schedule)
+            assertEquals(accepted.runtime.rotation?.successfulStepSerial, checkpoint.successfulStepSerial)
+            assertNull(checkpoint.output)
+            assertNull(fixture.preparedRotation)
+            val readback = requireNotNull(fixture.rotationReadback { focused }.observe())
+            assertFalse(readback.snapshot.intent.enabled)
+            assertEquals(handedOff.currents, accepted.currents)
+        }
+    }
+
+    @Test
+    fun `focus applies supported effects when the incoming font cannot be applied`() {
+        val (document, target) = focusDocument()
+        exercise(document) { fixture ->
+            val before = fixture.acceptDraft(fixture.enableRotation())
+            val previous = fixture.rotationContext()
+            val focused = previous.copy(target = TargetObservation(target, 2, TargetPresence.ACTIVE))
+            val limitation = EffectLimitation(EffectOwner.FONT, LimitationReason.UNSUPPORTED_PLATFORM)
+            val limitations = StudioList(listOf(limitation))
+            fixture.events.clear()
+            fixture.afterNextPreparation {
+                val journal = assertIs<StoreLoad.Recovering>(fixture.store.load()).journal
+                assertEquals(listOf(limitation), journal.recovery.limitations.toList())
+                assertTrue(EffectOwner.ACCENT in journal.recovery.owners)
+                assertFalse(EffectOwner.FONT in journal.recovery.owners)
+            }
+
+            val result =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitFocus(previous, focused, NEXT, limitations) { focused },
+                ).result
+
+            val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            assertEquals(before.currents, accepted.currents)
+            assertEquals(before.runtime.rotation?.schedule, accepted.runtime.rotation?.schedule)
+            assertEquals(listOf("acquire", "apply", "accept", "release"), fixture.events)
+        }
+    }
+
+    @Test
+    fun `focus rejects an obsolete or unavailable window before preparing effects`() {
+        val (document, target) = focusDocument()
+        exercise(document) { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation())
+            val previous = fixture.rotationContext()
+            val focused = previous.copy(target = TargetObservation(target, 2, TargetPresence.ACTIVE))
+            val active = previous.copy(target = previous.target.copy(generation = 3))
+            fixture.events.clear()
+            assertEquals(
+                Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
+                fixture.coordinator.submitFocus(previous, focused, NEXT) { active },
+            )
+            val unavailable = focused.copy(target = focused.target.copy(presence = TargetPresence.UNAVAILABLE))
+            assertEquals(
+                Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE),
+                fixture.coordinator.submitFocus(previous, unavailable, NEXT) { unavailable },
+            )
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+            assertTrue(fixture.events.isEmpty())
+        }
+    }
+
+    private fun focusDocument(profileId: ProfileId = ENABLED_PROFILE): Pair<StudioDocument, StudioTarget.Project> {
+        val initial = rotationProfilesDocument()
+        val profile = initial.catalog.single { it.id == profileId }
+        val key = StudioProjectKey("focused")
+        val project = StudioProjectRecord(key, "Focused", initial.currents.global.copy(appearance = profile.appearance))
+        val document = initial.copy(currents = initial.currents.copy(projects = StudioList(listOf(project))))
+        return document to StudioTarget.Project(key)
+    }
+
+    @Test
+    fun `readback and focus wait while an actual rotation is pending recovery`() {
+        val (document, target) = focusDocument()
+        exercise(document) { fixture ->
             fixture.acceptDraft(fixture.enableRotation())
             val reader = fixture.rotationReadback(context = fixture::rotationContext)
             val observed = requireNotNull(reader.observe())
@@ -1376,11 +1572,18 @@ class StudioApplyCoordinatorTest {
                     observed.lease,
                     RotationStepAttempt(NEXT),
                 )
-            assertIs<RotationStepAdmission.Prepared>(prepared)
-            assertIs<StoreLoad.Recovering>(fixture.store.load())
+            val pending = assertIs<RotationStepAdmission.Prepared>(prepared).journal
 
             assertNull(reader.observe())
+            val previous = fixture.rotationContext()
+            val focused = previous.copy(target = TargetObservation(target, 2, TargetPresence.ACTIVE))
+            fixture.events.clear()
+            val result = fixture.coordinator.submitFocus(previous, focused, AFTER) { focused }
+            assertEquals(Submission.Recovery(pending.token.transactionId), result)
+            assertEquals(pending, assertIs<StoreLoad.Recovering>(fixture.store.load()).journal)
+            assertTrue(fixture.events.isEmpty())
         }
+    }
 
     @Test
     fun `a read only rotation store reports the issue without a lease`() =

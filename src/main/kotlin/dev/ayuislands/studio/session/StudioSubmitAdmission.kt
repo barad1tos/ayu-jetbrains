@@ -31,7 +31,7 @@ internal class StudioSubmitAdmission(
         consume: suspend (AcceptancePlan.Commit) -> T,
         beforeAdmission: suspend () -> Submission<T>? = { null },
     ): Submission<T> {
-        val pending = queue.withLock { beforeAdmission() ?: blocked(load()) }
+        val pending = queue.withLock { beforeAdmission() ?: blockedSubmission(load()) }
         if (pending != null) return pending
 
         // The autosave writer may need the same queue to flush this exact record.
@@ -45,7 +45,7 @@ internal class StudioSubmitAdmission(
                         is DraftWriteResult.Failed -> Submission.FlushFailed(flushed.code)
                         is DraftWriteResult.Saved -> admit(request, operation, loaded.document, consume)
                     }
-                else -> checkNotNull(blocked(loaded))
+                else -> checkNotNull(blockedSubmission(loaded))
             }
         }
     }
@@ -82,12 +82,12 @@ internal class StudioSubmitAdmission(
     }
 
     private suspend fun load(): StoreLoad = withContext(ioDispatcher) { store.load() }
-
-    private fun blocked(loaded: StoreLoad): Submission<Nothing>? =
-        when (loaded) {
-            is StoreLoad.Ready -> null
-            is StoreLoad.Recovering -> Submission.Recovery(loaded.journal.token.transactionId)
-            is StoreLoad.ReadOnly -> Submission.StoreUnavailable(loaded.issue)
-            StoreLoad.Empty -> Submission.Blocked(AcceptanceBlock.READ_ONLY)
-        }
 }
+
+internal fun blockedSubmission(loaded: StoreLoad): Submission<Nothing>? =
+    when (loaded) {
+        is StoreLoad.Ready -> null
+        is StoreLoad.Recovering -> Submission.Recovery(loaded.journal.token.transactionId)
+        is StoreLoad.ReadOnly -> Submission.StoreUnavailable(loaded.issue)
+        StoreLoad.Empty -> Submission.Blocked(AcceptanceBlock.READ_ONLY)
+    }

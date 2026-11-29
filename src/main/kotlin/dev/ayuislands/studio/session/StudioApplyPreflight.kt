@@ -8,17 +8,13 @@ import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyPreflight
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftIntent
-import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FontAvailability
-import dev.ayuislands.studio.model.GlowDependency
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioFields
-import dev.ayuislands.studio.model.StudioGlowSelection
-import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
@@ -47,7 +43,7 @@ internal object StudioApplyPreflight {
         val target = context.observation.target
         val requested = StudioEffectPolicy.route(latest, candidate, target)
         val limitations = effects.limitations.filter { it.owner in requested.owners }
-        val route = allowedRoute(requested, limitations)
+        val route = StudioEffectPolicy.allowedRoute(requested, limitations)
         val font = requestedFont(candidate, route, target.target)
         if (font != null && (effects.font == null || StudioAcceptanceMerge.changed(effects.font.requested, font))) {
             return ApplyPreflight.Blocked(AcceptanceBlock.FONT_REFRESH)
@@ -88,43 +84,6 @@ internal object StudioApplyPreflight {
         return (before.intent.enabled || after.intent.enabled) &&
             (before != after || candidate.draft.tracking.intent == DraftIntent.FULL_PROFILE)
     }
-
-    private fun allowedRoute(
-        requested: StudioEffectRoute,
-        limitations: List<EffectLimitation>,
-    ): StudioEffectRoute {
-        val blocked = limitations.filter { it.blocksEffect }.map { it.owner }.toSet()
-        val glow = allowedGlow(requested.glow, blocked)
-        val owners = requested.owners.filter { it !in blocked && (it != EffectOwner.GLOW || requiresGlow(glow)) }
-        return requested.copy(
-            owners = StudioList(owners),
-            workspace = if (EffectOwner.WORKSPACE in owners) requested.workspace else StudioList(emptyList()),
-            integrations = if (EffectOwner.ACCENT in owners) requested.integrations else StudioIntegrationSelection(),
-            glow = glow,
-            syncAppearance = EffectOwner.SYSTEM in owners && requested.syncAppearance,
-        )
-    }
-
-    private fun allowedGlow(
-        selection: StudioGlowSelection,
-        blocked: Set<EffectOwner>,
-    ): StudioGlowSelection {
-        val reclassify = EffectOwner.ACCENT !in blocked && selection.shouldReclassifyLanguage
-        if (EffectOwner.GLOW in blocked) return StudioGlowSelection(shouldReclassifyLanguage = reclassify)
-        return selection.copy(
-            dependencies =
-                StudioList(
-                    selection.dependencies.filter {
-                        it != GlowDependency.ACCENT ||
-                            EffectOwner.ACCENT !in blocked
-                    },
-                ),
-            shouldReclassifyLanguage = reclassify,
-        )
-    }
-
-    private fun requiresGlow(selection: StudioGlowSelection): Boolean =
-        selection.fields.isNotEmpty() || selection.dependencies.isNotEmpty()
 
     private fun requestedFont(
         candidate: ApplyCandidate.Ready,
