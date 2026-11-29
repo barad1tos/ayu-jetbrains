@@ -5,10 +5,13 @@ import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
-import dev.ayuislands.studio.session.ProjectOpenPlan
+import dev.ayuislands.studio.session.ProjectMetadataPlan
+import dev.ayuislands.studio.session.StudioLastProjectClose
+import dev.ayuislands.studio.session.StudioLastProjectObservation
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.blockedSubmission
+import dev.ayuislands.studio.session.planLastProjectClose
 import dev.ayuislands.studio.session.planProjectOpen
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
@@ -16,7 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-/** First-open records use the same store and queue as native appearance acceptance. */
+/** Project lifecycle metadata uses the same store and queue as native appearance acceptance. */
 internal class StudioProjectStore(
     private val store: StudioAppearanceStore,
     private val queue: Mutex,
@@ -26,22 +29,48 @@ internal class StudioProjectStore(
     suspend fun open(
         request: StudioProjectOpen,
         operation: UUID,
-        lifetime: StudioProjectLifetime,
+        lifetime: StudioTargetLifetime<TargetObservation>,
+    ): Submission<StudioDocument> {
+        val expected = request.target
+        return submit(
+            publish = { replace ->
+                lifetime.publish({ it.sameLifetime(expected) && it.presence != TargetPresence.UNAVAILABLE }, replace)
+            },
+        ) { document ->
+            val observed = lifetime.observe()
+            if (observed == null || !observed.sameLifetime(expected)) {
+                ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
+            } else {
+                planProjectOpen(document, request.copy(target = observed), operation)
+            }
+        }
+    }
+
+    suspend fun closeLast(
+        request: StudioLastProjectClose,
+        operation: UUID,
+        lifetime: StudioTargetLifetime<StudioLastProjectObservation>,
+    ): Submission<StudioDocument> =
+        submit(publish = { replace -> lifetime.publish({ it == request.observation }, replace) }) { document ->
+            if (lifetime.observe() != request.observation) {
+                ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
+            } else {
+                planLastProjectClose(document, request, operation)
+            }
+        }
+
+    private suspend fun submit(
+        publish: StatePublication,
+        plan: (StudioDocument) -> ProjectMetadataPlan,
     ): Submission<StudioDocument> =
         queue.withLock {
             withContext(ioDispatcher) {
                 val loaded = load()
                 if (loaded !is StoreLoad.Ready) return@withContext checkNotNull(blockedSubmission(loaded))
-                val expected = request.target
-                val observed = lifetime.observe()
-                if (observed == null || !observed.sameProject(expected)) {
-                    return@withContext Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
-                }
-                when (val plan = planProjectOpen(loaded.document, request.copy(target = observed), operation)) {
-                    ProjectOpenPlan.Existing -> Submission.Admitted(loaded.document)
-                    is ProjectOpenPlan.Blocked -> Submission.Blocked(plan.reason)
-                    is ProjectOpenPlan.Initialize ->
-                        save(loaded.document, plan) { replace -> lifetime.publish(expected, replace) }
+                when (val outcome = plan(loaded.document)) {
+                    ProjectMetadataPlan.Unchanged -> Submission.Admitted(loaded.document)
+                    is ProjectMetadataPlan.Blocked -> Submission.Blocked(outcome.reason)
+                    is ProjectMetadataPlan.Commit -> save(loaded.document, outcome, publish)
                 }
             }
         }
@@ -57,7 +86,7 @@ internal class StudioProjectStore(
 
     private fun save(
         before: StudioDocument,
-        plan: ProjectOpenPlan.Initialize,
+        plan: ProjectMetadataPlan.Commit,
         publish: StatePublication,
     ): Submission<StudioDocument> {
         val recovery = RecoveryPlan(plan.target, StudioList(emptyList()), purpose = RecoveryPurpose.Metadata)
@@ -93,28 +122,28 @@ internal class StudioProjectStore(
     }
 }
 
-/** Orders a project lifetime change against the atomic state move. */
-internal class StudioProjectLifetime(
-    private var current: TargetObservation?,
+/** Orders a target lifetime change against the atomic state move. */
+internal class StudioTargetLifetime<T : Any>(
+    private var current: T?,
 ) {
     @Synchronized
-    fun observe(): TargetObservation? = current
+    fun observe(): T? = current
 
     @Synchronized
-    fun update(observation: TargetObservation?) {
+    fun update(observation: T?) {
         current = observation
     }
 
     @Synchronized
     fun publish(
-        expected: TargetObservation,
+        qualifies: (T) -> Boolean,
         replace: () -> Unit,
     ): Boolean {
         val latest = current ?: return false
-        if (!latest.sameProject(expected) || latest.presence == TargetPresence.UNAVAILABLE) return false
+        if (!qualifies(latest)) return false
         return publishImmediately(replace)
     }
 }
 
-private fun TargetObservation.sameProject(expected: TargetObservation): Boolean =
+private fun TargetObservation.sameLifetime(expected: TargetObservation): Boolean =
     target == expected.target && generation == expected.generation
