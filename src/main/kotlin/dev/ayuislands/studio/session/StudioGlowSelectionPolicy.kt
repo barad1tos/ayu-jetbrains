@@ -23,7 +23,8 @@ internal object StudioGlowSelectionPolicy {
     ): StudioGlowSelection {
         val current = requireNotNull(StudioTargets.current(before, target)).appearance
         val proposed = requireNotNull(StudioTargets.current(after, target)).appearance
-        val fields = selectFields(current.glow, proposed.glow, draft)
+        val reapplied = StudioAcceptanceMerge.reappliedFields(draft, proposed)
+        val fields = selectFields(current.glow, proposed.glow, draft.tracking.intent, reapplied)
         val hasFollowChange =
             StudioAccentPolicy.followsSystem(current, before.shared.systemAccentPolicy) !=
                 StudioAccentPolicy.followsSystem(proposed, after.shared.systemAccentPolicy)
@@ -33,7 +34,7 @@ internal object StudioGlowSelectionPolicy {
                 hasFollowChange ||
                 hasThemeSwitch ||
                 changed(current.accent, proposed.accent, StudioGlowSources.accents) ||
-                reappliesColor(draft, after.shared.systemAccentPolicy) ||
+                reappliesColor(reapplied, after.shared.systemAccentPolicy) ||
                 requestsRotation(current.accent, proposed.accent, draft.tracking.intent) ||
                 changed(before.shared.plugins, after.shared.plugins, StudioGlowSources.plugins) ||
                 changed(before.shared.mappings, after.shared.mappings, StudioGlowSources.mappings)
@@ -60,23 +61,23 @@ internal object StudioGlowSelectionPolicy {
     private fun selectFields(
         before: StudioFields,
         after: StudioFields,
-        draft: DraftRecord,
+        intent: DraftIntent,
+        reapplied: List<FieldAddress>,
     ): StudioList<FieldAddress> {
         val previous = before.records.associateBy { it.key }
-        val isFullProfile = draft.tracking.intent == DraftIntent.FULL_PROFILE
+        val isFullProfile = intent == DraftIntent.FULL_PROFILE
         val selected =
             after.records
                 .filter { isFullProfile || it.value != previous.getValue(it.key).value }
                 .map { FieldAddress(it.key) }
-        val reapplied = draft.tracking.reapply.filter { it.field in previous }
-        return StudioList((selected + reapplied).distinct())
+        return StudioList((selected + reapplied.filter { it.field in previous }).distinct())
     }
 
     private fun reappliesColor(
-        draft: DraftRecord,
+        reapplied: List<FieldAddress>,
         policy: SystemAccentPolicy,
     ): Boolean =
-        draft.tracking.reapply.any {
+        reapplied.any {
             it.field.name in StudioGlowSources.accents ||
                 (it.field.name == "followSystemAccent" && policy == SystemAccentPolicy.BY_PROFILE)
         }

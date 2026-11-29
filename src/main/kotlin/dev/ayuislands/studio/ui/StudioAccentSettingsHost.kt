@@ -22,6 +22,7 @@ import dev.ayuislands.studio.model.StudioSettingsView
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
@@ -230,8 +231,16 @@ internal class StudioAccentSettingsHost(
         val selected = work.drafts.single { it.id == work.selected }
         val accepted = document.currents.global
         val isEditable = !isBusy && (authority == AuthorityStatus.READY || hasAcceptedCleanup)
+        val retainedAccent = StudioAccentContinuationPolicy.retainedColor(document, StudioTarget.Global, variant)
         accent.render(
-            StudioAccentView(variant, selected, accepted.appearance, document.shared.systemAccentPolicy, isEditable),
+            StudioAccentView(
+                variant,
+                selected,
+                accepted.appearance,
+                document.shared.systemAccentPolicy,
+                isEditable,
+                retainedAccent,
+            ),
         )
         val profiles = profileView(selected, isEditable)
         target.render(
@@ -239,7 +248,7 @@ internal class StudioAccentSettingsHost(
                 profiles,
                 section,
                 authority,
-                StudioAccentEditing.sample(accepted.appearance, variant),
+                retainedAccent ?: StudioAccentEditing.sample(accepted.appearance, variant),
                 StudioList(emptyList()),
                 acceptedCleanupPending = hasAcceptedCleanup,
             ),

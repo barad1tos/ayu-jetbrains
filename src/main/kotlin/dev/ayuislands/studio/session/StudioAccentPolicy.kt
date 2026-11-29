@@ -6,6 +6,7 @@ import dev.ayuislands.rotation.RotationResumeInput
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.settings.mappings.toStoredDouble
 import dev.ayuislands.studio.model.AppearanceSnapshot
+import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioFields
@@ -64,12 +65,14 @@ internal object StudioAccentPolicy {
         checkpoint: RotationRuntimeCheckpoint,
         before: AppearanceSnapshot,
         after: AppearanceSnapshot,
+        reapply: List<FieldAddress>,
     ): RotationRuntimeCheckpoint {
         val output = checkpoint.output ?: return checkpoint
         if (output.owner != checkpoint.owner) return checkpoint
         val previous = StudioAccentEditing.stored(before, output.variant)
         val selected = StudioAccentEditing.stored(after, output.variant)
-        return if (previous == selected) checkpoint else checkpoint.copy(output = null)
+        val replacesOutput = previous != selected || StudioAccentEditing.reapplies(after, output.variant, reapply)
+        return if (replacesOutput) checkpoint.copy(output = null) else checkpoint
     }
 
     /** Existing language weights need reclassification only when the mapping keys or effective rules change. */

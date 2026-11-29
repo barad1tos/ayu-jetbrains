@@ -145,7 +145,7 @@ class StudioFontDraftTest {
         val draft = catalogTestWork(migrate(customizedState())).drafts.single()
         val pending = edit(draft, StudioFontEdit.Reapply)
         assertTrue(StudioDraftPolicy.isDirty(pending))
-        assertEquals(listOf(StudioDomain.FONT), StudioAcceptanceMerge.reapplyOwners(pending))
+        assertEquals(listOf(StudioDomain.FONT), StudioAcceptanceMerge.reapplyOwners(pending, pending.appearance))
         assertEquals(draft.appearance, pending.appearance)
         assertEquals(pending, edit(pending, StudioFontEdit.Reapply))
         assertFalse(StudioDraftPolicy.isDirty(StudioDraftPolicy.discard(pending)))

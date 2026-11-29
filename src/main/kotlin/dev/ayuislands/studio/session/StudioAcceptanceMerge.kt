@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.studio.fields.StudioAppearanceFields
 import dev.ayuislands.studio.model.AcceptanceChoices
 import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.AppearanceSnapshot
@@ -85,11 +86,21 @@ internal object StudioAcceptanceMerge {
     fun hasAppearanceIntent(draft: DraftRecord): Boolean =
         draft.tracking.intent == DraftIntent.FULL_PROFILE || StudioDraftPolicy.isDirty(draft)
 
-    fun reapplyOwners(draft: DraftRecord): List<StudioDomain> {
-        val keys =
-            draft.tracking.reapply
-                .map { it.field }
-                .toSet()
+    fun reappliedFields(
+        draft: DraftRecord,
+        accepted: AppearanceSnapshot,
+    ): List<FieldAddress> =
+        draft.tracking.reapply.filter { address ->
+            address !in draft.tracking.touched ||
+                StudioAppearanceFields.value(draft.appearance, address) ==
+                StudioAppearanceFields.value(accepted, address)
+        }
+
+    fun reapplyOwners(
+        draft: DraftRecord,
+        accepted: AppearanceSnapshot,
+    ): List<StudioDomain> {
+        val keys = reappliedFields(draft, accepted).map { it.field }.toSet()
         return StudioDomain.entries.filter { domain -> fields(draft.appearance, domain).records.any { it.key in keys } }
     }
 }

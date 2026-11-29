@@ -5,10 +5,12 @@ import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.settings.AyuIslandsPreviewPanel
 import dev.ayuislands.studio.model.AppearanceSnapshot
+import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.SystemAccentPolicy
+import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import java.awt.BorderLayout
@@ -22,6 +24,7 @@ internal data class StudioAccentView(
     val accepted: AppearanceSnapshot,
     val systemPolicy: SystemAccentPolicy,
     val isEditable: Boolean,
+    val retainedAccent: AccentHex? = null,
 )
 
 /** The Settings EDT owns this local sample. The host owns draft selection and acceptance. */
@@ -75,12 +78,34 @@ internal class StudioAccentSection(
     private fun preview(selected: PreviewMode) {
         mode = selected
         val view = rendered ?: return
-        val appearance = if (selected == PreviewMode.CURRENT) view.accepted else view.draft.appearance
-        val color = StudioAccentEditing.sample(appearance, view.variant)
+        val color = previewAccent(view, selected)
         sample.previewAccentHex = color.value
         previewColor.text = "Global accent sample · ${color.value}"
         sampleView.accessibleContext.accessibleDescription = previewColor.text
         sample.updatePreview()
+    }
+
+    private fun previewAccent(
+        view: StudioAccentView,
+        selected: PreviewMode,
+    ): AccentHex {
+        if (selected == PreviewMode.CURRENT) {
+            return view.retainedAccent ?: StudioAccentEditing.sample(view.accepted, view.variant)
+        }
+        val draft = view.draft
+        val retained = view.retainedAccent
+        if (retained != null && draft.tracking.intent != DraftIntent.FULL_PROFILE) {
+            val changesSource =
+                StudioAccentContinuationPolicy.replacesAccent(
+                    view.accepted,
+                    draft.appearance,
+                    draft.tracking.reapply,
+                    view.variant,
+                    view.systemPolicy,
+                )
+            if (!changesSource) return retained
+        }
+        return StudioAccentEditing.sample(draft.appearance, view.variant)
     }
 
     private fun edit(pick: (StudioAccentView) -> AccentHex?) {
@@ -88,7 +113,7 @@ internal class StudioAccentSection(
         val color = pick(before) ?: return
         val current = editableView() ?: return
         if (!sameColorTarget(before, current)) return
-        val next = StudioAccentEditing.choose(current.draft, current.variant, color)
+        val next = StudioAccentEditing.choose(current.draft, current.variant, color, current.retainedAccent)
         if (next != current.draft) onDraftChanged(next)
     }
 
@@ -98,9 +123,11 @@ internal class StudioAccentSection(
     private fun sameColorTarget(
         before: StudioAccentView,
         current: StudioAccentView,
-    ): Boolean =
-        before.draft.id == current.draft.id &&
-            before.variant == current.variant &&
+    ): Boolean {
+        val sameDraft = before.draft.id == current.draft.id && before.variant == current.variant
+        val sameSwatch =
             StudioAccentEditing.stored(before.draft.appearance, before.variant) ==
-            StudioAccentEditing.stored(current.draft.appearance, current.variant)
+                StudioAccentEditing.stored(current.draft.appearance, current.variant)
+        return sameDraft && before.retainedAccent == current.retainedAccent && sameSwatch
+    }
 }

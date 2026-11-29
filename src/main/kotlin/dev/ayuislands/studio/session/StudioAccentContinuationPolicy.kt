@@ -1,0 +1,80 @@
+package dev.ayuislands.studio.session
+
+import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.studio.fields.StudioFieldValues
+import dev.ayuislands.studio.model.AppearanceSnapshot
+import dev.ayuislands.studio.model.ApplyCandidate
+import dev.ayuislands.studio.model.DraftIntent
+import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.FieldValue
+import dev.ayuislands.studio.model.SharedPreferences
+import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioEffectiveContinuation
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.SystemAccentPolicy
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
+
+/** Retain the no-project accent until the accepted intent replaces its source. */
+internal object StudioAccentContinuationPolicy {
+    fun retainedColor(
+        document: StudioDocument,
+        target: StudioTarget,
+        variant: AyuVariant?,
+    ): AccentHex? {
+        if (target != StudioTarget.Global) return null
+        val held = document.runtime.effectiveContinuation?.accent ?: return null
+        return if (held.variant == variant) AccentHex.of(held.resolved.hex) else null
+    }
+
+    fun afterApply(
+        before: StudioDocument,
+        candidate: ApplyCandidate.Ready,
+        observed: TargetObservation,
+    ): StudioEffectiveContinuation? {
+        val continuation = candidate.document.runtime.effectiveContinuation ?: return null
+        if (observed.target != StudioTarget.Global || observed.presence != TargetPresence.ACTIVE) return continuation
+        if (candidate.draft.tracking.intent == DraftIntent.FULL_PROFILE) return null
+        val accent = continuation.accent ?: return continuation
+        val after = candidate.document
+        val policy = after.shared.systemAccentPolicy
+        val previous = before.currents.global.appearance
+        val current = after.currents.global.appearance
+        val sourceChanged = before.shared.systemAccentPolicy != policy
+        val reapply = StudioAcceptanceMerge.reappliedFields(candidate.draft, current)
+        val colorChanged = replacesAccent(previous, current, reapply, accent.variant, policy)
+        val dependencyChanged =
+            accent.dependencies.any { input ->
+                sharedValue(before.shared, input.address) != sharedValue(after.shared, input.address)
+            }
+        return if (sourceChanged || colorChanged || dependencyChanged) {
+            continuation.copy(accent = null)
+        } else {
+            continuation
+        }
+    }
+
+    fun replacesAccent(
+        before: AppearanceSnapshot,
+        after: AppearanceSnapshot,
+        reapply: List<FieldAddress>,
+        variant: AyuVariant?,
+        policy: SystemAccentPolicy,
+    ): Boolean {
+        val followsSystem = StudioAccentPolicy.followsSystem(after, policy)
+        if (StudioAccentPolicy.followsSystem(before, policy) != followsSystem) return true
+        if (variant == null || followsSystem) return false
+        return StudioAccentEditing.reapplies(after, variant, reapply) ||
+            StudioAccentEditing.stored(before, variant) != StudioAccentEditing.stored(after, variant)
+    }
+
+    private fun sharedValue(
+        preferences: SharedPreferences,
+        address: FieldAddress,
+    ): FieldValue? =
+        sequenceOf(preferences.mappings, preferences.system, preferences.plugins)
+            .flatMap { it.records.asSequence() }
+            .firstOrNull { it.key == address.field }
+            ?.let { StudioFieldValues.value(it, address.part) }
+}

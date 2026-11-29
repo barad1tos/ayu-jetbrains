@@ -68,7 +68,7 @@ internal object StudioEffectPolicy {
         val current = requireNotNull(StudioTargets.current(before, observed.target)).appearance
         val proposed = requireNotNull(StudioTargets.current(candidate.document, observed.target)).appearance
         val draft = candidate.draft
-        val reapply = StudioAcceptanceMerge.reapplyOwners(draft)
+        val reapply = StudioAcceptanceMerge.reapplyOwners(draft, proposed)
         return buildSet {
             for (domain in StudioDomain.entries) {
                 if (domain == StudioDomain.GLOW) continue

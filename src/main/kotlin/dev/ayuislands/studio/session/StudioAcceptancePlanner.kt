@@ -57,7 +57,10 @@ internal object StudioAcceptancePlanner {
         val current = requireNotNull(StudioTargets.current(candidate, target))
         val rotation = rotationAfterApply(latest, ready.candidate, current, observed, ready.rotationAvailability)
         val rotationOwnsRebind = rotation != null
-        val runtime = runtimeAfterLocalEdit(latest, ready.candidate, current, observed, rotationOwnsRebind)
+        val continuation = StudioAccentContinuationPolicy.afterApply(latest, ready.candidate, observed)
+        val runtime =
+            runtimeAfterLocalEdit(latest, ready.candidate, current, observed, rotationOwnsRebind)
+                .copy(effectiveContinuation = continuation)
         val revision = ready.lease.documentRevision + 1
         val appliesAppearance = StudioAcceptanceMerge.hasAppearanceIntent(ready.candidate.draft)
         val sessions =
@@ -146,7 +149,9 @@ internal object StudioAcceptancePlanner {
             return runtime
         }
         val previous = requireNotNull(StudioTargets.current(latest, observed.target))
-        if (previous.revision == current.revision) return runtime
+        val revisionChanged = previous.revision != current.revision
+        val reapply = StudioAcceptanceMerge.reappliedFields(candidate.draft, current.appearance)
+        if (!revisionChanged && reapply.isEmpty()) return runtime
         val previousOwner = RuntimeOwner(observed.target, previous.revision)
         val checkpoint = runtime.rotation?.takeIf { it.owner == previousOwner } ?: return runtime
         val nextCheckpoint =
@@ -154,9 +159,10 @@ internal object StudioAcceptancePlanner {
                 checkpoint,
                 previous.appearance,
                 current.appearance,
+                reapply,
             )
         val updated = runtime.copy(rotation = nextCheckpoint)
-        if (rotationOwnsRebind) return updated
+        if (rotationOwnsRebind || !revisionChanged) return updated
         return rebindRotationOwner(
             updated,
             previousOwner,
