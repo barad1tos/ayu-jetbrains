@@ -28,13 +28,17 @@ import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioSessionRecords
+import dev.ayuislands.studio.session.StudioThemeEdit
+import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.awt.BorderLayout
 import java.util.UUID
+import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
 /** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
@@ -63,10 +67,20 @@ internal class StudioAccentSettingsHost(
     private var pendingRetirement: String? = null
     private var isBusy = false
     private val accent = createAccentSection(::editAccent)
+    private val theme = StudioThemeControls(accent.systemAppearanceAvailable, ::editTheme)
+    private val accentContent =
+        StudioSectionContent(
+            StudioSettingsSection.ACCENT,
+            JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
+                add(accent.content.component, BorderLayout.NORTH)
+                add(theme.component, BorderLayout.CENTER)
+            },
+            accent.content.preview,
+        )
 
     val panel =
         StudioSettingsPanel(
-            listOf(accent.content) + otherSections,
+            listOf(accentContent) + otherSections,
             version = version,
             selectProfile = ::selectProfile,
             selectPreview = { mode ->
@@ -214,6 +228,12 @@ internal class StudioAccentSettingsHost(
         update(work.copy(drafts = StudioList(drafts)))
     }
 
+    private fun editTheme(edit: StudioThemeEdit) {
+        val work = session.work
+        val pending = StudioThemeEditing.edit(document.shared.system, work.shared, edit)
+        if (pending != work.shared) update(work.copy(shared = pending))
+    }
+
     private fun selectProfile(choice: StudioProfileChoice) {
         val work = session.work
         val selected =
@@ -249,6 +269,7 @@ internal class StudioAccentSettingsHost(
                 retainedAccent,
             ),
         )
+        theme.render(StudioThemeEditing.project(document.shared.system, work.shared), isEditable)
         val profiles = profileView(selected, isEditable)
         target.render(
             StudioSettingsView(

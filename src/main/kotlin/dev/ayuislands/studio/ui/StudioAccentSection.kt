@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.TitledSeparator
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
@@ -32,6 +33,7 @@ internal class StudioAccentSection(
     private val onDraftChanged: (DraftRecord) -> Unit,
     private val chooseCustom: (AccentHex) -> AccentHex?,
     private val shuffleColor: (AyuVariant) -> AccentHex,
+    val systemAppearanceAvailable: Boolean = SystemInfo.isMac,
 ) {
     private val spacing = StudioUiTokens.spacing()
     private val sample = AyuIslandsPreviewPanel().apply { previewGlowEnabled = false }
