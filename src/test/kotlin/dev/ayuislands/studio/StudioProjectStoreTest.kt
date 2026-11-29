@@ -41,6 +41,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioLastProjectClose
+import dev.ayuislands.studio.session.StudioLastProjectObservation
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
@@ -288,15 +289,16 @@ class StudioProjectStoreTest {
     @Test
     fun `closing the last project retains the pin and rotation separately from Global choices`() =
         runBlocking {
-            val global = TargetObservation(StudioTarget.Global, 2, TargetPresence.ACTIVE)
-            val lifetime = StudioTargetLifetime(global)
-            val accepted =
+            val observation = lastProjectObservation()
+            val lifetime = StudioTargetLifetime(observation)
+            val (accepted, savedDraft) =
                 StudioAppearanceStore(openStudioFiles(studio)).use { store ->
                     val active = activateProject(store)
-                    assertIs<DraftWriteResult.Saved>(StudioDraftStore(store).save(journalRecord(active), "keep-draft"))
+                    val saved = editedJournalRecord(active)
+                    assertIs<DraftWriteResult.Saved>(StudioDraftStore(store).save(saved, "keep-draft"))
                     val before = assertIs<StoreLoad.Ready>(store.load()).document
                     assertEquals(1, before.sessions.size)
-                    val close = lastProject(before, global)
+                    val close = lastProject(before, observation)
                     val writer = projects(store)
                     val result = writer.closeLast(close, UUID.randomUUID(), lifetime)
                     val after = assertIs<Submission.Admitted<StudioDocument>>(result).result
@@ -320,11 +322,12 @@ class StudioProjectStoreTest {
                     assertEquals(before.shared, after.shared)
                     assertEquals(before.sessions, after.sessions)
                     assertEquals(Submission.Admitted(after), writer.closeLast(close, UUID.randomUUID(), lifetime))
-                    after
+                    after to saved
                 }
             StudioAppearanceStore(openStudioFiles(studio)).use { reopened ->
                 val restored = assertIs<StoreLoad.Ready>(reopened.load()).document
                 assertEquals(accepted, restored)
+                assertEquals(savedDraft, restored.sessions.single { it.id == savedDraft.id })
                 val session =
                     requireNotNull(
                         StudioSessionRecords.current(restored, StudioTarget.Global, "global", DraftId("continuity")),
@@ -344,32 +347,44 @@ class StudioProjectStoreTest {
     @Test
     fun `last close cannot replace Global from an old appearance or newer focus`() =
         runBlocking {
-            val global = TargetObservation(StudioTarget.Global, 2, TargetPresence.ACTIVE)
-            val lifetime = StudioTargetLifetime(global)
-            val incoming = project.copy(generation = 3, presence = TargetPresence.ACTIVE)
+            val observation = lastProjectObservation()
+            val lifetime = StudioTargetLifetime(observation)
+            val replacement = observation.copy(outgoing = project.copy(generation = 3))
             val actual = openStudioFiles(studio)
-            var loseFocus = false
+            var reopenDuringStaging = false
             val files =
                 object : StudioFiles by actual {
                     override fun read(name: String): ByteArray? =
                         actual.read(name).also {
-                            if (loseFocus && name.startsWith("state.xml.tmp.")) lifetime.update(incoming)
+                            if (reopenDuringStaging && name.startsWith("state.xml.tmp.")) lifetime.update(replacement)
                         }
                 }
             StudioAppearanceStore(files).use { store ->
                 val before = activateProject(store)
                 val writer = projects(store)
-                val close = lastProject(before, global)
+                val close = lastProject(before, observation)
+                val newerGlobal = observation.copy(global = observation.global.copy(generation = 3))
                 assertEquals(
                     Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
-                    writer.closeLast(close, UUID.randomUUID(), StudioTargetLifetime(global.copy(generation = 3))),
+                    writer.closeLast(close, UUID.randomUUID(), StudioTargetLifetime(newerGlobal)),
                 )
+                assertEquals(
+                    Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
+                    writer.closeLast(close, UUID.randomUUID(), StudioTargetLifetime(replacement)),
+                )
+                val stillOpen =
+                    writer.closeLast(
+                        close.copy(observation = replacement),
+                        UUID.randomUUID(),
+                        StudioTargetLifetime(replacement),
+                    )
+                assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), stillOpen)
                 val stale = close.copy(documentRevision = before.header.revision - 1)
                 assertEquals(
                     Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
                     writer.closeLast(stale, UUID.randomUUID(), lifetime),
                 )
-                loseFocus = true
+                reopenDuringStaging = true
                 val interrupted = writer.closeLast(close, UUID.randomUUID(), lifetime)
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), interrupted)
                 assertEquals(StoreLoad.Ready(before), store.load())
@@ -379,13 +394,13 @@ class StudioProjectStoreTest {
     @Test
     fun `restart settles a committed last close without another ownership transfer`() =
         runBlocking {
-            val global = TargetObservation(StudioTarget.Global, 2, TargetPresence.ACTIVE)
-            val lifetime = StudioTargetLifetime(global)
+            val observation = lastProjectObservation()
+            val lifetime = StudioTargetLifetime(observation)
             val files = FaultingStudioFiles(openStudioFiles(studio))
             val operation = UUID.randomUUID()
             val close =
                 StudioAppearanceStore(files).use { store ->
-                    val request = lastProject(activateProject(store), global)
+                    val request = lastProject(activateProject(store), observation)
                     files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE))
                     val result = projects(store).closeLast(request, operation, lifetime)
                     assertEquals(Submission.Recovery(operation.toString()), result)
@@ -571,7 +586,7 @@ class StudioProjectStoreTest {
 
     private fun lastProject(
         document: StudioDocument,
-        global: TargetObservation,
+        observation: StudioLastProjectObservation,
     ): StudioLastProjectClose {
         val owner = requireNotNull(document.runtime.rotation).owner
         val pinField =
@@ -586,8 +601,14 @@ class StudioProjectStoreTest {
                 ResolvedAccent(AccentResolver.Source.PROJECT_OVERRIDE, pin.value),
                 StudioList(listOf(StudioAcceptedInput(address, FieldValue.Present(pin)))),
             )
-        return StudioLastProjectClose(owner, global, document.header.revision, accent)
+        return StudioLastProjectClose(owner, observation, document.header.revision, accent)
     }
+
+    private fun lastProjectObservation() =
+        StudioLastProjectObservation(
+            outgoing = project.copy(presence = TargetPresence.UNAVAILABLE),
+            global = TargetObservation(StudioTarget.Global, 2, TargetPresence.ACTIVE),
+        )
 
     private fun accept(
         store: StudioAppearanceStore,

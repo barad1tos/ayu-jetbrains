@@ -7,6 +7,7 @@ import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.session.ProjectMetadataPlan
 import dev.ayuislands.studio.session.StudioLastProjectClose
+import dev.ayuislands.studio.session.StudioLastProjectObservation
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.blockedSubmission
@@ -28,7 +29,7 @@ internal class StudioProjectStore(
     suspend fun open(
         request: StudioProjectOpen,
         operation: UUID,
-        lifetime: StudioTargetLifetime,
+        lifetime: StudioTargetLifetime<TargetObservation>,
     ): Submission<StudioDocument> {
         val expected = request.target
         return submit(
@@ -48,10 +49,10 @@ internal class StudioProjectStore(
     suspend fun closeLast(
         request: StudioLastProjectClose,
         operation: UUID,
-        lifetime: StudioTargetLifetime,
+        lifetime: StudioTargetLifetime<StudioLastProjectObservation>,
     ): Submission<StudioDocument> =
-        submit(publish = { replace -> lifetime.publish({ it == request.global }, replace) }) { document ->
-            if (lifetime.observe() != request.global) {
+        submit(publish = { replace -> lifetime.publish({ it == request.observation }, replace) }) { document ->
+            if (lifetime.observe() != request.observation) {
                 ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
             } else {
                 planLastProjectClose(document, request, operation)
@@ -122,20 +123,20 @@ internal class StudioProjectStore(
 }
 
 /** Orders a target lifetime change against the atomic state move. */
-internal class StudioTargetLifetime(
-    private var current: TargetObservation?,
+internal class StudioTargetLifetime<T : Any>(
+    private var current: T?,
 ) {
     @Synchronized
-    fun observe(): TargetObservation? = current
+    fun observe(): T? = current
 
     @Synchronized
-    fun update(observation: TargetObservation?) {
+    fun update(observation: T?) {
         current = observation
     }
 
     @Synchronized
     fun publish(
-        qualifies: (TargetObservation) -> Boolean,
+        qualifies: (T) -> Boolean,
         replace: () -> Unit,
     ): Boolean {
         val latest = current ?: return false

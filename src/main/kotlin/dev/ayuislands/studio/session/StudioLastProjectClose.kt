@@ -16,9 +16,15 @@ import java.util.UUID
 /** An accepted appearance and its observed effective accent, captured when the last project closes. */
 internal data class StudioLastProjectClose(
     val owner: RuntimeOwner,
-    val global: TargetObservation,
+    val observation: StudioLastProjectObservation,
     val documentRevision: Long,
     val accent: StudioAccentContinuation?,
+)
+
+/** The retired project and incoming no-project context from the same lifecycle observation. */
+internal data class StudioLastProjectObservation(
+    val outgoing: TargetObservation,
+    val global: TargetObservation,
 )
 
 internal fun planLastProjectClose(
@@ -27,9 +33,13 @@ internal fun planLastProjectClose(
     operation: UUID,
 ): ProjectMetadataPlan {
     val source = request.owner
-    if (source.target !is StudioTarget.Project ||
-        request.global.target != StudioTarget.Global ||
-        request.global.presence != TargetPresence.ACTIVE
+    val (outgoingObservation, globalObservation) = request.observation
+    if (source.target !is StudioTarget.Project || outgoingObservation.target != source.target) {
+        return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+    }
+    if (outgoingObservation.presence != TargetPresence.UNAVAILABLE ||
+        globalObservation.target != StudioTarget.Global ||
+        globalObservation.presence != TargetPresence.ACTIVE
     ) {
         return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     }
