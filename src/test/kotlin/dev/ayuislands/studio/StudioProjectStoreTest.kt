@@ -22,6 +22,8 @@ import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
+import dev.ayuislands.studio.persistence.StudioFiles
+import dev.ayuislands.studio.persistence.StudioProjectLifetime
 import dev.ayuislands.studio.persistence.StudioProjectStore
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.rebindRotationOwner
@@ -32,14 +34,17 @@ import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -47,6 +52,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class StudioProjectStoreTest {
     @TempDir
@@ -57,6 +63,7 @@ class StudioProjectStoreTest {
     private val studio get() = directory.resolve("studio")
     private val target = StudioTarget.Project(StudioProjectKey("/work/new"))
     private val project = TargetObservation(target, 1, TargetPresence.INACTIVE)
+    private val firstLifetime = StudioProjectLifetime(project)
     private val request = StudioProjectOpen(project, "New", StudioTarget.Global)
 
     @AfterTest
@@ -120,7 +127,7 @@ class StudioProjectStoreTest {
                 val reopened =
                     projects(
                         store,
-                    ).open(request.copy(displayName = "Renamed"), UUID.randomUUID()) { project }
+                    ).open(request.copy(displayName = "Renamed"), UUID.randomUUID(), firstLifetime)
                 val document = assertIs<Submission.Admitted<StudioDocument>>(reopened).result
                 assertEquals(first, document)
                 assertEquals(
@@ -150,7 +157,18 @@ class StudioProjectStoreTest {
     @Test
     fun `an unavailable project or unreadable store cannot create a record`() =
         runBlocking {
-            val files = FaultingStudioFiles(openStudioFiles(studio))
+            val actual = openStudioFiles(studio)
+            var onStagedRead: () -> Unit = {}
+            val next = project.copy(generation = project.generation + 1)
+            val files =
+                FaultingStudioFiles(
+                    object : StudioFiles by actual {
+                        override fun read(name: String): ByteArray? =
+                            actual.read(name).also {
+                                if (name.startsWith("state.xml.tmp.")) onStagedRead()
+                            }
+                    },
+                )
             StudioAppearanceStore(files).use { store ->
                 val before = migrate(store)
                 val unavailable = project.copy(presence = TargetPresence.UNAVAILABLE)
@@ -159,39 +177,78 @@ class StudioProjectStoreTest {
                     writer.open(
                         request.copy(target = unavailable),
                         UUID.randomUUID(),
-                    ) { unavailable }
+                        StudioProjectLifetime(unavailable),
+                    )
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), unavailableResult)
-                val replaced =
-                    writer.open(request, UUID.randomUUID()) {
-                        project.copy(
-                            generation =
-                                project.generation + 1,
-                        )
-                    }
+                val replaced = writer.open(request, UUID.randomUUID(), StudioProjectLifetime(next))
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), replaced)
                 assertEquals(
                     Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
-                    writer.open(request, UUID.randomUUID()) { null },
+                    writer.open(request, UUID.randomUUID(), StudioProjectLifetime(null)),
                 )
                 val other = project.copy(target = StudioTarget.Project(StudioProjectKey("/work/other")))
                 assertEquals(
                     Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
-                    writer.open(request, UUID.randomUUID()) { other },
+                    writer.open(request, UUID.randomUUID(), StudioProjectLifetime(other)),
                 )
-                var observation: TargetObservation? = project
-                val closed =
-                    writer.open(request, UUID.randomUUID()) {
-                        val latest = observation
-                        observation = null
-                        latest
-                    }
-                assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), closed)
+                for (replacement in listOf(next, null, unavailable)) {
+                    val lifetime = StudioProjectLifetime(project)
+                    onStagedRead = { lifetime.update(replacement) }
+                    val invalidated = writer.open(request, UUID.randomUUID(), lifetime)
+                    assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), invalidated)
+                    assertEquals(StoreLoad.Ready(before), store.load())
+                }
+                onStagedRead = {}
                 files.arm(IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE))
                 assertEquals(
                     Submission.StoreUnavailable(StoreIssue.IO),
-                    writer.open(request, UUID.randomUUID()) { project },
+                    writer.open(request, UUID.randomUUID(), firstLifetime),
                 )
                 assertEquals(StoreLoad.Ready(before), store.load())
+            }
+        }
+
+    @Test
+    fun `same-key replacement waits for the admitted state move`() =
+        runBlocking {
+            val lifetime = StudioProjectLifetime(project)
+            val next = project.copy(generation = project.generation + 1)
+            val updated = CompletableDeferred<Unit>()
+            val replacement =
+                Thread {
+                    lifetime.update(next)
+                    updated.complete(Unit)
+                }
+            val actual = openStudioFiles(studio)
+            var opening = false
+            val files =
+                object : StudioFiles by actual {
+                    override fun replace(
+                        source: String,
+                        destination: String,
+                    ) {
+                        if (opening && destination == "state.xml") {
+                            replacement.start()
+                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                            while (replacement.isAlive &&
+                                replacement.state != Thread.State.BLOCKED &&
+                                System.nanoTime() < deadline
+                            ) {
+                                Thread.yield()
+                            }
+                            assertEquals(Thread.State.BLOCKED, replacement.state)
+                        }
+                        actual.replace(source, destination)
+                    }
+                }
+            StudioAppearanceStore(files).use { store ->
+                migrate(store)
+                opening = true
+                val result = projects(store).open(request, UUID.randomUUID(), lifetime)
+                val document = assertIs<Submission.Admitted<StudioDocument>>(result).result
+                withTimeout(5.seconds) { updated.await() }
+                assertEquals(next, lifetime.observe())
+                assertEquals(StoreLoad.Ready(document), store.load())
             }
         }
 
@@ -231,10 +288,11 @@ class StudioProjectStoreTest {
                     TargetObservation(StudioTarget.Project(StudioProjectKey("/work/next")), 2, TargetPresence.INACTIVE)
                 val writer = projects(store)
                 val opening = StudioProjectOpen(next, "Next", target)
-                val stale = writer.open(opening.copy(source = StudioTarget.Global), UUID.randomUUID()) { next }
+                val nextLifetime = StudioProjectLifetime(next)
+                val stale = writer.open(opening.copy(source = StudioTarget.Global), UUID.randomUUID(), nextLifetime)
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), stale)
                 val admitted =
-                    assertIs<Submission.Admitted<StudioDocument>>(writer.open(opening, UUID.randomUUID()) { next })
+                    assertIs<Submission.Admitted<StudioDocument>>(writer.open(opening, UUID.randomUUID(), nextLifetime))
                 val captured = requireNotNull(StudioTargets.current(admitted.result, next.target))
                 assertEquals(selected.appearance, captured.appearance)
                 assertEquals(active.runtime, admitted.result.runtime)
@@ -253,7 +311,7 @@ class StudioProjectStoreTest {
                     files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE))
                     assertEquals(
                         Submission.Recovery(operation.toString()),
-                        projects(store).open(request, operation) { project },
+                        projects(store).open(request, operation, firstLifetime),
                     )
                     val pending = assertIs<StoreLoad.Recovering>(store.load())
                     assertEquals(RecoveryPurpose.Metadata, pending.journal.recovery.purpose)
@@ -286,7 +344,7 @@ class StudioProjectStoreTest {
                     files.arm(IoEvent(IoOperation.REPLACE, "pending.xml", IoBoundary.AFTER))
                     assertEquals(
                         Submission.Recovery(operation.toString()),
-                        projects(store).open(request, operation) { project },
+                        projects(store).open(request, operation, firstLifetime),
                     )
                     val pending = assertIs<StoreLoad.Recovering>(store.load())
                     assertEquals(before, pending.document)
@@ -321,8 +379,8 @@ class StudioProjectStoreTest {
                     IoEvent(IoOperation.REPLACE, "state.xml", IoBoundary.AFTER),
                     IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
                 )
-                assertEquals(Submission.Recovery(operation.toString()), writer.open(request, operation) { project })
-                val recovered = writer.open(request.copy(displayName = "Renamed"), UUID.randomUUID()) { project }
+                assertEquals(Submission.Recovery(operation.toString()), writer.open(request, operation, firstLifetime))
+                val recovered = writer.open(request.copy(displayName = "Renamed"), UUID.randomUUID(), firstLifetime)
                 val accepted = assertIs<Submission.Admitted<StudioDocument>>(recovered).result
                 assertEquals(operation.toString(), accepted.header.transactionId)
                 assertEquals(before.header.revision + 1, accepted.header.revision)
@@ -346,7 +404,7 @@ class StudioProjectStoreTest {
                 for (destination in listOf("pending.xml", "state.xml")) {
                     files.arm(IoEvent(IoOperation.REPLACE, destination, IoBoundary.BEFORE))
                     val operation = UUID.randomUUID()
-                    val result = writer.open(request, operation) { project }
+                    val result = writer.open(request, operation, firstLifetime)
                     assertEquals(Submission.StoreUnavailable(StoreIssue.IO), result)
                     assertEquals(StoreLoad.Ready(before), store.load())
                 }
@@ -362,7 +420,7 @@ class StudioProjectStoreTest {
                 files.arm(IoEvent(IoOperation.REPLACE, "pending.xml", IoBoundary.AFTER))
                 assertIs<DraftWriteResult.Failed>(StudioDraftStore(store).save(journalRecord(before), "pending-draft"))
                 val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
-                val opening = projects(store).open(request, UUID.randomUUID()) { project }
+                val opening = projects(store).open(request, UUID.randomUUID(), firstLifetime)
                 assertEquals(Submission.Recovery("pending-draft"), opening)
                 val after = assertIs<StoreLoad.Recovering>(store.load())
                 assertEquals(before, after.document)
@@ -398,7 +456,7 @@ class StudioProjectStoreTest {
 
     private suspend fun initialize(store: StudioAppearanceStore): StudioDocument =
         assertIs<Submission.Admitted<StudioDocument>>(
-            projects(store).open(request, UUID.randomUUID()) { project },
+            projects(store).open(request, UUID.randomUUID(), firstLifetime),
         ).result
 
     private fun migrate(store: StudioAppearanceStore): StudioDocument {

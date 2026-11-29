@@ -22,29 +22,26 @@ internal class StudioProjectStore(
     private val queue: Mutex,
     private val ioDispatcher: CoroutineDispatcher,
 ) {
-    /** The target reader supplies its latest in-memory lifetime observation, including at publication. */
+    /** The project lifecycle producer updates the same lifetime used for publication. */
     suspend fun open(
         request: StudioProjectOpen,
         operation: UUID,
-        readTarget: () -> TargetObservation?,
+        lifetime: StudioProjectLifetime,
     ): Submission<StudioDocument> =
         queue.withLock {
             withContext(ioDispatcher) {
                 val loaded = load()
                 if (loaded !is StoreLoad.Ready) return@withContext checkNotNull(blockedSubmission(loaded))
                 val expected = request.target
-                val observed = readTarget()
+                val observed = lifetime.observe()
                 if (observed == null || !observed.sameProject(expected)) {
                     return@withContext Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
-                }
-                val stillOpen = {
-                    val latest = readTarget()
-                    latest != null && latest.sameProject(expected) && latest.presence != TargetPresence.UNAVAILABLE
                 }
                 when (val plan = planProjectOpen(loaded.document, request.copy(target = observed), operation)) {
                     ProjectOpenPlan.Existing -> Submission.Admitted(loaded.document)
                     is ProjectOpenPlan.Blocked -> Submission.Blocked(plan.reason)
-                    is ProjectOpenPlan.Initialize -> save(loaded.document, plan, stillOpen)
+                    is ProjectOpenPlan.Initialize ->
+                        save(loaded.document, plan) { replace -> lifetime.publish(expected, replace) }
                 }
             }
         }
@@ -61,7 +58,7 @@ internal class StudioProjectStore(
     private fun save(
         before: StudioDocument,
         plan: ProjectOpenPlan.Initialize,
-        stillOpen: () -> Boolean,
+        publish: StatePublication,
     ): Submission<StudioDocument> {
         val recovery = RecoveryPlan(plan.target, StudioList(emptyList()), purpose = RecoveryPurpose.Metadata)
         val prepared = store.prepare(before.header.revision, plan.document, recovery)
@@ -70,7 +67,7 @@ internal class StudioProjectStore(
         }
         val token = (prepared as PrepareResult.Prepared).token
         val pending = Submission.Recovery(token.transactionId)
-        return when (val result = store.commit(token, plan.document.runtime, stillOpen)) {
+        return when (val result = store.commit(token, plan.document.runtime, publish)) {
             is CommitResult.Committed ->
                 if (store.finishAccepted(token) ==
                     JournalResult.Acknowledged
@@ -93,6 +90,29 @@ internal class StudioProjectStore(
 
             is CommitResult.OutcomeUnknown -> pending
         }
+    }
+}
+
+/** Orders a project lifetime change against the atomic state move. */
+internal class StudioProjectLifetime(
+    private var current: TargetObservation?,
+) {
+    @Synchronized
+    fun observe(): TargetObservation? = current
+
+    @Synchronized
+    fun update(observation: TargetObservation?) {
+        current = observation
+    }
+
+    @Synchronized
+    fun publish(
+        expected: TargetObservation,
+        replace: () -> Unit,
+    ): Boolean {
+        val latest = current ?: return false
+        if (!latest.sameProject(expected) || latest.presence == TargetPresence.UNAVAILABLE) return false
+        return publishImmediately(replace)
     }
 }
 

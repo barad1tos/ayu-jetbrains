@@ -63,7 +63,7 @@ internal class StudioStoreIo(
 
     fun writeState(
         journal: PendingJournal,
-        mayPublish: () -> Boolean = { true },
+        publish: StatePublication = ::publishImmediately,
     ) {
         val id = requireStoreFileId(journal.token.transactionId)
         val previous = journal.base?.toByteArray()?.also(::decodeState)
@@ -71,7 +71,7 @@ internal class StudioStoreIo(
         decodeState(bytes)
         files.whileWritable {
             if (previous != null) files.writeVerified(PREVIOUS, previous, id)
-            files.writeVerified(STATE, bytes, id, mayPublish)
+            files.writeVerified(STATE, bytes, id, publish)
         }
     }
 
