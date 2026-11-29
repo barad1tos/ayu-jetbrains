@@ -1,5 +1,6 @@
 package dev.ayuislands.accent.toolbar
 
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.ColoredListCellRenderer
@@ -21,16 +22,23 @@ import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioQuickToggle
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import javax.swing.JButton
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.SwingUtilities
+import kotlin.coroutines.CoroutineContext
 
 /** Browsing selects a definition. Only Activate submits appearance intent. */
 internal class QuickSwitcherProfilesSection(
     private val session: StudioQuickSwitcherSession,
     private val scope: CoroutineScope,
+    private val edt: CoroutineContext? = null,
     openSettings: (StudioList<AcceptanceReview>) -> Unit,
 ) {
     private var closed = false
@@ -74,7 +82,10 @@ internal class QuickSwitcherProfilesSection(
 
     init {
         picker.addActionListener { activate.isEnabled = picker.isEnabled && picker.selectedItem != null }
-        activate.addActionListener { activateProfile() }
+        activate.addActionListener {
+            val profile = picker.selectedItem as? ProfileDefinition ?: return@addActionListener
+            runCommand(PopupCommand.PROFILE) { session.activate(profile.id) }
+        }
     }
 
     fun close() {
@@ -147,11 +158,6 @@ internal class QuickSwitcherProfilesSection(
         review.isEnabled = true
     }
 
-    private fun activateProfile() {
-        val profile = picker.selectedItem as? ProfileDefinition ?: return
-        runCommand(PopupCommand.PROFILE) { session.activate(profile.id) }
-    }
-
     private fun runCommand(
         command: PopupCommand,
         theme: ThemeChoice? = null,
@@ -161,19 +167,36 @@ internal class QuickSwitcherProfilesSection(
         setControlsEnabled(false)
         status.text = command.pending
         scope.launch {
-            val result =
-                try {
-                    execute()
-                } catch (failure: RuntimeException) {
-                    failure.rethrowIfCancelled()
-                    LOG.warn("Could not confirm Quick Switcher ${command.name.lowercase()} command", failure)
-                    updateOpenPopup {
-                        status.text = command.unconfirmed
-                        setControlsEnabled(true)
-                    }
-                    return@launch
+            try {
+                if (theme == null) {
+                    val result = execute()
+                    updateOpenPopup { finishCommand(command, result, null) }
+                } else {
+                    runThemeCommand(theme, execute)
                 }
-            SwingUtilities.invokeLater { finishCommand(command, result, theme) }
+            } catch (failure: RuntimeException) {
+                failure.rethrowIfCancelled()
+                LOG.warn("Could not confirm Quick Switcher ${command.name.lowercase()} command", failure)
+                updateOpenPopup {
+                    status.text = command.unconfirmed
+                    setControlsEnabled(true)
+                }
+            }
+        }
+    }
+
+    private suspend fun runThemeCommand(
+        theme: ThemeChoice,
+        execute: suspend () -> Submission<ApplyExecution>,
+    ) {
+        themeCommands.withLock {
+            val uiContext = edt ?: Dispatchers.EDT
+            if (!withContext(uiContext) { AyuLaf.currentThemeName() == theme.source }) {
+                updateOpenPopup(::showStaleTheme)
+                return@withLock
+            }
+            val result = execute()
+            withContext(uiContext + NonCancellable) { finishCommand(PopupCommand.THEME, result, theme) }
         }
     }
 
@@ -335,6 +358,9 @@ internal class QuickSwitcherProfilesSection(
         const val REFRESH_FAILED = "Theme selected. UI refresh failed"
         const val STALE_THEME = "Theme changed. Reopen the switcher"
         val LOG = logger<QuickSwitcherProfilesSection>()
+
+        // The remembered System choices belong to the IDE across all popup instances.
+        val themeCommands = Mutex()
     }
 }
 

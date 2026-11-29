@@ -577,7 +577,7 @@ class QuickSwitcherPopupTest {
         lateinit var variant: SegmentedControl
         try {
             SwingUtilities.invokeAndWait {
-                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope) {})
+                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
                 pill =
                     content.captured
                         .descendants()
@@ -627,7 +627,7 @@ class QuickSwitcherPopupTest {
                 assertFalse(pill.isEnabled)
                 verify(exactly = 1) { AyuLaf.switchToThemeByName(any(), any(), any()) }
                 activeTheme = "Ayu Mirage"
-                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope) {})
+                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
                 pill =
                     content.captured
                         .descendants()
@@ -651,7 +651,7 @@ class QuickSwitcherPopupTest {
                 assertTrue(content.captured.visibleTexts().any { it.startsWith("Theme active.") })
                 verify(exactly = 2) { AyuLaf.switchToThemeByName(any(), any(), any()) }
 
-                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope) {})
+                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
                 val opened =
                     content.captured
                         .descendants()
@@ -668,6 +668,67 @@ class QuickSwitcherPopupTest {
             }
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun `overlapping popups cannot save a theme choice from a stale source`() {
+        stubPopupBodyDependencies()
+        val document = catalogTestDocument()
+        val coordinator = mockk<StudioApplyCoordinator>()
+        val acknowledge = CompletableDeferred<Unit>()
+        var saves = 0
+        coEvery { coordinator.submit(any(), any()) } answers {
+            saves++
+            Submission.Admitted(ApplyExecution(ApplySettlement.Accepted(document), failure = null))
+        }
+        coEvery { coordinator.acknowledge(any()) } coAnswers {
+            acknowledge.await()
+            true
+        }
+        var activeTheme = "Ayu Mirage"
+        every { AyuLaf.currentThemeName(any()) } answers { activeTheme }
+        every {
+            AyuLaf.switchToThemeByName("Ayu Dark", shouldLockEditorScheme = false, shouldApplyLater = false)
+        } answers {
+            activeTheme = "Ayu Dark"
+            true
+        }
+        val scope = CoroutineScope(edt)
+
+        fun section() =
+            QuickSwitcherProfilesSection(
+                StudioQuickSwitcherSession(
+                    document,
+                    TargetObservation(StudioTarget.Global, 7, TargetPresence.ACTIVE),
+                    coordinator,
+                    readAccent = { _, _, _ -> null },
+                ),
+                scope,
+                edt = edt,
+            ) {}
+
+        lateinit var second: QuickSwitcherProfilesSection
+        try {
+            SwingUtilities.invokeAndWait {
+                val first = section()
+                second = section()
+                first.chooseTheme("Ayu Mirage", "Ayu Dark")
+                second.chooseTheme("Ayu Mirage", "Ayu Light")
+                assertEquals(1, saves, "A second popup must wait for the first native switch")
+                assertEquals("Ayu Mirage", activeTheme)
+                acknowledge.complete(Unit)
+            }
+            SwingUtilities.invokeAndWait { }
+            SwingUtilities.invokeAndWait {
+                assertEquals("Ayu Dark", activeTheme)
+                assertEquals(1, saves, "A popup with a stale source must leave the saved choice intact")
+                assertTrue("Theme changed. Reopen the switcher" in second.component.visibleTexts())
+            }
+        } finally {
+            scope.cancel()
+            acknowledge.complete(Unit)
+            SwingUtilities.invokeAndWait { }
         }
     }
 
