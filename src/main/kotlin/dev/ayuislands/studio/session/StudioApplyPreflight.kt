@@ -89,7 +89,7 @@ internal object StudioApplyPreflight {
             (before != after || candidate.draft.tracking.intent == DraftIntent.FULL_PROFILE)
     }
 
-    private fun allowedRoute(
+    fun allowedRoute(
         requested: StudioEffectRoute,
         limitations: List<EffectLimitation>,
     ): StudioEffectRoute {

@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.ui
 
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
@@ -38,10 +39,16 @@ import dev.ayuislands.studio.model.SessionAvailability
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.persistence.CommitResult
+import dev.ayuislands.studio.persistence.JournalResult
+import dev.ayuislands.studio.persistence.PrepareResult
+import dev.ayuislands.studio.persistence.RecoveryPlan
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
@@ -58,6 +65,7 @@ import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowProjection
+import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -103,6 +111,10 @@ class StudioAccentSettingsFlowTest {
     @Test
     fun `rotation Apply writes the prepared color to native Swing defaults`() =
         StudioAccentSettingsScenarios.applyRotationToSwing()
+
+    @Test
+    fun `focus applies the saved project accent without a rotation checkpoint`() =
+        StudioAccentSettingsScenarios.applyFocusedAccentToSwing()
 
     @Test
     fun `profile preview cancel manual apply and reopen`() = StudioAccentSettingsScenarios.previewApplyAndReopen()
@@ -159,6 +171,23 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(nextColor, settled.output?.hex)
             assertEquals(Color.decode(nextColor).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             assertEquals(currentAccent(initial), currentAccent(stepped))
+        }
+
+    fun applyFocusedAccentToSwing() =
+        exercise { fixture, _ ->
+            val chosen = AYU_ACCENT_PRESETS.first().hex
+            val before = fixture.saveProjectAppearance(chosen)
+            val accepted =
+                fixture.focus(
+                    before.currents.projects
+                        .single()
+                        .key,
+                )
+
+            assertEquals(Color.decode(chosen).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            assertEquals(before.currents, accepted.currents)
+            assertEquals(before.runtime, accepted.runtime)
+            assertEquals(accepted, fixture.stored())
         }
 
     fun previewApplyAndReopen() =
@@ -407,10 +436,57 @@ internal object StudioAccentSettingsScenarios {
                 },
                 leases =
                     StudioApplyLeases(
-                        acquire = { plan -> lease(plan.document) },
+                        acquire = { plan -> lease(plan.document, target = plan.target) },
                         recover = { _, _ -> error("The open fixture owns its native handles") },
                     ),
             )
+
+        suspend fun saveProjectAppearance(color: String): StudioDocument =
+            write {
+                val key = StudioProjectKey("/workspace/project")
+                val draft = journalRecord(document).work.drafts.single()
+                val appearance =
+                    StudioAccentEditing
+                        .choose(
+                            draft,
+                            AyuVariant.MIRAGE,
+                            AccentHex.unsafeOf(color),
+                        ).appearance
+                val project =
+                    StudioProjectRecord(key, "Project", document.currents.global.copy(appearance = appearance))
+                val candidate =
+                    document.copy(
+                        header =
+                            document.header.copy(
+                                revision = document.header.revision + 1,
+                                transactionId = "saved-project",
+                            ),
+                        currents = document.currents.copy(projects = StudioList(listOf(project))),
+                        runtime = document.runtime.copy(rotation = null),
+                    )
+                val plan = RecoveryPlan(StudioTarget.Project(key), StudioList(emptyList()))
+                val token =
+                    assertIs<PrepareResult.Prepared>(
+                        store.prepare(document.header.revision, candidate, plan),
+                    ).token
+                assertIs<CommitResult.Committed>(store.commit(token, candidate.runtime))
+                assertEquals(JournalResult.Acknowledged, store.finishAccepted(token))
+                candidate
+            }
+
+        suspend fun focus(key: StudioProjectKey): StudioDocument {
+            val before =
+                RotationReadbackContext(
+                    TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
+                    GENERATION,
+                    rotationAvailability,
+                    GENERATION,
+                )
+            val incoming = before.copy(target = TargetObservation(StudioTarget.Project(key), 2, TargetPresence.ACTIVE))
+            val result = coordinator().submitFocus(before, incoming, UUID.randomUUID()) { incoming }
+            val execution = assertIs<Submission.Admitted<ApplyExecution>>(result).result
+            return assertIs<ApplySettlement.Accepted>(execution.settlement).document
+        }
 
         suspend fun applyRotationInterval(): StudioDocument {
             val session = journalRecord(document)
@@ -472,21 +548,22 @@ internal object StudioAccentSettingsScenarios {
             candidate: StudioDocument,
             rotationHex: String? = null,
             transactionId: String = candidate.header.transactionId,
+            target: StudioTarget = StudioTarget.Global,
         ): StudioApplyLease =
             object : StudioApplyLease {
                 override suspend fun qualifies(): Boolean = true
 
                 override suspend fun capture(owner: EffectOwner) =
                     withContext(edt) {
+                        val appearance = requireNotNull(StudioTargets.current(candidate, target)).appearance
                         if (owner == EffectOwner.GLOW) {
-                            assertFalse(StudioGlowProjection.settings(candidate.currents.global.appearance).enabled)
-                            return@withContext null
+                            assertFalse(StudioGlowProjection.settings(appearance).enabled)
                         }
-                        assertEquals(EffectOwner.ACCENT, owner)
+                        if (owner != EffectOwner.ACCENT) return@withContext null
                         val process = ProcessHandle.current()
                         val prepared =
                             StudioAccentUiOperation.capture(
-                                accentInput(candidate, rotationHex),
+                                accentInput(candidate, rotationHex, target),
                                 StudioProcess(process.pid(), process.info().startInstant().orElse(null)),
                                 transactionId,
                                 edt,
@@ -580,10 +657,13 @@ internal object StudioAccentSettingsScenarios {
     private fun accentInput(
         document: StudioDocument,
         rotationHex: String?,
+        target: StudioTarget,
     ): AccentUiInput {
         val output = document.runtime.rotation?.output
+        val current = requireNotNull(StudioTargets.current(document, target))
+        val manual = StudioAccentEditing.sample(current.appearance, AyuVariant.MIRAGE).value
         return AccentUiInput(
-            Color.decode(rotationHex ?: output?.hex ?: currentAccent(document)),
+            Color.decode(rotationHex ?: output?.hex ?: manual),
             Color.decode(AyuVariant.MIRAGE.neutralGray),
             GlowTabMode.MINIMAL,
             Color.WHITE.rgb,

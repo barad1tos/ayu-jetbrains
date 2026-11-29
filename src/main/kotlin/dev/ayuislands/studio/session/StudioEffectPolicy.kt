@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.EffectOwner
@@ -10,6 +11,7 @@ import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioDomain
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioFields
+import dev.ayuislands.studio.model.StudioGlowSelection
 import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.TargetObservation
@@ -17,6 +19,16 @@ import dev.ayuislands.studio.model.TargetPresence
 
 /** Projects accepted values onto existing effect owners without accessing any native state. */
 internal object StudioEffectPolicy {
+    fun focusRoute(appearance: AppearanceSnapshot): StudioEffectRoute =
+        StudioEffectRoute(
+            owners = StudioList(StudioDomain.entries.map(::owner).sorted()),
+            glow =
+                StudioGlowSelection(
+                    fields = StudioList(appearance.glow.records.map { FieldAddress(it.key) }),
+                    dependencies = StudioList(listOf(GlowDependency.ACCENT)),
+                ),
+        )
+
     fun route(
         before: StudioDocument,
         candidate: ApplyCandidate.Ready,

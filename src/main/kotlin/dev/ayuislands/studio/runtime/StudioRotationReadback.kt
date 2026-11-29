@@ -1,12 +1,15 @@
 package dev.ayuislands.studio.runtime
 
 import com.intellij.openapi.diagnostic.logger
+import dev.ayuislands.rotation.RotationResumeInput
 import dev.ayuislands.rotation.RotationRuntimeSnapshot
 import dev.ayuislands.rotation.RotationTimerGeneration
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.model.AcceptanceLease
+import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StoreIssue
@@ -61,15 +64,7 @@ private fun rotationObservation(
     val checkpoint = document.runtime.rotation ?: return null
     if (checkpoint.owner != RuntimeOwner(target.target, accepted.revision)) return null
 
-    val availability = context.availability.current
-    val targetValid = availability.targetValid && target.presence == TargetPresence.ACTIVE
-    val observation = context.availability.copy(current = availability.copy(targetValid = targetValid))
-    val rotation =
-        StudioAccentPolicy.rotationInput(
-            accepted.appearance,
-            document.shared.systemAccentPolicy,
-            observation,
-        )
+    val rotation = context.rotationInput(accepted.appearance, document.shared.systemAccentPolicy)
     return RotationObservation(
         snapshot =
             RotationRuntimeSnapshot(
@@ -79,5 +74,18 @@ private fun rotationObservation(
                 generation = RotationTimerGeneration(context.serviceGeneration, target.generation),
             ),
         lease = AcceptanceLease(document.header.revision, target.generation, context.capabilityRevision),
+    )
+}
+
+internal fun RotationReadbackContext.rotationInput(
+    appearance: AppearanceSnapshot,
+    policy: SystemAccentPolicy,
+): RotationResumeInput {
+    val observed = availability.current
+    val targetValid = observed.targetValid && target.presence == TargetPresence.ACTIVE
+    return StudioAccentPolicy.rotationInput(
+        appearance,
+        policy,
+        availability.copy(current = observed.copy(targetValid = targetValid)),
     )
 }

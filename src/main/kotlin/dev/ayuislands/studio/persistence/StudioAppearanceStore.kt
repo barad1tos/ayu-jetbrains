@@ -45,11 +45,14 @@ internal class StudioAppearanceStore(
     }
 
     /** Journals the admitted plan before the coordinator can write any of its native effects. */
-    fun prepare(plan: AcceptancePlan.Commit): PrepareResult =
+    fun prepare(
+        plan: AcceptancePlan.Commit,
+        purpose: RecoveryPurpose = RecoveryPurpose.UserAcceptance,
+    ): PrepareResult =
         prepare(
             plan.lease.documentRevision,
             plan.document,
-            recoveryPlanFor(plan),
+            recoveryPlanFor(plan, purpose),
         )
 
     @Synchronized
@@ -130,6 +133,7 @@ internal class StudioAppearanceStore(
     fun commit(
         token: PreparedToken,
         settledRuntime: StudioRuntimeState,
+        mayPublish: () -> Boolean = { true },
     ): CommitResult {
         writeProblem()?.let { return CommitResult.OutcomeUnknown(it) }
         return try {
@@ -141,7 +145,7 @@ internal class StudioAppearanceStore(
                 CommitResolution.NotCommitted -> {
                     val settled = journal.copy(candidate = journal.candidate.copy(runtime = settledRuntime))
                     io.writeJournal(settled)
-                    io.writeState(settled)
+                    io.writeState(settled, mayPublish)
                     resolveResult(token, StoreIssue.IO)
                 }
             }
@@ -290,8 +294,17 @@ internal class StudioAppearanceStore(
         }
 }
 
-internal fun recoveryPlanFor(plan: AcceptancePlan.Commit): RecoveryPlan =
-    RecoveryPlan(plan.target, plan.route.owners, plan.limitations, rotationStep = plan.rotation?.candidate)
+internal fun recoveryPlanFor(
+    plan: AcceptancePlan.Commit,
+    purpose: RecoveryPurpose,
+): RecoveryPlan =
+    RecoveryPlan(
+        plan.target,
+        plan.route.owners,
+        plan.limitations,
+        rotationStep = plan.rotation?.candidate,
+        purpose = purpose,
+    )
 
 private sealed interface StorePhase {
     data object Unloaded : StorePhase

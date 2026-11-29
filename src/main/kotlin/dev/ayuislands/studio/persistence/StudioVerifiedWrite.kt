@@ -11,11 +11,16 @@ internal fun StudioFiles.writeVerified(
     name: String,
     bytes: ByteArray,
     transactionId: String,
+    mayPublish: () -> Boolean = { true },
 ) = whileWritable {
     require(transactionFileId.matches(transactionId)) { "Invalid transaction identifier" }
     removeStages(name)
     val temporary = stagePrefix(name) + transactionId
     writeStaged(temporary, bytes)
+    if (!mayPublish()) {
+        remove(temporary)
+        throw StoreDataException(StoreIssue.STALE)
+    }
     replace(temporary, name)
     requireExact(name, bytes)
 }
