@@ -103,25 +103,27 @@ internal class StudioApplyCoordinator(
             beforeAdmission = { settlePrior(request, operation) },
         )
 
-    /** Reproject the latest accepted appearance without flushing or changing any draft. */
+    /** Reproject accepted appearance. The context reader returns the latest in-memory observation. */
     suspend fun submitFocus(
         previous: RotationReadbackContext,
         incoming: RotationReadbackContext,
         operation: UUID,
         limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
-        readContext: suspend () -> RotationReadbackContext?,
+        readContext: () -> RotationReadbackContext?,
     ): Submission<ApplyExecution> =
         queue.withLock {
             settlePrior(null, operation)?.let { return@withLock it }
             val loaded = withContext(ioDispatcher) { store.load() }
             if (loaded !is StoreLoad.Ready) return@withLock checkNotNull(blockedSubmission(loaded))
-            val hasFocus: suspend () -> Boolean = { readContext() == incoming }
-            if (!hasFocus()) return@withLock Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
-            when (val plan = planFocusHandoff(loaded.document, previous, incoming, operation, limitations)) {
+            val latest = readContext()
+            if (latest == null || !latest.matchesFocusLease(incoming)) {
+                return@withLock Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
+            }
+            when (val plan = planFocusHandoff(loaded.document, previous, latest, operation, limitations)) {
                 AcceptancePlan.NoChanges -> Submission.NoChanges
                 is AcceptancePlan.Blocked -> Submission.Blocked(plan.reason)
                 is AcceptancePlan.Commit -> {
-                    val execution = execute(null, operation, plan, hasFocus)
+                    val execution = execute(null, operation, plan, qualifyFocus(plan.document, latest, readContext))
                     if (execution.settlement is ApplySettlement.Finished) outcomes.remove(operation)
                     Submission.Admitted(execution)
                 }
@@ -279,7 +281,7 @@ internal class StudioApplyCoordinator(
         request: ApplyRequest?,
         operation: UUID,
         plan: AcceptancePlan.Commit,
-        hasFocus: (suspend () -> Boolean)? = null,
+        hasFocus: (() -> Boolean)? = null,
     ): ApplyExecution =
         try {
             when (val prepared = rotationApply.prepare(plan, operation)) {
@@ -413,7 +415,8 @@ internal class StudioApplyCoordinator(
     ): ApplyFailure? =
         withContext(ioDispatcher) {
             if (!qualifies(lease)) return@withContext ApplyFailure.LeaseLost
-            when (val committed = store.commit(token, runtime)) {
+            val mayPublish = (lease as? FocusApplyLease)?.hasFocus ?: { true }
+            when (val committed = store.commit(token, runtime, mayPublish)) {
                 is CommitResult.Committed -> null
                 is CommitResult.NotCommitted -> ApplyFailure.Commit(committed.issue)
                 is CommitResult.OutcomeUnknown -> ApplyFailure.Commit(committed.issue)
@@ -633,7 +636,7 @@ internal class StudioApplyCoordinator(
 
 private class FocusApplyLease(
     private val native: StudioApplyLease,
-    private val hasFocus: suspend () -> Boolean,
+    val hasFocus: () -> Boolean,
 ) : StudioApplyLease by native {
     override suspend fun qualifies(): Boolean = native.qualifies() && hasFocus()
 }

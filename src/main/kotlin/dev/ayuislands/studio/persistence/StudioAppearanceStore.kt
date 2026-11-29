@@ -133,6 +133,7 @@ internal class StudioAppearanceStore(
     fun commit(
         token: PreparedToken,
         settledRuntime: StudioRuntimeState,
+        mayPublish: () -> Boolean = { true },
     ): CommitResult {
         writeProblem()?.let { return CommitResult.OutcomeUnknown(it) }
         return try {
@@ -144,7 +145,7 @@ internal class StudioAppearanceStore(
                 CommitResolution.NotCommitted -> {
                     val settled = journal.copy(candidate = journal.candidate.copy(runtime = settledRuntime))
                     io.writeJournal(settled)
-                    io.writeState(settled)
+                    io.writeState(settled, mayPublish)
                     resolveResult(token, StoreIssue.IO)
                 }
             }

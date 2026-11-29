@@ -1464,6 +1464,53 @@ class StudioApplyCoordinatorTest {
     }
 
     @Test
+    fun `late focus change discards the staged state and restores native effects`() {
+        val (document, target) = focusDocument()
+        exercise(document) { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation())
+            val previous = fixture.rotationContext()
+            val requested = previous.copy(target = TargetObservation(target, 2, TargetPresence.ACTIVE))
+            var focused = requested
+            fixture.events.clear()
+            fixture.afterNextStateStaging { focused = previous.copy(target = previous.target.copy(generation = 3)) }
+
+            val result =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitFocus(previous, requested, NEXT) { focused },
+                ).result
+
+            assertEquals(ApplySettlement.NotAccepted, result.settlement)
+            assertEquals(listOf("acquire", "apply", "restore", "release"), fixture.events)
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+        }
+    }
+
+    @Test
+    fun `pending license observation does not interrupt focus with the same confirmed entitlement`() {
+        val (document, target) = focusDocument()
+        exercise(document) { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation())
+            val previous = fixture.rotationContext()
+            val requested = previous.copy(target = TargetObservation(target, 2, TargetPresence.ACTIVE))
+            val availability = requested.availability
+            val refreshing =
+                availability.copy(
+                    current = availability.current.copy(entitlement = LicenseEntitlement.UNKNOWN),
+                )
+            var focused = requested
+            fixture.afterNextPreparation { focused = requested.copy(availability = refreshing) }
+
+            val result =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitFocus(previous, requested, NEXT) { focused },
+                ).result
+
+            val handedOff = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            assertEquals(accepted.runtime.rotation?.schedule, handedOff.runtime.rotation?.schedule)
+        }
+    }
+
+    @Test
     fun `focus onto a project with rotation Off retains the last appointment without issuing a step`() {
         val (document, target) = focusDocument(DISABLED_PROFILE)
         exercise(document) { fixture ->
@@ -2133,6 +2180,10 @@ class StudioApplyCoordinatorTest {
             files.onPrepared = onPrepared
         }
 
+        fun afterNextStateStaging(onStaged: () -> Unit) {
+            files.onStateStaged = onStaged
+        }
+
         override fun close() = store.close()
     }
 
@@ -2145,6 +2196,7 @@ class StudioApplyCoordinatorTest {
         var readFailurePath: String? = null
         var publicationFault: PublicationFault? = null
         var onPrepared: (() -> Unit)? = null
+        var onStateStaged: (() -> Unit)? = null
         var onJournalRemoved: (() -> Unit)? = null
 
         override fun read(name: String): ByteArray? {
@@ -2152,7 +2204,13 @@ class StudioApplyCoordinatorTest {
                 readFailurePath = null
                 throw IOException("State or journal read unavailable")
             }
-            return delegate.read(name)
+            val bytes = delegate.read(name)
+            if (bytes != null && name.startsWith("state.xml.tmp.")) {
+                val staged = onStateStaged
+                onStateStaged = null
+                staged?.invoke()
+            }
+            return bytes
         }
 
         override fun replace(
