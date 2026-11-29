@@ -1,0 +1,70 @@
+import org.gradle.api.tasks.testing.TestDescriptor
+import org.gradle.api.tasks.testing.TestListener
+import org.gradle.api.tasks.testing.TestResult
+
+// Runs only in the benchmark. Both unit workers share the compiled plugin and run before integration tests.
+def results = new File(System.getenv('BALANCE_RESULTS'))
+def candidate = providers.systemProperty('balance.candidate').orNull == 'true'
+
+if (candidate) {
+    settingsEvaluated { settings ->
+        def directory = new File(results, 'worker-project')
+        directory.mkdirs()
+        settings.include('balancedWorker')
+        settings.project(':balancedWorker').projectDir = directory
+    }
+    gradle.rootProject { root ->
+        root.afterEvaluate {
+            def second = root.project(':balancedWorker')
+            second.pluginManager.apply('org.jetbrains.kotlin.jvm')
+            second.repositories.mavenCentral()
+            second.pluginManager.apply('org.jetbrains.kotlinx.kover')
+            root.dependencies.add('kover', root.dependencies.project(path: ':balancedWorker'))
+            def selected = new File(results, 'second.txt').readLines('UTF-8').collect {
+                it.replace('.', '/') + '.class'
+            }
+            if (selected.empty) throw new GradleException('Expected a nonempty second group')
+            def original = root.tasks.named('test', Test).get()
+            original.maxParallelForks = 1
+            original.exclude(selected)
+            def classes = original.testClassesDirs.files
+            def runtime = original.classpath.files
+            def worker = second.tasks.named('test', Test) {
+                useJUnitPlatform()
+                include(selected)
+                exclude('**/integration/**')
+                maxParallelForks = 1
+                workingDir = root.projectDir
+                javaLauncher = original.javaLauncher
+                testClassesDirs = second.files(classes)
+                classpath = second.files(runtime)
+                minHeapSize = original.minHeapSize
+                maxHeapSize = original.maxHeapSize
+                jvmArgs(original.jvmArgs)
+                jvmArgumentProviders.addAll(original.jvmArgumentProviders.findAll {
+                    !it.class.name.toLowerCase(Locale.ROOT).contains('kover')
+                })
+                systemProperties(original.systemProperties)
+                dependsOn(root.tasks.named('prepareTest'), root.tasks.named('instrumentTestCode'))
+                reports.junitXml.outputLocation.set(new File(results, 'second-xml'))
+            }
+            root.tasks.named('integrationTest') { mustRunAfter(original, worker) }
+        }
+    }
+}
+
+allprojects {
+    tasks.withType(Test).configureEach { task ->
+        if (task.name == 'test' || task.name == 'integrationTest') {
+            def timeline = new File(results, task.path.replace(':', '_') + '.workers')
+            task.addTestListener(new TestListener() {
+                @Override
+                void afterSuite(TestDescriptor descriptor, TestResult result) {
+                    if (descriptor.parent != null && descriptor.parent.parent == null) {
+                        timeline.append("${result.startTime} ${result.endTime} ${result.testCount}\n", 'UTF-8')
+                    }
+                }
+            })
+        }
+    }
+}
