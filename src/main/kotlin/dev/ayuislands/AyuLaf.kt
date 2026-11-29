@@ -10,6 +10,10 @@ object AyuLaf {
         return currentTheme?.name.orEmpty()
     }
 
+    internal fun refreshThemeUi(lafManager: LafManager = LafManager.getInstance()) {
+        lafManager.updateUI()
+    }
+
     @Suppress("UnstableApiUsage") // No stable public API resolves installed theme display names.
     fun switchToThemeByName(
         themeName: String,
@@ -20,7 +24,7 @@ object AyuLaf {
         val target = lafManager.installedThemes.firstOrNull { it.name == themeName } ?: return false
         val apply = {
             lafManager.setCurrentLookAndFeel(target, shouldLockEditorScheme)
-            lafManager.updateUI()
+            refreshThemeUi(lafManager)
         }
         if (shouldApplyLater) {
             SwingUtilities.invokeLater(apply)

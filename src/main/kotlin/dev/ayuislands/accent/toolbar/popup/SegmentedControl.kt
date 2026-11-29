@@ -44,7 +44,7 @@ internal class SegmentedControl(
     initialVariant: AyuVariant,
     private val onSelectionChanged: (AyuVariant) -> Unit,
 ) : JPanel(GridLayout(1, AyuVariant.entries.size, 0, 0)) {
-    var selectedVariant: AyuVariant = initialVariant
+    var selectedVariant: AyuVariant? = initialVariant
         private set
 
     private val cells: List<VariantCell> =
@@ -61,7 +61,7 @@ internal class SegmentedControl(
      * Programmatic selection — used by callers that drive selection from a model
      * change without a mouse click. Repaints every cell so the prior selection clears.
      */
-    fun setSelectedVariant(variant: AyuVariant) {
+    fun setSelectedVariant(variant: AyuVariant?) {
         if (selectedVariant == variant) return
         selectedVariant = variant
         cells.forEach { it.repaint() }

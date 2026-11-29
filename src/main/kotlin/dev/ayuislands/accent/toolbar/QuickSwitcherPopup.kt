@@ -75,14 +75,7 @@ internal object QuickSwitcherPopup {
 
         val isLicensed = LicenseChecker.isLicensedOrGrace()
         val controls = buildAccentControls(anchor, focusedProject, context, profiles, isLicensed)
-        val variantCard =
-            when (context) {
-                is AccentContext.Ayu ->
-                    SectionCard("Variant").takeIf { profiles == null }?.apply {
-                        setContent(VariantSwitcherRow(context.ayuVariant).component)
-                    }
-                AccentContext.External -> null
-            }
+        val variantCard = controls.variant?.let { SectionCard("Variant").apply { setContent(it.component) } }
         val accentCard =
             SectionCard("Accent").apply {
                 setContent(controls.colors)
@@ -211,8 +204,10 @@ internal object QuickSwitcherPopup {
                     },
             )
         val stripe = AccentStripe { if (profiles == null) resolveCurrentAccentHex(context) else displayedAccent }
+        val variant = buildVariantRow(context, profiles) { displayedAccent }
         profiles?.bindAccentControls(
             updateEnabled = { enabled ->
+                variant?.setStudioCommandsEnabled(enabled)
                 accentGrid.setCommandsEnabled(enabled)
                 quickActions.setCommandsEnabled(enabled, confirmedColor != null, profiles.canPinAccent)
                 toggles.setCommandsEnabled(enabled)
@@ -232,14 +227,30 @@ internal object QuickSwitcherPopup {
         )
         toggles.refresh()
         val colors = buildAccentContent(accentGrid.component, diagnosticsPanel)
-        return AccentControls(stripe, colors, quickActions.component, toggles.component)
+        return AccentControls(stripe, colors, quickActions.component, toggles.component, variant)
     }
+
+    private fun buildVariantRow(
+        context: AccentContext,
+        profiles: QuickSwitcherProfilesSection?,
+        readAccent: () -> String,
+    ): VariantSwitcherRow? =
+        when (context) {
+            is AccentContext.Ayu ->
+                VariantSwitcherRow(
+                    context.ayuVariant,
+                    accentSupplier = readAccent.takeIf { profiles != null },
+                    submitTheme = profiles?.let { it::chooseTheme },
+                )
+            AccentContext.External -> null
+        }
 
     private data class AccentControls(
         val stripe: AccentStripe,
         val colors: JComponent,
         val actions: JComponent,
         val toggles: JComponent,
+        val variant: VariantSwitcherRow?,
     )
 
     private fun resolveCurrentAccentHex(context: AccentContext): String =

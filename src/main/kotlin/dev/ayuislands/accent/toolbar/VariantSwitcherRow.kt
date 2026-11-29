@@ -18,46 +18,60 @@ import javax.swing.JPanel
  * (Mirage / Dark / Light) on the left, plus an [IslandsUiPill] toggle on the
  * right.
  *
- * Both children share a single `applyVariantAndChrome(variant, islandsUi)`
- * sink that resolves the exact theme via
- * [VariantThemeNameResolver.resolveThemeName] and applies it through
- * `LafManager.setCurrentLookAndFeel(laf, false)`. The second argument is
- * `lockEditorScheme = false` so the same-named editor scheme follows the
- * theme switch instead of locking on the old.
+ * The legacy popup switches directly through [AyuLaf]. Studio submits the
+ * exact name and paints the IDE's actual selection while Apply settles.
  *
  * Pattern A — segmented/pill mouse callbacks run on EDT by Swing contract.
  */
 internal class VariantSwitcherRow(
     initialVariant: AyuVariant,
+    accentSupplier: (() -> String)? = null,
+    private val submitTheme: ((String, String) -> Unit)? = null,
 ) {
-    val component: JPanel
-
     private var currentVariant: AyuVariant = initialVariant
-    private var islandsUi: Boolean
+    private val openedTheme = AyuLaf.currentThemeName()
+    private var islandsUi = openedTheme.contains(ISLANDS_UI_SUFFIX)
+    private val segmented = SegmentedControl(initialVariant) { select(it, islandsUi) }
+    private val pill =
+        IslandsUiPill(
+            initialSelected = islandsUi,
+            accentSupplier = accentSupplier ?: ::resolveCurrentAccent,
+            onToggle = { select(currentVariant, it) },
+        )
+    val component: JPanel =
+        JPanel(BorderLayout(JBUI.scale(Density.CARD_CONTENT_PAD), 0)).apply {
+            isOpaque = false
+            add(segmented, BorderLayout.WEST)
+            add(pill, BorderLayout.EAST)
+        }
 
-    init {
-        islandsUi = AyuLaf.currentThemeName().contains(ISLANDS_UI_SUFFIX)
+    fun setStudioCommandsEnabled(enabled: Boolean) {
+        showActualTheme()
+        segmented.components.forEach { it.isEnabled = enabled }
+        pill.isEnabled = enabled
+    }
 
-        val segmented =
-            SegmentedControl(initialVariant) { selected ->
-                currentVariant = selected
-                applyVariantAndChrome(selected, islandsUi)
-            }
-        val pill =
-            IslandsUiPill(
-                initialSelected = islandsUi,
-                accentSupplier = { resolveCurrentAccent() },
-                onToggle = { newValue ->
-                    islandsUi = newValue
-                    applyVariantAndChrome(currentVariant, newValue)
-                },
-            )
-        component =
-            JPanel(BorderLayout(JBUI.scale(Density.CARD_CONTENT_PAD), 0)).apply {
-                isOpaque = false
-                add(segmented, BorderLayout.WEST)
-                add(pill, BorderLayout.EAST)
-            }
+    private fun select(
+        variant: AyuVariant,
+        useIslandsUi: Boolean,
+    ) {
+        if (submitTheme != null) {
+            showActualTheme()
+            submitTheme(openedTheme, VariantThemeNameResolver.resolveThemeName(variant, useIslandsUi))
+            return
+        }
+        currentVariant = variant
+        islandsUi = useIslandsUi
+        applyVariantAndChrome(variant, useIslandsUi)
+    }
+
+    private fun showActualTheme() {
+        val name = AyuLaf.currentThemeName()
+        val activeVariant = AyuVariant.fromThemeName(name)
+        currentVariant = activeVariant ?: currentVariant
+        islandsUi = name.contains(ISLANDS_UI_SUFFIX)
+        segmented.setSelectedVariant(activeVariant)
+        pill.setSelectedExternally(islandsUi)
     }
 
     private fun resolveCurrentAccent(): String {

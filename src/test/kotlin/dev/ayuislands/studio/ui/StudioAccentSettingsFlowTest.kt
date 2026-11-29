@@ -182,6 +182,13 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.chooseExternalAccentFromPopup()
 
     @Test
+    fun `remembered popup themes survive reopen and preserve newer System choices`() =
+        StudioAccentSettingsScenarios.rememberPopupThemes()
+
+    @Test
+    fun `a popup theme change waits for an unsaved Settings edit`() = StudioAccentSettingsScenarios.reviewPopupTheme()
+
+    @Test
     fun `pinning from the popup preserves ordered mappings and survives rollback and reopen`() =
         StudioAccentSettingsScenarios.pinAccentFromPopup()
 
@@ -474,6 +481,54 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(before.shared.copy(plugins = accepted.shared.plugins), accepted.shared)
             assertEquals(before.sessions, accepted.sessions)
             assertEquals(accepted, fixture.reopen())
+        }
+
+    fun rememberPopupThemes() =
+        exercise { fixture, _ ->
+            val initial = fixture.document
+            val popup = fixture.openProfilePopup()
+            val darkTheme = "Ayu Dark (Islands UI)"
+            val lightTheme = "Ayu Light"
+            val dark = assertIs<ApplySettlement.Accepted>(popup.rememberTheme(darkTheme).settlement()).document
+            val light = assertIs<ApplySettlement.Accepted>(popup.rememberTheme(lightTheme).settlement()).document
+            val original =
+                initial.shared.system.records
+                    .toSet()
+            val changed = light.shared.system.records - original
+            assertEquals(
+                mapOf(
+                    "lastDarkAppearanceTheme" to RawValue.Text(darkTheme),
+                    "lastLightAppearanceTheme" to RawValue.Text(lightTheme),
+                ),
+                changed.associate { it.key.name to it.value },
+            )
+            assertEquals(initial.currents, light.currents)
+            assertEquals(initial.catalog, light.catalog)
+            assertEquals(initial.shared.copy(system = light.shared.system), light.shared)
+            assertEquals(initial.sessions, light.sessions)
+            assertEquals(dark.runtime, light.runtime)
+
+            val newer = fixture.openProfilePopup(captured = light).rememberTheme("Ayu Mirage")
+            val latest = assertIs<ApplySettlement.Accepted>(newer.settlement()).document
+            val retry = assertIs<Submission.Review>(popup.rememberTheme(darkTheme))
+            val conflict = assertIs<AcceptanceReview.Field>(retry.items.single()).conflict
+            assertEquals("lastDarkAppearanceTheme", conflict.address.field.name)
+            assertEquals(FieldValue.Present(RawValue.Text("Ayu Mirage")), conflict.latest)
+            assertEquals(FieldValue.Present(RawValue.Text(darkTheme)), conflict.mine)
+            assertEquals(latest, fixture.reopen())
+            assertContentEquals(fixture.legacy, fixture.readLegacy())
+        }
+
+    fun reviewPopupTheme() =
+        exercise { fixture, host ->
+            val popup = fixture.openProfilePopup()
+            val coral = AYU_ACCENT_PRESETS.first().hex
+            host.clickSwatch(coral)
+
+            val rejected = assertIs<Submission.Review>(popup.rememberTheme("Ayu Dark"))
+            assertIs<AcceptanceReview.LiveSession>(rejected.items.single())
+            assertEquals(fixture.document, fixture.stored())
+            assertEquals(coral, previewHex(host))
         }
 
     fun pinAccentFromPopup() =
