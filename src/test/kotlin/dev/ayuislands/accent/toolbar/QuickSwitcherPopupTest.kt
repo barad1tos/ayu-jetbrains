@@ -11,6 +11,7 @@ import com.intellij.openapi.ui.popup.JBPopupListener
 import com.intellij.ui.SimpleColoredComponent
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentApplicator
+import dev.ayuislands.accent.AccentApplyOutcome
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentResolutionChain
 import dev.ayuislands.accent.AccentResolutionStep
@@ -23,19 +24,32 @@ import dev.ayuislands.accent.toolbar.actions.LighterAccentAction
 import dev.ayuislands.accent.toolbar.actions.PinAccentAction
 import dev.ayuislands.accent.toolbar.actions.RandomAccentAction
 import dev.ayuislands.accent.toolbar.popup.IconPillButton
+import dev.ayuislands.accent.toolbar.popup.PopupSwatch
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.model.ApplyOrigin
+import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.ProfileReference
+import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
-import dev.ayuislands.studio.session.StudioQuickSwitcherProfiles
+import dev.ayuislands.studio.session.ApplyExecution
+import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.StudioAccentEditing
+import dev.ayuislands.studio.session.StudioApplyCoordinator
+import dev.ayuislands.studio.session.StudioQuickSwitcherSession
+import dev.ayuislands.studio.session.Submission
 import io.mockk.CapturingSlot
 import io.mockk.Runs
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -44,9 +58,12 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import java.awt.Component
 import java.awt.Container
+import java.awt.event.MouseEvent
 import javax.swing.AbstractButton
 import javax.swing.JComboBox
 import javax.swing.JComponent
@@ -70,6 +87,16 @@ import kotlin.test.assertTrue
  * file only verifies the popup envelope.
  */
 class QuickSwitcherPopupTest {
+    private val edt =
+        object : CoroutineDispatcher() {
+            override fun isDispatchNeeded(context: CoroutineContext): Boolean = !SwingUtilities.isEventDispatchThread()
+
+            override fun dispatch(
+                context: CoroutineContext,
+                block: Runnable,
+            ) = SwingUtilities.invokeLater(block)
+        }
+
     @AfterTest
     fun tearDown() {
         SwingUtilities.invokeAndWait { QuickSwitcherPopup.closeOpenPopups() }
@@ -154,10 +181,11 @@ class QuickSwitcherPopupTest {
         val document = initial.copy(catalog = StudioList(initial.catalog.dropLast(1) + custom))
         val current = document.currents.global.copy(source = ProfileReference(custom.id, 1))
         val profiles =
-            StudioQuickSwitcherProfiles(
+            StudioQuickSwitcherSession(
                 document.copy(currents = document.currents.copy(global = current)),
                 TargetObservation(StudioTarget.Global, 1, TargetPresence.ACTIVE),
                 mockk(),
+                readAccent = { _, _, _ -> polyglotFallbackChain() },
             )
         val scope =
             object : CoroutineScope {
@@ -196,6 +224,139 @@ class QuickSwitcherPopupTest {
                 false,
             )
         return assertIs<SimpleColoredComponent>(component).iterator().asSequence().joinToString("")
+    }
+
+    @Test
+    fun `the Studio popup swatch submits a scoped accent edit through Apply`() {
+        stubPopupBodyDependencies()
+        every { AccentApplicator.applyFromHexString(any()) } answers { AccentApplyOutcome.Rejected(firstArg()) }
+        val content = slot<JComponent>()
+        stubPopupBuilder(content)
+        val document = catalogTestDocument()
+        val request = slot<ApplyRequest>()
+        val coordinator = mockk<StudioApplyCoordinator>()
+        coEvery { coordinator.submit(capture(request), any()) } answers {
+            val work = request.captured.session.work
+            val current = document.currents.global.copy(appearance = work.drafts.single().appearance)
+            val accepted = document.copy(currents = document.currents.copy(global = current))
+            Submission.Admitted(ApplyExecution(ApplySettlement.Accepted(accepted), failure = null))
+        }
+        coEvery { coordinator.acknowledge(any()) } returns true
+        val popup =
+            StudioQuickSwitcherSession(
+                document,
+                TargetObservation(StudioTarget.Global, 7, TargetPresence.ACTIVE),
+                coordinator,
+                readAccent = { accepted, target, context ->
+                    assertEquals(TargetObservation(StudioTarget.Global, 7, TargetPresence.ACTIVE), target)
+                    assertEquals(AccentContext.Ayu(AyuVariant.MIRAGE), context)
+                    val hex = StudioAccentEditing.sample(accepted.currents.global.appearance, AyuVariant.MIRAGE).value
+                    val step =
+                        AccentResolutionStep(AccentResolver.Source.GLOBAL, hex, StepOutcome.WON, "Accepted accent")
+                    AccentResolutionChain(listOf(step), step, null)
+                },
+            )
+        val scope = CoroutineScope(edt)
+        lateinit var swatch: PopupSwatch
+        try {
+            SwingUtilities.invokeAndWait {
+                val profiles = QuickSwitcherProfilesSection(popup, scope) {}
+                QuickSwitcherPopup.show(JLabel(), profiles = profiles)
+                val current = StudioAccentEditing.sample(document.currents.global.appearance, AyuVariant.MIRAGE)
+                swatch =
+                    content.captured
+                        .descendants()
+                        .filterIsInstance<PopupSwatch>()
+                        .first { it.hex != current && !it.selected }
+                swatch.setSize(36, 24)
+                swatch.dispatchEvent(MouseEvent(swatch, MouseEvent.MOUSE_PRESSED, 0, 0, 4, 4, 1, false))
+                swatch.dispatchEvent(MouseEvent(swatch, MouseEvent.MOUSE_RELEASED, 0, 0, 4, 4, 1, false))
+
+                assertTrue(request.isCaptured, "The swatch should submit through the shared Apply coordinator")
+                val submitted = request.captured
+                assertEquals(ApplyOrigin.QUICK_SWITCHER, submitted.origin)
+                assertEquals(7L, submitted.targetGeneration)
+                val draft =
+                    submitted.session.work.drafts
+                        .single()
+                assertEquals(swatch.hex, StudioAccentEditing.sample(draft.appearance, AyuVariant.MIRAGE))
+                verify(exactly = 0) { AccentApplicator.applyFromHexString(any()) }
+            }
+            SwingUtilities.invokeAndWait {
+                assertTrue(swatch.selected, "The confirmed accent must replace the legacy swatch selection")
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `the Studio popup pins the displayed accent only while licensed`() {
+        val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+        val chain = polyglotFallbackChain()
+        stubPopupBodyDependencies(context = context, chain = chain, licensed = true)
+        every { AccentContext.detect() } returns context
+        val content = slot<JComponent>()
+        stubPopupBuilder(content)
+        val initial = catalogTestDocument()
+        val key = StudioProjectKey("/workspace/project")
+        val project = StudioProjectRecord(key, "Project", initial.currents.global)
+        val document = initial.copy(currents = initial.currents.copy(projects = StudioList(listOf(project))))
+        val target = StudioTarget.Project(key)
+        val request = slot<ApplyRequest>()
+        val coordinator = mockk<StudioApplyCoordinator>()
+        coEvery { coordinator.submit(capture(request), any()) } returns Submission.NoChanges
+        coEvery { coordinator.acknowledge(any()) } returns true
+        val observation = TargetObservation(target, 7, TargetPresence.ACTIVE)
+        var readbackAvailable = false
+        val popup =
+            StudioQuickSwitcherSession(document, observation, coordinator) { _, _, _ ->
+                check(readbackAvailable) { "Accent could not be observed" }
+                chain
+            }
+        val scope = CoroutineScope(edt)
+        try {
+            SwingUtilities.invokeAndWait {
+                fun showPin(): IconPillButton {
+                    QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(popup, scope) {})
+                    assertEquals(listOf("PinAccentAction"), content.captured.actionTypes())
+                    val legacyLabels = setOf("VARIANT", "TOGGLES", "More…")
+                    assertTrue(content.captured.visibleTexts().none { it in legacyLabels })
+                    return content.captured
+                        .descendants()
+                        .filterIsInstance<IconPillButton>()
+                        .single { it.action is PinAccentAction }
+                }
+                val unavailable = showPin()
+                assertFalse(unavailable.isEnabled)
+                assertIs<PinAccentAction>(unavailable.action).actionPerformed(mockk(relaxed = true))
+                assertFalse(request.isCaptured)
+
+                readbackAvailable = true
+                val pill = showPin()
+                assertTrue(pill.isEnabled)
+                val action = assertIs<PinAccentAction>(pill.action)
+                every { LicenseChecker.isLicensedOrGrace() } returns false
+                action.actionPerformed(mockk(relaxed = true))
+                assertFalse(request.isCaptured)
+                every { LicenseChecker.isLicensedOrGrace() } returns true
+                action.actionPerformed(mockk(relaxed = true))
+
+                val submitted = request.captured
+                assertEquals(target, submitted.session.target)
+                assertEquals(7L, submitted.targetGeneration)
+                val edit =
+                    assertIs<SharedIntent.Field>(
+                        submitted.session.work.shared
+                            .single(),
+                    )
+                val entries = assertIs<RawValue.OrderedMap>(edit.after.value).entries
+                val pin = entries.single { it.key == key.value }
+                assertEquals(RawValue.Text(requireNotNull(chain.winner.hex)), pin.value)
+            }
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

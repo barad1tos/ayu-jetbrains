@@ -1,11 +1,13 @@
 package dev.ayuislands.studio.ui
 
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
+import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ExternalAccentSource
 import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
@@ -89,7 +91,8 @@ import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.StudioLastProjectClose
 import dev.ayuislands.studio.session.StudioLastProjectObservation
-import dev.ayuislands.studio.session.StudioQuickSwitcherProfiles
+import dev.ayuislands.studio.session.StudioPluginsEditing
+import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
@@ -168,6 +171,18 @@ class StudioAccentSettingsFlowTest {
     @Test
     fun `native failure preserves the active appearance and allows retrying a profile`() =
         StudioAccentSettingsScenarios.retryFailedPopupProfile()
+
+    @Test
+    fun `selecting the stored color from the popup replaces the retained project accent`() =
+        StudioAccentSettingsScenarios.chooseRetainedAccentFromPopup()
+
+    @Test
+    fun `the popup saves external accent and manual source together`() =
+        StudioAccentSettingsScenarios.chooseExternalAccentFromPopup()
+
+    @Test
+    fun `pinning from the popup preserves ordered mappings and survives rollback and reopen`() =
+        StudioAccentSettingsScenarios.pinAccentFromPopup()
 
     @Test
     fun `Global keeps the visible pin through an unrelated repaint and a failed color change`() =
@@ -418,6 +433,72 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals(popup.profiles.first().id, current.source?.id)
             }
         }
+
+    fun chooseRetainedAccentFromPopup() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject()
+            val popup = fixture.openProfilePopup(captured = before)
+            val chosen = AccentHex.unsafeOf(MIGRATED_ACCENT)
+            val settlement = popup.chooseAccent(AccentContext.Ayu(AyuVariant.MIRAGE), chosen).settlement()
+            val accepted = assertIs<ApplySettlement.Accepted>(settlement).document
+            assertEquals(before.currents, accepted.currents)
+            assertEquals(before.catalog, accepted.catalog)
+            assertEquals(before.shared, accepted.shared)
+            assertEquals(before.sessions, accepted.sessions)
+            assertNull(StudioAccentContinuationPolicy.retainedColor(accepted, StudioTarget.Global, AyuVariant.MIRAGE))
+            assertEquals(Color.decode(chosen.value).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            assertEquals(accepted, fixture.reopen())
+        }
+
+    fun chooseExternalAccentFromPopup() =
+        exercise { fixture, _ ->
+            val before = fixture.document
+            val chosen = AccentHex.unsafeOf("#5CCFE6")
+            val popup = fixture.openProfilePopup()
+            val accepted =
+                assertIs<ApplySettlement.Accepted>(
+                    popup.chooseAccent(AccentContext.External, chosen).settlement(),
+                ).document
+            val expected = StudioPluginsEditing.settings(before.shared.plugins)
+            val actual = StudioPluginsEditing.settings(accepted.shared.plugins)
+            assertEquals(
+                expected.copy(externalAccentSource = ExternalAccentSource.MANUAL.name, externalAccent = chosen.value),
+                actual,
+            )
+            assertEquals(before.currents, accepted.currents)
+            assertEquals(before.shared.copy(plugins = accepted.shared.plugins), accepted.shared)
+            assertEquals(before.sessions, accepted.sessions)
+            assertEquals(accepted, fixture.reopen())
+        }
+
+    fun pinAccentFromPopup() =
+        exercise { fixture, _ ->
+            val key = StudioProjectKey("/work/a")
+            val before = fixture.saveProjectAppearance(MIGRATED_ACCENT, key)
+            val target = StudioTarget.Project(key)
+            val observation = TargetObservation(target, GENERATION, TargetPresence.ACTIVE)
+            fixture.observedTarget = target
+            val popup = fixture.openProfilePopup(observation, before)
+            val chosen = AccentHex.unsafeOf("#D4BFFF")
+            fixture.afterEffects = { error("Native pin failed") }
+            assertEquals(ApplySettlement.NotAccepted, popup.pinAccent(chosen).settlement())
+            assertEquals(before, fixture.stored())
+            fixture.afterEffects = {}
+            val accepted = assertIs<ApplySettlement.Accepted>(popup.pinAccent(chosen).settlement()).document
+            val pins =
+                accepted.shared.mappings.records
+                    .single { it.key.name == "projectAccents" }
+            val entries = assertIs<RawValue.OrderedMap>(pins.value).entries
+            assertEquals(listOf("/work/z", key.value), entries.map { it.key })
+            assertEquals(listOf(RawValue.Text("#5CCFE6"), RawValue.Text(chosen.value)), entries.map { it.value })
+            assertEquals(before.currents, accepted.currents)
+            assertEquals(before.catalog, accepted.catalog)
+            assertEquals(before.sessions, accepted.sessions)
+            assertEquals(accepted, fixture.reopen())
+        }
+
+    private fun Submission<ApplyExecution>.settlement() =
+        assertIs<Submission.Admitted<ApplyExecution>>(this).result.settlement
 
     private suspend fun activateAndReadStatus(
         section: QuickSwitcherProfilesSection,
@@ -825,6 +906,7 @@ internal object StudioAccentSettingsScenarios {
         var afterRetirement: () -> Unit = {}
         var afterRelease: () -> Unit = {}
         var beforeObservation: () -> Unit = {}
+        var observedTarget: StudioTarget = StudioTarget.Global
         var observedTargetGeneration = GENERATION
         var fontAvailability: FontAvailability? = null
 
@@ -858,7 +940,7 @@ internal object StudioAccentSettingsScenarios {
                         ApplyContext(
                             AcceptanceObservation(
                                 AuthorityStatus.READY,
-                                TargetObservation(StudioTarget.Global, observedTargetGeneration, TargetPresence.ACTIVE),
+                                TargetObservation(observedTarget, observedTargetGeneration, TargetPresence.ACTIVE),
                             ),
                             StudioList(emptyList()),
                         ),
@@ -900,9 +982,9 @@ internal object StudioAccentSettingsScenarios {
         fun openProfilePopup(
             target: TargetObservation = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
             captured: StudioDocument = document,
-        ) = StudioQuickSwitcherProfiles(captured, target, settingsCoordinator)
+        ) = StudioQuickSwitcherSession(captured, target, settingsCoordinator) { _, _, _ -> null }
 
-        fun openFreeProfilePopup(): StudioQuickSwitcherProfiles {
+        fun openFreeProfilePopup(): StudioQuickSwitcherSession {
             val rotation =
                 RotationAvailabilityObservation(
                     rotationAvailability.current.copy(entitlement = LicenseEntitlement.UNLICENSED),
@@ -913,10 +995,11 @@ internal object StudioAccentSettingsScenarios {
                     listOf(EffectOwner.FONT, EffectOwner.GLOW, EffectOwner.VCS)
                         .map { EffectLimitation(it, LimitationReason.PRO_REQUIRED) },
                 )
-            return StudioQuickSwitcherProfiles(
+            return StudioQuickSwitcherSession(
                 document,
                 TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
                 coordinator(rotation, limitations),
+                readAccent = { _, _, _ -> null },
             )
         }
 

@@ -27,7 +27,11 @@ import dev.ayuislands.settings.mappings.ProjectAccentSwapService
  * `update` tick — both the right-click context menu and the popup quick-action
  * row must go through this gate.
  */
-class PinAccentAction : DumbAwareAction("Pin Accent", "Pin the current accent to the focused project", null) {
+class PinAccentAction internal constructor(
+    private val submitPin: (() -> Unit)?,
+) : DumbAwareAction("Pin Accent", "Pin the current accent to the focused project", null) {
+    constructor() : this(null)
+
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(event: AnActionEvent) {
@@ -40,6 +44,10 @@ class PinAccentAction : DumbAwareAction("Pin Accent", "Pin the current accent to
         if (!LicenseChecker.isLicensedOrGrace()) return
         val context = AccentContext.detect()
         if (context !is AccentContext.Ayu) return
+        if (submitPin != null) {
+            submitPin.invoke()
+            return
+        }
         val variant = context.ayuVariant
         val project = AccentApplicator.resolveFocusedProject() ?: return
         val hex =

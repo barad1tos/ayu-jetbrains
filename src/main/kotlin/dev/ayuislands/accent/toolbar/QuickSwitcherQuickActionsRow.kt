@@ -28,20 +28,31 @@ import javax.swing.JPanel
  */
 internal class QuickSwitcherQuickActionsRow(
     private val anchor: JComponent,
-    private val context: AccentContext,
+    context: AccentContext,
     private val showPremiumActions: Boolean = true,
+    submitPin: (() -> Unit)? = null,
 ) {
+    private val pin =
+        if (showPremiumActions && context is AccentContext.Ayu) {
+            IconPillButton(PinAccentAction(submitPin), anchor, AllIcons.Actions.PinTab)
+        } else {
+            null
+        }
+
     val component: JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(Density.ACTION_GAP), 0)).apply {
             isOpaque = false
+            pin?.let { add(it) }
+            if (submitPin != null) return@apply
             if (showPremiumActions) {
-                if (context is AccentContext.Ayu) {
-                    add(IconPillButton(PinAccentAction(), anchor, AllIcons.Actions.PinTab))
-                }
                 add(IconPillButton(RandomAccentAction(), anchor, AllIcons.Actions.Refresh))
                 add(IconPillButton(LighterAccentAction(), anchor, AllIcons.General.ChevronUp))
                 add(IconPillButton(DarkerAccentAction(), anchor, AllIcons.General.ChevronDown))
             }
             add(IconPillButton(CopyHexAction(), anchor, AllIcons.Actions.Copy))
         }
+
+    fun setPinEnabled(enabled: Boolean) {
+        pin?.isEnabled = enabled
+    }
 }
