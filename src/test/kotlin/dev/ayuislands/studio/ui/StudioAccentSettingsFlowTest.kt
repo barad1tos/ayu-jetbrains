@@ -236,6 +236,14 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.editSystemAppearance()
 
     @Test
+    fun `system accent rules mask an editable profile value until apply`() =
+        StudioAccentSettingsScenarios.editSystemAccentRule()
+
+    @Test
+    fun `a pending system accent rule replaces a retained color only in draft`() =
+        StudioAccentSettingsScenarios.previewChangedSystemRule()
+
+    @Test
     fun `failed apply preserves newer native values`() = StudioAccentSettingsScenarios.restoreOwnedValues()
 
     @Test
@@ -349,6 +357,86 @@ internal object StudioAccentSettingsScenarios {
                 assertTrue(reopened.button(label).isSelected)
                 assertEquals("Dark", reopened.nightThemeCombo().selectedItem)
             }
+        }
+
+    fun editSystemAccentRule() =
+        exercise { fixture, portableHost ->
+            val label = "Follow system accent color"
+            assertTrue(components(portableHost.panel).filterIsInstance<AbstractButton>().none { it.text == label })
+            val before = fixture.stored()
+            assertEquals(SystemAccentPolicy.FORCE_OFF, before.shared.systemAccentPolicy)
+            val host = fixture.host(before, systemAppearanceAvailable = true, observeRotation = true)
+            val rule = host.systemAccentRule()
+            val follow = host.button(label)
+            val notice =
+                components(
+                    host.panel,
+                ).filterIsInstance<JLabel>().single { it.text == "Following system accent" }
+            assertEquals("Off for all profiles", rule.selectedItem)
+            assertFalse(follow.isSelected)
+            assertFalse(notice.isVisible)
+
+            rule.selectedItem = "On for all profiles"
+            assertFalse(follow.isSelected)
+            assertTrue(follow.isEnabled)
+            assertTrue(notice.isVisible)
+            host.button("Current").doClick()
+            assertFalse(notice.isVisible)
+            host.button("Draft").doClick()
+            assertTrue(notice.isVisible)
+            follow.doClick()
+            assertTrue(follow.isSelected)
+            rule.selectedItem = "Off for all profiles"
+            assertTrue(follow.isSelected)
+            assertFalse(notice.isVisible)
+            assertTrue(host.isModified)
+            assertEquals(before, fixture.stored())
+            host.cancel()
+            assertEquals("Off for all profiles", rule.selectedItem)
+            assertFalse(follow.isSelected)
+            assertFalse(host.isModified)
+            assertEquals(before, fixture.stored())
+
+            follow.doClick()
+            rule.selectedItem = "By profile"
+            assertTrue(notice.isVisible)
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(before.shared.copy(systemAccentPolicy = SystemAccentPolicy.BY_PROFILE), accepted.shared)
+            val accent = accepted.currents.global.appearance.accent.records
+            assertEquals(RawValue.BooleanValue(true), accent.single { it.key.name == "followSystemAccent" }.value)
+            assertEquals(
+                before.currents.global.appearance.accent.records
+                    .filterNot { it.key.name == "followSystemAccent" },
+                accent.filterNot { it.key.name == "followSystemAccent" },
+            )
+            val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
+            assertEquals("By profile", reopened.systemAccentRule().selectedItem)
+            assertTrue(reopened.button(label).isSelected)
+        }
+
+    fun previewChangedSystemRule() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject()
+            val host = fixture.host(before, systemAppearanceAvailable = true)
+            val rule = host.systemAccentRule()
+            assertEquals(PINNED_ACCENT, previewHex(host))
+
+            rule.selectedItem = "By profile"
+            assertEquals(MIGRATED_ACCENT, previewHex(host))
+            rule.selectedItem = "Off for all profiles"
+            assertEquals(PINNED_ACCENT, previewHex(host))
+            rule.selectedItem = "By profile"
+            host.button("Current").doClick()
+            assertEquals(PINNED_ACCENT, previewHex(host))
+
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertNull(requireNotNull(accepted.runtime.effectiveContinuation).accent)
+            assertEquals(MIGRATED_ACCENT, previewHex(host))
+        }
+
+    private fun StudioAccentSettingsHost.systemAccentRule(): JComboBox<*> =
+        components(panel).filterIsInstance<JComboBox<*>>().single {
+            it.itemCount == 3 && it.getItemAt(0) == "By profile"
         }
 
     private fun StudioAccentSettingsHost.schemeSyncButton(): AbstractButton =
@@ -1406,6 +1494,7 @@ internal object StudioAccentSettingsScenarios {
         fun host(
             document: StudioDocument,
             systemAppearanceAvailable: Boolean = false,
+            observeRotation: Boolean = false,
         ): StudioAccentSettingsHost =
             StudioAccentSettingsHost(
                 document,
@@ -1413,7 +1502,7 @@ internal object StudioAccentSettingsScenarios {
                 StudioSettingsSection.entries.filterNot { it == StudioSettingsSection.ACCENT }.map {
                     StudioSectionContent(it, JPanel()) {}
                 },
-                settingsCoordinator,
+                if (observeRotation) coordinator(rotationAvailability) else settingsCoordinator,
                 retireDraft = { id ->
                     write {
                         val result = drafts.finish(id, SessionAvailability.RETIRED, UUID.randomUUID().toString())
@@ -1421,12 +1510,13 @@ internal object StudioAccentSettingsScenarios {
                         result
                     }
                 },
-                createAccentSection = { editAccent ->
+                createAccentSection = { editAccent, revealSystemRule ->
                     StudioAccentSection(
                         editAccent,
                         chooseCustom = { null },
                         shuffleColor = { error("Shuffle was not requested") },
                         systemAppearanceAvailable = systemAppearanceAvailable,
+                        revealSystemRule = revealSystemRule,
                     )
                 },
                 version = "3.0",

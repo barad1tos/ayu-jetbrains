@@ -2,6 +2,8 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.TitledSeparator
+import com.intellij.ui.components.ActionLink
+import com.intellij.ui.components.JBCheckBox
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.settings.AyuIslandsPreviewPanel
@@ -26,6 +28,7 @@ internal data class StudioAccentView(
     val systemPolicy: SystemAccentPolicy,
     val isEditable: Boolean,
     val retainedAccent: AccentHex? = null,
+    val acceptedSystemPolicy: SystemAccentPolicy = systemPolicy,
 )
 
 /** The Settings EDT owns this local sample. The host owns draft selection and acceptance. */
@@ -34,6 +37,7 @@ internal class StudioAccentSection(
     private val chooseCustom: (AccentHex) -> AccentHex?,
     private val shuffleColor: (AyuVariant) -> AccentHex,
     val systemAppearanceAvailable: Boolean = SystemInfo.isMac,
+    revealSystemRule: () -> Unit = {},
 ) {
     private val spacing = StudioUiTokens.spacing()
     private val sample = AyuIslandsPreviewPanel().apply { previewGlowEnabled = false }
@@ -43,6 +47,11 @@ internal class StudioAccentSection(
         }
     private val previewColor = JLabel()
     private val systemNotice = JLabel("Following system accent").apply { isVisible = false }
+    private val followSystem =
+        JBCheckBox("Follow system accent color").apply {
+            addActionListener { editSystemFollow(isSelected) }
+        }
+    private val ruleLink = ActionLink("") { revealSystemRule() }
     private val palette =
         StudioAccentPalette(
             onSelect = { color -> edit { color } },
@@ -58,7 +67,10 @@ internal class StudioAccentSection(
         val followsSystem = StudioAccentPolicy.followsSystem(view.draft.appearance, view.systemPolicy)
         val selected = AccentHex.of(StudioAccentEditing.stored(view.draft.appearance, view.variant))
         palette.render(selected, view.isEditable && !followsSystem)
-        systemNotice.isVisible = followsSystem
+        followSystem.isSelected = StudioAccentPolicy.profileFollowsSystem(view.draft.appearance)
+        followSystem.isEnabled = view.isEditable
+        ruleLink.text = "System accent rule · ${view.systemPolicy.settingsLabel}"
+        ruleLink.isVisible = view.systemPolicy != SystemAccentPolicy.BY_PROFILE
         preview(mode)
     }
 
@@ -74,17 +86,43 @@ internal class StudioAccentSection(
                 },
                 BorderLayout.CENTER,
             )
-            add(palette, BorderLayout.SOUTH)
+            add(paletteControls(), BorderLayout.SOUTH)
+        }
+
+    private fun paletteControls(): JPanel =
+        JPanel(BorderLayout(0, spacing.fieldGap)).apply {
+            add(palette, BorderLayout.NORTH)
+            if (systemAppearanceAvailable) {
+                add(
+                    JPanel(BorderLayout(0, spacing.fieldGap)).apply {
+                        add(followSystem, BorderLayout.NORTH)
+                        add(ruleLink, BorderLayout.SOUTH)
+                    },
+                    BorderLayout.SOUTH,
+                )
+            }
         }
 
     private fun preview(selected: PreviewMode) {
         mode = selected
         val view = rendered ?: return
         val color = previewAccent(view, selected)
+        systemNotice.isVisible =
+            when (selected) {
+                PreviewMode.CURRENT -> StudioAccentPolicy.followsSystem(view.accepted, view.acceptedSystemPolicy)
+                PreviewMode.DRAFT -> StudioAccentPolicy.followsSystem(view.draft.appearance, view.systemPolicy)
+            }
         sample.previewAccentHex = color.value
         previewColor.text = "Global accent sample · ${color.value}"
         sampleView.accessibleContext.accessibleDescription = previewColor.text
         sample.updatePreview()
+    }
+
+    private fun editSystemFollow(selected: Boolean) {
+        val view = rendered ?: return
+        if (!view.isEditable) return
+        val draft = StudioAccentPolicy.editProfileFollow(view.draft, selected)
+        if (draft != view.draft) onDraftChanged(draft)
     }
 
     private fun previewAccent(
@@ -95,7 +133,7 @@ internal class StudioAccentSection(
             return view.retainedAccent ?: StudioAccentEditing.sample(view.accepted, view.variant)
         }
         val draft = view.draft
-        val retained = view.retainedAccent
+        val retained = view.retainedAccent?.takeIf { view.acceptedSystemPolicy == view.systemPolicy }
         if (retained != null && draft.tracking.intent != DraftIntent.FULL_PROFILE) {
             val changesSource =
                 StudioAccentContinuationPolicy.replacesAccent(

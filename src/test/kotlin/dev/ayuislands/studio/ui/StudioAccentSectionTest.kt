@@ -235,7 +235,10 @@ class StudioAccentSectionTest {
                     .single { it.accessibleContext?.accessibleName == "Global accent sample" }
 
         val swatches: List<JToggleButton>
-            get() = descendants(section.content.component).filterIsInstance<JToggleButton>()
+            get() {
+                val palette = descendants(section.content.component).filterIsInstance<StudioAccentPalette>().single()
+                return descendants(palette).filterIsInstance<JToggleButton>()
+            }
 
         fun render(next: StudioAccentView) {
             view = next
