@@ -544,19 +544,18 @@ internal object StudioAccentSettingsScenarios {
         components(panel).filterIsInstance<JLabel>().any { it.text == text && shows(it) }
 
     fun editOverridePins(project: Project) =
-        exercise { fixture, _ ->
+        exercise(systemExpanded = true) { fixture, _ ->
             val legacy = StudioPinTable(StudioPinKind.PROJECT)
             val savedPath = "archive${File.separator}old${File.separator}"
             legacy.render(listOf(StudioPinRow(savedPath, null, "#FFCD66")))
             assertEquals("old", legacy.getValueAt(0, 1))
 
-            val before = fixture.stored()
             val projectKey = requireNotNull(AccentResolver.projectKey(project))
+            val systemAccent = "#73D0FF"
             var licensed = true
             val context =
                 StudioOverrideContext(
                     project,
-                    StudioPinProject(projectKey, "Current project"),
                     MappingPrompts(
                         projectMapping = { _, excluded ->
                             assertEquals(setOf("/work/z", "/work/a"), excluded)
@@ -572,8 +571,14 @@ internal object StudioAccentSettingsScenarios {
                         },
                     ),
                     isLicensed = { licensed },
+                    readSystemAccent = { systemAccent },
                 )
-            val host = fixture.host(before, overrideContext = context)
+            val state = fixture.stored()
+            val host =
+                fixture.host(state, systemAppearanceAvailable = true, observeRotation = true, overrideContext = context)
+            host.systemAccentRule().selectedItem = "On for all profiles"
+            assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement)
+            host.cancel()
             host.toggleDisclosure("Overrides")
             val disclosed = fixture.stored()
             val projects = host.visiblePinTable()
@@ -587,9 +592,10 @@ internal object StudioAccentSettingsScenarios {
             assertEquals("#F07178", projects.getValueAt(2, 0))
             host.pinAction("Remove")
             assertEquals(original, projects.projectKeys())
+            host.systemAccentRule().selectedItem = "Off for all profiles"
             host.pinAction("Pin Current Project")
             assertEquals(original + projectKey, projects.projectKeys())
-            assertEquals(MIGRATED_ACCENT, projects.getValueAt(2, 0))
+            assertEquals(systemAccent, projects.getValueAt(2, 0))
             host.button("Languages").doClick()
             host.pinAction("Add")
             assertEquals("#DFBFFF", host.visiblePinTable().getValueAt(0, 0))
@@ -612,6 +618,7 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(disclosed.currents, accepted.currents)
             val reopened = fixture.host(fixture.reopen(), overrideContext = context)
             assertEquals(original + projectKey, reopened.visiblePinTable().projectKeys())
+            assertEquals(systemAccent, reopened.visiblePinTable().getValueAt(2, 0))
         }
 
     private fun StudioAccentSettingsHost.visiblePinTable(): StudioPinTable =

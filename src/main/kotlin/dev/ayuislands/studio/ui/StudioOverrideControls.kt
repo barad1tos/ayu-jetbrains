@@ -12,6 +12,8 @@ import com.intellij.ui.dsl.builder.CollapsibleRow
 import com.intellij.ui.dsl.builder.Row
 import com.intellij.ui.dsl.builder.panel
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AccentResolver
+import dev.ayuislands.accent.SystemAccentProvider
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.mappings.MappingPrompts
 import dev.ayuislands.settings.mappings.MappingTableActions
@@ -22,27 +24,23 @@ import dev.ayuislands.studio.model.StudioPinRow
 import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.io.File
 import javax.swing.ButtonGroup
 import javax.swing.JPanel
 import javax.swing.JRadioButton
 
-internal data class StudioPinProject(
-    val key: String,
-    val name: String,
-)
-
 internal data class StudioOverrideContext(
     val project: Project?,
-    val currentProject: StudioPinProject?,
     val prompts: MappingPrompts = MappingPrompts(),
     val isLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
     val unlock: () -> Unit = { LicenseChecker.requestLicense("Unlock accent overrides") },
+    val readSystemAccent: () -> String? = SystemAccentProvider::resolve,
 )
 
 internal data class StudioOverrideView(
-    val projects: List<StudioPinRow>,
-    val languages: List<StudioPinRow>,
-    val globalAccent: AccentHex,
+    val pins: Map<StudioPinKind, List<StudioPinRow>>,
+    val storedGlobalAccent: AccentHex,
+    val followsSystem: Boolean,
     val editable: Boolean,
 )
 
@@ -52,13 +50,19 @@ internal class StudioOverrideControls(
     private val edit: (StudioPinEdit) -> Unit,
 ) {
     private val tables = StudioPinKind.entries.associateWith(::StudioPinTable)
-    private val cards = JPanel(CardLayout()).apply { minimumSize = Dimension(0, 0) }
+    private val projectKey =
+        context.project?.takeUnless { it.isDefault || it.isDisposed }?.let(AccentResolver::projectKey)
     private val locked = AtomicBooleanProperty(false)
     private val notice = JBLabel()
     private lateinit var group: CollapsibleRow
     private lateinit var noticeRow: Row
     private var restoring = false
     private var view: StudioOverrideView? = null
+    private val cards =
+        JPanel(CardLayout()).apply {
+            minimumSize = Dimension(0, 0)
+            tables.forEach { (kind, table) -> add(decorateMappingTable(table, actions(kind, table)), kind.name) }
+        }
 
     val component =
         panel {
@@ -78,17 +82,10 @@ internal class StudioOverrideControls(
             noticeRow = row { cell(notice) }.visible(false)
         }
 
-    init {
-        for ((kind, table) in tables) {
-            cards.add(decorateMappingTable(table, actions(kind, table)), kind.name)
-        }
-    }
-
     fun render(next: StudioOverrideView) {
         view = next
         locked.set(!context.isLicensed())
-        tables.getValue(StudioPinKind.PROJECT).render(next.projects)
-        tables.getValue(StudioPinKind.LANGUAGE).render(next.languages)
+        tables.forEach { (kind, table) -> table.render(next.pins.getValue(kind)) }
     }
 
     private fun tableSelector(): JPanel =
@@ -123,19 +120,19 @@ internal class StudioOverrideControls(
         table: StudioPinTable,
     ) {
         if (!canEdit()) return
-        val current = view ?: return
+        val pins = requireNotNull(view).pins.getValue(kind)
+        val excluded = pins.mapTo(linkedSetOf(), StudioPinRow::key)
         val project = context.project?.takeUnless { it.isDisposed }
         val key =
             when (kind) {
                 StudioPinKind.PROJECT -> {
-                    val pin = context.prompts.projectMapping(project, current.projects.map { it.key }.toSet()) ?: return
+                    val pin = context.prompts.projectMapping(project, excluded) ?: return
                     val color = AccentHex.of(pin.hex) ?: return
                     submit(StudioPinEdit.PutProject(pin.canonicalPath, pin.displayName, color))
                     pin.canonicalPath
                 }
                 StudioPinKind.LANGUAGE -> {
-                    val existing = current.languages.map { it.key }.toSet()
-                    val pin = context.prompts.languageMapping(project, existing) ?: return
+                    val pin = context.prompts.languageMapping(project, excluded) ?: return
                     val color = AccentHex.of(pin.hex) ?: return
                     submit(StudioPinEdit.Put(kind, pin.languageId, color))
                     pin.languageId
@@ -163,23 +160,24 @@ internal class StudioOverrideControls(
             override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
 
             override fun update(event: AnActionEvent) {
-                event.presentation.isEnabledAndVisible = context.isLicensed() && view != null
-                event.presentation.isEnabled = enabledProject() != null
+                event.presentation.isVisible = context.isLicensed() && view != null
+                event.presentation.isEnabled = enabledProjectKey() != null
             }
 
             override fun actionPerformed(event: AnActionEvent) {
-                val project = enabledProject() ?: return
-                val accent = requireNotNull(view).globalAccent
-                submit(StudioPinEdit.PutProject(project.key, project.name, accent))
-                table.selectKey(project.key)
+                val key = enabledProjectKey() ?: return
+                val name = requireNotNull(context.project).name.ifBlank { File(key).name }
+                val current = requireNotNull(view)
+                val systemAccent = if (current.followsSystem) AccentHex.of(context.readSystemAccent()) else null
+                submit(StudioPinEdit.PutProject(key, name, systemAccent ?: current.storedGlobalAccent))
+                table.selectKey(key)
             }
         }
 
-    private fun enabledProject(): StudioPinProject? {
-        val project = context.project ?: return null
-        val current = context.currentProject ?: return null
-        if (!canEdit() || project.isDefault || project.isDisposed) return null
-        return current.takeUnless { pin -> requireNotNull(view).projects.any { it.key == pin.key } }
+    private fun enabledProjectKey(): String? {
+        if (!canEdit() || context.project?.isDisposed != false) return null
+        val projects = requireNotNull(view).pins.getValue(StudioPinKind.PROJECT)
+        return projectKey?.takeUnless { key -> projects.any { it.key == key } }
     }
 
     private fun canEdit(): Boolean = view?.editable == true && context.isLicensed()

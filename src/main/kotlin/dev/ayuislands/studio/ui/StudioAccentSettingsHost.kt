@@ -322,11 +322,12 @@ internal class StudioAccentSettingsHost(
             ),
         )
         theme.render(StudioThemeEditing.project(document.shared.system, work.shared), draftPolicy, isEditable)
+        val mappings = document.shared.mappings
         overrides?.render(
             StudioOverrideView(
-                StudioOverridePins.rows(document.shared.mappings, work.shared, StudioPinKind.PROJECT),
-                StudioOverridePins.rows(document.shared.mappings, work.shared, StudioPinKind.LANGUAGE),
+                StudioPinKind.entries.associateWith { StudioOverridePins.rows(mappings, work.shared, it) },
                 StudioAccentEditing.sample(accepted.appearance, variant),
+                StudioAccentPolicy.followsSystem(accepted.appearance, acceptedPolicy),
                 isEditable,
             ),
         )

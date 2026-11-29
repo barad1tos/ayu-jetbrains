@@ -10,6 +10,7 @@ import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPinEdit
 import dev.ayuislands.studio.model.StudioPinKind
+import dev.ayuislands.studio.model.StudioPinKind.PROJECT
 import dev.ayuislands.studio.model.StudioPinRow
 
 /** Builds the ordered pin view and preserves the accepted record as each edit's conflict base. */
@@ -20,10 +21,9 @@ internal object StudioOverridePins {
         kind: StudioPinKind,
     ): List<StudioPinRow> {
         val names =
-            if (kind == StudioPinKind.PROJECT) {
-                entries(accepted.field(PROJECT_NAMES), pending).associate { it.key to it.text() }
-            } else {
-                emptyMap()
+            when (kind) {
+                PROJECT -> entries(accepted.field(PROJECT_NAMES), pending).associate { it.key to it.text() }
+                StudioPinKind.LANGUAGE -> emptyMap()
             }
         return entries(accepted.field(kind.fieldName), pending).map { StudioPinRow(it.key, names[it.key], it.text()) }
     }
@@ -38,17 +38,12 @@ internal object StudioOverridePins {
                 is StudioPinEdit.Put ->
                     change(accepted.field(edit.kind.fieldName), pending, edit.key, edit.color.value)
                 is StudioPinEdit.PutProject -> {
-                    val field = accepted.field(StudioPinKind.PROJECT.fieldName)
-                    val colored = change(field, pending, edit.key, edit.color.value)
+                    val colored = change(accepted.field(PROJECT.fieldName), pending, edit.key, edit.color.value)
                     change(accepted.field(PROJECT_NAMES), colored, edit.key, edit.name)
                 }
                 is StudioPinEdit.Remove -> {
-                    val removed = change(accepted.field(edit.kind.fieldName), pending, edit.key, null)
-                    if (edit.kind == StudioPinKind.PROJECT) {
-                        change(accepted.field(PROJECT_NAMES), removed, edit.key, null)
-                    } else {
-                        removed
-                    }
+                    val edits = change(accepted.field(edit.kind.fieldName), pending, edit.key, null)
+                    if (edit.kind == PROJECT) change(accepted.field(PROJECT_NAMES), edits, edit.key, null) else edits
                 }
             },
         )
