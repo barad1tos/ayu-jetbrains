@@ -68,7 +68,18 @@ internal class StudioApplyCoordinator(
     private val rotationApply: StudioRotationApply = StudioRotationApply(),
 ) {
     val projects = StudioProjectStore(store, queue, ioDispatcher)
-    private val admission = StudioSubmitAdmission(store, queue, flush, observe, ioDispatcher)
+    val liveSettings = StudioLiveSessions()
+    private val admission =
+        StudioSubmitAdmission(
+            store,
+            queue,
+            flush,
+            observe = { request, latest ->
+                val inputs = observe(request, latest)
+                inputs.copy(context = inputs.context.copy(liveSessions = liveSettings.snapshot()))
+            },
+            ioDispatcher = ioDispatcher,
+        )
     private val owners = StudioOwnerJournal(store, ioDispatcher)
     private var activeApply: ActiveOperation? = null
     private val outcomes = mutableMapOf<UUID, RecordedApply>()
