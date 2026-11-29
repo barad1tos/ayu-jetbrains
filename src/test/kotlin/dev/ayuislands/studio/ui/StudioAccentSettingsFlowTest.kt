@@ -120,6 +120,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import javax.swing.AbstractButton
 import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JComponent
@@ -227,6 +228,14 @@ class StudioAccentSettingsFlowTest {
     fun `profile preview cancel manual apply and reopen`() = StudioAccentSettingsScenarios.previewApplyAndReopen()
 
     @Test
+    fun `editor scheme sync is shared and saves only through apply`() =
+        StudioAccentSettingsScenarios.editEditorSchemeSync()
+
+    @Test
+    fun `system appearance stages both night theme flavors and preserves other settings`() =
+        StudioAccentSettingsScenarios.editSystemAppearance()
+
+    @Test
     fun `failed apply preserves newer native values`() = StudioAccentSettingsScenarios.restoreOwnedValues()
 
     @Test
@@ -256,6 +265,101 @@ internal object StudioAccentSettingsScenarios {
                 context: CoroutineContext,
                 block: Runnable,
             ) = SwingUtilities.invokeLater(block)
+        }
+
+    fun editEditorSchemeSync() =
+        exercise { fixture, host ->
+            val before = fixture.stored()
+            val sync = host.schemeSyncButton()
+            assertTrue(sync.isSelected)
+            sync.doClick()
+            assertFalse(sync.isSelected)
+            assertTrue(host.isModified)
+            assertEquals(before, fixture.stored())
+
+            sync.doClick()
+            assertFalse(host.isModified)
+            sync.doClick()
+            host.cancel()
+            assertTrue(sync.isSelected)
+            assertFalse(host.isModified)
+            assertEquals(before, fixture.stored())
+
+            sync.doClick()
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            val oldFields = before.shared.system.records
+            val newFields = accepted.shared.system.records
+            assertEquals(
+                listOf("syncEditorScheme"),
+                oldFields.zip(newFields).filter { (old, new) -> old != new }.map { it.first.key.name },
+            )
+            assertEquals(RawValue.BooleanValue(false), newFields.single { it.key.name == "syncEditorScheme" }.value)
+            assertEquals(before.currents, accepted.currents)
+            assertFalse(fixture.host(fixture.reopen()).schemeSyncButton().isSelected)
+        }
+
+    fun editSystemAppearance() =
+        exercise { fixture, portableHost ->
+            val label = "Follow system appearance (Light / Dark)"
+            assertTrue(components(portableHost.panel).filterIsInstance<AbstractButton>().none { it.text == label })
+
+            for (remembered in listOf("Ayu Mirage", "Ayu Mirage (Islands UI)")) {
+                val popup = fixture.openProfilePopup(captured = fixture.stored())
+                val baseline = assertIs<ApplySettlement.Accepted>(popup.rememberTheme(remembered).settlement()).document
+                val host = fixture.host(baseline, systemAppearanceAvailable = true)
+                val follow = host.button(label)
+                val night = host.nightThemeCombo()
+                val originallyFollowing = follow.isSelected
+                assertEquals(originallyFollowing, night.isVisible)
+                assertEquals("Mirage", night.selectedItem)
+
+                if (!originallyFollowing) follow.doClick()
+                assertTrue(night.isVisible)
+                night.selectedItem = "Dark"
+                assertTrue(host.isModified)
+                assertEquals(baseline, fixture.stored())
+                host.cancel()
+                assertEquals(originallyFollowing, follow.isSelected)
+                assertEquals(originallyFollowing, night.isVisible)
+                assertEquals("Mirage", night.selectedItem)
+                assertEquals(baseline, fixture.stored())
+
+                if (!originallyFollowing) follow.doClick()
+                night.selectedItem = "Dark"
+                val saved = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                val after =
+                    saved.shared.system.records
+                        .associateBy { it.key.name }
+                assertEquals(
+                    RawValue.Text(remembered.replace("Mirage", "Dark")),
+                    after.getValue("lastDarkAppearanceTheme").value,
+                )
+                assertEquals(RawValue.BooleanValue(true), after.getValue("followSystemAppearance").value)
+                val changed = setOf("lastDarkAppearanceTheme", "followSystemAppearance")
+                assertEquals(
+                    baseline.shared.system.records
+                        .filterNot { it.key.name in changed },
+                    after
+                        .filterKeys { it !in changed }
+                        .values
+                        .toList(),
+                )
+                assertEquals(baseline.currents, saved.currents)
+                val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
+                assertTrue(reopened.button(label).isSelected)
+                assertEquals("Dark", reopened.nightThemeCombo().selectedItem)
+            }
+        }
+
+    private fun StudioAccentSettingsHost.schemeSyncButton(): AbstractButton =
+        button("Sync editor color scheme with active Ayu theme")
+
+    private fun StudioAccentSettingsHost.button(label: String): AbstractButton =
+        components(panel).filterIsInstance<AbstractButton>().single { it.text == label }
+
+    private fun StudioAccentSettingsHost.nightThemeCombo(): JComboBox<*> =
+        components(panel).filterIsInstance<JComboBox<*>>().single {
+            it.itemCount == 2 && it.getItemAt(0) == "Mirage"
         }
 
     fun reviewOpenSettings() =
@@ -1299,7 +1403,10 @@ internal object StudioAccentSettingsScenarios {
                 override suspend fun release(accepted: StudioDocument?) = afterRelease()
             }
 
-        fun host(document: StudioDocument): StudioAccentSettingsHost =
+        fun host(
+            document: StudioDocument,
+            systemAppearanceAvailable: Boolean = false,
+        ): StudioAccentSettingsHost =
             StudioAccentSettingsHost(
                 document,
                 AyuVariant.MIRAGE,
@@ -1319,6 +1426,7 @@ internal object StudioAccentSettingsScenarios {
                         editAccent,
                         chooseCustom = { null },
                         shuffleColor = { error("Shuffle was not requested") },
+                        systemAppearanceAvailable = systemAppearanceAvailable,
                     )
                 },
                 version = "3.0",
