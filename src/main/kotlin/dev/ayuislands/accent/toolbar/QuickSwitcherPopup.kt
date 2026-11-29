@@ -65,6 +65,7 @@ internal object QuickSwitcherPopup {
     fun show(
         anchor: JComponent,
         chip: QuickSwitcherChipComponent? = null,
+        profiles: QuickSwitcherProfilesSection? = null,
     ) {
         val context = AccentContext.detectQuickSwitcher() ?: return
         val focusedProject = AccentApplicator.resolveFocusedProject()
@@ -116,34 +117,14 @@ internal object QuickSwitcherPopup {
             }
 
         val stripe = AccentStripe { resolveCurrentAccentHex(context) }
+        val sections =
+            listOfNotNull(stripe, profiles?.card, variantCard, accentCard, BlockSeparator(), togglesCard, actionsCard) +
+                premiumCard?.let { listOf(BlockSeparator(), it) }.orEmpty()
 
         val content =
             panel {
-                row { cell(stripe).align(AlignX.FILL) }
-                    .topGap(TopGap.NONE)
-                    .bottomGap(BottomGap.NONE)
-                if (variantCard != null) {
-                    row { cell(variantCard).align(AlignX.FILL) }
-                        .topGap(TopGap.NONE)
-                        .bottomGap(BottomGap.NONE)
-                }
-                row { cell(accentCard).align(AlignX.FILL) }
-                    .topGap(TopGap.NONE)
-                    .bottomGap(BottomGap.NONE)
-                row { cell(BlockSeparator()).align(AlignX.FILL) }
-                    .topGap(TopGap.NONE)
-                    .bottomGap(BottomGap.NONE)
-                row { cell(togglesCard).align(AlignX.FILL) }
-                    .topGap(TopGap.NONE)
-                    .bottomGap(BottomGap.NONE)
-                row { cell(actionsCard).align(AlignX.FILL) }
-                    .topGap(TopGap.NONE)
-                    .bottomGap(BottomGap.NONE)
-                if (premiumCard != null) {
-                    row { cell(BlockSeparator()).align(AlignX.FILL) }
-                        .topGap(TopGap.NONE)
-                        .bottomGap(BottomGap.NONE)
-                    row { cell(premiumCard).align(AlignX.FILL) }
+                for (section in sections) {
+                    row { cell(section).align(AlignX.FILL) }
                         .topGap(TopGap.NONE)
                         .bottomGap(BottomGap.NONE)
                 }
@@ -174,6 +155,7 @@ internal object QuickSwitcherPopup {
 
                 override fun onClosed(event: LightweightWindowEvent) {
                     openPopups.remove(popup)
+                    profiles?.close()
                     if (chip != null) {
                         SwingUtilities.invokeLater { chip.setPopupAttached(false) }
                     }

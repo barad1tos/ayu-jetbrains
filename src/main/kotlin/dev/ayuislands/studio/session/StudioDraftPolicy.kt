@@ -93,6 +93,12 @@ internal object StudioDraftPolicy {
 
     fun hiddenDirty(work: SessionWork): List<DraftRecord> = work.drafts.filter { it.id != work.selected && isDirty(it) }
 
+    fun sourceReference(profile: ProfileDefinition): ProfileReference =
+        when (profile) {
+            is ProfileDefinition.Factory -> ProfileReference(profile.id, profile.recipeVersion.toLong())
+            is ProfileDefinition.User -> ProfileReference(profile.id, profile.revision)
+        }
+
     fun select(
         work: SessionWork,
         profile: ProfileDefinition,
@@ -128,11 +134,7 @@ internal object StudioDraftPolicy {
             )
         }
         require(work.drafts.none { it.id == id }) { "Draft identity is already in use" }
-        val reference =
-            when (profile) {
-                is ProfileDefinition.Factory -> ProfileReference(profile.id, profile.recipeVersion.toLong())
-                is ProfileDefinition.User -> ProfileReference(profile.id, profile.revision)
-            }
+        val reference = sourceReference(profile)
         val appearance = StudioFieldMapping.copyAppearance(profile.appearance)
         val draft =
             DraftRecord(

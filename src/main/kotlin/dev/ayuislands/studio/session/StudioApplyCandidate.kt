@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.ApplyContext
@@ -28,6 +29,9 @@ internal object StudioApplyCandidate {
         val work = session.work
         val draft = work.drafts.single { it.id == work.selected }
         val review = reviewDrafts(request, context)
+        if (review.isEmpty() && stalePopupProfile(request, draft, latest)) {
+            return ApplyCandidate.Blocked(AcceptanceBlock.STALE_SESSION)
+        }
         if (!hasPending(work)) {
             return if (review.isEmpty()) ApplyCandidate.Ready(latest, draft, false) else reviewResult(review)
         }
@@ -51,6 +55,15 @@ internal object StudioApplyCandidate {
         val accepted = current.copy(appearance = appearance, revision = current.revision + 1, source = source)
         return ApplyCandidate.Ready(StudioTargets.replace(proposed, session.target, accepted), draft, true)
     }
+
+    private fun stalePopupProfile(
+        request: ApplyRequest,
+        draft: DraftRecord,
+        latest: StudioDocument,
+    ): Boolean =
+        request.origin == ApplyOrigin.QUICK_SWITCHER &&
+            draft.tracking.intent == DraftIntent.FULL_PROFILE &&
+            latest.catalog.none { StudioDraftPolicy.sourceReference(it) == draft.source }
 
     private fun reviewDrafts(
         request: ApplyRequest,
@@ -91,14 +104,21 @@ internal object StudioApplyCandidate {
         request: ApplyRequest,
         latest: StudioDocument,
         review: MutableList<AcceptanceReview>,
-    ): StudioDocument =
-        when (val result = StudioCatalogPolicy.plan(latest, request.session, request.choices.catalog)) {
+    ): StudioDocument {
+        if (request.origin == ApplyOrigin.QUICK_SWITCHER &&
+            request.session.work.catalog
+                .isEmpty()
+        ) {
+            return latest
+        }
+        return when (val result = StudioCatalogPolicy.plan(latest, request.session, request.choices.catalog)) {
             is CatalogPlan.Ready -> result.document
             is CatalogPlan.Review -> {
                 result.items.mapTo(review, AcceptanceReview::Catalog)
                 latest
             }
         }
+    }
 
     private fun captured(
         draft: DraftRecord,
