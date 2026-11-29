@@ -33,21 +33,19 @@ import javax.swing.JPanel
  * 36×24 [PopupSwatch] cells, plus a "Custom… / More…" link row underneath
  * driven by the bundled `pipette.svg` icon.
  *
- * Each swatch click flows through [AccentApplicator.applyFromHexString] and —
- * gated on the Boolean return per Pattern D — publishes via
- * [ProjectAccentSwapService]. Pattern B catches transient [RuntimeException]
- * so a one-off resolver hiccup does not crash the popup.
- *
- * Selection state mirrors the currently-resolved accent at construction;
- * later applies re-stamp every swatch's `selected` flag so the visual matches
- * reality.
+ * A Studio popup submits both preset and custom selections to its session.
+ * Its selected swatch is refreshed from the confirmed resolved accent.
  */
-internal class QuickSwitcherAccentGrid {
+internal class QuickSwitcherAccentGrid(
+    initialAccent: String? = null,
+    private val submitAccent: ((AccentHex) -> Unit)? = null,
+) {
+    private var displayedAccent = if (submitAccent == null) resolveCurrentAccent() else initialAccent
     private val swatches: List<PopupSwatch>
+    private val customLink = ActionLink("Custom…") { openCustomColorPicker() }
     val component: JComponent
 
     init {
-        val resolvedHex = resolveCurrentAccent()
         swatches =
             AYU_ACCENT_PRESETS.map { preset ->
                 // Pattern K — `preset.hex` is a compile-time literal from
@@ -55,7 +53,7 @@ internal class QuickSwitcherAccentGrid {
                 // hatch for known-good values.
                 PopupSwatch(
                     hex = AccentHex.unsafeOf(preset.hex),
-                    isSelected = preset.hex.equals(resolvedHex, ignoreCase = true),
+                    isSelected = preset.hex.equals(displayedAccent, ignoreCase = true),
                     onClick = { applyPreset(it) },
                 )
             }
@@ -75,8 +73,8 @@ internal class QuickSwitcherAccentGrid {
         val customRow =
             JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(CUSTOM_ROW_GAP), 0)).apply {
                 isOpaque = false
-                add(iconLink("Custom…", pipetteIcon) { openCustomColorPicker() })
-                add(iconLink("More…", AllIcons.Actions.More) { openAyuSettings() })
+                add(iconLink(customLink, pipetteIcon))
+                add(iconLink(ActionLink("More…") { openAyuSettings() }, AllIcons.Actions.More))
             }
         component =
             JPanel(BorderLayout(0, JBUI.scale(CUSTOM_ROW_TOP_PAD))).apply {
@@ -86,14 +84,22 @@ internal class QuickSwitcherAccentGrid {
             }
     }
 
+    fun showResolvedAccent(hex: String) {
+        displayedAccent = hex
+        swatches.forEach { swatch -> swatch.setSelected(swatch.hex.value.equals(hex, ignoreCase = true)) }
+    }
+
+    fun setCommandsEnabled(enabled: Boolean) {
+        swatches.forEach { it.isEnabled = enabled }
+        customLink.isEnabled = enabled
+    }
+
     private fun iconLink(
-        text: String,
+        link: ActionLink,
         icon: Icon,
-        onClick: () -> Unit,
     ): JComponent {
         // `ActionLink` is the Kotlin UI DSL `link(...)` factory's underlying type;
         // we compose it next to a leading icon label to honour spec §3.4.
-        val link = ActionLink(text) { onClick() }
         val wrapper =
             JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(ICON_LINK_GAP), 0)).apply {
                 isOpaque = false
@@ -116,13 +122,17 @@ internal class QuickSwitcherAccentGrid {
     }
 
     private fun applyPreset(hex: AccentHex) {
+        if (submitAccent != null) {
+            submitAccent.invoke(hex)
+            return
+        }
         val raw = hex.value
         try {
             val outcome = AccentApplicator.applyFromHexString(raw)
             if (outcome !is AccentApplyOutcome.Rejected) {
                 AccentContext.detectQuickSwitcher()?.persistExternalManualAccentIfNeeded(raw)
                 ProjectAccentSwapService.getInstance().notifyExternalApply(outcome)
-                swatches.forEach { swatch -> swatch.setSelected(swatch.hex.value.equals(raw, ignoreCase = true)) }
+                showResolvedAccent(raw)
             } else {
                 LOG.warn("Accent preset apply rejected hex=$raw")
             }
@@ -136,10 +146,10 @@ internal class QuickSwitcherAccentGrid {
         // Seed the dialog with the currently-resolved accent so the user lands
         // on their existing colour, not white. Parent is the popup's own
         // component so the dialog is modal to the popup chain.
-        val seedHex = resolveCurrentAccent()
+        val seedHex = if (submitAccent == null) resolveCurrentAccent() else displayedAccent
         val seedColor =
             try {
-                ColorUtil.fromHex(seedHex)
+                seedHex?.let { ColorUtil.fromHex(it) }
             } catch (exception: IllegalArgumentException) {
                 // Resolver should never produce an invalid hex, but the API
                 // throws on malformed input — fall through to a `null` seed
