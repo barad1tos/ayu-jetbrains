@@ -31,6 +31,7 @@ import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.nextPresetHex
 import dev.ayuislands.settings.mappings.LanguageMapping
 import dev.ayuislands.settings.mappings.MappingPrompts
+import dev.ayuislands.settings.mappings.ProjectLanguageResolutionPanel
 import dev.ayuislands.settings.mappings.ProjectMapping
 import dev.ayuislands.studio.FaultingStudioFiles
 import dev.ayuislands.studio.IoBoundary
@@ -70,6 +71,7 @@ import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioAcceptedInput
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioOverrideEdit
 import dev.ayuislands.studio.model.StudioPinKind
 import dev.ayuislands.studio.model.StudioPinRow
 import dev.ayuislands.studio.model.StudioProcess
@@ -105,6 +107,8 @@ import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.StudioLastProjectClose
 import dev.ayuislands.studio.session.StudioLastProjectObservation
+import dev.ayuislands.studio.session.StudioMappingsSnapshot
+import dev.ayuislands.studio.session.StudioOverrideEdits
 import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioQuickToggle
@@ -619,6 +623,101 @@ internal object StudioAccentSettingsScenarios {
             val reopened = fixture.host(fixture.reopen(), overrideContext = context)
             assertEquals(original + projectKey, reopened.visiblePinTable().projectKeys())
             assertEquals(systemAccent, reopened.visiblePinTable().getValueAt(2, 0))
+        }
+
+    fun editProjectIconAccent(project: Project) =
+        exercise { fixture, _ ->
+            var licensed = true
+            val context = StudioOverrideContext(project, isLicensed = { licensed })
+            val host = fixture.host(fixture.stored(), overrideContext = context)
+            host.toggleDisclosure("Overrides")
+            val disclosed = fixture.stored()
+            val label = "Automatically pin an accent from the project icon"
+            val useProjectIcon = host.button(label)
+            assertFalse(useProjectIcon.isSelected)
+            useProjectIcon.doClick()
+            assertTrue(host.isModified)
+            assertEquals(disclosed, fixture.stored())
+            host.cancel()
+            assertFalse(useProjectIcon.isSelected)
+
+            useProjectIcon.doClick()
+            licensed = false
+            assertEquals(
+                Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED),
+                host.apply(UUID.randomUUID(), GENERATION),
+            )
+            assertEquals(disclosed, fixture.stored())
+            licensed = true
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(disclosed.shared.mappings, accepted.shared.mappings)
+            assertEquals(disclosed.currents, accepted.currents)
+            host.close()
+
+            val saved = fixture.reopen()
+            licensed = false
+            fixture.host(saved, overrideContext = context).use { locked ->
+                assertTrue(locked.button(label).isSelected)
+                assertFalse(locked.button(label).isEnabled)
+            }
+            licensed = true
+            fixture.host(saved, overrideContext = context).use { editable ->
+                editable.button(label).doClick()
+                licensed = false
+                assertIs<ApplySettlement.Accepted>(editable.applyDraft().settlement)
+            }
+            fixture.host(fixture.reopen(), overrideContext = context).use { reopened ->
+                assertFalse(reopened.button(label).isSelected)
+            }
+        }
+
+    fun editProjectAccentRules(project: Project) =
+        exercise { fixture, _ ->
+            val key = requireNotNull(AccentResolver.projectKey(project))
+            val baseline = fixture.stored()
+            val fields = baseline.shared.mappings
+            val saved =
+                fixture.applyGlobal(baseline) { work ->
+                    val edits =
+                        listOf(
+                            StudioOverrideEdit.PutProject(key, project.name, AccentHex.require("#73D0FF")),
+                            StudioOverrideEdit.Put(StudioPinKind.LANGUAGE, "kotlin", AccentHex.require("#FFA659")),
+                            StudioOverrideEdit.ForceLanguage(key, "kotlin"),
+                            StudioOverrideEdit.FallbackAccent(key, AccentHex.require("#95E6CB")),
+                        )
+                    val pending =
+                        edits.fold(work.shared) { previous, edit ->
+                            StudioOverrideEdits.edit(fields, previous, edit)
+                        }
+                    work.copy(shared = pending)
+                }
+            val context = StudioOverrideContext(project, isLicensed = { true })
+            fixture.host(saved, overrideContext = context).use { host ->
+                host.toggleDisclosure("Overrides")
+                val before = fixture.stored()
+                val diagnostics =
+                    components(host.panel).filterIsInstance<ProjectLanguageResolutionPanel>().single { host.shows(it) }
+                assertTrue("Accent source: Project override" in diagnostics.currentSummaryForTest())
+                assertTrue("Kotlin (manual)" in diagnostics.currentSummaryForTest())
+                host.visiblePinTable().selectKey(key)
+                host.pinAction("Remove")
+                assertTrue("Accent source: Language override (Kotlin, manual)" in diagnostics.currentSummaryForTest())
+                diagnostics.triggerActionForTest(ProjectLanguageResolutionPanel.CLEAR_FORCED_LANGUAGE_LABEL)
+                assertFalse("Kotlin (manual)" in diagnostics.currentSummaryForTest())
+                assertEquals(before, fixture.stored())
+                host.cancel()
+                assertTrue("Accent source: Project override" in diagnostics.currentSummaryForTest())
+                assertTrue("Kotlin (manual)" in diagnostics.currentSummaryForTest())
+
+                diagnostics.triggerActionForTest(ProjectLanguageResolutionPanel.CLEAR_FORCED_LANGUAGE_LABEL)
+                diagnostics.triggerActionForTest(ProjectLanguageResolutionPanel.CLEAR_FALLBACK_LABEL)
+                val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(before.currents, accepted.currents)
+                val mappings = StudioMappingsSnapshot(fixture.reopen().shared.mappings, emptyList())
+                assertFalse(mappings.hasForcedLanguageEntry(key))
+                assertFalse(mappings.hasProjectFallbackCandidate(key))
+                assertEquals("#73D0FF", mappings.projectAccent(key))
+            }
         }
 
     private fun StudioAccentSettingsHost.visiblePinTable(): StudioPinTable =

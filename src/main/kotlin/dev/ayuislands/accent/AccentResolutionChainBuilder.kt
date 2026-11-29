@@ -3,7 +3,6 @@ package dev.ayuislands.accent
 import com.intellij.lang.Language
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
-import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import java.awt.Color
 import java.util.Locale
@@ -141,7 +140,7 @@ internal object AccentResolutionChainBuilder {
         steps: MutableList<AccentResolutionStep>,
         request: AccentResolutionRequest,
     ): ProjectLanguageVerdict? {
-        if (!LicenseChecker.isLicensedOrGrace()) {
+        if (!request.isLicensed()) {
             collectPremiumUnavailableSteps(steps, StepOutcome.LICENSE_BLOCKED, DETAIL_LICENSE_BLOCKED)
             return null
         }

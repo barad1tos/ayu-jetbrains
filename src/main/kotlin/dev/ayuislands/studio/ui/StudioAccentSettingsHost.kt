@@ -2,6 +2,7 @@ package dev.ayuislands.studio.ui
 
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.studio.model.AcceptanceBlock
+import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
@@ -14,8 +15,7 @@ import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
-import dev.ayuislands.studio.model.StudioPinEdit
-import dev.ayuislands.studio.model.StudioPinKind
+import dev.ayuislands.studio.model.StudioOverrideEdit
 import dev.ayuislands.studio.model.StudioProfileChoice
 import dev.ayuislands.studio.model.StudioProfileKind
 import dev.ayuislands.studio.model.StudioProfileLabel
@@ -35,7 +35,8 @@ import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
-import dev.ayuislands.studio.session.StudioOverridePins
+import dev.ayuislands.studio.session.StudioMappingsSnapshot
+import dev.ayuislands.studio.session.StudioOverrideEdits
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeEditing
@@ -91,7 +92,14 @@ internal class StudioAccentSettingsHost(
             ::editAccentRule,
         )
     private val overrides =
-        bindings.overrides?.let { StudioOverrideControls(it, disclosure(StudioDisclosure.OVERRIDES), ::editPin) }
+        bindings.overrides?.let { context ->
+            StudioOverrideControls(
+                context,
+                disclosure(StudioDisclosure.OVERRIDES),
+                ::editOverride,
+                setProjectIconAccent = { editTheme(StudioThemeEdit.ProjectIconAccent(it)) },
+            )
+        }
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -125,7 +133,10 @@ internal class StudioAccentSettingsHost(
     private val hasAcceptedCleanup: Boolean
         get() = pendingAcceptance?.execution?.settlement is ApplySettlement.AcceptedCleanupPending
 
-    override fun close() = registration.close()
+    override fun close() {
+        overrides?.close()
+        registration.close()
+    }
 
     suspend fun apply(
         operation: UUID,
@@ -133,7 +144,7 @@ internal class StudioAccentSettingsHost(
     ): Submission<ApplyExecution> =
         whileBusy {
             resumePending(operation)?.let { return@whileBusy it }
-            if (!canApplyMappingEdits()) return@whileBusy Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
+            if (!canApplyOverrides()) return@whileBusy Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
             pendingRetirement?.let { abandonedId ->
                 val retirement = finishRetirement(abandonedId)
                 if (retirement is DraftWriteResult.Failed) return@whileBusy Submission.FlushFailed(retirement.code)
@@ -270,15 +281,17 @@ internal class StudioAccentSettingsHost(
         theme.focusAccentRule()
     }
 
-    private fun editPin(edit: StudioPinEdit) {
+    private fun editOverride(edit: StudioOverrideEdit) {
         val work = session.work
-        val pending = StudioOverridePins.edit(document.shared.mappings, work.shared, edit)
+        val pending = StudioOverrideEdits.edit(document.shared.mappings, work.shared, edit)
         if (pending != work.shared) update(work.copy(shared = pending))
     }
 
-    private fun canApplyMappingEdits(): Boolean =
+    private fun canApplyOverrides(): Boolean =
         bindings.overrides?.isLicensed?.invoke() != false ||
-            session.work.shared.none { it is SharedIntent.Field && it.before.key.source == LegacyStore.MAPPINGS }
+            session.work.shared.filterIsInstance<SharedIntent.Field>().none {
+                it.before.key.source == LegacyStore.MAPPINGS || StudioThemeEditing.enablesProjectIcon(it)
+            }
 
     private fun disclosure(section: StudioDisclosure): StudioDisclosureBinding =
         StudioDisclosureBinding(section, section.expanded(document.auxiliary.ui), bindings.rememberExpanded)
@@ -321,16 +334,19 @@ internal class StudioAccentSettingsHost(
                 acceptedPolicy,
             ),
         )
-        theme.render(StudioThemeEditing.project(document.shared.system, work.shared), draftPolicy, isEditable)
-        val mappings = document.shared.mappings
-        overrides?.render(
-            StudioOverrideView(
-                StudioPinKind.entries.associateWith { StudioOverridePins.rows(mappings, work.shared, it) },
-                StudioAccentEditing.sample(accepted.appearance, variant),
-                StudioAccentPolicy.followsSystem(accepted.appearance, acceptedPolicy),
-                isEditable,
-            ),
-        )
+        val themeSettings = StudioThemeEditing.project(document.shared.system, work.shared)
+        theme.render(themeSettings, draftPolicy, isEditable)
+        overrides?.let { controls ->
+            controls.render(
+                StudioOverrideView(
+                    StudioMappingsSnapshot(document.shared.mappings, work.shared),
+                    globalAccent(accepted.appearance, acceptedPolicy),
+                    globalAccent(selected.appearance, draftPolicy),
+                    themeSettings.projectIconAccent,
+                    isEditable,
+                ),
+            )
+        }
         val profiles = profileView(selected, isEditable)
         target.render(
             StudioSettingsView(
@@ -343,6 +359,15 @@ internal class StudioAccentSettingsHost(
             ),
         )
     }
+
+    private fun globalAccent(
+        appearance: AppearanceSnapshot,
+        policy: SystemAccentPolicy,
+    ): StudioGlobalAccent =
+        StudioGlobalAccent(
+            StudioAccentEditing.sample(appearance, variant),
+            StudioAccentPolicy.followsSystem(appearance, policy),
+        )
 
     private fun profileView(
         selected: DraftRecord,

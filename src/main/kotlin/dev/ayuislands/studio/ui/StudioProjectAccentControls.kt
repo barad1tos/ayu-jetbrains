@@ -1,0 +1,82 @@
+package dev.ayuislands.studio.ui
+
+import com.intellij.openapi.project.Project
+import dev.ayuislands.accent.AccentDetectorLookup
+import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AccentHexPolicy
+import dev.ayuislands.accent.AccentResolutionChainBuilder
+import dev.ayuislands.accent.AccentResolutionRequest
+import dev.ayuislands.accent.AccentResolver
+import dev.ayuislands.accent.ProjectLanguageDetectionListener
+import dev.ayuislands.accent.ProjectLanguageDetector
+import dev.ayuislands.settings.mappings.ProjectLanguageResolutionPanel
+import dev.ayuislands.studio.model.StudioOverrideEdit
+
+internal class StudioProjectAccentControls(
+    private val project: Project,
+    private val projectKey: String,
+    private val isLicensed: () -> Boolean,
+    private val readView: () -> StudioOverrideView?,
+    private val resolveAccent: (StudioGlobalAccent) -> AccentHex,
+    private val edit: (StudioOverrideEdit) -> Unit,
+) : AutoCloseable {
+    val component =
+        ProjectLanguageResolutionPanel(
+            currentAccentHex = ::currentAccentHex,
+            onSetFallback = { hex ->
+                AccentHex.of(hex)?.let { submit(StudioOverrideEdit.FallbackAccent(projectKey, it)) }
+            },
+            onSetForcedLanguage = { id -> submit(StudioOverrideEdit.ForceLanguage(projectKey, id)) },
+            onClearForcedLanguage = { submit(StudioOverrideEdit.ForceLanguage(projectKey, null)) },
+            onClearFallback = { submit(StudioOverrideEdit.FallbackAccent(projectKey, null)) },
+            onRescan = { ProjectLanguageDetector.rescan(project) },
+            canRescanNow = ::canAct,
+        )
+
+    private val connection =
+        project.messageBus.connect().apply {
+            subscribe(
+                ProjectLanguageDetectionListener.TOPIC,
+                ProjectLanguageDetectionListener {
+                    if (component.isDisplayable) refresh()
+                },
+            )
+        }
+
+    fun refresh() {
+        val view = readView() ?: return
+        if (project.isDisposed) return
+        val licensed = isLicensed()
+        val canEdit = licensed && view.editable
+        val mappings = view.mappings
+        val lookup = AccentDetectorLookup.SnapshotLookup(shouldReadFallbackEarly = true)
+        val request = AccentResolutionRequest(mappings, lookup, AccentHexPolicy.RAW, isLicensed = { licensed })
+        val winner = AccentResolutionChainBuilder.overrideWinner(project, request)
+        val pinned = mappings.projectAccent(projectKey)
+        component.refresh(
+            ProjectLanguageResolutionPanel.State(
+                verdict = lookup.snapshotVerdict(project),
+                forcedLanguageId = mappings.forcedLanguageId(projectKey),
+                fallbackHex = mappings.projectFallbackAccent(projectKey),
+                activeSource = winner?.source ?: AccentResolver.Source.GLOBAL,
+                canMutate = canEdit,
+                canRescan = canEdit,
+                canSetFallbackToCurrentAccent = canEdit && (pinned == null || AccentHex.of(pinned) != null),
+            ),
+        )
+    }
+
+    override fun close() = connection.disconnect()
+
+    private fun canAct(): Boolean = !project.isDisposed && readView()?.editable == true && isLicensed()
+
+    private fun submit(change: StudioOverrideEdit) {
+        if (canAct()) edit(change)
+    }
+
+    private fun currentAccentHex(): String? {
+        val view = readView() ?: return null
+        val pinned = view.mappings.projectAccent(projectKey)
+        return if (pinned == null) resolveAccent(view.draftAccent).value else AccentHex.of(pinned)?.value
+    }
+}
