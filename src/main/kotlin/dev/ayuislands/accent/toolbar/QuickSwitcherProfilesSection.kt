@@ -1,10 +1,12 @@
 package dev.ayuislands.accent.toolbar
 
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
+import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.accent.toolbar.popup.SectionCard
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceReview
@@ -63,6 +65,7 @@ internal class QuickSwitcherProfilesSection(
 
     fun close() {
         closed = true
+        setControlsEnabled(false)
     }
 
     private fun activateProfile() {
@@ -70,24 +73,38 @@ internal class QuickSwitcherProfilesSection(
         setControlsEnabled(false)
         status.text = "Applying profile…"
         scope.launch {
-            val result = profiles.activate(profile.id)
-            SwingUtilities.invokeLater {
-                if (!closed) showResult(result)
-            }
+            val result =
+                try {
+                    profiles.activate(profile.id)
+                } catch (failure: RuntimeException) {
+                    failure.rethrowIfCancelled()
+                    LOG.warn("Could not confirm Quick Switcher profile activation", failure)
+                    updateOpenPopup {
+                        status.text = "Profile activation could not be confirmed"
+                        setControlsEnabled(true)
+                    }
+                    return@launch
+                }
+            updateOpenPopup { showResult(result) }
         }
+    }
+
+    private fun updateOpenPopup(update: () -> Unit) {
+        SwingUtilities.invokeLater { if (!closed) update() }
     }
 
     private fun showResult(result: Submission<ApplyExecution>) {
         pendingReview = if (result is Submission.Review) result.items else StudioList(emptyList())
         review.text = if (pendingReview.isEmpty()) "Open settings…" else "Review changes"
         status.text = resultMessage(result)
-        val mayRetry =
+        val canActivate =
             when (result) {
-                is Submission.Admitted -> result.result.settlement == ApplySettlement.NotAccepted
+                is Submission.Admitted -> result.result.settlement is ApplySettlement.Finished
+                Submission.NoChanges -> true
                 is Submission.Blocked, is Submission.Review, is Submission.Retained, is Submission.FlushFailed -> true
                 else -> false
             }
-        setControlsEnabled(mayRetry)
+        setControlsEnabled(canActivate)
         review.isEnabled = true
     }
 
@@ -117,6 +134,7 @@ internal class QuickSwitcherProfilesSection(
             AcceptanceBlock.FONT_RESTART -> "Restart to use the profile font"
             AcceptanceBlock.TARGET_REPLACED, AcceptanceBlock.TARGET_UNAVAILABLE ->
                 "Project changed. Reopen the switcher"
+            AcceptanceBlock.STALE_SESSION -> "Reopen the switcher to refresh profiles"
             AcceptanceBlock.RECOVERY -> "Recovery required"
             else -> "Profile could not be activated"
         }
@@ -129,6 +147,10 @@ internal class QuickSwitcherProfilesSection(
             is ApplySettlement.AcceptedCleanupPending -> "Active · cleanup needs attention"
             is ApplySettlement.RecoveryRequired -> "Recovery required"
         }
+
+    private companion object {
+        val LOG = logger<QuickSwitcherProfilesSection>()
+    }
 }
 
 private class SavedProfileRenderer(

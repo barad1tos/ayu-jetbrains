@@ -178,6 +178,8 @@ class QuickSwitcherPopupTest {
             assertTrue("Activate" in content.visibleTexts())
             assertTrue("PROFILE" in content.visibleTexts())
             listener.captured.onClosed(mockk(relaxed = true))
+            val activate = content.descendants().filterIsInstance<AbstractButton>().single { it.text == "Activate" }
+            assertFalse(activate.isEnabled)
         }
     }
 

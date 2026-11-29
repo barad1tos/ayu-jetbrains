@@ -2,6 +2,7 @@ package dev.ayuislands.studio.session
 
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.StudioDocument
@@ -31,19 +32,25 @@ internal class StudioSubmitAdmission(
         consume: suspend (AcceptancePlan.Commit) -> T,
         beforeAdmission: suspend () -> Submission<T>? = { null },
     ): Submission<T> {
-        val pending = queue.withLock { beforeAdmission() ?: blockedSubmission(load()) }
-        if (pending != null) return pending
-
-        // The autosave writer may need the same queue to flush this exact record.
-        val flushed = flush(request.session)
+        // Only editable Settings drafts need an autosave acknowledgement.
+        // Immediate commands become durable in the acceptance journal before effects.
+        val flushed =
+            if (request.origin == ApplyOrigin.SETTINGS) {
+                val pending = queue.withLock { beforeAdmission() ?: blockedSubmission(load()) }
+                if (pending != null) return pending
+                flush(request.session)
+            } else {
+                null
+            }
 
         return queue.withLock {
             beforeAdmission()?.let { return@withLock it }
             when (val loaded = load()) {
                 is StoreLoad.Ready ->
-                    when (flushed) {
-                        is DraftWriteResult.Failed -> Submission.FlushFailed(flushed.code)
-                        is DraftWriteResult.Saved -> admit(request, operation, loaded.document, consume)
+                    if (flushed is DraftWriteResult.Failed) {
+                        Submission.FlushFailed(flushed.code)
+                    } else {
+                        admit(request, operation, loaded.document, consume)
                     }
                 else -> checkNotNull(blockedSubmission(loaded))
             }
@@ -56,10 +63,15 @@ internal class StudioSubmitAdmission(
         latest: StudioDocument,
         consume: suspend (AcceptancePlan.Commit) -> T,
     ): Submission<T> {
-        val saved =
-            StudioJournalPolicy.acknowledgedDraft(latest, request.session)
-                ?: return Submission.Blocked(AcceptanceBlock.STALE_SESSION)
-        val confirmed = request.copy(session = saved)
+        val confirmed =
+            if (request.origin == ApplyOrigin.SETTINGS) {
+                val saved =
+                    StudioJournalPolicy.acknowledgedDraft(latest, request.session)
+                        ?: return Submission.Blocked(AcceptanceBlock.STALE_SESSION)
+                request.copy(session = saved)
+            } else {
+                request
+            }
         val inputs = observe(confirmed, latest)
         return when (
             val plan =

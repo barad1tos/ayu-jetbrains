@@ -33,6 +33,7 @@ import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
+import dev.ayuislands.studio.model.CatalogIntent
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectLimitation
@@ -46,6 +47,7 @@ import dev.ayuislands.studio.model.FontObservation
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.LimitationReason
+import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.SessionAvailability
@@ -146,6 +148,10 @@ class StudioAccentSettingsFlowTest {
     @Test
     fun `Free profile activation keeps unavailable preferences and survives reopening`() =
         StudioAccentSettingsScenarios.activateFreePopupProfile()
+
+    @Test
+    fun `a popup requires fresh selection after the displayed profile changes`() =
+        StudioAccentSettingsScenarios.rejectChangedPopupProfile()
 
     @Test
     fun `a profile popup cannot apply against a newer target generation`() =
@@ -268,7 +274,7 @@ internal object StudioAccentSettingsScenarios {
                 val buttons = components(section.component).filterIsInstance<JButton>()
                 buttons.single { it.text == "Review changes" }.doClick()
                 assertIs<AcceptanceReview.LiveSession>(review.single())
-                assertEquals(before.currents, fixture.stored().currents)
+                assertEquals(before, fixture.stored())
                 assertEquals(coral, previewHex(host))
                 assertEquals(fixture.originalUnderline.rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             }
@@ -299,8 +305,33 @@ internal object StudioAccentSettingsScenarios {
                 val hex = currentAccent(accepted)
                 assertNotEquals(MIGRATED_ACCENT, hex)
                 assertEquals(Color.decode(hex).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
-                assertEquals(accepted.currents, fixture.reopen().currents)
+                assertEquals(initial.sessions, accepted.sessions)
+                assertEquals("Active · some effects unavailable", activateAndReadStatus(section, 1))
+                val second = fixture.reopen()
+                assertEquals(
+                    popup.profiles[1].id,
+                    second.currents.global.source
+                        ?.id,
+                )
+                assertEquals(initial.sessions, second.sessions)
                 assertContentEquals(fixture.legacy, fixture.readLegacy())
+            }
+        }
+
+    fun rejectChangedPopupProfile() =
+        exercise { fixture, _ ->
+            coroutineScope {
+                val popup = fixture.openFreeProfilePopup()
+                val profile = popup.profiles.filterIsInstance<ProfileDefinition.User>().single()
+                val section = QuickSwitcherProfilesSection(popup, this) {}
+                val latest =
+                    fixture.applyGlobal(fixture.document) { work ->
+                        val rename = CatalogIntent.Rename(profile, "Renamed in Settings")
+                        work.copy(catalog = StudioList(listOf(rename)))
+                    }
+                val index = popup.profiles.indexOf(profile)
+                assertEquals("Reopen the switcher to refresh profiles", activateAndReadStatus(section, index))
+                assertEquals(latest, fixture.stored())
             }
         }
 
@@ -313,10 +344,13 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals(fixture.document.currents, fixture.stored().currents)
                 assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
 
-                val removedProject = StudioTarget.Project(StudioProjectKey("/work/closed"))
+                val key = StudioProjectKey("/work/closed")
+                val projectDocument = fixture.saveProjectAppearance(MIGRATED_ACCENT, key)
+                val removedProject = StudioTarget.Project(key)
                 val unavailable =
                     TargetObservation(removedProject, fixture.observedTargetGeneration, TargetPresence.UNAVAILABLE)
-                val reopened = QuickSwitcherProfilesSection(fixture.openProfilePopup(unavailable), this) {}
+                val reopened =
+                    QuickSwitcherProfilesSection(fixture.openProfilePopup(unavailable, projectDocument), this) {}
                 val buttons = components(reopened.component).filterIsInstance<JButton>()
                 assertFalse(buttons.single { it.text == "Activate" }.isEnabled)
                 assertTrue(buttons.single { it.text == "Open settings…" }.isEnabled)
@@ -368,6 +402,10 @@ internal object StudioAccentSettingsScenarios {
             coroutineScope {
                 val popup = fixture.openFreeProfilePopup()
                 val section = QuickSwitcherProfilesSection(popup, this) {}
+                fixture.beforeObservation = { error("Native target observation failed") }
+                assertEquals("Profile activation could not be confirmed", activateAndReadStatus(section))
+                assertEquals(fixture.document, fixture.stored())
+                fixture.beforeObservation = {}
                 fixture.afterEffects = { error("Native apply failed") }
                 assertEquals("Profile could not be activated", activateAndReadStatus(section))
                 assertEquals(fixture.document.currents, fixture.stored().currents)
@@ -381,7 +419,10 @@ internal object StudioAccentSettingsScenarios {
             }
         }
 
-    private suspend fun activateAndReadStatus(section: QuickSwitcherProfilesSection): String {
+    private suspend fun activateAndReadStatus(
+        section: QuickSwitcherProfilesSection,
+        profileIndex: Int = 0,
+    ): String {
         val controls = components(section.component)
         val status = controls.filterIsInstance<JLabel>().single()
         val completed = CompletableDeferred<String>()
@@ -392,17 +433,22 @@ internal object StudioAccentSettingsScenarios {
             }
         status.addPropertyChangeListener("text", listener)
         try {
-            clickActivate(section)
+            clickActivate(section, profileIndex)
             return withTimeout(5.seconds) { completed.await() }
         } finally {
             status.removePropertyChangeListener("text", listener)
         }
     }
 
-    private fun clickActivate(section: QuickSwitcherProfilesSection) {
+    private fun clickActivate(
+        section: QuickSwitcherProfilesSection,
+        profileIndex: Int = 0,
+    ) {
         val controls = components(section.component)
-        controls.filterIsInstance<JComboBox<*>>().single().selectedIndex = 0
-        controls.filterIsInstance<JButton>().single { it.text == "Activate" }.doClick()
+        controls.filterIsInstance<JComboBox<*>>().single().selectedIndex = profileIndex
+        val activate = controls.filterIsInstance<JButton>().single { it.text == "Activate" }
+        assertTrue(activate.isEnabled)
+        activate.doClick()
     }
 
     fun applyRetainedAccentToSwing() =
@@ -778,6 +824,7 @@ internal object StudioAccentSettingsScenarios {
         var afterEffects: () -> Unit = {}
         var afterRetirement: () -> Unit = {}
         var afterRelease: () -> Unit = {}
+        var beforeObservation: () -> Unit = {}
         var observedTargetGeneration = GENERATION
         var fontAvailability: FontAvailability? = null
 
@@ -800,6 +847,7 @@ internal object StudioAccentSettingsScenarios {
                 ioDispatcher,
                 flush = { record -> write { drafts.save(record, UUID.randomUUID().toString()) } },
                 observe = { request, _ ->
+                    beforeObservation()
                     val font =
                         fontAvailability?.let { availability ->
                             val work = request.session.work
@@ -851,7 +899,8 @@ internal object StudioAccentSettingsScenarios {
 
         fun openProfilePopup(
             target: TargetObservation = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
-        ) = StudioQuickSwitcherProfiles(document, target, settingsCoordinator)
+            captured: StudioDocument = document,
+        ) = StudioQuickSwitcherProfiles(captured, target, settingsCoordinator)
 
         fun openFreeProfilePopup(): StudioQuickSwitcherProfiles {
             val rotation =
