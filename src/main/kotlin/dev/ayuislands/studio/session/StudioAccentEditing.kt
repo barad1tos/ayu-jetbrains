@@ -9,6 +9,7 @@ import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioField
+import dev.ayuislands.studio.model.StudioList
 
 /** Projects manual palette choices and edits only the selected variant in the draft. */
 internal object StudioAccentEditing {
@@ -26,18 +27,34 @@ internal object StudioAccentEditing {
         draft: DraftRecord,
         variant: AyuVariant,
         color: AccentHex,
+        retained: AccentHex? = null,
     ): DraftRecord {
-        if (matches(stored(draft.appearance, variant), color)) return draft
         val initial = field(draft.tracking.initial, variant)
-        val originalColor = (initial.value as? RawValue.Text)?.value
-        val replacement = if (matches(originalColor, color)) initial.value else RawValue.Text(color.value)
-        return StudioDraftPolicy.edit(
-            draft,
-            FieldAddress(initial.key),
-            FieldValue.Present(replacement),
-            RotationAcceptanceOrigin.LOCAL_APPEARANCE_EDIT,
-        )
+        val address = FieldAddress(initial.key)
+        val chosen =
+            if (matches(stored(draft.appearance, variant), color)) {
+                draft
+            } else {
+                val originalColor = (initial.value as? RawValue.Text)?.value
+                val replacement = if (matches(originalColor, color)) initial.value else RawValue.Text(color.value)
+                StudioDraftPolicy.edit(
+                    draft,
+                    address,
+                    FieldValue.Present(replacement),
+                    RotationAcceptanceOrigin.LOCAL_APPEARANCE_EDIT,
+                )
+            }
+        val tracking = chosen.tracking
+        val recorded = address in tracking.touched || address in tracking.reapply
+        if (retained == null || retained == color || recorded) return chosen
+        return chosen.copy(tracking = tracking.copy(reapply = StudioList(tracking.reapply + address)))
     }
+
+    fun reapplies(
+        appearance: AppearanceSnapshot,
+        variant: AyuVariant,
+        addresses: List<FieldAddress>,
+    ): Boolean = FieldAddress(field(appearance, variant).key) in addresses
 
     private fun matches(
         stored: String?,

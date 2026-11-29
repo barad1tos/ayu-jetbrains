@@ -2,9 +2,11 @@ package dev.ayuislands.studio.ui
 
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
@@ -13,6 +15,8 @@ import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.ClockSample
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.rotation.RotationOutput
+import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.nextPresetHex
 import dev.ayuislands.studio.FaultingStudioFiles
@@ -26,16 +30,22 @@ import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
+import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.SessionAvailability
+import dev.ayuislands.studio.model.SessionWork
+import dev.ayuislands.studio.model.SharedIntent
+import dev.ayuislands.studio.model.StudioAccentContinuation
+import dev.ayuislands.studio.model.StudioAcceptedInput
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
@@ -43,6 +53,7 @@ import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.CommitResult
@@ -52,12 +63,14 @@ import dev.ayuislands.studio.persistence.RecoveryPlan
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
+import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.RotationReadbackContext
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentUiOperation
 import dev.ayuislands.studio.session.StudioApplyCoordinator
@@ -65,6 +78,9 @@ import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowProjection
+import dev.ayuislands.studio.session.StudioLastProjectClose
+import dev.ayuislands.studio.session.StudioLastProjectObservation
+import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CompletableDeferred
@@ -103,11 +119,27 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class StudioAccentSettingsFlowTest {
+    @Test
+    fun `Global keeps the visible pin through an unrelated repaint and a failed color change`() =
+        StudioAccentSettingsScenarios.applyRetainedAccentToSwing()
+
+    @Test
+    fun `choosing the saved swatch replaces the retained visible pin`() =
+        StudioAccentSettingsScenarios.chooseSavedSwatch()
+
+    @Test
+    fun `editing the retained pin replaces only the held accent`() = StudioAccentSettingsScenarios.replaceRetainedPin()
+
+    @Test
+    fun `a masked profile edit keeps the held accent until the system policy changes`() =
+        StudioAccentSettingsScenarios.replaceOnSystemPolicyChange()
+
     @Test
     fun `rotation Apply writes the prepared color to native Swing defaults`() =
         StudioAccentSettingsScenarios.applyRotationToSwing()
@@ -149,6 +181,91 @@ internal object StudioAccentSettingsScenarios {
                 context: CoroutineContext,
                 block: Runnable,
             ) = SwingUtilities.invokeLater(block)
+        }
+
+    fun applyRetainedAccentToSwing() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject()
+            val held = requireNotNull(before.runtime.effectiveContinuation)
+            assertEquals(PINNED_ACCENT, previewHex(fixture.host(before)))
+            assertEquals(MIGRATED_ACCENT, currentAccent(before))
+
+            val refreshed = fixture.editPin(before, "/work/z", "#D5FF80")
+            assertEquals(held, refreshed.runtime.effectiveContinuation)
+            assertEquals(Color.decode(PINNED_ACCENT).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            assertEquals(MIGRATED_ACCENT, currentAccent(refreshed))
+
+            val host = fixture.host(refreshed)
+            val selected = AYU_ACCENT_PRESETS.first().hex
+            assertEquals(PINNED_ACCENT, previewHex(host))
+            host.clickSwatch(selected)
+            assertEquals(selected, previewHex(host))
+            fixture.afterEffects = { error("Accent publication failed") }
+            assertEquals(ApplySettlement.NotAccepted, host.applyDraft().settlement)
+            assertEquals(held, fixture.stored().runtime.effectiveContinuation)
+            assertEquals(Color.decode(PINNED_ACCENT).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+
+            fixture.afterEffects = {}
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertNull(requireNotNull(accepted.runtime.effectiveContinuation).accent)
+            assertEquals(selected, currentAccent(accepted))
+            assertEquals(selected, previewHex(host))
+            assertEquals(Color.decode(selected).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            assertEquals(accepted, fixture.reopen())
+        }
+
+    fun chooseSavedSwatch() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject(rotatedColor = "#5CCFE6")
+            val host = fixture.host(before)
+            val rotation = requireNotNull(before.runtime.rotation)
+            assertEquals(PINNED_ACCENT, previewHex(host))
+            assertEquals(MIGRATED_ACCENT, currentAccent(before))
+            assertEquals("#5CCFE6", rotation.output?.hex)
+
+            host.clickSwatch(MIGRATED_ACCENT)
+            assertEquals(MIGRATED_ACCENT, previewHex(host))
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+
+            assertNull(requireNotNull(accepted.runtime.effectiveContinuation).accent)
+            assertEquals(rotation.copy(output = null), accepted.runtime.rotation)
+            assertEquals(MIGRATED_ACCENT, currentAccent(accepted))
+            assertEquals(Color.decode(MIGRATED_ACCENT).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            assertEquals(accepted, fixture.reopen())
+        }
+
+    fun replaceRetainedPin() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject()
+            val accepted = fixture.editPin(before, "/work/a", "#D5FF80")
+            val held = requireNotNull(before.runtime.effectiveContinuation)
+            assertEquals(held.copy(accent = null), accepted.runtime.effectiveContinuation)
+            assertEquals(MIGRATED_ACCENT, currentAccent(accepted))
+            assertEquals(Color.decode(MIGRATED_ACCENT).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+        }
+
+    fun replaceOnSystemPolicyChange() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject()
+            assertEquals(SystemAccentPolicy.FORCE_OFF, before.shared.systemAccentPolicy)
+            val masked =
+                fixture.applyGlobal(before) { work ->
+                    val address = FieldAddress(LegacyFieldKey(LegacyStore.SETTINGS, "followSystemAccent"))
+                    val value = FieldValue.Present(RawValue.BooleanValue(true))
+                    val draft = StudioDraftPolicy.edit(work.drafts.single(), address, value)
+                    work.copy(drafts = StudioList(listOf(draft)))
+                }
+            assertEquals(before.runtime.effectiveContinuation, masked.runtime.effectiveContinuation)
+            assertEquals(Color.decode(PINNED_ACCENT).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+
+            val policy = SharedIntent.SystemPolicy(masked.shared.systemAccentPolicy, SystemAccentPolicy.BY_PROFILE)
+            val accepted =
+                fixture.applyGlobal(masked, observeRotation = true) { work ->
+                    work.copy(shared = StudioList(listOf(policy)))
+                }
+            assertNull(requireNotNull(accepted.runtime.effectiveContinuation).accent)
+            assertEquals(SystemAccentPolicy.BY_PROFILE, accepted.shared.systemAccentPolicy)
+            assertEquals(MIGRATED_ACCENT, currentAccent(accepted))
         }
 
     fun applyRotationToSwing() =
@@ -441,9 +558,70 @@ internal object StudioAccentSettingsScenarios {
                     ),
             )
 
-        suspend fun saveProjectAppearance(color: String): StudioDocument =
+        suspend fun closePinnedProject(rotatedColor: String? = null): StudioDocument {
+            val key = StudioProjectKey("/work/a")
+            val before = saveProjectAppearance(MIGRATED_ACCENT, key, rotatedColor)
+            val target = StudioTarget.Project(key)
+            val current = requireNotNull(StudioTargets.current(before, target))
+            val observation =
+                StudioLastProjectObservation(
+                    TargetObservation(target, 2, TargetPresence.UNAVAILABLE),
+                    TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
+                )
+            val source = FieldAddress(pinField(before).key, FieldPart.MapEntry(key.value))
+            val accepted =
+                StudioAccentContinuation(
+                    AyuVariant.MIRAGE,
+                    ResolvedAccent(AccentResolver.Source.PROJECT_OVERRIDE, PINNED_ACCENT),
+                    StudioList(listOf(StudioAcceptedInput(source, FieldValue.Present(RawValue.Text(PINNED_ACCENT))))),
+                )
+            val owner = RuntimeOwner(target, current.revision)
+            val close = StudioLastProjectClose(owner, observation, before.header.revision, accepted)
+            val result = coordinator().projects.closeLast(close, UUID.randomUUID(), StudioTargetLifetime(observation))
+            return assertIs<Submission.Admitted<StudioDocument>>(result).result
+        }
+
+        suspend fun editPin(
+            document: StudioDocument,
+            key: String,
+            color: String,
+        ): StudioDocument {
+            val before = pinField(document)
+            val entries = assertIs<RawValue.OrderedMap>(before.value).entries
+            val updated = entries.map { if (it.key == key) it.copy(value = RawValue.Text(color)) else it }
+            val desired = before.copy(value = RawValue.OrderedMap(StudioList(updated)))
+            val intent = SharedIntent.Field(before, desired)
+            return applyGlobal(document) { work -> work.copy(shared = StudioList(listOf(intent))) }
+        }
+
+        suspend fun applyGlobal(
+            document: StudioDocument,
+            observeRotation: Boolean = false,
+            change: (SessionWork) -> SessionWork,
+        ): StudioDocument {
+            val sessionId = UUID.randomUUID().toString()
+            val session =
+                requireNotNull(
+                    StudioSessionRecords.current(document, StudioTarget.Global, sessionId, DraftId("global")),
+                )
+            val work = change(session.work)
+            val request = ApplyRequest(session.copy(generation = 1, work = work), GENERATION)
+            val rotation = rotationAvailability.takeIf { observeRotation }
+            val result = coordinator(rotation).submit(request, UUID.randomUUID())
+            val execution = assertIs<Submission.Admitted<ApplyExecution>>(result).result
+            return assertIs<ApplySettlement.Accepted>(execution.settlement).document
+        }
+
+        private fun pinField(document: StudioDocument) =
+            document.shared.mappings.records
+                .single { it.key.name == "projectAccents" }
+
+        suspend fun saveProjectAppearance(
+            color: String,
+            key: StudioProjectKey = StudioProjectKey("/workspace/project"),
+            rotatedColor: String? = null,
+        ): StudioDocument =
             write {
-                val key = StudioProjectKey("/workspace/project")
                 val draft = journalRecord(document).work.drafts.single()
                 val appearance =
                     StudioAccentEditing
@@ -454,6 +632,11 @@ internal object StudioAccentSettingsScenarios {
                         ).appearance
                 val project =
                     StudioProjectRecord(key, "Project", document.currents.global.copy(appearance = appearance))
+                val owner = RuntimeOwner(StudioTarget.Project(key), project.current.revision)
+                val rotation =
+                    rotatedColor?.let {
+                        RotationRuntimeCheckpoint(owner, 2, 1, 1000, RotationOutput(owner, AyuVariant.MIRAGE, it))
+                    }
                 val candidate =
                     document.copy(
                         header =
@@ -462,7 +645,7 @@ internal object StudioAccentSettingsScenarios {
                                 transactionId = "saved-project",
                             ),
                         currents = document.currents.copy(projects = StudioList(listOf(project))),
-                        runtime = document.runtime.copy(rotation = null),
+                        runtime = document.runtime.copy(rotation = rotation),
                     )
                 val plan = RecoveryPlan(StudioTarget.Project(key), StudioList(emptyList()))
                 val token =
@@ -641,6 +824,7 @@ internal object StudioAccentSettingsScenarios {
 
     private const val GENERATION = 1L
     private const val MIGRATED_ACCENT = "#FFCD66"
+    private const val PINNED_ACCENT = "#F07178"
     private val mappings =
         """
         <application><component name="AyuIslandsAccentMappings">
@@ -662,8 +846,9 @@ internal object StudioAccentSettingsScenarios {
         val output = document.runtime.rotation?.output
         val current = requireNotNull(StudioTargets.current(document, target))
         val manual = StudioAccentEditing.sample(current.appearance, AyuVariant.MIRAGE).value
+        val retained = StudioAccentContinuationPolicy.retainedColor(document, target, AyuVariant.MIRAGE)?.value
         return AccentUiInput(
-            Color.decode(rotationHex ?: output?.hex ?: manual),
+            Color.decode(rotationHex ?: retained ?: output?.hex ?: manual),
             Color.decode(AyuVariant.MIRAGE.neutralGray),
             GlowTabMode.MINIMAL,
             Color.WHITE.rgb,
