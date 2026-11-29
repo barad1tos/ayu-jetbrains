@@ -10,6 +10,7 @@ import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
+import dev.ayuislands.accent.toolbar.QuickSwitcherProfilesSection
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.ClockSample
@@ -34,13 +35,17 @@ import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftWriteResult
+import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
+import dev.ayuislands.studio.model.FontAvailability
+import dev.ayuislands.studio.model.FontObservation
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
+import dev.ayuislands.studio.model.LimitationReason
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.SessionAvailability
@@ -82,6 +87,7 @@ import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.StudioLastProjectClose
 import dev.ayuislands.studio.session.StudioLastProjectObservation
+import dev.ayuislands.studio.session.StudioQuickSwitcherProfiles
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
@@ -96,9 +102,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.beans.PropertyChangeListener
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -106,6 +114,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
@@ -129,6 +138,30 @@ import kotlin.time.Duration.Companion.seconds
 class StudioAccentSettingsFlowTest {
     @Test
     fun `Quick Switcher reviews an unsaved edit in open Settings`() = StudioAccentSettingsScenarios.reviewOpenSettings()
+
+    @Test
+    fun `Quick Switcher profile activation respects an unsaved Settings preview`() =
+        StudioAccentSettingsScenarios.reviewPopupProfile()
+
+    @Test
+    fun `Free profile activation keeps unavailable preferences and survives reopening`() =
+        StudioAccentSettingsScenarios.activateFreePopupProfile()
+
+    @Test
+    fun `a profile popup cannot apply against a newer target generation`() =
+        StudioAccentSettingsScenarios.rejectStaleProfileTarget()
+
+    @Test
+    fun `a profile font that cannot be used gives a recovery action before applying`() =
+        StudioAccentSettingsScenarios.explainUnavailableProfileFont()
+
+    @Test
+    fun `closing a profile popup leaves its explicit activation to settle`() =
+        StudioAccentSettingsScenarios.settleClosedProfilePopup()
+
+    @Test
+    fun `native failure preserves the active appearance and allows retrying a profile`() =
+        StudioAccentSettingsScenarios.retryFailedPopupProfile()
 
     @Test
     fun `Global keeps the visible pin through an unrelated repaint and a failed color change`() =
@@ -220,6 +253,157 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(cyan, currentAccent(accepted))
             assertEquals(Color.decode(cyan).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
         }
+
+    fun reviewPopupProfile() =
+        exercise { fixture, host ->
+            coroutineScope {
+                val before = fixture.document
+                var review = StudioList<AcceptanceReview>(emptyList())
+                val section = QuickSwitcherProfilesSection(fixture.openProfilePopup(), this) { review = it }
+                assertEquals(before, fixture.stored())
+
+                val coral = AYU_ACCENT_PRESETS.first().hex
+                host.clickSwatch(coral)
+                assertEquals("Review required", activateAndReadStatus(section))
+                val buttons = components(section.component).filterIsInstance<JButton>()
+                buttons.single { it.text == "Review changes" }.doClick()
+                assertIs<AcceptanceReview.LiveSession>(review.single())
+                assertEquals(before.currents, fixture.stored().currents)
+                assertEquals(coral, previewHex(host))
+                assertEquals(fixture.originalUnderline.rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            }
+        }
+
+    fun activateFreePopupProfile() =
+        exercise { fixture, _ ->
+            coroutineScope {
+                val initial = fixture.document
+                val popup = fixture.openFreeProfilePopup()
+                val profile = popup.profiles.first()
+                val section = QuickSwitcherProfilesSection(popup, this) { error("No settings navigation requested") }
+                assertEquals(initial, fixture.stored())
+                assertEquals("Active · some effects unavailable", activateAndReadStatus(section))
+
+                val accepted = fixture.stored()
+                val current = accepted.currents.global
+                val profileGlow = profile.appearance.glow
+                val savedGlow = current.appearance.glow
+                val expectedGlowValues = profileGlow.records.map { it.key to it.value }
+                val savedGlowValues = savedGlow.records.map { it.key to it.value }
+                assertEquals(profile.id, current.source?.id)
+                assertEquals(profile.appearance.font, current.appearance.font)
+                assertEquals(expectedGlowValues, savedGlowValues)
+                assertEquals(profileGlow.extensions, savedGlow.extensions)
+                assertEquals(initial.catalog, accepted.catalog)
+                assertEquals(initial.shared, accepted.shared)
+                val hex = currentAccent(accepted)
+                assertNotEquals(MIGRATED_ACCENT, hex)
+                assertEquals(Color.decode(hex).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+                assertEquals(accepted.currents, fixture.reopen().currents)
+                assertContentEquals(fixture.legacy, fixture.readLegacy())
+            }
+        }
+
+    fun rejectStaleProfileTarget() =
+        exercise { fixture, _ ->
+            coroutineScope {
+                val section = QuickSwitcherProfilesSection(fixture.openProfilePopup(), this) {}
+                fixture.observedTargetGeneration++
+                assertEquals("Project changed. Reopen the switcher", activateAndReadStatus(section))
+                assertEquals(fixture.document.currents, fixture.stored().currents)
+                assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
+
+                val removedProject = StudioTarget.Project(StudioProjectKey("/work/closed"))
+                val unavailable =
+                    TargetObservation(removedProject, fixture.observedTargetGeneration, TargetPresence.UNAVAILABLE)
+                val reopened = QuickSwitcherProfilesSection(fixture.openProfilePopup(unavailable), this) {}
+                val buttons = components(reopened.component).filterIsInstance<JButton>()
+                assertFalse(buttons.single { it.text == "Activate" }.isEnabled)
+                assertTrue(buttons.single { it.text == "Open settings…" }.isEnabled)
+            }
+        }
+
+    fun explainUnavailableProfileFont() =
+        exercise { fixture, _ ->
+            coroutineScope {
+                val section = QuickSwitcherProfilesSection(fixture.openProfilePopup(), this) {}
+                val statuses =
+                    listOf(
+                        FontAvailability.MISSING_CURATED to "Install the profile font in Settings",
+                        FontAvailability.MISSING_CUSTOM to "Choose an available font in Settings",
+                        FontAvailability.CORRUPTED to "Reinstall the profile font in Settings",
+                        FontAvailability.RESTART_REQUIRED to "Restart to use the profile font",
+                        FontAvailability.UNCONFIRMED to "Profile could not be activated",
+                    )
+                for ((availability, status) in statuses) {
+                    fixture.fontAvailability = availability
+                    assertEquals(status, activateAndReadStatus(section))
+                    assertEquals(fixture.document.currents, fixture.stored().currents)
+                    assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
+                }
+            }
+        }
+
+    fun settleClosedProfilePopup() =
+        exercise { fixture, _ ->
+            val popup = fixture.openFreeProfilePopup()
+            val section =
+                coroutineScope {
+                    val view = QuickSwitcherProfilesSection(popup, this) {}
+                    fixture.afterCapture = view::close
+                    clickActivate(view)
+                    view
+                }
+            yield()
+            val status = components(section.component).filterIsInstance<JLabel>().single()
+            assertEquals("Applying profile…", status.text)
+            val accepted = fixture.stored()
+            val current = accepted.currents.global
+            assertEquals(popup.profiles.first().id, current.source?.id)
+            assertEquals(Color.decode(currentAccent(accepted)).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+        }
+
+    fun retryFailedPopupProfile() =
+        exercise { fixture, _ ->
+            coroutineScope {
+                val popup = fixture.openFreeProfilePopup()
+                val section = QuickSwitcherProfilesSection(popup, this) {}
+                fixture.afterEffects = { error("Native apply failed") }
+                assertEquals("Profile could not be activated", activateAndReadStatus(section))
+                assertEquals(fixture.document.currents, fixture.stored().currents)
+                assertEquals(fixture.originalUnderline.rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+
+                fixture.afterEffects = {}
+                fixture.afterRelease = { error("The native lease could not be released") }
+                assertEquals("Active · cleanup needs attention", activateAndReadStatus(section))
+                val current = fixture.storedDuringCleanup().currents.global
+                assertEquals(popup.profiles.first().id, current.source?.id)
+            }
+        }
+
+    private suspend fun activateAndReadStatus(section: QuickSwitcherProfilesSection): String {
+        val controls = components(section.component)
+        val status = controls.filterIsInstance<JLabel>().single()
+        val completed = CompletableDeferred<String>()
+        val listener =
+            PropertyChangeListener { change ->
+                val text = change.newValue as String
+                if (text != "Applying profile…") completed.complete(text)
+            }
+        status.addPropertyChangeListener("text", listener)
+        try {
+            clickActivate(section)
+            return withTimeout(5.seconds) { completed.await() }
+        } finally {
+            status.removePropertyChangeListener("text", listener)
+        }
+    }
+
+    private fun clickActivate(section: QuickSwitcherProfilesSection) {
+        val controls = components(section.component)
+        controls.filterIsInstance<JComboBox<*>>().single().selectedIndex = 0
+        controls.filterIsInstance<JButton>().single { it.text == "Activate" }.doClick()
+    }
 
     fun applyRetainedAccentToSwing() =
         exercise { fixture, _ ->
@@ -474,6 +658,15 @@ internal object StudioAccentSettingsScenarios {
             val status = components(host.panel).filterIsInstance<JLabel>()
             assertTrue(status.any { it.text == "Applied; cleanup needs attention" })
 
+            coroutineScope {
+                val section = QuickSwitcherProfilesSection(fixture.openProfilePopup(), this) {}
+                assertEquals("Previous change needs attention", activateAndReadStatus(section))
+                val buttons = components(section.component).filterIsInstance<JButton>()
+                assertTrue(buttons.single { it.text == "Activate" }.isEnabled)
+                assertEquals(chosen, previewHex(host))
+                assertEquals(Color.decode(chosen).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            }
+
             assertIs<DraftWriteResult.Saved>(host.cancel())
             assertTrue(host.isModified)
             assertEquals(Color.decode(chosen).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
@@ -585,6 +778,8 @@ internal object StudioAccentSettingsScenarios {
         var afterEffects: () -> Unit = {}
         var afterRetirement: () -> Unit = {}
         var afterRelease: () -> Unit = {}
+        var observedTargetGeneration = GENERATION
+        var fontAvailability: FontAvailability? = null
 
         init {
             Files.createDirectories(options)
@@ -595,22 +790,36 @@ internal object StudioAccentSettingsScenarios {
 
         private var settingsCoordinator = coordinator()
 
-        private fun coordinator(rotation: RotationAvailabilityObservation? = null) =
+        private fun coordinator(
+            rotation: RotationAvailabilityObservation? = null,
+            limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
+        ): StudioApplyCoordinator =
             StudioApplyCoordinator(
                 store,
                 queue,
                 ioDispatcher,
                 flush = { record -> write { drafts.save(record, UUID.randomUUID().toString()) } },
-                observe = { _, _ ->
+                observe = { request, _ ->
+                    val font =
+                        fontAvailability?.let { availability ->
+                            val work = request.session.work
+                            val selected = work.drafts.single { it.id == work.selected }
+                            FontObservation(selected.appearance.font, availability)
+                        }
                     ApplyInputs(
                         ApplyContext(
                             AcceptanceObservation(
                                 AuthorityStatus.READY,
-                                TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
+                                TargetObservation(StudioTarget.Global, observedTargetGeneration, TargetPresence.ACTIVE),
                             ),
                             StudioList(emptyList()),
                         ),
-                        EffectObservation(GENERATION, rotationAvailability = rotation),
+                        EffectObservation(
+                            GENERATION,
+                            font = font,
+                            limitations = limitations,
+                            rotationAvailability = rotation,
+                        ),
                     )
                 },
                 leases =
@@ -639,6 +848,28 @@ internal object StudioAccentSettingsScenarios {
 
         suspend fun submitPopup(request: ApplyRequest): Submission<ApplyExecution> =
             settingsCoordinator.submit(request, UUID.randomUUID())
+
+        fun openProfilePopup(
+            target: TargetObservation = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
+        ) = StudioQuickSwitcherProfiles(document, target, settingsCoordinator)
+
+        fun openFreeProfilePopup(): StudioQuickSwitcherProfiles {
+            val rotation =
+                RotationAvailabilityObservation(
+                    rotationAvailability.current.copy(entitlement = LicenseEntitlement.UNLICENSED),
+                    LicenseEntitlement.UNLICENSED,
+                )
+            val limitations =
+                StudioList(
+                    listOf(EffectOwner.FONT, EffectOwner.GLOW, EffectOwner.VCS)
+                        .map { EffectLimitation(it, LimitationReason.PRO_REQUIRED) },
+                )
+            return StudioQuickSwitcherProfiles(
+                document,
+                TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
+                coordinator(rotation, limitations),
+            )
+        }
 
         suspend fun closePinnedProject(rotatedColor: String? = null): StudioDocument {
             val key = StudioProjectKey("/work/a")
@@ -877,6 +1108,11 @@ internal object StudioAccentSettingsScenarios {
 
         suspend fun stored(): StudioDocument =
             withContext(ioDispatcher) { assertIs<StoreLoad.Ready>(store.load()).document }
+
+        suspend fun storedDuringCleanup(): StudioDocument =
+            withContext(ioDispatcher) {
+                requireNotNull(assertIs<StoreLoad.Recovering>(store.load()).document)
+            }
 
         suspend fun failRetirementReadback() =
             withContext(ioDispatcher) {

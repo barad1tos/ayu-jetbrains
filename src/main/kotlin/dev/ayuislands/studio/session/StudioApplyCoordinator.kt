@@ -514,7 +514,8 @@ internal class StudioApplyCoordinator(
                 result is ApplySettlement.Accepted ||
                     result is ApplySettlement.AcceptedCleanupPending
             }
-        val execution = ApplyExecution(result, failure)
+        val limitations = if (work is ActiveApply) work.plan.limitations else StudioList(emptyList())
+        val execution = ApplyExecution(result, failure, limitations)
         if (result is ApplySettlement.Finished) {
             activeApply = null
             if (work is PendingRotationWrite) {
@@ -726,6 +727,7 @@ internal interface StudioApplyLease {
 internal data class ApplyExecution(
     val settlement: ApplySettlement,
     val failure: ApplyFailure?,
+    val limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
 )
 
 internal sealed interface ApplyFailure {

@@ -8,6 +8,7 @@ import com.intellij.openapi.ui.popup.ComponentPopupBuilder
 import com.intellij.openapi.ui.popup.JBPopup
 import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.ui.popup.JBPopupListener
+import com.intellij.ui.SimpleColoredComponent
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentApplicator
 import dev.ayuislands.accent.AccentContext
@@ -25,6 +26,14 @@ import dev.ayuislands.accent.toolbar.popup.IconPillButton
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.model.ProfileDefinition
+import dev.ayuislands.studio.model.ProfileReference
+import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.session.StudioQuickSwitcherProfiles
 import io.mockk.CapturingSlot
 import io.mockk.Runs
 import io.mockk.every
@@ -35,16 +44,21 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CoroutineScope
 import java.awt.Component
 import java.awt.Container
 import javax.swing.AbstractButton
+import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
+import javax.swing.JList
 import javax.swing.SwingUtilities
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -125,6 +139,61 @@ class QuickSwitcherPopupTest {
         }
         val texts = contentSlot.captured.visibleTexts()
         assertTrue(texts.contains("Show resolution chain..."))
+    }
+
+    @Test
+    fun `the Free popup offers saved profiles in catalog order without activating them when browsing`() {
+        stubPopupBodyDependencies()
+        val contentSlot = slot<JComponent>()
+        val (_, popup) = stubPopupBuilder(contentSlot)
+        val listener = slot<JBPopupListener>()
+        every { popup.addListener(capture(listener)) } just Runs
+        val initial = catalogTestDocument()
+        val factory = initial.catalog.first()
+        val custom = assertIs<ProfileDefinition.User>(initial.catalog.last()).copy(name = factory.name)
+        val document = initial.copy(catalog = StudioList(initial.catalog.dropLast(1) + custom))
+        val current = document.currents.global.copy(source = ProfileReference(custom.id, 1))
+        val profiles =
+            StudioQuickSwitcherProfiles(
+                document.copy(currents = document.currents.copy(global = current)),
+                TargetObservation(StudioTarget.Global, 1, TargetPresence.ACTIVE),
+                mockk(),
+            )
+        val scope =
+            object : CoroutineScope {
+                override val coroutineContext: CoroutineContext
+                    get() = error("Browsing must not start an activation")
+            }
+
+        SwingUtilities.invokeAndWait {
+            val section = QuickSwitcherProfilesSection(profiles, scope) { error("Nothing selected for review") }
+            QuickSwitcherPopup.show(JLabel(), profiles = section)
+            val content = contentSlot.captured
+            val picker = assertIs<JComboBox<ProfileDefinition>>(content.descendants().single { it is JComboBox<*> })
+            assertEquals(document.catalog.toList(), List(picker.itemCount, picker::getItemAt))
+            assertEquals(custom, picker.selectedItem)
+            assertEquals(factory.name + " · Built-in", profileLabel(picker, 0))
+            assertEquals(custom.name + " · " + custom.id.value, profileLabel(picker, picker.itemCount - 1))
+            picker.selectedIndex = 0
+            assertTrue("Activate" in content.visibleTexts())
+            assertTrue("PROFILE" in content.visibleTexts())
+            listener.captured.onClosed(mockk(relaxed = true))
+        }
+    }
+
+    private fun profileLabel(
+        picker: JComboBox<ProfileDefinition>,
+        index: Int,
+    ): String {
+        val component =
+            picker.renderer.getListCellRendererComponent(
+                JList(),
+                picker.getItemAt(index),
+                index,
+                false,
+                false,
+            )
+        return assertIs<SimpleColoredComponent>(component).iterator().asSequence().joinToString("")
     }
 
     @Test
