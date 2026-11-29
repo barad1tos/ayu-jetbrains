@@ -1,5 +1,10 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.openapi.actionSystem.ActionToolbar
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.project.Project
+import com.intellij.testFramework.TestActionEvent
 import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.ActionLink
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
@@ -24,6 +29,9 @@ import dev.ayuislands.rotation.RotationOutput
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.nextPresetHex
+import dev.ayuislands.settings.mappings.LanguageMapping
+import dev.ayuislands.settings.mappings.MappingPrompts
+import dev.ayuislands.settings.mappings.ProjectMapping
 import dev.ayuislands.studio.FaultingStudioFiles
 import dev.ayuislands.studio.IoBoundary
 import dev.ayuislands.studio.IoEvent
@@ -31,6 +39,7 @@ import dev.ayuislands.studio.IoOperation
 import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioBootstrapResult
 import dev.ayuislands.studio.journalRecord
+import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ApplyContext
@@ -61,6 +70,8 @@ import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioAcceptedInput
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioPinKind
+import dev.ayuislands.studio.model.StudioPinRow
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
@@ -117,6 +128,7 @@ import java.awt.Component
 import java.awt.Container
 import java.awt.event.MouseEvent
 import java.beans.PropertyChangeListener
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -467,7 +479,7 @@ internal object StudioAccentSettingsScenarios {
             val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
             assertTrue(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
 
-            reopened.toggleSystemDisclosure()
+            reopened.toggleDisclosure("System")
             assertFalse(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
             val collapsed = fixture.reopen()
             val collapsedRecords = collapsed.auxiliary.ui.records
@@ -483,7 +495,7 @@ internal object StudioAccentSettingsScenarios {
             val before = fixture.stored()
             val host = fixture.host(before, systemAppearanceAvailable = true)
             host.schemeSyncButton().doClick()
-            host.toggleSystemDisclosure()
+            host.toggleDisclosure("System")
             val afterDisclosure = fixture.stored()
             assertNotEquals(before.auxiliary.ui, afterDisclosure.auxiliary.ui)
             val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
@@ -500,7 +512,7 @@ internal object StudioAccentSettingsScenarios {
             val follow = host.button("Follow system appearance (Light / Dark)")
             host.schemeSyncButton().doClick()
             fixture.failNextMetadataCommit()
-            host.toggleSystemDisclosure()
+            host.toggleDisclosure("System")
             assertFalse(host.shows(follow))
             assertTrue(host.hasVisibleText("Couldn't save System expansion"))
             assertFalse(host.schemeSyncButton().isSelected)
@@ -508,14 +520,14 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(before, fixture.stored())
 
             fixture.failNextMetadataCleanup()
-            host.toggleSystemDisclosure()
+            host.toggleDisclosure("System")
             assertTrue(host.shows(follow))
             assertTrue(host.hasVisibleText("System expansion save pending"))
             assertFalse(host.schemeSyncButton().isSelected)
             assertTrue(host.isModified)
 
             fixture.failNextMetadataCommit()
-            host.toggleSystemDisclosure()
+            host.toggleDisclosure("System")
             assertTrue(host.hasVisibleText("Couldn't save System expansion"))
             assertTrue(host.shows(follow))
             assertTrue(host.isModified)
@@ -523,13 +535,99 @@ internal object StudioAccentSettingsScenarios {
             assertTrue(restored.shows(restored.button("Follow system appearance (Light / Dark)")))
         }
 
-    private fun StudioAccentSettingsHost.toggleSystemDisclosure() {
-        val group = components(panel).filterIsInstance<TitledSeparator>().single { it.text == "System" }
+    private fun StudioAccentSettingsHost.toggleDisclosure(title: String) {
+        val group = components(panel).filterIsInstance<TitledSeparator>().single { it.text == title }
         group.dispatchEvent(MouseEvent(group, MouseEvent.MOUSE_RELEASED, 0, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
     }
 
     private fun StudioAccentSettingsHost.hasVisibleText(text: String): Boolean =
         components(panel).filterIsInstance<JLabel>().any { it.text == text && shows(it) }
+
+    fun editOverridePins(project: Project) =
+        exercise { fixture, _ ->
+            val legacy = StudioPinTable(StudioPinKind.PROJECT)
+            val savedPath = "archive${File.separator}old${File.separator}"
+            legacy.render(listOf(StudioPinRow(savedPath, null, "#FFCD66")))
+            assertEquals("old", legacy.getValueAt(0, 1))
+
+            val before = fixture.stored()
+            val projectKey = requireNotNull(AccentResolver.projectKey(project))
+            var licensed = true
+            val context =
+                StudioOverrideContext(
+                    project,
+                    StudioPinProject(projectKey, "Current project"),
+                    MappingPrompts(
+                        projectMapping = { _, excluded ->
+                            assertEquals(setOf("/work/z", "/work/a"), excluded)
+                            ProjectMapping("/work/extra", "<html>Extra</html>", "#FFA659")
+                        },
+                        languageMapping = { _, excluded ->
+                            assertTrue(excluded.isEmpty())
+                            LanguageMapping("kotlin", "Kotlin", "#DFBFFF")
+                        },
+                        accentHex = { _, hex, _ ->
+                            assertEquals("#FFA659", hex)
+                            "#F07178"
+                        },
+                    ),
+                    isLicensed = { licensed },
+                )
+            val host = fixture.host(before, overrideContext = context)
+            host.toggleDisclosure("Overrides")
+            val disclosed = fixture.stored()
+            val projects = host.visiblePinTable()
+            val original = listOf("/work/z", "/work/a")
+            assertEquals(original, projects.projectKeys())
+
+            host.pinAction("Add")
+            assertEquals(original + "/work/extra", projects.projectKeys())
+            assertEquals("<html>Extra</html>", projects.getValueAt(2, 1))
+            host.pinAction("Edit Color")
+            assertEquals("#F07178", projects.getValueAt(2, 0))
+            host.pinAction("Remove")
+            assertEquals(original, projects.projectKeys())
+            host.pinAction("Pin Current Project")
+            assertEquals(original + projectKey, projects.projectKeys())
+            assertEquals(MIGRATED_ACCENT, projects.getValueAt(2, 0))
+            host.button("Languages").doClick()
+            host.pinAction("Add")
+            assertEquals("#DFBFFF", host.visiblePinTable().getValueAt(0, 0))
+            assertEquals(disclosed, fixture.stored())
+
+            host.cancel()
+            assertEquals(0, host.visiblePinTable().rowCount)
+            host.button("Projects").doClick()
+            assertEquals(original, projects.projectKeys())
+            host.pinAction("Pin Current Project")
+            licensed = false
+            assertEquals(
+                Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED),
+                host.apply(UUID.randomUUID(), GENERATION),
+            )
+            assertEquals(disclosed, fixture.stored())
+            assertTrue(host.isModified)
+            licensed = true
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(disclosed.currents, accepted.currents)
+            val reopened = fixture.host(fixture.reopen(), overrideContext = context)
+            assertEquals(original + projectKey, reopened.visiblePinTable().projectKeys())
+        }
+
+    private fun StudioAccentSettingsHost.visiblePinTable(): StudioPinTable =
+        components(panel).filterIsInstance<StudioPinTable>().single { shows(it) }
+
+    private fun StudioPinTable.projectKeys(): List<String> = (0 until rowCount).map { getValueAt(it, 2) as String }
+
+    private fun StudioAccentSettingsHost.pinAction(name: String) {
+        val action =
+            components(panel)
+                .filterIsInstance<ActionToolbar>()
+                .filter { shows(it.component) }
+                .flatMap { (it.actionGroup as DefaultActionGroup).childActionsOrStubs.asList() }
+                .single { it.templatePresentation.text == name }
+        ActionUtil.performActionDumbAwareWithCallbacks(action, TestActionEvent.createTestEvent(action))
+    }
 
     private fun StudioAccentSettingsHost.shows(component: Component): Boolean =
         generateSequence(component) { it.parent }.takeWhile { it !== panel }.all { it.isVisible }
@@ -1602,6 +1700,7 @@ internal object StudioAccentSettingsScenarios {
             document: StudioDocument,
             systemAppearanceAvailable: Boolean = false,
             observeRotation: Boolean = false,
+            overrideContext: StudioOverrideContext? = null,
         ): StudioAccentSettingsHost =
             StudioAccentSettingsHost(
                 document,
@@ -1610,7 +1709,7 @@ internal object StudioAccentSettingsScenarios {
                     StudioSectionContent(it, JPanel()) {}
                 },
                 if (observeRotation) coordinator(rotationAvailability) else settingsCoordinator,
-                StudioSettingsWrites(
+                StudioSettingsBindings(
                     retireDraft = { id ->
                         write {
                             val result = drafts.finish(id, SessionAvailability.RETIRED, UUID.randomUUID().toString())
@@ -1618,10 +1717,11 @@ internal object StudioAccentSettingsScenarios {
                             result
                         }
                     },
-                    rememberSystemExpanded = { expanded, completed ->
+                    rememberExpanded = { disclosure, expanded, completed ->
                         val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
-                        completed(runBlocking { preferences.setSystemExpanded(expanded, UUID.randomUUID()) })
+                        completed(runBlocking { preferences.setExpanded(disclosure, expanded, UUID.randomUUID()) })
                     },
+                    overrides = overrideContext,
                 ),
                 createAccentSection = { editAccent, revealSystemRule ->
                     StudioAccentSection(

@@ -1,0 +1,206 @@
+package dev.ayuislands.studio.ui
+
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.observable.properties.AtomicBooleanProperty
+import com.intellij.openapi.project.Project
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.dsl.builder.Align
+import com.intellij.ui.dsl.builder.CollapsibleRow
+import com.intellij.ui.dsl.builder.Row
+import com.intellij.ui.dsl.builder.panel
+import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.settings.mappings.MappingPrompts
+import dev.ayuislands.settings.mappings.MappingTableActions
+import dev.ayuislands.settings.mappings.decorateMappingTable
+import dev.ayuislands.studio.model.StudioPinEdit
+import dev.ayuislands.studio.model.StudioPinKind
+import dev.ayuislands.studio.model.StudioPinRow
+import java.awt.CardLayout
+import java.awt.Dimension
+import java.awt.FlowLayout
+import javax.swing.ButtonGroup
+import javax.swing.JPanel
+import javax.swing.JRadioButton
+
+internal data class StudioPinProject(
+    val key: String,
+    val name: String,
+)
+
+internal data class StudioOverrideContext(
+    val project: Project?,
+    val currentProject: StudioPinProject?,
+    val prompts: MappingPrompts = MappingPrompts(),
+    val isLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
+    val unlock: () -> Unit = { LicenseChecker.requestLicense("Unlock accent overrides") },
+)
+
+internal data class StudioOverrideView(
+    val projects: List<StudioPinRow>,
+    val languages: List<StudioPinRow>,
+    val globalAccent: AccentHex,
+    val editable: Boolean,
+)
+
+internal class StudioOverrideControls(
+    private val context: StudioOverrideContext,
+    disclosure: StudioDisclosureBinding,
+    private val edit: (StudioPinEdit) -> Unit,
+) {
+    private val tables = StudioPinKind.entries.associateWith(::StudioPinTable)
+    private val cards = JPanel(CardLayout()).apply { minimumSize = Dimension(0, 0) }
+    private val locked = AtomicBooleanProperty(false)
+    private val notice = JBLabel()
+    private lateinit var group: CollapsibleRow
+    private lateinit var noticeRow: Row
+    private var restoring = false
+    private var view: StudioOverrideView? = null
+
+    val component =
+        panel {
+            group =
+                collapsibleGroup("Overrides") {
+                    row { comment("Project pins take precedence over language pins and the global accent.") }
+                    row { comment("Accent overrides are a Pro feature.") }.visibleIf(locked)
+                    row { link("Unlock") { context.unlock() } }.visibleIf(locked)
+                    row { cell(tableSelector()) }
+                    row { cell(cards).resizableColumn().align(Align.FILL) }
+                }.apply {
+                    expanded = disclosure.initial
+                    addExpandedListener { expanded ->
+                        if (!restoring) disclosure.save(expanded, ::renderSave)
+                    }
+                }
+            noticeRow = row { cell(notice) }.visible(false)
+        }
+
+    init {
+        for ((kind, table) in tables) {
+            cards.add(decorateMappingTable(table, actions(kind, table)), kind.name)
+        }
+    }
+
+    fun render(next: StudioOverrideView) {
+        view = next
+        locked.set(!context.isLicensed())
+        tables.getValue(StudioPinKind.PROJECT).render(next.projects)
+        tables.getValue(StudioPinKind.LANGUAGE).render(next.languages)
+    }
+
+    private fun tableSelector(): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEADING, 0, 0)).apply {
+            isOpaque = false
+            val choices = ButtonGroup()
+            for (kind in StudioPinKind.entries) {
+                val project = kind == StudioPinKind.PROJECT
+                val button = JRadioButton(if (project) "Projects" else "Languages", project)
+                choices.add(button)
+                button.addActionListener { (cards.layout as CardLayout).show(cards, kind.name) }
+                add(button)
+            }
+        }
+
+    private fun actions(
+        kind: StudioPinKind,
+        table: StudioPinTable,
+    ): MappingTableActions =
+        MappingTableActions(
+            add = { addPin(kind, table) },
+            edit = { table.selectedPin()?.let { recolor(kind, it) } },
+            remove = { table.selectedPin()?.let { submit(StudioPinEdit.Remove(kind, it.key)) } },
+            addEnabled = ::canEdit,
+            editEnabled = { canEdit() && table.selectedPin() != null },
+            removeEnabled = { canEdit() && table.selectedPin() != null },
+            extraActions = if (kind == StudioPinKind.PROJECT) listOf(pinCurrentAction(table)) else emptyList(),
+        )
+
+    private fun addPin(
+        kind: StudioPinKind,
+        table: StudioPinTable,
+    ) {
+        if (!canEdit()) return
+        val current = view ?: return
+        val project = context.project?.takeUnless { it.isDisposed }
+        val key =
+            when (kind) {
+                StudioPinKind.PROJECT -> {
+                    val pin = context.prompts.projectMapping(project, current.projects.map { it.key }.toSet()) ?: return
+                    val color = AccentHex.of(pin.hex) ?: return
+                    submit(StudioPinEdit.PutProject(pin.canonicalPath, pin.displayName, color))
+                    pin.canonicalPath
+                }
+                StudioPinKind.LANGUAGE -> {
+                    val existing = current.languages.map { it.key }.toSet()
+                    val pin = context.prompts.languageMapping(project, existing) ?: return
+                    val color = AccentHex.of(pin.hex) ?: return
+                    submit(StudioPinEdit.Put(kind, pin.languageId, color))
+                    pin.languageId
+                }
+            }
+        table.selectKey(key)
+    }
+
+    private fun recolor(
+        kind: StudioPinKind,
+        pin: StudioPinRow,
+    ) {
+        if (!canEdit()) return
+        val project = context.project?.takeUnless { it.isDisposed }
+        val color = AccentHex.of(context.prompts.accentHex(project, pin.color, pin.name ?: pin.key)) ?: return
+        submit(StudioPinEdit.Put(kind, pin.key, color))
+    }
+
+    private fun pinCurrentAction(table: StudioPinTable): AnAction =
+        object : AnAction(
+            "Pin Current Project",
+            "Add the current project with the global accent",
+            AllIcons.Actions.PinTab,
+        ) {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
+
+            override fun update(event: AnActionEvent) {
+                event.presentation.isEnabledAndVisible = context.isLicensed() && view != null
+                event.presentation.isEnabled = enabledProject() != null
+            }
+
+            override fun actionPerformed(event: AnActionEvent) {
+                val project = enabledProject() ?: return
+                val accent = requireNotNull(view).globalAccent
+                submit(StudioPinEdit.PutProject(project.key, project.name, accent))
+                table.selectKey(project.key)
+            }
+        }
+
+    private fun enabledProject(): StudioPinProject? {
+        val project = context.project ?: return null
+        val current = context.currentProject ?: return null
+        if (!canEdit() || project.isDefault || project.isDisposed) return null
+        return current.takeUnless { pin -> requireNotNull(view).projects.any { it.key == pin.key } }
+    }
+
+    private fun canEdit(): Boolean = view?.editable == true && context.isLicensed()
+
+    private fun submit(change: StudioPinEdit) {
+        if (canEdit()) edit(change)
+    }
+
+    private fun renderSave(
+        message: String?,
+        restore: Boolean?,
+    ) {
+        notice.text = message.orEmpty()
+        noticeRow.visible(message != null)
+        if (restore != null) {
+            restoring = true
+            try {
+                group.expanded = restore
+            } finally {
+                restoring = false
+            }
+        }
+    }
+}
