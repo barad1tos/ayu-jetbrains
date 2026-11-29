@@ -25,8 +25,15 @@ internal sealed interface StudioDisclosureSave {
     }
 }
 
-/** One user-owned disclosure flag, independent of appearance drafts. */
-internal object StudioSystemDisclosure {
+/** User-owned disclosure flags, independent of appearance drafts. */
+internal enum class StudioDisclosure(
+    val title: String,
+    private val fieldName: String,
+) {
+    SYSTEM("System", "systemGroupExpanded"),
+    OVERRIDES("Overrides", "overridesGroupExpanded"),
+    ;
+
     fun expanded(ui: StudioFields): Boolean = (field(ui).value as RawValue.BooleanValue).value
 
     fun edit(
@@ -47,5 +54,5 @@ internal object StudioSystemDisclosure {
         )
     }
 
-    private fun field(ui: StudioFields): StudioField = ui.records.single { it.key.name == "systemGroupExpanded" }
+    private fun field(ui: StudioFields): StudioField = ui.records.single { it.key.name == fieldName }
 }

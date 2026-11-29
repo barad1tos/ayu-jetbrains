@@ -7,11 +7,15 @@ import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.DraftWriteResult
+import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.SessionWork
+import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioPinEdit
+import dev.ayuislands.studio.model.StudioPinKind
 import dev.ayuislands.studio.model.StudioProfileChoice
 import dev.ayuislands.studio.model.StudioProfileKind
 import dev.ayuislands.studio.model.StudioProfileLabel
@@ -28,10 +32,11 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
+import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
+import dev.ayuislands.studio.session.StudioOverridePins
 import dev.ayuislands.studio.session.StudioSessionRecords
-import dev.ayuislands.studio.session.StudioSystemDisclosure
 import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
@@ -46,9 +51,10 @@ import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
 /** Disclosure completions are delivered in submission order on the EDT. */
-internal data class StudioSettingsWrites(
+internal data class StudioSettingsBindings(
     val retireDraft: suspend (String) -> DraftWriteResult,
-    val rememberSystemExpanded: (Boolean, (StudioDisclosureSave) -> Unit) -> Unit,
+    val rememberExpanded: (StudioDisclosure, Boolean, (StudioDisclosureSave) -> Unit) -> Unit,
+    val overrides: StudioOverrideContext? = null,
 )
 
 /** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
@@ -57,7 +63,7 @@ internal class StudioAccentSettingsHost(
     private val variant: AyuVariant,
     otherSections: List<StudioSectionContent>,
     private val coordinator: StudioApplyCoordinator,
-    private val writes: StudioSettingsWrites,
+    private val bindings: StudioSettingsBindings,
     createAccentSection: (editAccent: (DraftRecord) -> Unit, revealSystemRule: () -> Unit) -> StudioAccentSection,
     version: String,
     openCommunityLink: (StudioCommunityLink) -> Unit,
@@ -76,23 +82,23 @@ internal class StudioAccentSettingsHost(
     private var pendingAcceptance: Submission.Retained? = null
     private var pendingRetirement: String? = null
     private var isBusy = false
-    private var savedSystemExpanded = StudioSystemDisclosure.expanded(initial.auxiliary.ui)
-    private var systemSaveGeneration = 0L
     private val accent = createAccentSection(::editAccent, ::focusAccentRule)
     private val theme =
         StudioThemeControls(
             accent.systemAppearanceAvailable,
-            savedSystemExpanded,
+            disclosure(StudioDisclosure.SYSTEM),
             ::editTheme,
             ::editAccentRule,
-            ::rememberSystemExpanded,
         )
+    private val overrides =
+        bindings.overrides?.let { StudioOverrideControls(it, disclosure(StudioDisclosure.OVERRIDES), ::editPin) }
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
             JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
                 add(accent.content.component, BorderLayout.NORTH)
                 add(theme.component, BorderLayout.CENTER)
+                overrides?.let { add(it.component, BorderLayout.SOUTH) }
             },
             accent.content.preview,
         )
@@ -127,6 +133,7 @@ internal class StudioAccentSettingsHost(
     ): Submission<ApplyExecution> =
         whileBusy {
             resumePending(operation)?.let { return@whileBusy it }
+            if (!canApplyMappingEdits()) return@whileBusy Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
             pendingRetirement?.let { abandonedId ->
                 val retirement = finishRetirement(abandonedId)
                 if (retirement is DraftWriteResult.Failed) return@whileBusy Submission.FlushFailed(retirement.code)
@@ -191,7 +198,7 @@ internal class StudioAccentSettingsHost(
         }
 
     private suspend fun finishRetirement(sessionId: String): DraftWriteResult =
-        writes.retireDraft(sessionId).also { result ->
+        bindings.retireDraft(sessionId).also { result ->
             pendingRetirement = if (result is DraftWriteResult.Failed) sessionId else null
         }
 
@@ -263,20 +270,18 @@ internal class StudioAccentSettingsHost(
         theme.focusAccentRule()
     }
 
-    private fun rememberSystemExpanded(expanded: Boolean) {
-        val generation = ++systemSaveGeneration
-        writes.rememberSystemExpanded(expanded) { result ->
-            result.confirmedExpansion?.let { savedSystemExpanded = it }
-            if (generation == systemSaveGeneration) {
-                when (result) {
-                    is StudioDisclosureSave.Saved -> theme.renderSystemSave(null)
-                    StudioDisclosureSave.Pending -> theme.renderSystemSave("System expansion save pending")
-                    is StudioDisclosureSave.Failed ->
-                        theme.renderSystemSave("Couldn't save System expansion", savedSystemExpanded)
-                }
-            }
-        }
+    private fun editPin(edit: StudioPinEdit) {
+        val work = session.work
+        val pending = StudioOverridePins.edit(document.shared.mappings, work.shared, edit)
+        if (pending != work.shared) update(work.copy(shared = pending))
     }
+
+    private fun canApplyMappingEdits(): Boolean =
+        bindings.overrides?.isLicensed?.invoke() != false ||
+            session.work.shared.none { it is SharedIntent.Field && it.before.key.source == LegacyStore.MAPPINGS }
+
+    private fun disclosure(section: StudioDisclosure): StudioDisclosureBinding =
+        StudioDisclosureBinding(section, section.expanded(document.auxiliary.ui), bindings.rememberExpanded)
 
     private fun selectProfile(choice: StudioProfileChoice) {
         val work = session.work
@@ -317,6 +322,15 @@ internal class StudioAccentSettingsHost(
             ),
         )
         theme.render(StudioThemeEditing.project(document.shared.system, work.shared), draftPolicy, isEditable)
+        val mappings = document.shared.mappings
+        overrides?.render(
+            StudioOverrideView(
+                StudioPinKind.entries.associateWith { StudioOverridePins.rows(mappings, work.shared, it) },
+                StudioAccentEditing.sample(accepted.appearance, variant),
+                StudioAccentPolicy.followsSystem(accepted.appearance, acceptedPolicy),
+                isEditable,
+            ),
+        )
         val profiles = profileView(selected, isEditable)
         target.render(
             StudioSettingsView(

@@ -24,10 +24,9 @@ internal val SystemAccentPolicy.settingsLabel: String
 /** Native Theme & System controls. Rendering updates the local view without emitting edits. */
 internal class StudioThemeControls(
     systemAppearanceAvailable: Boolean,
-    systemExpanded: Boolean,
+    disclosure: StudioDisclosureBinding,
     private val onEdit: (StudioThemeEdit) -> Unit,
     private val onPolicyChanged: (SystemAccentPolicy) -> Unit,
-    onSystemExpanded: (Boolean) -> Unit,
 ) {
     private var rendering = false
     private val syncScheme = JBCheckBox("Sync editor color scheme with active Ayu theme")
@@ -51,8 +50,10 @@ internal class StudioThemeControls(
                         nightThemeRow = row("Night theme:") { cell(nightTheme) }
                         row("System accent rule:") { cell(accentRule) }
                     }.apply {
-                        expanded = systemExpanded
-                        addExpandedListener { expanded -> if (!rendering) onSystemExpanded(expanded) }
+                        expanded = disclosure.initial
+                        addExpandedListener { expanded ->
+                            if (!rendering) disclosure.save(expanded, ::renderSystemSave)
+                        }
                     }
                 systemSaveRow = row { cell(systemSaveNotice) }.visible(false)
             }
@@ -104,9 +105,9 @@ internal class StudioThemeControls(
         }
     }
 
-    fun renderSystemSave(
+    private fun renderSystemSave(
         message: String?,
-        restore: Boolean? = null,
+        restore: Boolean?,
     ) {
         systemSaveNotice.text = message.orEmpty()
         systemSaveRow?.visible(message != null)

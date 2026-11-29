@@ -2,8 +2,8 @@ package dev.ayuislands.studio.persistence
 
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
-import dev.ayuislands.studio.session.StudioSystemDisclosure
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
@@ -19,14 +19,15 @@ internal class StudioUiPreferenceStore(
 ) {
     private val metadata = StudioMetadataPublisher(store)
 
-    suspend fun setSystemExpanded(
+    suspend fun setExpanded(
+        disclosure: StudioDisclosure,
         expanded: Boolean,
         operation: UUID,
     ): StudioDisclosureSave =
         queue.withLock {
             withContext(ioDispatcher) {
                 when (val loaded = metadata.load()) {
-                    is StoreLoad.Ready -> save(loaded.document, expanded, operation)
+                    is StoreLoad.Ready -> save(loaded.document, disclosure, expanded, operation)
                     is StoreLoad.Recovering -> StudioDisclosureSave.Pending
                     else -> StudioDisclosureSave.Failed(null)
                 }
@@ -35,15 +36,16 @@ internal class StudioUiPreferenceStore(
 
     private fun save(
         before: StudioDocument,
+        disclosure: StudioDisclosure,
         expanded: Boolean,
         operation: UUID,
     ): StudioDisclosureSave {
-        val after = StudioSystemDisclosure.edit(before, expanded, operation.toString())
+        val after = disclosure.edit(before, expanded, operation.toString())
         if (after == before) return StudioDisclosureSave.Saved(expanded)
         return when (metadata.write(before.header.revision, after, StudioTarget.Global)) {
             is Submission.Admitted -> StudioDisclosureSave.Saved(expanded)
             is Submission.Recovery -> StudioDisclosureSave.Pending
-            else -> StudioDisclosureSave.Failed(StudioSystemDisclosure.expanded(before.auxiliary.ui))
+            else -> StudioDisclosureSave.Failed(disclosure.expanded(before.auxiliary.ui))
         }
     }
 }
