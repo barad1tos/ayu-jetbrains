@@ -30,6 +30,7 @@ import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioSessionRecords
+import dev.ayuislands.studio.session.StudioSystemDisclosure
 import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
@@ -43,13 +44,18 @@ import java.util.UUID
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 
+internal data class StudioSettingsWrites(
+    val retireDraft: suspend (String) -> DraftWriteResult,
+    val rememberSystemExpanded: (Boolean) -> Unit,
+)
+
 /** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
 internal class StudioAccentSettingsHost(
     initial: StudioDocument,
     private val variant: AyuVariant,
     otherSections: List<StudioSectionContent>,
     private val coordinator: StudioApplyCoordinator,
-    private val retireDraft: suspend (String) -> DraftWriteResult,
+    private val writes: StudioSettingsWrites,
     createAccentSection: (editAccent: (DraftRecord) -> Unit, revealSystemRule: () -> Unit) -> StudioAccentSection,
     version: String,
     openCommunityLink: (StudioCommunityLink) -> Unit,
@@ -69,7 +75,14 @@ internal class StudioAccentSettingsHost(
     private var pendingRetirement: String? = null
     private var isBusy = false
     private val accent = createAccentSection(::editAccent, ::focusAccentRule)
-    private val theme = StudioThemeControls(accent.systemAppearanceAvailable, ::editTheme, ::editAccentRule)
+    private val theme =
+        StudioThemeControls(
+            accent.systemAppearanceAvailable,
+            StudioSystemDisclosure.expanded(initial.auxiliary.ui),
+            ::editTheme,
+            ::editAccentRule,
+            writes.rememberSystemExpanded,
+        )
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -174,7 +187,7 @@ internal class StudioAccentSettingsHost(
         }
 
     private suspend fun finishRetirement(sessionId: String): DraftWriteResult =
-        retireDraft(sessionId).also { result ->
+        writes.retireDraft(sessionId).also { result ->
             pendingRetirement = if (result is DraftWriteResult.Failed) sessionId else null
         }
 
