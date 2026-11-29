@@ -23,6 +23,7 @@ import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioLegacyCapture
 import dev.ayuislands.studio.persistence.hasRotationRetry
 import dev.ayuislands.studio.persistence.readLegacyFiles
+import dev.ayuislands.studio.persistence.settleEffectFree
 import java.io.IOException
 import java.nio.file.Path
 
@@ -58,6 +59,7 @@ internal class StudioBootstrap(
             is StoreLoad.Ready -> StudioBootstrapResult.Ready(loaded.document)
             is StoreLoad.Recovering ->
                 when (loaded.journal.recovery.purpose) {
+                    RecoveryPurpose.Metadata -> recoverEffectFree(loaded)
                     is RecoveryPurpose.RotationSchedule, is RecoveryPurpose.RotationStep -> recoverRotation(loaded)
                     is RecoveryPurpose.RotationRetry -> recoverRotationRetry(loaded)
                     else -> recoverInitial(loaded)
@@ -134,26 +136,16 @@ internal class StudioBootstrap(
     }
 
     private fun recoverRotation(state: StoreLoad.Recovering): StudioBootstrapResult {
-        val journal = state.journal
-        val document = state.document ?: return StudioBootstrapResult.Recovering(state)
         // Native writes require an acknowledged receipt. Leave those journals to the effect owner.
-        if (journal.receipts.isNotEmpty() || !canRecoverRotation(journal.recovery)) {
-            return StudioBootstrapResult.Recovering(state)
-        }
-        val result =
-            when (store.resolveOutcome(journal.token)) {
-                CommitResolution.Committed -> {
-                    if (document != journal.candidate) return StudioBootstrapResult.Recovering(state)
-                    store.finishAccepted(journal.token)
-                }
-                CommitResolution.NotCommitted -> store.finishRollback(journal.token)
-                CommitResolution.Unknown -> return StudioBootstrapResult.Recovering(state)
-            }
-        return when (result) {
-            JournalResult.Acknowledged -> StudioBootstrapResult.Ready(document)
-            is JournalResult.Rejected -> StudioBootstrapResult.Recovering(state)
-        }
+        if (!canRecoverRotation(state.journal.recovery)) return StudioBootstrapResult.Recovering(state)
+        return recoverEffectFree(state)
     }
+
+    private fun recoverEffectFree(state: StoreLoad.Recovering): StudioBootstrapResult =
+        when (val settled = store.settleEffectFree(state)) {
+            is StoreLoad.Ready -> StudioBootstrapResult.Ready(settled.document)
+            else -> StudioBootstrapResult.Recovering(state)
+        }
 
     private fun canRecoverRotation(plan: RecoveryPlan): Boolean =
         when (plan.purpose) {
