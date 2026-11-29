@@ -23,9 +23,19 @@ gradle.rootProject { root ->
 
         def original = root.tasks.named('test', Test).get()
         def unitExcludes = original.excludes.toList()
-        // Resolve the IntelliJ classpath while the root project owns its configuration.
         def classes = original.testClassesDirs.files
-        def runtime = original.classpath.files
+        // The IntelliJ sandbox contributes jars only after prepareTest has populated it.
+        def manifest = new File(plan.parentFile, 'unit-classpath.txt')
+        def exportClasspath = root.tasks.register('writeUnitTestClasspath') {
+            dependsOn(root.tasks.named('prepareTest'), root.tasks.named('instrumentTestCode'))
+            inputs.files(original.classpath)
+            outputs.file(manifest)
+            doLast {
+                manifest.setText(original.classpath.asPath, 'UTF-8')
+            }
+        }
+        // Finish root-project preparation before either test task takes a worker.
+        original.dependsOn(exportClasspath)
         original.maxParallelForks = 1
         original.exclude(selected)
         def worker = second.tasks.named('test', Test) {
@@ -36,7 +46,9 @@ gradle.rootProject { root ->
             workingDir = root.projectDir
             javaLauncher = original.javaLauncher
             testClassesDirs = second.files(classes)
-            classpath = second.files(runtime)
+            classpath = second.files(exportClasspath.map {
+                manifest.getText('UTF-8').split(File.pathSeparator)
+            })
             minHeapSize = original.minHeapSize
             maxHeapSize = original.maxHeapSize
             jvmArgs(original.jvmArgs)
@@ -44,7 +56,6 @@ gradle.rootProject { root ->
                 !it.class.name.toLowerCase(Locale.ROOT).contains('kover')
             })
             systemProperties(original.systemProperties)
-            dependsOn(root.tasks.named('prepareTest'), root.tasks.named('instrumentTestCode'))
             reports.junitXml.outputLocation.set(root.layout.buildDirectory.dir('test-results/balancedUnit'))
         }
         root.tasks.named('integrationTest') { mustRunAfter(original, worker) }
