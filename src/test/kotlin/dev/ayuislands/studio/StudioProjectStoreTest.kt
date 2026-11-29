@@ -1,12 +1,22 @@
 package dev.ayuislands.studio
 
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ResolvedAccent
+import dev.ayuislands.rotation.RotationOutput
+import dev.ayuislands.rotation.RotationResume
+import dev.ayuislands.rotation.RotationSchedule
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftWriteResult
+import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.FieldPart
+import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioAccentContinuation
+import dev.ayuislands.studio.model.StudioAcceptedInput
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProjectKey
@@ -23,13 +33,14 @@ import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
 import dev.ayuislands.studio.persistence.StudioFiles
-import dev.ayuislands.studio.persistence.StudioProjectLifetime
 import dev.ayuislands.studio.persistence.StudioProjectStore
+import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.rebindRotationOwner
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioLastProjectClose
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
@@ -63,7 +74,7 @@ class StudioProjectStoreTest {
     private val studio get() = directory.resolve("studio")
     private val target = StudioTarget.Project(StudioProjectKey("/work/new"))
     private val project = TargetObservation(target, 1, TargetPresence.INACTIVE)
-    private val firstLifetime = StudioProjectLifetime(project)
+    private val firstLifetime = StudioTargetLifetime(project)
     private val request = StudioProjectOpen(project, "New", StudioTarget.Global)
 
     @AfterTest
@@ -177,22 +188,22 @@ class StudioProjectStoreTest {
                     writer.open(
                         request.copy(target = unavailable),
                         UUID.randomUUID(),
-                        StudioProjectLifetime(unavailable),
+                        StudioTargetLifetime(unavailable),
                     )
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), unavailableResult)
-                val replaced = writer.open(request, UUID.randomUUID(), StudioProjectLifetime(next))
+                val replaced = writer.open(request, UUID.randomUUID(), StudioTargetLifetime(next))
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), replaced)
                 assertEquals(
                     Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
-                    writer.open(request, UUID.randomUUID(), StudioProjectLifetime(null)),
+                    writer.open(request, UUID.randomUUID(), StudioTargetLifetime(null)),
                 )
                 val other = project.copy(target = StudioTarget.Project(StudioProjectKey("/work/other")))
                 assertEquals(
                     Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
-                    writer.open(request, UUID.randomUUID(), StudioProjectLifetime(other)),
+                    writer.open(request, UUID.randomUUID(), StudioTargetLifetime(other)),
                 )
                 for (replacement in listOf(next, null, unavailable)) {
-                    val lifetime = StudioProjectLifetime(project)
+                    val lifetime = StudioTargetLifetime(project)
                     onStagedRead = { lifetime.update(replacement) }
                     val invalidated = writer.open(request, UUID.randomUUID(), lifetime)
                     assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), invalidated)
@@ -211,7 +222,7 @@ class StudioProjectStoreTest {
     @Test
     fun `same-key replacement waits for the admitted state move`() =
         runBlocking {
-            val lifetime = StudioProjectLifetime(project)
+            val lifetime = StudioTargetLifetime(project)
             val next = project.copy(generation = project.generation + 1)
             val updated = CompletableDeferred<Unit>()
             val replacement =
@@ -256,39 +267,13 @@ class StudioProjectStoreTest {
     fun `a new project uses the accepted project appearance when another project owns Current`() =
         runBlocking {
             StudioAppearanceStore(openStudioFiles(studio)).use { store ->
-                migrate(store)
-                val before = initialize(store)
-                val existing =
-                    before.currents.projects
-                        .single()
-                        .current
-                val session =
-                    requireNotNull(StudioSessionRecords.current(before, target, "existing", DraftId("active")))
-                val edit =
-                    StudioAccentEditing.choose(
-                        session.work.drafts.single(),
-                        AyuVariant.MIRAGE,
-                        AccentHex.unsafeOf("#5CCFE6"),
-                    )
-                val selected = existing.copy(appearance = edit.appearance, revision = existing.revision + 1)
-                val runtime =
-                    rebindRotationOwner(
-                        before.runtime,
-                        RuntimeOwner(StudioTarget.Global, before.currents.global.revision),
-                        RuntimeOwner(target, selected.revision),
-                    )
-                val active =
-                    StudioTargets.replace(before, target, selected).copy(
-                        header = before.header.copy(revision = before.header.revision + 1, transactionId = "focused"),
-                        runtime = runtime,
-                    )
-                accept(store, before, active, target)
-
+                val active = activateProject(store)
+                val selected = requireNotNull(StudioTargets.current(active, target))
                 val next =
                     TargetObservation(StudioTarget.Project(StudioProjectKey("/work/next")), 2, TargetPresence.INACTIVE)
                 val writer = projects(store)
                 val opening = StudioProjectOpen(next, "Next", target)
-                val nextLifetime = StudioProjectLifetime(next)
+                val nextLifetime = StudioTargetLifetime(next)
                 val stale = writer.open(opening.copy(source = StudioTarget.Global), UUID.randomUUID(), nextLifetime)
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), stale)
                 val admitted =
@@ -297,6 +282,130 @@ class StudioProjectStoreTest {
                 assertEquals(selected.appearance, captured.appearance)
                 assertEquals(active.runtime, admitted.result.runtime)
                 assertEquals(active.currents.global, admitted.result.currents.global)
+            }
+        }
+
+    @Test
+    fun `closing the last project retains the pin and rotation separately from Global choices`() =
+        runBlocking {
+            val global = TargetObservation(StudioTarget.Global, 2, TargetPresence.ACTIVE)
+            val lifetime = StudioTargetLifetime(global)
+            val accepted =
+                StudioAppearanceStore(openStudioFiles(studio)).use { store ->
+                    val active = activateProject(store)
+                    assertIs<DraftWriteResult.Saved>(StudioDraftStore(store).save(journalRecord(active), "keep-draft"))
+                    val before = assertIs<StoreLoad.Ready>(store.load()).document
+                    assertEquals(1, before.sessions.size)
+                    val close = lastProject(before, global)
+                    val writer = projects(store)
+                    val result = writer.closeLast(close, UUID.randomUUID(), lifetime)
+                    val after = assertIs<Submission.Admitted<StudioDocument>>(result).result
+                    val continuation = requireNotNull(after.runtime.effectiveContinuation)
+                    val outgoing = requireNotNull(StudioTargets.current(before, target))
+                    val current = after.currents.global
+                    assertEquals(outgoing.appearance, current.appearance)
+                    assertNotSame(outgoing.appearance.accent, current.appearance.accent)
+                    assertEquals("#5CCFE6", StudioAccentEditing.stored(current.appearance, AyuVariant.MIRAGE))
+                    assertEquals(before.currents.global.revision + 1, current.revision)
+                    assertNull(current.source)
+                    assertEquals(outgoing.appearance, continuation.requested)
+                    assertEquals(close.owner, continuation.source)
+                    assertEquals(close.accent, continuation.accent)
+                    val rotation = requireNotNull(before.runtime.rotation)
+                    val owner = RuntimeOwner(StudioTarget.Global, current.revision)
+                    val expectedRotation = rotation.copy(owner = owner, output = rotation.output?.copy(owner = owner))
+                    assertEquals(expectedRotation, after.runtime.rotation)
+                    assertEquals(before.currents.projects, after.currents.projects)
+                    assertEquals(before.catalog, after.catalog)
+                    assertEquals(before.shared, after.shared)
+                    assertEquals(before.sessions, after.sessions)
+                    assertEquals(Submission.Admitted(after), writer.closeLast(close, UUID.randomUUID(), lifetime))
+                    after
+                }
+            StudioAppearanceStore(openStudioFiles(studio)).use { reopened ->
+                val restored = assertIs<StoreLoad.Ready>(reopened.load()).document
+                assertEquals(accepted, restored)
+                val session =
+                    requireNotNull(
+                        StudioSessionRecords.current(restored, StudioTarget.Global, "global", DraftId("continuity")),
+                    )
+                val draft = session.work.drafts.single()
+                assertEquals(accepted.currents.global.appearance, draft.appearance)
+                assertEquals(
+                    "#F07178",
+                    accepted.runtime.effectiveContinuation
+                        ?.accent
+                        ?.resolved
+                        ?.hex,
+                )
+            }
+        }
+
+    @Test
+    fun `last close cannot replace Global from an old appearance or newer focus`() =
+        runBlocking {
+            val global = TargetObservation(StudioTarget.Global, 2, TargetPresence.ACTIVE)
+            val lifetime = StudioTargetLifetime(global)
+            val incoming = project.copy(generation = 3, presence = TargetPresence.ACTIVE)
+            val actual = openStudioFiles(studio)
+            var loseFocus = false
+            val files =
+                object : StudioFiles by actual {
+                    override fun read(name: String): ByteArray? =
+                        actual.read(name).also {
+                            if (loseFocus && name.startsWith("state.xml.tmp.")) lifetime.update(incoming)
+                        }
+                }
+            StudioAppearanceStore(files).use { store ->
+                val before = activateProject(store)
+                val writer = projects(store)
+                val close = lastProject(before, global)
+                assertEquals(
+                    Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
+                    writer.closeLast(close, UUID.randomUUID(), StudioTargetLifetime(global.copy(generation = 3))),
+                )
+                val stale = close.copy(documentRevision = before.header.revision - 1)
+                assertEquals(
+                    Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
+                    writer.closeLast(stale, UUID.randomUUID(), lifetime),
+                )
+                loseFocus = true
+                val interrupted = writer.closeLast(close, UUID.randomUUID(), lifetime)
+                assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), interrupted)
+                assertEquals(StoreLoad.Ready(before), store.load())
+            }
+        }
+
+    @Test
+    fun `restart settles a committed last close without another ownership transfer`() =
+        runBlocking {
+            val global = TargetObservation(StudioTarget.Global, 2, TargetPresence.ACTIVE)
+            val lifetime = StudioTargetLifetime(global)
+            val files = FaultingStudioFiles(openStudioFiles(studio))
+            val operation = UUID.randomUUID()
+            val close =
+                StudioAppearanceStore(files).use { store ->
+                    val request = lastProject(activateProject(store), global)
+                    files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE))
+                    val result = projects(store).closeLast(request, operation, lifetime)
+                    assertEquals(Submission.Recovery(operation.toString()), result)
+                    assertIs<StoreLoad.Recovering>(store.load())
+                    request
+                }
+            StudioAppearanceStore(openStudioFiles(studio)).use { reopened ->
+                val recovered =
+                    assertIs<StudioBootstrapResult.Ready>(
+                        StudioBootstrap(reopened, options, "/work").load("restart"),
+                    )
+                assertEquals(close.documentRevision + 1, recovered.document.header.revision)
+                assertEquals(operation.toString(), recovered.document.header.transactionId)
+                assertEquals(
+                    close.accent,
+                    recovered.document.runtime.effectiveContinuation
+                        ?.accent,
+                )
+                val repeated = projects(reopened).closeLast(close, UUID.randomUUID(), lifetime)
+                assertEquals(Submission.Admitted(recovered.document), repeated)
             }
         }
 
@@ -428,6 +537,58 @@ class StudioProjectStoreTest {
             }
         }
 
+    private suspend fun activateProject(store: StudioAppearanceStore): StudioDocument {
+        migrate(store)
+        val before = initialize(store)
+        val existing = requireNotNull(StudioTargets.current(before, target))
+        val session = requireNotNull(StudioSessionRecords.current(before, target, "existing", DraftId("active")))
+        val edit =
+            StudioAccentEditing.choose(
+                session.work.drafts.single(),
+                AyuVariant.MIRAGE,
+                AccentHex.unsafeOf("#5CCFE6"),
+            )
+        val current = existing.copy(appearance = edit.appearance, revision = existing.revision + 1)
+        val owner = RuntimeOwner(target, current.revision)
+        val rotation =
+            requireNotNull(before.runtime.rotation).copy(
+                owner = owner,
+                sequenceCursorRaw = 4,
+                successfulStepSerial = 5,
+                lastSuccessfulStepEpochMillis = 1_000,
+                output = RotationOutput(owner, AyuVariant.MIRAGE, "#F28779"),
+                schedule = RotationSchedule(1_000, 21_601_000, 21_600_000, 6),
+                resume = RotationResume.KeepDeadline,
+            )
+        val active =
+            StudioTargets.replace(before, target, current).copy(
+                header = before.header.copy(revision = before.header.revision + 1, transactionId = "focused"),
+                runtime = before.runtime.copy(rotation = rotation),
+            )
+        accept(store, before, active, target)
+        return active
+    }
+
+    private fun lastProject(
+        document: StudioDocument,
+        global: TargetObservation,
+    ): StudioLastProjectClose {
+        val owner = requireNotNull(document.runtime.rotation).owner
+        val pinField =
+            document.shared.mappings.records
+                .single { it.key.name == "projectAccents" }
+        val pins = assertIs<RawValue.OrderedMap>(pinField.value)
+        val pin = assertIs<RawValue.Text>(pins.entries.single { it.key == target.key.value }.value)
+        val address = FieldAddress(pinField.key, FieldPart.MapEntry(target.key.value))
+        val accent =
+            StudioAccentContinuation(
+                AyuVariant.MIRAGE,
+                ResolvedAccent(AccentResolver.Source.PROJECT_OVERRIDE, pin.value),
+                StudioList(listOf(StudioAcceptedInput(address, FieldValue.Present(pin)))),
+            )
+        return StudioLastProjectClose(owner, global, document.header.revision, accent)
+    }
+
     private fun accept(
         store: StudioAppearanceStore,
         before: StudioDocument,
@@ -467,6 +628,7 @@ class StudioProjectStoreTest {
             <application><component name="AyuIslandsSettings">
                 <option name="mirageAccent" value="#FFCD66" />
                 <option name="glowShape" value="WAVEFORM" />
+                <option name="accentRotationEnabled" value="true" />
                 <option name="accentRotationIntervalHours" value="6" />
             </component></application>
             """.trimIndent(),

@@ -18,17 +18,17 @@ internal data class StudioProjectOpen(
     val source: StudioTarget,
 )
 
-internal sealed interface ProjectOpenPlan {
-    data object Existing : ProjectOpenPlan
+internal sealed interface ProjectMetadataPlan {
+    data object Unchanged : ProjectMetadataPlan
 
-    data class Initialize(
-        val target: StudioTarget.Project,
+    data class Commit(
+        val target: StudioTarget,
         val document: StudioDocument,
-    ) : ProjectOpenPlan
+    ) : ProjectMetadataPlan
 
     data class Blocked(
         val reason: AcceptanceBlock,
-    ) : ProjectOpenPlan
+    ) : ProjectMetadataPlan
 }
 
 /** Capture accepted intent for an absent project. Existing records never inherit a later source edit. */
@@ -36,29 +36,29 @@ internal fun planProjectOpen(
     document: StudioDocument,
     request: StudioProjectOpen,
     operation: UUID,
-): ProjectOpenPlan {
+): ProjectMetadataPlan {
     val target = request.target.target as? StudioTarget.Project
     if (target == null || target.key.value.isBlank() || request.target.presence == TargetPresence.UNAVAILABLE) {
-        return ProjectOpenPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     }
-    if (StudioTargets.current(document, target) != null) return ProjectOpenPlan.Existing
+    if (StudioTargets.current(document, target) != null) return ProjectMetadataPlan.Unchanged
     if (document.sessions.any { it.target == target } ||
         document.runtime.effectiveContinuation
             ?.source
             ?.target == target
     ) {
-        return ProjectOpenPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     }
     val current =
         StudioTargets.current(document, request.source)
-            ?: return ProjectOpenPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            ?: return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     val active = document.runtime.rotation?.owner
     if (active != null && active != RuntimeOwner(request.source, current.revision)) {
-        return ProjectOpenPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
+        return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
     }
     val appearance = StudioFieldMapping.copyAppearance(current.appearance)
     val project = StudioProjectRecord(target.key, request.displayName, AcceptedAppearance(appearance, 0, null))
     val header = document.header.copy(revision = document.header.revision + 1, transactionId = operation.toString())
     val currents = document.currents.copy(projects = StudioList(document.currents.projects + project))
-    return ProjectOpenPlan.Initialize(target, document.copy(header = header, currents = currents))
+    return ProjectMetadataPlan.Commit(target, document.copy(header = header, currents = currents))
 }
