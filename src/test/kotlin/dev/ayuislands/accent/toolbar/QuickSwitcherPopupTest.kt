@@ -319,6 +319,9 @@ class QuickSwitcherPopupTest {
             SwingUtilities.invokeAndWait {
                 fun showPin(): IconPillButton {
                     QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(popup, scope) {})
+                    assertEquals(listOf("PinAccentAction"), content.captured.actionTypes())
+                    val legacyLabels = setOf("VARIANT", "TOGGLES", "More…")
+                    assertTrue(content.captured.visibleTexts().none { it in legacyLabels })
                     return content.captured
                         .descendants()
                         .filterIsInstance<IconPillButton>()

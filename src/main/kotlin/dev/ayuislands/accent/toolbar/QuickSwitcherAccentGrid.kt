@@ -74,7 +74,9 @@ internal class QuickSwitcherAccentGrid(
             JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(CUSTOM_ROW_GAP), 0)).apply {
                 isOpaque = false
                 add(iconLink(customLink, pipetteIcon))
-                add(iconLink(ActionLink("More…") { openAyuSettings() }, AllIcons.Actions.More))
+                if (submitAccent == null) {
+                    add(iconLink(ActionLink("More…") { openAyuSettings() }, AllIcons.Actions.More))
+                }
             }
         component =
             JPanel(BorderLayout(0, JBUI.scale(CUSTOM_ROW_TOP_PAD))).apply {

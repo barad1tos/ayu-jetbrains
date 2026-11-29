@@ -77,7 +77,7 @@ internal object QuickSwitcherPopup {
         val variantCard =
             when (context) {
                 is AccentContext.Ayu ->
-                    SectionCard("Variant").apply {
+                    SectionCard("Variant").takeIf { profiles == null }?.apply {
                         setContent(VariantSwitcherRow(context.ayuVariant).component)
                     }
                 AccentContext.External -> null
@@ -87,7 +87,7 @@ internal object QuickSwitcherPopup {
                 setContent(colors)
             }
         val togglesCard =
-            SectionCard("Toggles").apply {
+            SectionCard("Toggles").takeIf { profiles == null }?.apply {
                 setContent(
                     QuickSwitcherRelatedTogglesSection(
                         showPremiumToggles = isLicensed,
@@ -95,11 +95,11 @@ internal object QuickSwitcherPopup {
                 )
             }
         val actionsCard =
-            SectionCard("Actions").apply {
+            SectionCard("Actions").takeIf { quickActions.componentCount > 0 }?.apply {
                 setContent(quickActions)
             }
         val premiumCard =
-            if (isLicensed) {
+            if (isLicensed || profiles != null) {
                 null
             } else {
                 SectionCard("Premium").apply {

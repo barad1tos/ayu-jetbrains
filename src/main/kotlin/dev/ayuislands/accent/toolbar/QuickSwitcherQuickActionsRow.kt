@@ -42,8 +42,9 @@ internal class QuickSwitcherQuickActionsRow(
     val component: JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(Density.ACTION_GAP), 0)).apply {
             isOpaque = false
+            pin?.let { add(it) }
+            if (submitPin != null) return@apply
             if (showPremiumActions) {
-                pin?.let { add(it) }
                 add(IconPillButton(RandomAccentAction(), anchor, AllIcons.Actions.Refresh))
                 add(IconPillButton(LighterAccentAction(), anchor, AllIcons.General.ChevronUp))
                 add(IconPillButton(DarkerAccentAction(), anchor, AllIcons.General.ChevronDown))
