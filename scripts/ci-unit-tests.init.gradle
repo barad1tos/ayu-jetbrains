@@ -36,7 +36,14 @@ gradle.rootProject { root ->
         }
         // Finish root-project preparation before either test task takes a worker.
         original.dependsOn(exportClasspath)
-        original.maxParallelForks = 1
+        def defaultForks = original.maxParallelForks
+        def secondClasses = original.testClassesDirs.asFileTree.matching {
+            include(selected)
+            exclude(unitExcludes)
+        }
+        original.doFirst {
+            maxParallelForks = secondClasses.empty ? defaultForks : 1
+        }
         original.exclude(selected)
         def worker = second.tasks.named('test', Test) {
             useJUnitPlatform()
