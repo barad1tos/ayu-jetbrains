@@ -31,6 +31,10 @@ import dev.ayuislands.studio.runtime.RotationStepPhase
 import dev.ayuislands.studio.runtime.RotationStepRestoration
 import dev.ayuislands.studio.runtime.RotationStepWork
 import dev.ayuislands.studio.runtime.StudioRotationApply
+import dev.ayuislands.studio.runtime.StudioRotationBindings
+import dev.ayuislands.studio.runtime.StudioRotationCommands
+import dev.ayuislands.studio.runtime.StudioRotationReadback
+import dev.ayuislands.studio.runtime.StudioRuntimeCoordinator
 import dev.ayuislands.studio.runtime.admitRotationEffects
 import dev.ayuislands.studio.runtime.commitRotationRetry
 import dev.ayuislands.studio.runtime.settleRotationEffects
@@ -62,6 +66,28 @@ internal class StudioApplyCoordinator(
     private val owners = StudioOwnerJournal(store, ioDispatcher)
     private var activeApply: ActiveOperation? = null
     private val outcomes = mutableMapOf<UUID, RecordedApply>()
+
+    /** Bind the Studio scheduler and its writer to this coordinator's authority and queue. */
+    fun bindRotation(bindings: StudioRotationBindings): StudioRuntimeCoordinator {
+        val readback = StudioRotationReadback(store, ioDispatcher, bindings.readContext)
+        val commands =
+            StudioRotationCommands(
+                store = store,
+                submitSchedule = ::submitRotationSchedule,
+                ioDispatcher = ioDispatcher,
+                observe = readback::observe,
+                submitStep = { prepare -> submitRotation(prepare, bindings.acquire) { bindings.clock().epochMillis } },
+            )
+        return StudioRuntimeCoordinator(
+            queue = queue,
+            scope = bindings.scope,
+            observeRotation = readback::observe,
+            clock = bindings.clock,
+            scheduler = bindings.scheduler,
+            execute = commands::execute,
+            reportFault = bindings.reportFault,
+        )
+    }
 
     suspend fun submit(
         request: ApplyRequest,
@@ -366,13 +392,6 @@ internal class StudioApplyCoordinator(
             }
         }
 
-    private suspend fun qualifies(lease: StudioApplyLease): Boolean {
-        currentCoroutineContext().ensureActive()
-        val valid = lease.qualifies()
-        currentCoroutineContext().ensureActive()
-        return valid
-    }
-
     private suspend fun recoverPending(operation: UUID): ApplyExecution? {
         val observed =
             when (val loaded = withContext(ioDispatcher) { store.load() }) {
@@ -581,6 +600,13 @@ internal class StudioApplyCoordinator(
         val request: ApplyRequest?,
         val execution: ApplyExecution,
     )
+}
+
+private suspend fun qualifies(lease: StudioApplyLease): Boolean {
+    currentCoroutineContext().ensureActive()
+    val valid = lease.qualifies()
+    currentCoroutineContext().ensureActive()
+    return valid
 }
 
 private fun unsettledRotation(problem: SettlementProblem = SettlementProblem.Unconfirmed): ApplyExecution =

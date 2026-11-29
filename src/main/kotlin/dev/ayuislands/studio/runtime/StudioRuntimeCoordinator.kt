@@ -12,6 +12,7 @@ import dev.ayuislands.rotation.RuntimeFault
 import dev.ayuislands.rotation.transitionRotationRuntime
 import dev.ayuislands.studio.session.ApplyFailure
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.StudioApplyLease
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -26,6 +27,15 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+
+internal class StudioRotationBindings(
+    val scope: CoroutineScope,
+    val clock: () -> ClockSample,
+    val scheduler: ScheduledExecutorService,
+    val readContext: suspend () -> RotationReadbackContext?,
+    val acquire: suspend (RotationStepWork) -> StudioApplyLease,
+    val reportFault: (RuntimeFault) -> Unit,
+)
 
 /** Drives rotation from the same serialized lane as accepted appearance changes. */
 internal class StudioRuntimeCoordinator(

@@ -9,9 +9,11 @@ import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.rotation.ClockSample
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.rotation.RuntimeOwner
+import dev.ayuislands.rotation.nextPresetHex
 import dev.ayuislands.studio.FaultingStudioFiles
 import dev.ayuislands.studio.IoBoundary
 import dev.ayuislands.studio.IoEvent
@@ -44,6 +46,8 @@ import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
 import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.runtime.RotationReadbackContext
+import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
@@ -55,6 +59,7 @@ import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.Submission
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -64,6 +69,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
@@ -71,6 +77,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
@@ -88,6 +97,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class StudioAccentSettingsFlowTest {
     @Test
@@ -141,6 +151,14 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(Color.decode(output.hex).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             assertEquals(currentAccent(initial), currentAccent(accepted))
             assertEquals(accepted, fixture.stored())
+
+            val nextColor = nextPresetHex(checkpoint.sequenceCursorRaw).second
+            val stepped = fixture.runScheduledRotation(accepted)
+            val settled = requireNotNull(stepped.runtime.rotation)
+            assertEquals(checkpoint.successfulStepSerial + 1, settled.successfulStepSerial)
+            assertEquals(nextColor, settled.output?.hex)
+            assertEquals(Color.decode(nextColor).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            assertEquals(currentAccent(initial), currentAccent(stepped))
         }
 
     fun previewApplyAndReopen() =
@@ -345,6 +363,18 @@ internal object StudioAccentSettingsScenarios {
             </component></application>
             """.trimIndent().encodeToByteArray()
         val document: StudioDocument
+        private val rotationAvailability =
+            RotationAvailabilityObservation(
+                current =
+                    RotationAvailability(
+                        entitlement = LicenseEntitlement.LICENSED,
+                        effectiveFollowSystem = false,
+                        variant = AyuVariant.MIRAGE,
+                        targetValid = true,
+                        recoveryPending = false,
+                    ),
+                lastConfirmedEntitlement = LicenseEntitlement.LICENSED,
+            )
         var afterCapture: () -> Unit = {}
         var afterEffects: () -> Unit = {}
         var afterRetirement: () -> Unit = {}
@@ -393,21 +423,56 @@ internal object StudioAccentSettingsScenarios {
                 )
             val work = session.work.copy(drafts = StudioList(listOf(draft)))
             val request = ApplyRequest(session.copy(generation = session.generation + 1, work = work), GENERATION)
-            val availability =
-                RotationAvailability(
-                    entitlement = LicenseEntitlement.LICENSED,
-                    effectiveFollowSystem = false,
-                    variant = AyuVariant.MIRAGE,
-                    targetValid = true,
-                    recoveryPending = false,
-                )
-            val observation = RotationAvailabilityObservation(availability, LicenseEntitlement.LICENSED)
-            val applied = coordinator(observation).submit(request, UUID.randomUUID())
+            val applied = coordinator(rotationAvailability).submit(request, UUID.randomUUID())
             val result = assertIs<Submission.Admitted<ApplyExecution>>(applied).result
             return assertIs<ApplySettlement.Accepted>(result.settlement).document
         }
 
-        private fun lease(candidate: StudioDocument): StudioApplyLease =
+        suspend fun runScheduledRotation(accepted: StudioDocument): StudioDocument =
+            coroutineScope {
+                val checkpoint = requireNotNull(accepted.runtime.rotation)
+                val deadline = requireNotNull(checkpoint.schedule).deadlineEpochMillis
+                val armed = CompletableDeferred<Unit>()
+                val scheduler =
+                    object : ScheduledThreadPoolExecutor(1) {
+                        override fun schedule(
+                            command: Runnable,
+                            delay: Long,
+                            unit: TimeUnit,
+                        ): ScheduledFuture<*> = super.schedule(command, delay, unit).also { armed.complete(Unit) }
+                    }
+                val context =
+                    RotationReadbackContext(
+                        target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
+                        capabilityRevision = GENERATION,
+                        availability = rotationAvailability,
+                        serviceGeneration = GENERATION,
+                    )
+                val bindings =
+                    StudioRotationBindings(
+                        scope = this,
+                        clock = { ClockSample(deadline, 0) },
+                        scheduler = scheduler,
+                        readContext = { context },
+                        acquire = { work -> lease(accepted, work.candidate.hex, work.operationId.toString()) },
+                        reportFault = { fault -> armed.completeExceptionally(AssertionError(fault)) },
+                    )
+                val runtime = coordinator().bindRotation(bindings)
+                try {
+                    runtime.refreshRotation()
+                    withTimeout(5.seconds) { armed.await() }
+                } finally {
+                    runtime.disposeRotation()
+                    scheduler.shutdownNow()
+                }
+                stored()
+            }
+
+        private fun lease(
+            candidate: StudioDocument,
+            rotationHex: String? = null,
+            transactionId: String = candidate.header.transactionId,
+        ): StudioApplyLease =
             object : StudioApplyLease {
                 override suspend fun qualifies(): Boolean = true
 
@@ -421,9 +486,9 @@ internal object StudioAccentSettingsScenarios {
                         val process = ProcessHandle.current()
                         val prepared =
                             StudioAccentUiOperation.capture(
-                                accentInput(candidate),
+                                accentInput(candidate, rotationHex),
                                 StudioProcess(process.pid(), process.info().startInstant().orElse(null)),
-                                candidate.header.transactionId,
+                                transactionId,
                                 edt,
                                 defaultsOwner,
                             )
@@ -512,10 +577,13 @@ internal object StudioAccentSettingsScenarios {
     private fun currentAccent(document: StudioDocument): String =
         StudioAccentEditing.sample(document.currents.global.appearance, AyuVariant.MIRAGE).value
 
-    private fun accentInput(document: StudioDocument): AccentUiInput {
+    private fun accentInput(
+        document: StudioDocument,
+        rotationHex: String?,
+    ): AccentUiInput {
         val output = document.runtime.rotation?.output
         return AccentUiInput(
-            Color.decode(output?.hex ?: currentAccent(document)),
+            Color.decode(rotationHex ?: output?.hex ?: currentAccent(document)),
             Color.decode(AyuVariant.MIRAGE.neutralGray),
             GlowTabMode.MINIMAL,
             Color.WHITE.rgb,
