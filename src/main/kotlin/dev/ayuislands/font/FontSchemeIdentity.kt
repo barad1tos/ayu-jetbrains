@@ -88,28 +88,33 @@ internal class FontSchemeIdentity(
                         "Unrecognized identities still block Apply until resolved."
                 }
 
-                hasChangedPreferences -> {
-                    "Your current fonts differ from the settings last applied by Ayu Islands " +
-                        "and were left unchanged. " +
-                        "Your earlier settings are kept as a backup. To change fonts, turn font presets off, " +
-                        "then choose and apply a preset in Settings."
-                }
+                hasChangedPreferences -> CHANGED_PREFERENCES_DETAIL
 
                 else -> {
                     return
                 }
             }
-        LOG.warn(detail)
-        Notifications.Bus.notify(
-            Notification("Ayu Islands", "Font settings preserved", detail, NotificationType.WARNING),
-            null,
-        )
+        notifyPreserved(detail)
     }
 
     companion object {
         private val LOG = logger<FontSchemeIdentity>()
         private const val KEY_PARTS = 3
         private const val KEY_PREFIX = "v${FontOwnership.VERSION}"
+        private const val CHANGED_PREFERENCES_DETAIL =
+            "Your current fonts differ from the settings last applied by Ayu Islands and were left unchanged. " +
+                "Your earlier settings are kept as a backup. To change fonts, turn font presets off, " +
+                "then choose and apply a preset in Settings."
+
+        fun notifyChangedPreferencesPreserved() = notifyPreserved(CHANGED_PREFERENCES_DETAIL)
+
+        private fun notifyPreserved(detail: String) {
+            LOG.warn(detail)
+            Notifications.Bus.notify(
+                Notification("Ayu Islands", "Font settings preserved", detail, NotificationType.WARNING),
+                null,
+            )
+        }
 
         fun key(
             id: String,
