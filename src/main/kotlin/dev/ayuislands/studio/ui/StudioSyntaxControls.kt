@@ -94,7 +94,7 @@ internal class StudioSyntaxControls(
             customSelected.set(preset == SyntaxPreset.CUSTOM)
             renderReadability(requested.readability)
             languageCombo.selectedItem = selectedLanguage
-            val capability = view.capability.takeIf { it.languageId == selectedLanguage }
+            val capability = view.capability?.takeIf { it.languageId == selectedLanguage }
             support.render(capability)
             availability.render(selectedLanguage, capability, view.actuatedCategories, canEditCustom())
             renderCells(requested, languageChanged)

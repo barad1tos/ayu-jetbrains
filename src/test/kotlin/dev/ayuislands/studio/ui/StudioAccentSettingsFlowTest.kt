@@ -4,10 +4,13 @@ import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.editor.colors.EditorColorsManager
+import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.testFramework.TestActionEvent
+import com.intellij.ui.EditorTextField
 import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.ActionLink
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
@@ -38,6 +41,7 @@ import dev.ayuislands.rotation.RotationOutput
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.nextPresetHex
+import dev.ayuislands.settings.SyntaxPreviewComponent
 import dev.ayuislands.settings.mappings.LanguageMapping
 import dev.ayuislands.settings.mappings.MappingPrompts
 import dev.ayuislands.settings.mappings.ProjectLanguageResolutionPanel
@@ -147,6 +151,8 @@ import kotlinx.coroutines.yield
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.event.ContainerAdapter
+import java.awt.event.ContainerEvent
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import java.beans.PropertyChangeListener
@@ -163,7 +169,6 @@ import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
-import javax.swing.JPanel
 import javax.swing.JSlider
 import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
@@ -783,6 +788,89 @@ internal object StudioAccentSettingsScenarios {
             curated = mapOf(FontPreset.AMBIENT to StudioCuratedFont(status, null)),
             families = listOf("Monospaced"),
         )
+
+    fun editSyntaxTab() =
+        exercise { fixture, host ->
+            val before = fixture.stored()
+            val manager = EditorColorsManager.getInstance()
+            val global = manager.globalScheme
+            val keyword = TextAttributesKey.find("KOTLIN_KEYWORD")
+            val original = global.getAttributes(keyword)?.clone()
+            val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+            tabs.selectedIndex = StudioSettingsSection.SYNTAX.ordinal
+            val sample = host.awaitSyntaxPreview()
+            val field = components(sample).filterIsInstance<EditorTextField>().single()
+            val editor = requireNotNull(field.getEditor(true))
+
+            fun keywordColor(): Int? {
+                val attributes = editor.colorsScheme.getAttributes(keyword)
+                return attributes?.foregroundColor?.rgb
+            }
+
+            val currentColor = keywordColor()
+            val dimComments = host.button("Dim comments")
+            val initial = dimComments.isSelected
+            assertTrue(host.shows(dimComments))
+            dimComments.doClick()
+            assertTrue(host.isModified)
+            fixture.appearanceLicensed = false
+            val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
+            assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
+            assertEquals(before, fixture.stored())
+            assertEquals(!initial, dimComments.isSelected)
+            assertFalse(dimComments.isEnabled)
+            host.cancel()
+            assertEquals(initial, dimComments.isSelected)
+            assertFalse(host.isModified)
+
+            val neon =
+                components(host.panel)
+                    .filterIsInstance<AbstractButton>()
+                    .single { it.text == "Neon" && host.shows(it) }
+            assertTrue(neon.isEnabled)
+            neon.doClick()
+            assertTrue(neon.isSelected)
+            val draftColor = keywordColor()
+            assertNotEquals(currentColor, draftColor)
+            host.button("Current").doClick()
+            assertEquals(currentColor, keywordColor())
+            host.button("Draft").doClick()
+            assertEquals(draftColor, keywordColor())
+            assertSame(editor, field.getEditor(true))
+            assertSame(global, manager.globalScheme)
+            assertEquals(original, global.getAttributes(keyword))
+            assertEquals(before, fixture.stored())
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(
+                listOf("selectedPreset", "subordinatePreset"),
+                changedFieldNames(before.currents.global.appearance.syntax, accepted.currents.global.appearance.syntax),
+            )
+            assertEquals(before.shared, accepted.shared)
+            assertEquals(accepted, fixture.reopen())
+            assertFalse(host.isModified)
+            host.close()
+        }
+
+    private suspend fun StudioSettingsHost.awaitSyntaxPreview(): SyntaxPreviewComponent {
+        val containers = components(panel).filterIsInstance<Container>()
+        val slot = containers.single { it.accessibleContext?.accessibleName == "Syntax preview" }
+        val previews = slot.components.filterIsInstance<SyntaxPreviewComponent>()
+        previews.singleOrNull()?.let { return it }
+        val mounted = CompletableDeferred<SyntaxPreviewComponent>()
+        val listener =
+            object : ContainerAdapter() {
+                override fun componentAdded(event: ContainerEvent) {
+                    val preview = event.child as? SyntaxPreviewComponent ?: return
+                    mounted.complete(preview)
+                }
+            }
+        slot.addContainerListener(listener)
+        return try {
+            withTimeout(15.seconds) { mounted.await() }
+        } finally {
+            slot.removeContainerListener(listener)
+        }
+    }
 
     private fun changedFieldNames(
         before: StudioFields,
@@ -2631,7 +2719,6 @@ internal object StudioAccentSettingsScenarios {
             StudioSettingsHost(
                 document,
                 AyuVariant.MIRAGE,
-                listOf(StudioSectionContent(StudioSettingsSection.SYNTAX, JPanel()) {}),
                 if (observeRotation) coordinator(rotationAvailability) else settingsCoordinator,
                 StudioSettingsBindings(
                     retireDraft = { id ->

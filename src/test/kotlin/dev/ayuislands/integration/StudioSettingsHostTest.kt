@@ -46,4 +46,6 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testFontUsesTheSettingsDraftForEnableAndReapply() = StudioAccentSettingsScenarios.editFontTab()
 
     fun testFontInventoryRefreshAfterCancelKeepsTheDraftClean() = StudioAccentSettingsScenarios.refreshFontInventory()
+
+    fun testSyntaxKeepsProDraftsAndAppliesFreePresets() = StudioAccentSettingsScenarios.editSyntaxTab()
 }

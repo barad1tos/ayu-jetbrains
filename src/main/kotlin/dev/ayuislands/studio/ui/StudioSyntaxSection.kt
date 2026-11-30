@@ -17,7 +17,7 @@ import javax.swing.JPanel
 internal data class StudioSyntaxView(
     val draft: AppearanceSnapshot,
     val language: String,
-    val capability: SyntaxCapabilityState,
+    val capability: SyntaxCapabilityState?,
     val actuatedCategories: Set<PrimitiveCategory>?,
     val isEditable: Boolean,
     val isLicensed: Boolean,
@@ -65,7 +65,7 @@ internal class StudioSyntaxSection(
         view: StudioSyntaxView,
         comparison: StudioSyntaxComparison? = null,
     ) {
-        val capability = view.capability.takeIf { it.languageId == view.language }
+        val capability = view.capability?.takeIf { it.languageId == view.language }
         comparisonView = comparison?.let { SyntaxComparisonView(it, view.language, capability) }
         controls.render(StudioSyntaxProjection.settings(view.draft), view)
         selectPreview(previewMode)

@@ -7,6 +7,7 @@ import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioSyntaxEdit
+import dev.ayuislands.studio.model.StudioSyntaxReadability
 import dev.ayuislands.syntax.PrimitiveCategory
 import dev.ayuislands.syntax.SYNTAX_SLIDER_MIDPOINT
 import dev.ayuislands.syntax.SyntaxCellId
@@ -16,6 +17,19 @@ import dev.ayuislands.syntax.SyntaxPreset
 internal object StudioSyntaxEditing {
     private val cellFields =
         listOf(StudioSyntaxFields.customOverrides, StudioSyntaxFields.customStyles, StudioSyntaxFields.customEmphasis)
+    private val premiumFields = cellFields + StudioSyntaxReadability.entries.map { it.field }
+
+    fun hasPremiumEdits(draft: DraftRecord): Boolean =
+        draft.tracking.touched.any { edit ->
+            when (edit.field) {
+                StudioSyntaxFields.selectedPreset -> {
+                    val fields = draft.appearance.syntax.records
+                    val selected = fields.single { it.key == edit.field }
+                    selected.value == RawValue.Text(SyntaxPreset.CUSTOM.name)
+                }
+                else -> edit.field in premiumFields
+            }
+        }
 
     fun edit(
         draft: DraftRecord,
