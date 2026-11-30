@@ -74,7 +74,7 @@ internal class SyntaxCategoryAvailability(
     ) {
         snapshot =
             SyntaxAvailabilitySnapshot(
-                nativeConfirmed = state?.takeIf { it.languageId == language }.confirmedCategories(),
+                nativeConfirmed = state?.takeIf { it.languageId == language }?.confirmedCategories(),
                 actuatedByLanguage = actuated?.let { mapOf(language to it.toSet()) },
             )
         refreshRows(language, isEditable)

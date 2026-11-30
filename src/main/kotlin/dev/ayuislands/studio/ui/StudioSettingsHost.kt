@@ -5,6 +5,8 @@ import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ChromeDecorationsProbe
 import dev.ayuislands.accent.ChromeSupport
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.settings.SettingsOpenContext
+import dev.ayuislands.settings.runCleanupSteps
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
@@ -44,6 +46,7 @@ import dev.ayuislands.studio.session.StudioOverrideEdits
 import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioRotationEditing
 import dev.ayuislands.studio.session.StudioSessionRecords
+import dev.ayuislands.studio.session.StudioSyntaxEditing
 import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
@@ -66,13 +69,13 @@ internal data class StudioSettingsBindings(
     val isAppearanceLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
     val accentElements: StudioElementContext = StudioElementContext(),
     val fonts: StudioFontContext = StudioFontContext.platform(),
+    val syntaxContext: SettingsOpenContext = SettingsOpenContext.EMPTY,
 )
 
 /** Binds native Settings sections to one global draft and acceptance coordinator. */
 internal class StudioSettingsHost(
     initial: StudioDocument,
     private val variant: AyuVariant,
-    otherSections: List<StudioSectionContent>,
     private val coordinator: StudioApplyCoordinator,
     private val bindings: StudioSettingsBindings,
     createAccentSection: (replaceDraft: (DraftRecord) -> Unit, revealSystemRule: () -> Unit) -> StudioAccentSection,
@@ -130,6 +133,13 @@ internal class StudioSettingsHost(
     private val profileSections = StudioProfileSections(::replaceDraft, ::stageDraft, ::disclosure)
     private val sharedSections = StudioSharedSections(variant, { document.shared }, { session.work }, ::update)
     private val fonts = StudioFontComposition(bindings.fonts, ::stageDraft, sharedSections::stageSystem) { render() }
+    private val syntax =
+        StudioSyntaxComposition(
+            variant,
+            bindings.syntaxContext,
+            ::stageDraft,
+            sharedSections::syntaxColors,
+        ) { render() }
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -163,9 +173,9 @@ internal class StudioSettingsHost(
             buildList {
                 add(accentContent)
                 add(fonts.content)
+                add(syntax.content)
                 addAll(profileSections.content)
                 addAll(sharedSections.content)
-                addAll(otherSections)
             },
             version = version,
             selectProfile = ::selectProfile,
@@ -175,7 +185,14 @@ internal class StudioSettingsHost(
             },
             selectSection = {
                 section = it
-                if (it == StudioSettingsSection.FONT) fonts.open()
+                when (it) {
+                    StudioSettingsSection.FONT -> fonts.open()
+                    StudioSettingsSection.SYNTAX -> {
+                        syntax.open()
+                        render()
+                    }
+                    else -> Unit
+                }
             },
             openCommunityLink = openCommunityLink,
         ).also { render(it) }
@@ -190,9 +207,7 @@ internal class StudioSettingsHost(
         get() = pendingAcceptance?.execution?.settlement is ApplySettlement.AcceptedCleanupPending
 
     override fun close() {
-        fonts.close()
-        overrides?.close()
-        registration.close()
+        runCleanupSteps(fonts::close, syntax::close, { overrides?.close() }, registration::close)
     }
 
     suspend fun apply(
@@ -358,7 +373,8 @@ internal class StudioSettingsHost(
                 StudioChromeTintEditing.hasEdits(draft) ||
                     StudioRotationEditing.hasEdits(draft) ||
                     StudioElementEditing.hasEdits(draft) ||
-                    draft.hasGlowOrVcsEdits()
+                    draft.hasGlowOrVcsEdits() ||
+                    StudioSyntaxEditing.hasPremiumEdits(draft)
             }
         val workspaceFields = document.shared.workspace.records
         val hasPremiumSharedEdits =
@@ -422,6 +438,7 @@ internal class StudioSettingsHost(
         theme.render(themeSettings, draftPolicy, isEditable)
         val isLicensed = bindings.isAppearanceLicensed()
         fonts.render(accentView, sharedSections.system())
+        syntax.render(accentView, isLicensed, section == StudioSettingsSection.SYNTAX)
         profileSections.render(accentView, isLicensed)
         sharedSections.render(accentView, isLicensed)
         chromeTinting.render(selected, isEditable, isLicensed)

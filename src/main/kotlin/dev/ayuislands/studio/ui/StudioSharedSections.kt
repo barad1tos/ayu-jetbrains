@@ -14,6 +14,8 @@ import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.SharedPreferences
 import dev.ayuislands.studio.model.StudioFields
+import dev.ayuislands.studio.model.StudioPluginsToggle
+import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioSharedDraft
 import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.syntax.SyntaxOverlayLoader
@@ -44,6 +46,16 @@ internal class StudioSharedSections(
     fun system(): StudioFields = StudioSharedDraft.project(accepted().system, work().shared)
 
     fun stageSystem(edit: (StudioFields) -> List<SharedIntent.Field>) = stage(accepted().system, edit)
+
+    fun syntaxColors(): StudioSyntaxColors {
+        val current = accepted().plugins
+        val draft = StudioSharedDraft.project(current, work().shared)
+        val toggle = StudioPluginsToggle.IGNORE_SYNTAX_COLORS
+        return StudioSyntaxColors(
+            StudioPluginsEditing.settings(current).isEnabled(toggle),
+            StudioPluginsEditing.settings(draft).isEnabled(toggle),
+        )
+    }
 
     fun render(
         view: StudioAccentView,
