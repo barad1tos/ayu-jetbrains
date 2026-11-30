@@ -1,16 +1,17 @@
 package dev.ayuislands.accent
 
+import dev.ayuislands.licensing.LicenseChecker
+
 /**
- * Bundle of the three seams that distinguish the accent-ladder consumers:
- * where mappings are read from ([AccentMappingsView]), how the language
- * detector is consulted ([AccentDetectorLookup]), and how stored hex values
- * are judged ([AccentHexPolicy]). Ladder ORDER is fixed inside
+ * Inputs for the accent ladder: mappings, detector lookups, hex validation,
+ * and access to premium overrides. Ladder order is fixed inside
  * [AccentResolutionChainBuilder]; a request only selects the projection.
  */
 internal class AccentResolutionRequest(
     val view: AccentMappingsView,
     val lookup: AccentDetectorLookup,
     val policy: AccentHexPolicy,
+    val isLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
 ) {
     companion object {
         /**

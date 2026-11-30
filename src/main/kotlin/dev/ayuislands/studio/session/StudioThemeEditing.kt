@@ -5,6 +5,7 @@ import dev.ayuislands.accent.toolbar.VariantThemeNameResolver
 import dev.ayuislands.studio.fields.StudioFieldEdits
 import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
+import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioField
@@ -31,12 +32,17 @@ internal sealed interface StudioThemeEdit {
     data class NightTheme(
         val theme: StudioNightTheme,
     ) : StudioThemeEdit
+
+    data class ProjectIconAccent(
+        val enabled: Boolean,
+    ) : StudioThemeEdit
 }
 
 internal data class StudioThemeSettings(
     val syncEditorScheme: Boolean,
     val followAppearance: Boolean,
     val nightTheme: StudioNightTheme,
+    val projectIconAccent: Boolean,
 )
 
 /** The accepted System fields remain the base for every draft edit. */
@@ -56,6 +62,7 @@ internal object StudioThemeEditing {
             syncEditorScheme = (value(SYNC_SCHEME) as RawValue.BooleanValue).value,
             followAppearance = (value(FOLLOW_APPEARANCE) as RawValue.BooleanValue).value,
             nightTheme = nightTheme(value(NIGHT_THEME)),
+            projectIconAccent = (value(PROJECT_ICON_ACCENT) as RawValue.BooleanValue).value,
         )
     }
 
@@ -70,6 +77,7 @@ internal object StudioThemeEditing {
                 is StudioThemeEdit.FollowAppearance -> FOLLOW_APPEARANCE to RawValue.BooleanValue(edit.selected)
                 is StudioThemeEdit.NightTheme ->
                     NIGHT_THEME to rememberNightTheme(accepted.field(NIGHT_THEME).value, edit.theme)
+                is StudioThemeEdit.ProjectIconAccent -> PROJECT_ICON_ACCENT to RawValue.BooleanValue(edit.enabled)
             }
         val before = accepted.field(name)
         val other = pending.filterNot { it is SharedIntent.Field && it.before.key == before.key }
@@ -77,6 +85,11 @@ internal object StudioThemeEditing {
         val after = StudioFieldEdits.edit(before, FieldPart.Value, FieldValue.Present(value))
         return StudioList(other + SharedIntent.Field(before, after))
     }
+
+    fun enablesProjectIcon(intent: SharedIntent.Field): Boolean =
+        intent.after.key.source == LegacyStore.SETTINGS &&
+            intent.after.key.name == PROJECT_ICON_ACCENT &&
+            intent.after.value == RawValue.BooleanValue(true)
 
     private fun nightTheme(value: RawValue): StudioNightTheme =
         if ((value as? RawValue.Text)?.value.orEmpty().contains(StudioNightTheme.DARK.label)) {
@@ -99,4 +112,5 @@ internal object StudioThemeEditing {
     private const val SYNC_SCHEME = "syncEditorScheme"
     private const val FOLLOW_APPEARANCE = "followSystemAppearance"
     private const val NIGHT_THEME = "lastDarkAppearanceTheme"
+    private const val PROJECT_ICON_ACCENT = "projectIconAccentEnabled"
 }

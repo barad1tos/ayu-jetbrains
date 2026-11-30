@@ -6,6 +6,7 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.project.Project
+import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.CollapsibleRow
@@ -18,9 +19,10 @@ import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.mappings.MappingPrompts
 import dev.ayuislands.settings.mappings.MappingTableActions
 import dev.ayuislands.settings.mappings.decorateMappingTable
-import dev.ayuislands.studio.model.StudioPinEdit
+import dev.ayuislands.studio.model.StudioOverrideEdit
 import dev.ayuislands.studio.model.StudioPinKind
 import dev.ayuislands.studio.model.StudioPinRow
+import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
@@ -37,18 +39,25 @@ internal data class StudioOverrideContext(
     val readSystemAccent: () -> String? = SystemAccentProvider::resolve,
 )
 
-internal data class StudioOverrideView(
-    val pins: Map<StudioPinKind, List<StudioPinRow>>,
-    val storedGlobalAccent: AccentHex,
+internal data class StudioGlobalAccent(
+    val stored: AccentHex,
     val followsSystem: Boolean,
+)
+
+internal data class StudioOverrideView(
+    val mappings: StudioMappingsSnapshot,
+    val acceptedAccent: StudioGlobalAccent,
+    val draftAccent: StudioGlobalAccent,
+    val projectIconAccent: Boolean,
     val editable: Boolean,
 )
 
 internal class StudioOverrideControls(
     private val context: StudioOverrideContext,
     disclosure: StudioDisclosureBinding,
-    private val edit: (StudioPinEdit) -> Unit,
-) {
+    private val edit: (StudioOverrideEdit) -> Unit,
+    setProjectIconAccent: (Boolean) -> Unit,
+) : AutoCloseable {
     private val tables = StudioPinKind.entries.associateWith(::StudioPinTable)
     private val projectKey =
         context.project?.takeUnless { it.isDefault || it.isDisposed }?.let(AccentResolver::projectKey)
@@ -58,6 +67,21 @@ internal class StudioOverrideControls(
     private lateinit var noticeRow: Row
     private var restoring = false
     private var view: StudioOverrideView? = null
+    private val projectDetails =
+        projectKey?.let { key ->
+            StudioProjectAccentControls(
+                requireNotNull(context.project),
+                key,
+                context.isLicensed,
+                { view },
+                ::resolveAccent,
+                edit,
+            )
+        }
+    private val projectIcon =
+        JBCheckBox("Automatically pin an accent from the project icon").apply {
+            addActionListener { if (canEdit()) setProjectIconAccent(isSelected) }
+        }
     private val cards =
         JPanel(CardLayout()).apply {
             minimumSize = Dimension(0, 0)
@@ -73,6 +97,12 @@ internal class StudioOverrideControls(
                     row { link("Unlock") { context.unlock() } }.visibleIf(locked)
                     row { cell(tableSelector()) }
                     row { cell(cards).resizableColumn().align(Align.FILL) }
+                    projectDetails?.let { details ->
+                        row { cell(details.component).resizableColumn().align(Align.FILL) }
+                    }
+                    row {
+                        cell(projectIcon).comment("Projects without a pin use .idea/icon.png when they open.")
+                    }
                 }.apply {
                     expanded = disclosure.initial
                     addExpandedListener { expanded ->
@@ -85,7 +115,14 @@ internal class StudioOverrideControls(
     fun render(next: StudioOverrideView) {
         view = next
         locked.set(!context.isLicensed())
-        tables.forEach { (kind, table) -> table.render(next.pins.getValue(kind)) }
+        tables.forEach { (kind, table) -> table.render(next.mappings.rows(kind)) }
+        projectDetails?.refresh()
+        projectIcon.isSelected = next.projectIconAccent
+        projectIcon.isEnabled = canEdit()
+    }
+
+    override fun close() {
+        projectDetails?.close()
     }
 
     private fun tableSelector(): JPanel =
@@ -108,7 +145,7 @@ internal class StudioOverrideControls(
         MappingTableActions(
             add = { addPin(kind, table) },
             edit = { table.selectedPin()?.let { recolor(kind, it) } },
-            remove = { table.selectedPin()?.let { submit(StudioPinEdit.Remove(kind, it.key)) } },
+            remove = { table.selectedPin()?.let { submit(StudioOverrideEdit.Remove(kind, it.key)) } },
             addEnabled = ::canEdit,
             editEnabled = { canEdit() && table.selectedPin() != null },
             removeEnabled = { canEdit() && table.selectedPin() != null },
@@ -120,21 +157,20 @@ internal class StudioOverrideControls(
         table: StudioPinTable,
     ) {
         if (!canEdit()) return
-        val pins = requireNotNull(view).pins.getValue(kind)
-        val excluded = pins.mapTo(linkedSetOf(), StudioPinRow::key)
+        val excluded = requireNotNull(view).mappings.keys(kind)
         val project = context.project?.takeUnless { it.isDisposed }
         val key =
             when (kind) {
                 StudioPinKind.PROJECT -> {
                     val pin = context.prompts.projectMapping(project, excluded) ?: return
                     val color = AccentHex.of(pin.hex) ?: return
-                    submit(StudioPinEdit.PutProject(pin.canonicalPath, pin.displayName, color))
+                    submit(StudioOverrideEdit.PutProject(pin.canonicalPath, pin.displayName, color))
                     pin.canonicalPath
                 }
                 StudioPinKind.LANGUAGE -> {
                     val pin = context.prompts.languageMapping(project, excluded) ?: return
                     val color = AccentHex.of(pin.hex) ?: return
-                    submit(StudioPinEdit.Put(kind, pin.languageId, color))
+                    submit(StudioOverrideEdit.Put(kind, pin.languageId, color))
                     pin.languageId
                 }
             }
@@ -148,7 +184,7 @@ internal class StudioOverrideControls(
         if (!canEdit()) return
         val project = context.project?.takeUnless { it.isDisposed }
         val color = AccentHex.of(context.prompts.accentHex(project, pin.color, pin.name ?: pin.key)) ?: return
-        submit(StudioPinEdit.Put(kind, pin.key, color))
+        submit(StudioOverrideEdit.Put(kind, pin.key, color))
     }
 
     private fun pinCurrentAction(table: StudioPinTable): AnAction =
@@ -167,22 +203,26 @@ internal class StudioOverrideControls(
             override fun actionPerformed(event: AnActionEvent) {
                 val key = enabledProjectKey() ?: return
                 val name = requireNotNull(context.project).name.ifBlank { File(key).name }
-                val current = requireNotNull(view)
-                val systemAccent = if (current.followsSystem) AccentHex.of(context.readSystemAccent()) else null
-                submit(StudioPinEdit.PutProject(key, name, systemAccent ?: current.storedGlobalAccent))
+                val accent = resolveAccent(requireNotNull(view).acceptedAccent)
+                submit(StudioOverrideEdit.PutProject(key, name, accent))
                 table.selectKey(key)
             }
         }
 
     private fun enabledProjectKey(): String? {
         if (!canEdit() || context.project?.isDisposed != false) return null
-        val projects = requireNotNull(view).pins.getValue(StudioPinKind.PROJECT)
-        return projectKey?.takeUnless { key -> projects.any { it.key == key } }
+        val mappings = requireNotNull(view).mappings
+        return projectKey?.takeUnless { key -> mappings.projectAccent(key) != null }
+    }
+
+    private fun resolveAccent(accent: StudioGlobalAccent): AccentHex {
+        val systemAccent = if (accent.followsSystem) AccentHex.of(context.readSystemAccent()) else null
+        return systemAccent ?: accent.stored
     }
 
     private fun canEdit(): Boolean = view?.editable == true && context.isLicensed()
 
-    private fun submit(change: StudioPinEdit) {
+    private fun submit(change: StudioOverrideEdit) {
         if (canEdit()) edit(change)
     }
 

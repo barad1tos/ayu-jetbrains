@@ -15,21 +15,31 @@ internal data class StudioPinRow(
     val color: String,
 )
 
-internal sealed interface StudioPinEdit {
+internal sealed interface StudioOverrideEdit {
     data class Put(
         val kind: StudioPinKind,
         val key: String,
         val color: AccentHex,
-    ) : StudioPinEdit
+    ) : StudioOverrideEdit
 
     data class PutProject(
         val key: String,
         val name: String,
         val color: AccentHex,
-    ) : StudioPinEdit
+    ) : StudioOverrideEdit
 
     data class Remove(
         val kind: StudioPinKind,
         val key: String,
-    ) : StudioPinEdit
+    ) : StudioOverrideEdit
+
+    data class ForceLanguage(
+        val projectKey: String,
+        val languageId: String?,
+    ) : StudioOverrideEdit
+
+    data class FallbackAccent(
+        val projectKey: String,
+        val color: AccentHex?,
+    ) : StudioOverrideEdit
 }

@@ -131,6 +131,7 @@ internal class ProjectLanguageResolutionPanel(
         state.forcedLanguageId?.let { languageId ->
             return "${displayName(languageId)} (manual)"
         }
+        if (state.hasForcedLanguageEntry) return "Forced language entry is empty"
         return when (val verdict = state.verdict) {
             is ProjectLanguageVerdict.Detected -> detectedText(verdict)
             is ProjectLanguageVerdict.NoWinner -> polyglotText(state)
@@ -219,13 +220,13 @@ internal class ProjectLanguageResolutionPanel(
 
     private fun mutationActionSpecs(state: State): List<ActionSpec> {
         val specs = mutableListOf<ActionSpec>()
-        state.forcedLanguageId?.let {
+        if (state.hasForcedLanguageEntry) {
             specs += ActionSpec(CLEAR_FORCED_LANGUAGE_LABEL, onClearForcedLanguage)
         }
         state.fallbackHex?.let {
             specs += ActionSpec(CLEAR_FALLBACK_LABEL, onClearFallback)
         }
-        if (state.forcedLanguageId == null) {
+        if (!state.hasForcedLanguageEntry) {
             specs += verdictActionSpecs(state)
         }
         return specs
@@ -370,6 +371,7 @@ internal class ProjectLanguageResolutionPanel(
         val canMutate: Boolean,
         val canRescan: Boolean,
         val canSetFallbackToCurrentAccent: Boolean = true,
+        val hasForcedLanguageEntry: Boolean = forcedLanguageId != null,
     )
 
     private data class ActionSpec(
