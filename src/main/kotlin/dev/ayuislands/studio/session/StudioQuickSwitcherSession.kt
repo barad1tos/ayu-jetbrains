@@ -190,6 +190,6 @@ internal enum class StudioQuickToggle(
 ) {
     CHROME(StudioChromeTintEditing.ENABLED_FIELD),
     GLOW(StudioGlowField.ENABLED.key.name),
-    ROTATION("accentRotationEnabled"),
+    ROTATION(StudioRotationEditing.ENABLED_FIELD),
     FOLLOW_SYSTEM("followSystemAccent"),
 }

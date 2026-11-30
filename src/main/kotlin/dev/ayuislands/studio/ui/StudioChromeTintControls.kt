@@ -8,7 +8,6 @@ import com.intellij.ui.dsl.builder.CollapsibleRow
 import com.intellij.ui.dsl.builder.Row
 import com.intellij.ui.dsl.builder.panel
 import dev.ayuislands.accent.AccentElementId
-import dev.ayuislands.accent.ChromeDecorationsProbe
 import dev.ayuislands.accent.ChromeSupport
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsChromePanel.Companion.INTENSITY_MAJOR_TICK
@@ -21,14 +20,9 @@ import dev.ayuislands.studio.session.StudioChromeTintEditing
 import dev.ayuislands.studio.session.StudioDisclosure
 import javax.swing.JSlider
 
-internal data class StudioChromeTintContext(
-    val isLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
-    val toolbarSupport: () -> ChromeSupport = ChromeDecorationsProbe::probe,
-)
-
 /** Native controls for raw Chrome Tinting preferences in the current appearance draft. */
 internal class StudioChromeTintControls(
-    private val context: StudioChromeTintContext,
+    private val toolbarSupport: () -> ChromeSupport,
     disclosure: StudioDisclosureBinding,
     private val onDraftChanged: (DraftRecord) -> Unit,
 ) {
@@ -98,9 +92,9 @@ internal class StudioChromeTintControls(
     fun render(
         selected: DraftRecord,
         isEditable: Boolean,
+        isLicensed: Boolean,
     ) {
         draft = selected
-        val isLicensed = context.isLicensed()
         val canEdit = isEditable && isLicensed
         locked.set(!isLicensed)
         enabledToggle.isSelected = StudioChromeTintEditing.enabled(selected.appearance)
@@ -113,7 +107,7 @@ internal class StudioChromeTintControls(
         selected: DraftRecord,
         canEdit: Boolean,
     ) {
-        val unavailable = context.toolbarSupport().mainToolbarUnavailableComment()
+        val unavailable = toolbarSupport().mainToolbarUnavailableComment()
         checkboxes.forEach { (surface, checkbox) ->
             val reason = unavailable.takeIf { surface == AccentElementId.MAIN_TOOLBAR }
             checkbox.isSelected = StudioChromeTintEditing.selected(selected.appearance, surface)
