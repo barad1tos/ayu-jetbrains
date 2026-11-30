@@ -24,4 +24,6 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testChromeTintingPreservesLegacyChoicesAndStagesEdits() = StudioAccentSettingsScenarios.editChromeTinting()
 
     fun testRotationAndQuickSwitcherSettingsStageAndReopen() = StudioAccentSettingsScenarios.editAccentRotation()
+
+    fun testAccentElementsPreviewStageAndReopen() = StudioAccentSettingsScenarios.editAccentElements()
 }

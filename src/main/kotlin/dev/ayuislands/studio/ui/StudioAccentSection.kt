@@ -4,6 +4,7 @@ import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBCheckBox
+import dev.ayuislands.accent.AccentElementId
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.settings.AyuIslandsPreviewPanel
@@ -16,6 +17,7 @@ import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentPolicy
+import dev.ayuislands.studio.session.StudioElementEditing
 import java.awt.BorderLayout
 import java.awt.Dimension
 import javax.swing.JLabel
@@ -29,6 +31,7 @@ internal data class StudioAccentView(
     val isEditable: Boolean,
     val retainedAccent: AccentHex? = null,
     val acceptedSystemPolicy: SystemAccentPolicy = systemPolicy,
+    val blockedElements: Set<AccentElementId> = emptySet(),
 )
 
 /** The Settings EDT owns this local sample. The host owns draft selection and acceptance. */
@@ -74,6 +77,11 @@ internal class StudioAccentSection(
         preview(mode)
     }
 
+    fun highlightElement(element: AccentElementId?) {
+        sample.highlightedElement = element
+        sample.updatePreview()
+    }
+
     private fun component(): JPanel =
         JPanel(BorderLayout(0, spacing.fieldGap)).apply {
             minimumSize = Dimension(0, 0)
@@ -113,6 +121,9 @@ internal class StudioAccentSection(
                 PreviewMode.DRAFT -> StudioAccentPolicy.followsSystem(view.draft.appearance, view.systemPolicy)
             }
         sample.previewAccentHex = color.value
+        val appearance = if (selected == PreviewMode.CURRENT) view.accepted else view.draft.appearance
+        sample.previewToggles = StudioElementEditing.toggles(appearance)
+        sample.previewConflicts = view.blockedElements
         previewColor.text = "Global accent sample · ${color.value}"
         sampleView.accessibleContext.accessibleDescription = previewColor.text
         sample.updatePreview()

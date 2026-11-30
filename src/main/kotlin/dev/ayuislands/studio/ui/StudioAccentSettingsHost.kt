@@ -39,6 +39,7 @@ import dev.ayuislands.studio.session.StudioChromeTintEditing
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
+import dev.ayuislands.studio.session.StudioElementEditing
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioOverrideEdits
 import dev.ayuislands.studio.session.StudioRotationEditing
@@ -63,6 +64,7 @@ internal data class StudioSettingsBindings(
     val overrides: StudioOverrideContext? = null,
     val chromeSupport: () -> ChromeSupport = ChromeDecorationsProbe::probe,
     val isAppearanceLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
+    val accentElements: StudioElementContext = StudioElementContext(),
 )
 
 /** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
@@ -115,6 +117,14 @@ internal class StudioAccentSettingsHost(
             setWidgetVisible = { editTheme(StudioThemeEdit.QuickSwitcherWidget(it)) },
             onDraftChanged = ::editAccent,
         )
+    private val blockedElements = bindings.accentElements.blockedElements()
+    private val elements =
+        StudioElementControls(
+            disclosure(StudioDisclosure.ACCENT_ELEMENTS),
+            blockedElements,
+            ::editAccent,
+            accent::highlightElement,
+        )
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -125,7 +135,13 @@ internal class StudioAccentSettingsHost(
                     JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
                         overrides?.let { add(it.component, BorderLayout.NORTH) }
                         add(chromeTinting.component, BorderLayout.CENTER)
-                        add(rotation.component, BorderLayout.SOUTH)
+                        add(
+                            JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
+                                add(rotation.component, BorderLayout.NORTH)
+                                add(elements.component, BorderLayout.CENTER)
+                            },
+                            BorderLayout.SOUTH,
+                        )
                     },
                     BorderLayout.SOUTH,
                 )
@@ -312,7 +328,9 @@ internal class StudioAccentSettingsHost(
     private fun canApplyPremiumEdits(): Boolean {
         val hasPremiumEdits =
             session.work.drafts.any { draft ->
-                StudioChromeTintEditing.hasEdits(draft) || StudioRotationEditing.hasEdits(draft)
+                StudioChromeTintEditing.hasEdits(draft) ||
+                    StudioRotationEditing.hasEdits(draft) ||
+                    StudioElementEditing.hasEdits(draft)
             }
         if (hasPremiumEdits && !bindings.isAppearanceLicensed()) {
             return false
@@ -362,6 +380,7 @@ internal class StudioAccentSettingsHost(
                 isEditable,
                 retainedAccent,
                 acceptedPolicy,
+                blockedElements.keys,
             ),
         )
         val themeSettings = StudioThemeEditing.project(document.shared.system, work.shared)
@@ -369,6 +388,7 @@ internal class StudioAccentSettingsHost(
         val isLicensed = bindings.isAppearanceLicensed()
         chromeTinting.render(selected, isEditable, isLicensed)
         rotation.render(themeSettings.quickSwitcherVisible, selected, draftPolicy, isEditable, isLicensed)
+        elements.render(selected, bindings.accentElements.isIslandsUi(), isEditable, isLicensed)
         overrides?.render(
             StudioOverrideView(
                 StudioMappingsSnapshot(document.shared.mappings, work.shared),

@@ -34,6 +34,7 @@ internal enum class StudioDisclosure(
     OVERRIDES("Overrides", "overridesGroupExpanded"),
     CHROME_TINTING("Chrome Tinting", "chromeTintingGroupExpanded"),
     ACCENT_ROTATION("Accent Rotation", "accentRotationGroupExpanded"),
+    ACCENT_ELEMENTS("Accent Elements", "accentElementsGroupExpanded"),
     ;
 
     fun expanded(ui: StudioFields): Boolean = (field(ui).value as RawValue.BooleanValue).value

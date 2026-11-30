@@ -141,6 +141,7 @@ import java.awt.Color
 import java.awt.Component
 import java.awt.Container
 import java.awt.event.MouseEvent
+import java.awt.image.BufferedImage
 import java.beans.PropertyChangeListener
 import java.io.File
 import java.nio.file.Files
@@ -284,6 +285,10 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.editAccentRotation()
 
     @Test
+    fun `Accent Elements edits change only the local Draft sample`() =
+        StudioAccentSettingsScenarios.previewAccentElements()
+
+    @Test
     fun `failed apply preserves newer native values`() = StudioAccentSettingsScenarios.restoreOwnedValues()
 
     @Test
@@ -387,11 +392,11 @@ internal object StudioAccentSettingsScenarios {
             val changedSurface = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
             assertEquals(
                 listOf("chromeStatusBar"),
-                changedChromeFields(before, changedSurface),
+                changedAccentFields(before, changedSurface),
             )
             slider.value = 35
             val changedIntensity = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-            assertEquals(listOf("chromeTintIntensity"), changedChromeFields(changedSurface, changedIntensity))
+            assertEquals(listOf("chromeTintIntensity"), changedAccentFields(changedSurface, changedIntensity))
             assertEquals(RawValue.Integer(35), changedIntensity.chromeIntensity())
 
             host.toggleDisclosure("Chrome Tinting")
@@ -473,6 +478,87 @@ internal object StudioAccentSettingsScenarios {
     private fun StudioDocument.rotationIntent() =
         StudioAccentPolicy.rotationPreferences(currents.global.appearance, shared.systemAccentPolicy).intent
 
+    fun previewAccentElements() =
+        exercise { fixture, host ->
+            previewAccentElements(fixture, host)
+        }
+
+    fun editAccentElements() =
+        exercise { fixture, host ->
+            val before = previewAccentElements(fixture, host)
+            host.button("Inlay hints").doClick()
+            host.button("Highlight bracket scope on gutter").doClick()
+            val heightOption = host.segment("6px")
+            assertTrue(heightOption.accessibleContext.accessibleAction.doAccessibleAction(0))
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(
+                setOf("inlayHints", "bracketScopeEnabled", "tabUnderlineHeight"),
+                changedAccentFields(before, accepted).toSet(),
+            )
+
+            fixture.islandsUi = true
+            fixture.host(fixture.reopen()).use { reopened ->
+                assertTrue(reopened.shows(reopened.button("Inlay hints")))
+                assertFalse(reopened.button("Inlay hints").isSelected)
+                assertFalse(reopened.shows(reopened.segment("6px")))
+                val full = reopened.segment("Full")
+                assertTrue(reopened.shows(full))
+                assertTrue(full.accessibleContext.accessibleAction.doAccessibleAction(0))
+                val styled = assertIs<ApplySettlement.Accepted>(reopened.applyDraft().settlement).document
+                assertEquals(listOf("glowTabMode"), changedAccentFields(accepted, styled))
+            }
+        }
+
+    private suspend fun previewAccentElements(
+        fixture: Fixture,
+        host: StudioAccentSettingsHost,
+    ): StudioDocument {
+        host.toggleDisclosure("Accent Elements")
+        val before = fixture.stored()
+        val inlays = host.button("Inlay hints")
+        val scope = host.button("Highlight bracket scope on gutter")
+        assertTrue(host.shows(inlays))
+        assertTrue(inlays.isSelected)
+        assertFalse(host.button("Sync with glow width").isEnabled)
+        val current = host.accentPreviewPixels()
+
+        host.button("Disable all").doClick()
+        assertFalse(inlays.isSelected)
+        assertTrue(scope.isSelected)
+        assertFalse(current.contentEquals(host.accentPreviewPixels()))
+        host.button("Current").doClick()
+        assertContentEquals(current, host.accentPreviewPixels())
+        assertEquals(before, fixture.stored())
+        host.cancel()
+        assertTrue(inlays.isSelected)
+        assertTrue(host.shows(inlays))
+        assertContentEquals(current, host.accentPreviewPixels())
+        return before
+    }
+
+    private fun StudioAccentSettingsHost.segment(label: String): JComponent =
+        components(panel).filterIsInstance<JComponent>().single {
+            val context = it.accessibleContext
+            context?.accessibleName == label && context.accessibleAction != null
+        }
+
+    private fun StudioAccentSettingsHost.accentPreviewPixels(): IntArray {
+        val sample =
+            components(panel).filterIsInstance<JComponent>().single {
+                it.accessibleContext?.accessibleName == "Global accent sample"
+            }
+        sample.size = sample.preferredSize
+        sample.doLayout()
+        val image = BufferedImage(sample.width, sample.height, BufferedImage.TYPE_INT_ARGB)
+        val graphics = image.createGraphics()
+        try {
+            sample.paint(graphics)
+        } finally {
+            graphics.dispose()
+        }
+        return image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
+    }
+
     private fun StudioAccentSettingsHost.comboWithOption(label: String): JComboBox<*> =
         components(panel).filterIsInstance<JComboBox<*>>().single { combo ->
             (0 until combo.itemCount).any { combo.getItemAt(it) == label }
@@ -494,10 +580,10 @@ internal object StudioAccentSettingsScenarios {
 
         toggle.doClick()
         val enabled = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-        assertEquals(listOf("chromeTintingEnabled"), changedChromeFields(before, enabled))
+        assertEquals(listOf("chromeTintingEnabled"), changedAccentFields(before, enabled))
         toggle.doClick()
         val disabled = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-        assertEquals(listOf("chromeTintingEnabled"), changedChromeFields(enabled, disabled))
+        assertEquals(listOf("chromeTintingEnabled"), changedAccentFields(enabled, disabled))
         return disabled
     }
 
@@ -506,7 +592,7 @@ internal object StudioAccentSettingsScenarios {
             .single { it.key.name == "chromeTintIntensity" }
             .value
 
-    private fun changedChromeFields(
+    private fun changedAccentFields(
         before: StudioDocument,
         after: StudioDocument,
     ): List<String> =
@@ -1772,6 +1858,7 @@ internal object StudioAccentSettingsScenarios {
         var afterRetirement: () -> Unit = {}
         var afterRelease: () -> Unit = {}
         var appearanceLicensed = true
+        var islandsUi = false
         var beforeObservation: () -> Unit = {}
         var observedTarget: StudioTarget = StudioTarget.Global
         var observedTargetGeneration = GENERATION
@@ -2105,6 +2192,11 @@ internal object StudioAccentSettingsScenarios {
                     overrides = overrideContext,
                     chromeSupport = { ChromeSupport.Unsupported.NativeMacTitleBar },
                     isAppearanceLicensed = { appearanceLicensed },
+                    accentElements =
+                        StudioElementContext(
+                            isIslandsUi = { islandsUi },
+                            blockedElements = { emptyMap() },
+                        ),
                 ),
                 createAccentSection = { editAccent, revealSystemRule ->
                     StudioAccentSection(
