@@ -10,9 +10,11 @@ internal class FontFieldCheckpoint private constructor(
     private val scheme: EditorColorsScheme,
     private val surface: FontSurface,
     private val owner: FontPreferences,
-    private val change: FontFieldChange,
+    val change: FontFieldChange,
 ) {
     private var stage: Stage = Stage.Prepared
+
+    val hasAttemptedWrite: Boolean get() = stage == Stage.Applied || stage is Stage.Writing
 
     fun apply() {
         check(stage == Stage.Prepared) { "Font field write already started" }
