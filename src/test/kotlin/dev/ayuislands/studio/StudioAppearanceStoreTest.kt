@@ -1,10 +1,18 @@
 package dev.ayuislands.studio
 
+import com.intellij.openapi.util.JDOMUtil
+import com.intellij.util.xmlb.XmlSerializer
 import dev.ayuislands.font.FontData
 import dev.ayuislands.font.FontFamily
 import dev.ayuislands.font.FontFieldChange
+import dev.ayuislands.font.FontOwnership
+import dev.ayuislands.font.FontOwnershipCodec
+import dev.ayuislands.font.FontOwnershipRecord
+import dev.ayuislands.font.FontOwnershipStatus
 import dev.ayuislands.font.FontPreferenceField
+import dev.ayuislands.font.FontSnapshot
 import dev.ayuislands.font.FontSurface
+import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.migration.MigrationResult
 import dev.ayuislands.studio.migration.StudioLegacyMigration
 import dev.ayuislands.studio.model.AcceptanceObservation
@@ -22,6 +30,7 @@ import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.LimitationReason
 import dev.ayuislands.studio.model.MigrationSource
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioBytes
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProjectKey
@@ -52,6 +61,9 @@ import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioFontFieldReceipts
+import dev.ayuislands.studio.session.StudioFontOwner
+import dev.ayuislands.studio.session.StudioFontOwnership
+import org.jdom.Element
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -65,10 +77,80 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 
 class StudioAppearanceStoreTest {
     @TempDir
     lateinit var directory: Path
+
+    @Test
+    fun `managed font baselines survive commit without rewriting migrated records`() {
+        val existing = StudioFontOwner(UUID.randomUUID(), FontSurface.EDITOR)
+        val newOwner = StudioFontOwner(UUID.randomUUID(), FontSurface.CONSOLE)
+        val exact = nativeFont()
+        val legacyFonts = exact.copy(families = listOf(FontFamily("Dialog", 16.5f)))
+        val legacy =
+            FontOwnershipRecord(FontOwnershipStatus.OWNED, FontSnapshot.Inherited, FontSnapshot.Explicit(legacyFonts))
+        val legacyBytes = FontOwnershipCodec.encode(legacy)
+        val opaqueKey = "EDITOR:Earlier scheme"
+        val opaqueBytes = " preserved unknown data\nЖ "
+        val legacyEntries = linkedMapOf(existing.key to legacyBytes, opaqueKey to opaqueBytes)
+        val initial = fontDocument(FontOwnership.VERSION, legacyEntries)
+        val original = fontOwnershipEntries(initial)
+        assertEquals(legacyEntries, original.associate { it.key to assertIs<RawValue.Text>(it.value).value })
+        val baseline = StudioFontOwnership(initial.runtime)
+        assertEquals(legacy, baseline.read(existing))
+        assertSame(initial.runtime, baseline.replace(mapOf(existing to legacy)))
+
+        val record =
+            FontOwnershipRecord(
+                FontOwnershipStatus.OWNED,
+                FontSnapshot.Explicit(exact),
+                FontSnapshot.Explicit(exact.copy(lineSpacing = 1.5f)),
+            )
+        val updatedRuntime = baseline.replace(mapOf(newOwner to record))
+        val header = initial.header.copy(revision = 1, transactionId = UUID.randomUUID().toString())
+        val candidate = initial.copy(header = header)
+        open().use { store ->
+            initialize(store, initial)
+            val pending = assertIs<PrepareResult.Prepared>(store.prepare(0, candidate, recovery()))
+            assertEquals(initial, assertIs<StoreLoad.Recovering>(store.load()).document)
+            assertIs<CommitResult.Committed>(store.commit(pending.token, updatedRuntime))
+            assertEquals(JournalResult.Acknowledged, store.finishAccepted(pending.token))
+        }
+
+        open().use { store ->
+            val loaded = assertIs<StoreLoad.Ready>(store.load()).document
+            val managed = StudioFontOwnership(loaded.runtime)
+            assertEquals(record, managed.read(newOwner))
+            assertEquals(legacy, managed.read(existing))
+            val entries = fontOwnershipEntries(loaded)
+            assertEquals(newOwner.key, entries.last().key)
+            assertEquals(original, entries.dropLast(1))
+            val kept = assertIs<FontSnapshot.Explicit>(managed.read(newOwner)?.baseline).preferences
+            assertEquals(exact.families.map { it.size?.toRawBits() }, kept.families.map { it.size?.toRawBits() })
+            val removed = loaded.copy(runtime = managed.replace(mapOf(newOwner to null)))
+            assertEquals(original, fontOwnershipEntries(removed))
+        }
+    }
+
+    @Test
+    fun `managed font updates preserve unreadable records and future store versions`() {
+        val owner = StudioFontOwner(UUID.randomUUID(), FontSurface.EDITOR)
+        val futureBody = "<future-font-ownership/>"
+        val body = mapOf(owner.key to futureBody)
+        val supported = fontDocument(FontOwnership.VERSION, body)
+        val present = StudioFontOwnership(supported.runtime)
+        assertNull(present.read(owner))
+        assertFailsWith<IllegalStateException> { present.replace(mapOf(owner to null)) }
+        assertEquals(RawValue.Text(futureBody), fontOwnershipEntries(supported).single().value)
+
+        val future = fontDocument(99, body)
+        val unsupported = StudioFontOwnership(future.runtime)
+        assertSame(future.runtime, unsupported.replace(emptyMap()))
+        assertFailsWith<IllegalStateException> { unsupported.replace(mapOf(owner to null)) }
+        assertEquals(RawValue.Text(futureBody), fontOwnershipEntries(future).single().value)
+    }
 
     @Test
     fun `font field receipts survive reopening a prepared apply`() {
@@ -501,9 +583,32 @@ class StudioAppearanceStoreTest {
         return assertIs<PrepareResult.Prepared>(store.prepare(-1, candidate, recovery(owners))).token
     }
 
-    private fun document(): StudioDocument {
-        val source =
-            MigrationSource("archive", StudioList(LegacyStore.entries.map { LegacyArchive(it, LegacyFile.Absent) }))
+    private fun fontOwnershipEntries(document: StudioDocument): StudioList<RawValue.Entry> {
+        val records = document.runtime.legacy.records
+        val field = records.single { it.key.name == "fontOwnershipSnapshots" }
+        return assertIs<RawValue.OrderedMap>(field.value).entries
+    }
+
+    private fun fontDocument(
+        version: Int,
+        records: Map<String, String>,
+    ): StudioDocument {
+        val state =
+            AyuIslandsState().apply {
+                fontOwnershipVersion = version
+                fontOwnershipSnapshots.putAll(records)
+            }
+        val component = XmlSerializer.serialize(state).setName("component").setAttribute("name", "AyuIslandsSettings")
+        val xml = JDOMUtil.writeElement(Element("application").addContent(component))
+        return document(LegacyFile.Present(StudioBytes(xml.encodeToByteArray())))
+    }
+
+    private fun document(settings: LegacyFile = LegacyFile.Absent): StudioDocument {
+        val archives =
+            LegacyStore.entries.map { store ->
+                LegacyArchive(store, if (store == LegacyStore.SETTINGS) settings else LegacyFile.Absent)
+            }
+        val source = MigrationSource("archive", StudioList(archives))
         val capture = assertIs<LegacyCapture.Ready>(StudioLegacyCapture.read(source, "initial", "/work"))
         return assertIs<MigrationResult.Ready>(StudioLegacyMigration.plan(capture.snapshot)).document
     }
