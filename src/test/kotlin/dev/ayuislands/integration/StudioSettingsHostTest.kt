@@ -30,4 +30,6 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testAccentElementsShowsTheLinkedGlowWidth() = StudioAccentSettingsScenarios.linkedAccentWidth()
 
     fun testResetAccentRequiresConfirmationAndApply() = StudioAccentSettingsScenarios.resetAccent()
+
+    fun testResetAccentReplacesTheRetainedProjectColor() = StudioAccentSettingsScenarios.resetRetainedAccent()
 }

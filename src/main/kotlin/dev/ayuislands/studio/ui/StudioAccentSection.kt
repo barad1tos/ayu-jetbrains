@@ -94,7 +94,13 @@ internal class StudioAccentSection(
         if (answer != Messages.YES) return
         val current = rendered?.takeIf { it.isEditable } ?: return
         if (!sameColorTarget(before, current)) return
-        val next = StudioAccentEditing.reset(current.draft, current.variant)
+        val next =
+            StudioAccentEditing.reset(
+                current.draft,
+                current.variant,
+                current.systemPolicy,
+                current.retainedAccent,
+            )
         if (next != current.draft) onDraftChanged(next)
     }
 
