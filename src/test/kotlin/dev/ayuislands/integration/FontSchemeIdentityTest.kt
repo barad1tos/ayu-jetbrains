@@ -13,6 +13,7 @@ import com.intellij.util.xmlb.XmlSerializer
 import dev.ayuislands.font.FontData
 import dev.ayuislands.font.FontPreset
 import dev.ayuislands.font.FontPresetApplicator
+import dev.ayuislands.font.FontSchemeCensus
 import dev.ayuislands.font.FontSettings
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
@@ -31,6 +32,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class FontSchemeIdentityTest {
@@ -155,6 +157,49 @@ class FontSchemeIdentityTest {
             assertEquals(identity, activeScheme.metaProperties.getProperty(IDENTITY_KEY))
             FontPresetApplicator.apply(customFonts())
             assertEquals(keys, settings.state.fontOwnershipSnapshots.keys)
+        }
+
+    @Test
+    fun censusFindsRenamedOwnerAfterNativeXmlReload() =
+        onEdt {
+            FontPresetApplicator.apply(customFonts())
+            val id = assertNotNull(activeScheme.metaProperties.getProperty(IDENTITY_KEY))
+            val reloaded = xmlCopy().apply { name = "Renamed after restart" }
+            val sameName = activeScheme.clone() as EditorColorsSchemeImpl
+            val reloadedFonts = FontData.capture(reloaded.fontPreferences)
+            val sameNameFonts = FontData.capture(sameName.fontPreferences)
+            val reloadedMetadata = reloaded.metaProperties.toMap()
+            val sameNameMetadata = sameName.metaProperties.toMap()
+
+            val census = FontSchemeCensus(arrayOf(reloaded, sameName))
+
+            assertSame(reloaded, census.uniqueScheme(id))
+            assertNull(FontSchemeCensus(arrayOf(sameName)).uniqueScheme(id))
+            assertEquals(reloadedFonts, FontData.capture(reloaded.fontPreferences))
+            assertEquals(sameNameFonts, FontData.capture(sameName.fontPreferences))
+            assertEquals(reloadedMetadata, reloaded.metaProperties.toMap())
+            assertEquals(sameNameMetadata, sameName.metaProperties.toMap())
+        }
+
+    @Test
+    fun censusRefusesDuplicateAndNoncanonicalMetadata() =
+        onEdt {
+            FontPresetApplicator.apply(customFonts())
+            val id = assertNotNull(activeScheme.metaProperties.getProperty(IDENTITY_KEY))
+            val imported = xmlCopy().apply { name = "Duplicate imported scheme" }
+            val duplicate = FontSchemeCensus(arrayOf(activeScheme, imported))
+
+            assertNull(duplicate.uniqueScheme(id))
+            assertEquals(setOf(id), duplicate.duplicateIds)
+            assertEquals(id, imported.metaProperties.getProperty(IDENTITY_KEY))
+
+            val invalid = " $id"
+            imported.metaProperties.setProperty(IDENTITY_KEY, invalid)
+            val census = FontSchemeCensus(arrayOf(activeScheme, imported))
+            assertSame(activeScheme, census.uniqueScheme(id))
+            assertNull(census.uniqueScheme(invalid))
+            assertTrue(census.duplicateIds.isEmpty())
+            assertEquals(invalid, imported.metaProperties.getProperty(IDENTITY_KEY))
         }
 
     @Test fun duplicateIdentityRemainsSuspended() = onEdt { checkCollision(oneShot = false) }
