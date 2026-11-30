@@ -1,30 +1,66 @@
 package dev.ayuislands.integration
 
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.FontPreferences
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl
 import com.intellij.testFramework.ApplicationRule
+import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.font.FontData
 import dev.ayuislands.font.FontFamily
 import dev.ayuislands.font.FontFieldChange
 import dev.ayuislands.font.FontFieldCheckpoint
 import dev.ayuislands.font.FontFieldRollback
 import dev.ayuislands.font.FontPreferenceField
+import dev.ayuislands.font.FontSchemeCensus
 import dev.ayuislands.font.FontSnapshot
 import dev.ayuislands.font.FontSurface
+import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.CommitResult
+import dev.ayuislands.studio.persistence.JournalResult
+import dev.ayuislands.studio.persistence.PrepareResult
+import dev.ayuislands.studio.persistence.RecoveryPlan
+import dev.ayuislands.studio.persistence.RestoreStatus
+import dev.ayuislands.studio.persistence.StoreLoad
+import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.session.OwnerAcceptance
+import dev.ayuislands.studio.session.OwnerApply
+import dev.ayuislands.studio.session.OwnerRollback
+import dev.ayuislands.studio.session.StudioFontFieldOperation
+import dev.ayuislands.studio.session.StudioFontFieldTarget
+import dev.ayuislands.studio.session.StudioOwnerJournal
+import dev.ayuislands.studio.session.StudioOwnerWork
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.UUID
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import javax.swing.SwingUtilities
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class FontFieldWritesTest {
     @get:Rule
     val application = ApplicationRule()
+
+    @get:Rule
+    val directory = TemporaryFolder()
+
+    private val fontEdt = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher()
 
     @Test
     fun capturesRawFamilySizes() {
@@ -226,6 +262,159 @@ class FontFieldWritesTest {
         }
     }
 
+    @Test
+    fun studioApplyPersistsFontEvidenceBeforeTheFirstQualifiedWrite() =
+        runBlocking {
+            val scheme = studioScheme()
+            val operation = captureStudioFonts(scheme)
+            withFontJournal { store, journal, work ->
+                var qualifications = 0
+                val result =
+                    journal.apply(work, qualifies = {
+                        qualifications++
+                        if (qualifications == 2) {
+                            val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
+                            assertEquals(2, pending.receipts.size)
+                            assertTrue(pending.receipts.all { it.status == RestoreStatus.PENDING })
+                            assertFalse(scheme.isUseLigatures)
+                        }
+                        if (qualifications == 3) {
+                            assertTrue(scheme.isUseLigatures)
+                            scheme.lineSpacing = 1.8f
+                        }
+                        qualifications < 3
+                    }) { operation }
+
+                assertEquals(OwnerApply.LeaseLost, result)
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                withContext(Dispatchers.EDT) {
+                    assertFalse(scheme.isUseLigatures)
+                    assertEquals(1.8f, scheme.lineSpacing)
+                    assertEquals(1.2f, FontSurface.CONSOLE.read(scheme).lineSpacing)
+                }
+                assertTrue(work.journal.receipts.all { it.status == RestoreStatus.RESTORED })
+                assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            }
+        }
+
+    @Test
+    fun studioRollbackRestoresFontCopyThatLostItsAcknowledgement() =
+        runBlocking {
+            val scheme = studioScheme()
+            val operation = captureStudioFonts(scheme)
+            withFontJournal { store, journal, work ->
+                withContext(Dispatchers.EDT) { scheme.failAfterCopy = true }
+
+                assertIs<OwnerApply.OwnerFailed>(journal.apply(work, qualifies = { true }) { operation })
+                assertTrue(withContext(Dispatchers.EDT) { scheme.isUseLigatures })
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                assertFalse(withContext(Dispatchers.EDT) { scheme.isUseLigatures })
+                assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            }
+        }
+
+    @Test
+    fun studioAcceptsEditorAndConsoleFontChangesAfterDurableCommit() =
+        runBlocking {
+            val scheme = studioScheme()
+            val operation = captureStudioFonts(scheme)
+            withFontJournal { store, journal, work ->
+                assertEquals(OwnerApply.Completed, journal.apply(work, qualifies = { true }) { operation })
+                assertTrue(work.journal.receipts.all { it.status == RestoreStatus.OWNED })
+                assertIs<CommitResult.Committed>(store.commit(work.journal.token, work.journal.candidate.runtime))
+                assertEquals(OwnerAcceptance.Completed, journal.accept(work))
+                assertEquals(JournalResult.Acknowledged, store.finishAccepted(work.journal.token))
+                withContext(Dispatchers.EDT) {
+                    assertTrue(scheme.isUseLigatures)
+                    assertEquals(1.2f, scheme.lineSpacing)
+                    assertEquals(1.5f, FontSurface.CONSOLE.read(scheme).lineSpacing)
+                }
+            }
+        }
+
+    @Test
+    fun studioRollbackResumesOnlyWhenItsNativeFontSchemeReturns() =
+        runBlocking {
+            val scheme = studioScheme()
+            val replacement = studioScheme()
+            var available: EditorColorsScheme = scheme
+            val operation = captureStudioFonts(scheme) { FontSchemeCensus(arrayOf(available)) }
+            withFontJournal { store, journal, work ->
+                val applied = journal.apply(work, qualifies = { true }) { operation }
+                assertEquals(OwnerApply.Completed, applied)
+                withContext(fontEdt) { available = replacement }
+
+                assertEquals(OwnerRollback.Pending, journal.rollback(work))
+                assertTrue(work.journal.receipts.all { it.status == RestoreStatus.UNAVAILABLE })
+                withContext(fontEdt) {
+                    assertTrue(scheme.isUseLigatures)
+                    assertFalse(replacement.isUseLigatures)
+                    assertEquals(1.2f, FontSurface.CONSOLE.read(replacement).lineSpacing)
+                    available = scheme
+                    val preferences = FontSurface.CONSOLE.read(scheme)
+                    scheme.consoleFontPreferences = preferences.copy(lineSpacing = 1.8f).toPreferences()
+                }
+
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                val statuses = work.journal.receipts.map { it.status }
+                assertEquals(listOf(RestoreStatus.RESTORED, RestoreStatus.FOREIGN), statuses)
+                withContext(fontEdt) {
+                    assertFalse(scheme.isUseLigatures)
+                    assertEquals(1.8f, FontSurface.CONSOLE.read(scheme).lineSpacing)
+                }
+                assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            }
+        }
+
+    private suspend fun withFontJournal(
+        check: suspend (StudioAppearanceStore, StudioOwnerJournal, StudioOwnerWork) -> Unit,
+    ) {
+        val initial = catalogTestDocument()
+        val nextHeader = initial.header.copy(revision = 1, transactionId = OPERATION_ID.toString())
+        val candidate = initial.copy(header = nextHeader)
+        StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
+            assertEquals(StoreLoad.Empty, store.load())
+            assertEquals(JournalResult.Acknowledged, store.preserveSource(initial.header.migration))
+            val first = RecoveryPlan(StudioTarget.Global, StudioList(emptyList()))
+            val initialized = assertIs<PrepareResult.Prepared>(store.prepare(-1, initial, first))
+            assertIs<CommitResult.Committed>(store.commit(initialized.token, initial.runtime))
+            assertEquals(JournalResult.Acknowledged, store.finishAccepted(initialized.token))
+            val applying = RecoveryPlan(StudioTarget.Global, StudioList(listOf(EffectOwner.FONT)))
+            assertIs<PrepareResult.Prepared>(store.prepare(0, candidate, applying))
+            val prepared = assertIs<StoreLoad.Recovering>(store.load()).journal
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                check(store, StudioOwnerJournal(store, io), StudioOwnerWork(prepared))
+            }
+        }
+    }
+
+    private suspend fun captureStudioFonts(
+        scheme: EditorColorsScheme,
+        observeSchemes: () -> FontSchemeCensus = { FontSchemeCensus(arrayOf(scheme)) },
+    ): StudioFontFieldOperation {
+        val targets =
+            withContext(Dispatchers.EDT) {
+                listOf(
+                    StudioFontFieldTarget(
+                        FontSurface.EDITOR,
+                        setOf(FontPreferenceField.LIGATURES),
+                        FontSurface.EDITOR.read(scheme).copy(ligatures = true, lineSpacing = 2f),
+                    ),
+                    StudioFontFieldTarget(
+                        FontSurface.CONSOLE,
+                        setOf(FontPreferenceField.SPACING),
+                        FontSurface.CONSOLE.read(scheme).copy(lineSpacing = 1.5f),
+                    ),
+                )
+            }
+        return checkNotNull(StudioFontFieldOperation.capture(OPERATION_ID, SCHEME_ID, targets, fontEdt, observeSchemes))
+    }
+
+    private suspend fun studioScheme(): FailingFontScheme =
+        withContext(Dispatchers.EDT) {
+            failingScheme().apply { metaProperties.setProperty(FONT_OWNERSHIP_ID_KEY, SCHEME_ID.toString()) }
+        }
+
     private fun spacingChange(
         scheme: EditorColorsScheme,
         spacing: Float,
@@ -291,5 +480,10 @@ class FontFieldWritesTest {
                 error("Font setter lost its acknowledgement")
             }
         }
+    }
+
+    private companion object {
+        val OPERATION_ID: UUID = UUID.fromString("798ec0a4-a367-4c99-a0c5-8e2d96c6cbd1")
+        val SCHEME_ID: UUID = UUID.fromString("78a26648-7705-432b-8196-f572e6f3d792")
     }
 }
