@@ -188,7 +188,7 @@ internal class StudioQuickSwitcherSession(
 internal enum class StudioQuickToggle(
     val field: String,
 ) {
-    CHROME("chromeTintingEnabled"),
+    CHROME(StudioChromeTintEditing.ENABLED_FIELD),
     GLOW(StudioGlowField.ENABLED.key.name),
     ROTATION("accentRotationEnabled"),
     FOLLOW_SYSTEM("followSystemAccent"),

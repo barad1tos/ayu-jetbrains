@@ -41,6 +41,12 @@ internal class StudioChromeTintControls(
     private lateinit var noticeRow: Row
     private val toolbarReason = JBLabel()
     private val notice = JBLabel()
+    private val enabledToggle =
+        JBCheckBox("Enable chrome tinting").apply {
+            addActionListener {
+                if (isEnabled) edit { StudioChromeTintEditing.setEnabled(it, isSelected) }
+            }
+        }
     private val intensityValue = JBLabel()
     private val intensitySlider =
         JSlider(MIN_INTENSITY, MAX_INTENSITY).apply {
@@ -69,6 +75,7 @@ internal class StudioChromeTintControls(
                     row { comment("Chrome tinting is a Pro feature.") }.visibleIf(locked)
                     row { link("Unlock chrome tinting") { LicenseChecker.requestLicense("Unlock chrome tinting") } }
                         .visibleIf(locked)
+                    row { cell(enabledToggle) }
                     checkboxes.forEach { (surface, checkbox) ->
                         row { cell(checkbox) }
                         if (surface == AccentElementId.MAIN_TOOLBAR) {
@@ -96,6 +103,8 @@ internal class StudioChromeTintControls(
         val isLicensed = context.isLicensed()
         val canEdit = isEditable && isLicensed
         locked.set(!isLicensed)
+        enabledToggle.isSelected = StudioChromeTintEditing.enabled(selected.appearance)
+        enabledToggle.isEnabled = canEdit
         renderSurfaces(selected, canEdit)
         renderIntensity(selected, canEdit)
     }

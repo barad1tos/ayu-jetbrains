@@ -343,6 +343,7 @@ internal object StudioAccentSettingsScenarios {
 
     fun editChromeTinting() =
         exercise(legacyChromeTint = true) { fixture, host ->
+            val master = host.button("Enable chrome tinting")
             val statusBar = host.button("Status bar")
             val toolbar = host.button("Main toolbar")
             val slider = components(host.panel).filterIsInstance<JSlider>().single()
@@ -356,7 +357,7 @@ internal object StudioAccentSettingsScenarios {
             slider.valueIsAdjusting = false
             assertFalse(host.isModified)
 
-            val before = fixture.stored()
+            val before = toggleChromeMaster(fixture, host, master)
             assertEquals(RawValue.Integer(75), before.chromeIntensity())
             statusBar.doClick()
             assertTrue(host.isModified)
@@ -364,15 +365,18 @@ internal object StudioAccentSettingsScenarios {
             host.cancel()
             assertTrue(statusBar.isSelected)
             assertFalse(host.isModified)
+            val afterCancel = fixture.stored()
+            assertEquals(before.currents, afterCancel.currents)
 
             statusBar.doClick()
             fixture.chromeTintLicensed = false
             val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
             assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
+            assertFalse(master.isEnabled)
             assertFalse(statusBar.isEnabled)
             assertFalse(slider.isEnabled)
             assertFalse(statusBar.isSelected)
-            assertEquals(before, fixture.stored())
+            assertEquals(afterCancel, fixture.stored())
 
             fixture.chromeTintLicensed = true
             val changedSurface = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
@@ -394,10 +398,34 @@ internal object StudioAccentSettingsScenarios {
                 reopened.toggleDisclosure("Chrome Tinting")
                 assertTrue(reopened.shows(restored))
                 assertFalse(restored.isSelected)
+                assertFalse(reopened.button("Enable chrome tinting").isSelected)
                 assertTrue(reopened.button("Main toolbar").isSelected)
                 assertEquals(35, components(reopened.panel).filterIsInstance<JSlider>().single().value)
             }
         }
+
+    private suspend fun toggleChromeMaster(
+        fixture: Fixture,
+        host: StudioAccentSettingsHost,
+        toggle: AbstractButton,
+    ): StudioDocument {
+        assertTrue(host.shows(toggle))
+        assertFalse(toggle.isSelected)
+        val before = fixture.stored()
+        toggle.doClick()
+        assertTrue(toggle.isSelected)
+        assertEquals(before, fixture.stored())
+        host.cancel()
+        assertFalse(toggle.isSelected)
+
+        toggle.doClick()
+        val enabled = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+        assertEquals(listOf("chromeTintingEnabled"), changedChromeFields(before, enabled))
+        toggle.doClick()
+        val disabled = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+        assertEquals(listOf("chromeTintingEnabled"), changedChromeFields(enabled, disabled))
+        return disabled
+    }
 
     private fun StudioDocument.chromeIntensity(): RawValue =
         currents.global.appearance.accent.records
@@ -1626,6 +1654,7 @@ internal object StudioAccentSettingsScenarios {
             if (legacyChromeTint) {
                 """
                 <option name="chromeTintingGroupExpanded" value="true" />
+                <option name="chromeTintingEnabled" value="false" />
                 <option name="chromeStatusBar" value="true" />
                 <option name="chromeMainToolbar" value="true" />
                 <option name="chromeTintIntensity" value="75" />

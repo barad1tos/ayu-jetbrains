@@ -9,8 +9,9 @@ import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioField
 import dev.ayuislands.studio.model.StudioList
 
-/** Edits the saved selection for one surface or the intensity, independently of capability masks. */
+/** Edits individual Chrome Tinting preferences independently of capability masks. */
 internal object StudioChromeTintEditing {
+    const val ENABLED_FIELD = "chromeTintingEnabled"
     private const val INTENSITY_FIELD = "chromeTintIntensity"
     private val surfaceFields =
         mapOf(
@@ -20,8 +21,12 @@ internal object StudioChromeTintEditing {
             AccentElementId.NAV_BAR to "chromeNavBar",
             AccentElementId.PANEL_BORDER to "chromePanelBorder",
         )
+    private val editableFields = surfaceFields.values.toSet() + setOf(ENABLED_FIELD, INTENSITY_FIELD)
 
     val surfaces = StudioList(surfaceFields.keys)
+
+    fun enabled(appearance: AppearanceSnapshot): Boolean =
+        field(appearance, ENABLED_FIELD).value == RawValue.BooleanValue(true)
 
     fun selected(
         appearance: AppearanceSnapshot,
@@ -36,8 +41,12 @@ internal object StudioChromeTintEditing {
     fun intensity(appearance: AppearanceSnapshot): Int =
         (field(appearance, INTENSITY_FIELD).value as RawValue.Integer).value
 
-    fun hasEdits(draft: DraftRecord): Boolean =
-        draft.tracking.touched.any { it.field.name == INTENSITY_FIELD || it.field.name in surfaceFields.values }
+    fun hasEdits(draft: DraftRecord): Boolean = draft.tracking.touched.any { it.field.name in editableFields }
+
+    fun setEnabled(
+        draft: DraftRecord,
+        enabled: Boolean,
+    ): DraftRecord = edit(draft, ENABLED_FIELD, RawValue.BooleanValue(enabled))
 
     fun select(
         draft: DraftRecord,
