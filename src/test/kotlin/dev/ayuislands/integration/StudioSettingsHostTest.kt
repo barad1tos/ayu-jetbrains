@@ -69,4 +69,11 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testRemovingProfileKeepsClosedProjectAppearance() = StudioAccentSettingsScenarios.removeReferencedProfile()
 
     fun testRemovingBrowsedProfileDoesNotActivateIt() = StudioAccentSettingsScenarios.removeBrowsedProfile()
+
+    fun testRestoringSavedDraftLeavesCurrentUntilApply() = StudioAccentSettingsScenarios.restoreSavedDraft()
+
+    fun testRestoredDraftDisappearsFromAnotherSettingsWindow() =
+        StudioAccentSettingsScenarios.refreshStaleRecoveryMenu()
+
+    fun testRetryRestoresDraftAfterLostAcknowledgement() = StudioAccentSettingsScenarios.retrySavedDraftRestore()
 }

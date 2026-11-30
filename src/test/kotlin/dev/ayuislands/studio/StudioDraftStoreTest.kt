@@ -1,6 +1,7 @@
 package dev.ayuislands.studio
 
 import dev.ayuislands.studio.model.DraftRestore
+import dev.ayuislands.studio.model.DraftRestoreReadback
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.SessionAvailability
@@ -122,6 +123,30 @@ class StudioDraftStoreTest {
             )
             assertEquals(listOf(orphan.id, request.session), latest.sessions.map { it.id })
             assertEquals(orphan.work, latest.sessions.last().work)
+        }
+    }
+
+    @Test
+    fun `Restore readback recovers a durable result only for an unattached destination`() {
+        val document = catalogTestDocument()
+        val orphan = editedJournalRecord(document)
+        StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+            initialize(store, document)
+            val drafts = StudioDraftStore(store)
+            assertIs<DraftWriteResult.Saved>(drafts.save(orphan, "orphan"))
+            val target = TargetObservation(orphan.target, 1, TargetPresence.ACTIVE)
+            val request = DraftRestore(orphan.id, "restored", "restore", target)
+            val confirmed = assertIs<DraftRestoreReadback.Restored>(drafts.restoreWithReadback(request, emptySet()))
+
+            assertEquals(confirmed, drafts.restoreWithReadback(request, emptySet()))
+            assertEquals(
+                DraftRestoreReadback.Failed("draft-conflict", confirmed.document),
+                drafts.restoreWithReadback(request, setOf(request.session)),
+            )
+            assertEquals(request.session, confirmed.record.id)
+            assertEquals(orphan.work, confirmed.record.work)
+            assertEquals(document.currents, confirmed.document.currents)
+            assertEquals(StoreLoad.Ready(confirmed.document), store.load())
         }
     }
 
