@@ -16,9 +16,11 @@ import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioVcsEdit
+import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioVcsEditing
 import dev.ayuislands.studio.session.StudioVcsProjection
+import dev.ayuislands.studio.session.disclosure
 import dev.ayuislands.studio.session.vcsField
 import dev.ayuislands.vcs.VcsColorCategory
 import dev.ayuislands.vcs.VcsColorPalette
@@ -100,7 +102,10 @@ class StudioVcsSectionTest {
             val section =
                 section(
                     stage = { working = it(working) },
-                    disclose = { group, expanded -> opened += group to expanded },
+                    disclose = { group, expanded ->
+                        opened += group to expanded
+                        StudioDisclosureSave.Saved(expanded)
+                    },
                 )
             val root = section.content.component
             section.render(view(working))
@@ -127,6 +132,29 @@ class StudioVcsSectionTest {
             assertEquals(4, visibleSliders(root).size)
             assertEquals(groups, descendants(root).filterIsInstance<TitledSeparator>())
             assertEquals(listOf(VcsSection.MERGE to false), opened)
+        }
+    }
+
+    @Test
+    fun `a failed disclosure write restores the confirmed group`() {
+        SwingUtilities.invokeAndWait {
+            val writes = mutableListOf<Pair<VcsSection, Boolean>>()
+            val section =
+                section(
+                    disclose = { group, expanded ->
+                        writes += group to expanded
+                        StudioDisclosureSave.Failed(confirmedExpansion = true)
+                    },
+                )
+            val root = section.content.component
+            section.render(view(draft()))
+            val merge =
+                descendants(root).filterIsInstance<TitledSeparator>().single { it.text == VcsSection.MERGE.title }
+            merge.dispatchEvent(MouseEvent(merge, MouseEvent.MOUSE_RELEASED, 0, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
+            assertEquals(5, visibleSliders(root).size)
+            assertEquals(listOf(VcsSection.MERGE to false), writes)
+            val notices = descendants(root).filterIsInstance<JLabel>().map { it.text }
+            assertTrue("Couldn't save Merge and Conflict expansion" in notices)
         }
     }
 
@@ -293,9 +321,17 @@ class StudioVcsSectionTest {
 
     private fun section(
         stage: ((DraftRecord) -> DraftRecord) -> Unit = { error("Unexpected draft edit") },
-        disclose: (VcsSection, Boolean) -> Unit = { _, _ -> error("Unexpected disclosure edit") },
+        disclose: (VcsSection, Boolean) -> StudioDisclosureSave = { _, _ -> error("Unexpected disclosure edit") },
         unlock: () -> Unit = { error("Unexpected unlock request") },
-    ): StudioVcsSection = StudioVcsSection(VcsSection.entries.associateWith { true }, stage, disclose, unlock)
+    ): StudioVcsSection {
+        val bindings =
+            VcsSection.entries.associateWith { section ->
+                StudioDisclosureBinding(section.disclosure, initial = true) { _, expanded, completed ->
+                    completed(disclose(section, expanded))
+                }
+            }
+        return StudioVcsSection(bindings, stage, unlock)
+    }
 
     private fun master(root: Container): JCheckBox = descendants(root).filterIsInstance<JCheckBox>().single()
 

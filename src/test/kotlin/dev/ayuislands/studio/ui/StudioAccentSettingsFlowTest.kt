@@ -122,6 +122,7 @@ import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioQuickToggle
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
+import dev.ayuislands.studio.session.StudioVcsProjection
 import dev.ayuislands.studio.session.Submission
 import io.mockk.every
 import io.mockk.mockk
@@ -160,6 +161,7 @@ import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JSlider
+import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
@@ -362,7 +364,7 @@ internal object StudioAccentSettingsScenarios {
             val master = host.button("Enable chrome tinting")
             val statusBar = host.button("Status bar")
             val toolbar = host.button("Main toolbar")
-            val slider = components(host.panel).filterIsInstance<JSlider>().single()
+            val slider = host.chromeIntensitySlider()
             assertTrue(host.shows(statusBar))
             assertTrue(statusBar.isSelected)
             assertTrue(toolbar.isSelected)
@@ -416,8 +418,13 @@ internal object StudioAccentSettingsScenarios {
                 assertFalse(restored.isSelected)
                 assertFalse(reopened.button("Enable chrome tinting").isSelected)
                 assertTrue(reopened.button("Main toolbar").isSelected)
-                assertEquals(35, components(reopened.panel).filterIsInstance<JSlider>().single().value)
+                assertEquals(35, reopened.chromeIntensitySlider().value)
             }
+        }
+
+    private fun StudioSettingsHost.chromeIntensitySlider(): JSlider =
+        components(panel).filterIsInstance<JSlider>().single {
+            it.accessibleContext.accessibleName == "Chrome tint intensity"
         }
 
     fun editAccentRotation() =
@@ -483,6 +490,118 @@ internal object StudioAccentSettingsScenarios {
 
     private fun StudioDocument.rotationIntent() =
         StudioAccentPolicy.rotationPreferences(currents.global.appearance, shared.systemAccentPolicy).intent
+
+    fun editGlowAndVcs() =
+        exercise(legacyGlowWidth = 10) { fixture, host ->
+            val before = fixture.stored()
+            val baseline = before.currents.global.appearance
+            val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+            tabs.selectedIndex = StudioSettingsSection.GLOW.ordinal
+            val glow = host.button("Enable glow")
+            assertTrue(host.shows(glow))
+            assertTrue(glow.isSelected)
+            tabs.selectedIndex = StudioSettingsSection.VCS.ordinal
+            val vcs = host.button("Enable VCS color customization")
+            assertTrue(host.shows(vcs))
+            assertFalse(vcs.isSelected)
+
+            host.stageGlowAndVcs(tabs, glow, vcs)
+            host.button("Current").doClick()
+            assertTrue(host.hasVisibleText("Stock VCS colors"))
+            host.button("Draft").doClick()
+            assertFalse(host.hasVisibleText("Stock VCS colors"))
+            assertEquals(before, fixture.stored())
+            host.cancel()
+            assertTrue(glow.isSelected)
+            assertFalse(vcs.isSelected)
+
+            host.stageGlowAndVcs(tabs, glow, vcs)
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            val current = accepted.currents.global.appearance
+            assertEquals(
+                StudioGlowProjection.settings(baseline).copy(enabled = false),
+                StudioGlowProjection.settings(current),
+            )
+            assertEquals(
+                StudioVcsProjection.settings(baseline).copy(enabled = true),
+                StudioVcsProjection.settings(current),
+            )
+            assertEquals(before.shared, accepted.shared)
+            host.toggleDisclosure("Merge and Conflict")
+            val saved = fixture.stored()
+            val mergeExpanded =
+                saved.auxiliary.ui.records
+                    .single { it.key.name == "vcsMergeSectionExpanded" }
+            assertEquals(RawValue.BooleanValue(true), mergeExpanded.value)
+            assertEquals(accepted.currents, saved.currents)
+            fixture.host(fixture.reopen()).use { reopened ->
+                assertFalse(reopened.button("Enable glow").isSelected)
+                assertTrue(reopened.button("Enable VCS color customization").isSelected)
+            }
+        }
+
+    fun previewGlowAndVcsProfile() =
+        exercise { fixture, host ->
+            val before = fixture.stored()
+            val glow = host.button("Enable glow")
+            val vcs = host.button("Enable VCS color customization")
+            assertFalse(glow.isSelected)
+            assertFalse(vcs.isSelected)
+            val picker =
+                components(host.panel).filterIsInstance<JComboBox<*>>().single {
+                    it.itemCount > 0 && it.getItemAt(0) !is String
+                }
+            picker.selectedIndex = 1
+            assertTrue(glow.isSelected)
+            assertTrue(vcs.isSelected)
+            assertTrue(host.isModified)
+            assertEquals(before, fixture.stored())
+            host.cancel()
+            assertFalse(glow.isSelected)
+            assertFalse(vcs.isSelected)
+            assertEquals(before, fixture.stored())
+        }
+
+    fun keepPremiumEffectDrafts() =
+        exercise(legacyGlowWidth = 10) { fixture, host ->
+            val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+            val controls =
+                listOf(
+                    StudioSettingsSection.GLOW to "Enable glow",
+                    StudioSettingsSection.VCS to "Enable VCS color customization",
+                )
+            for ((section, name) in controls) {
+                val before = fixture.stored()
+                tabs.selectedIndex = section.ordinal
+                val button = host.button(name)
+                val intended = !button.isSelected
+                button.doClick()
+                fixture.appearanceLicensed = false
+                val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
+                assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
+                assertEquals(before, fixture.stored())
+                assertTrue(host.isModified)
+                assertFalse(button.isEnabled)
+                assertEquals(intended, button.isSelected)
+
+                fixture.appearanceLicensed = true
+                assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement)
+                assertFalse(host.isModified)
+                assertEquals(intended, button.isSelected)
+            }
+        }
+
+    private fun StudioSettingsHost.stageGlowAndVcs(
+        tabs: JTabbedPane,
+        glow: AbstractButton,
+        vcs: AbstractButton,
+    ) {
+        tabs.selectedIndex = StudioSettingsSection.GLOW.ordinal
+        glow.doClick()
+        tabs.selectedIndex = StudioSettingsSection.VCS.ordinal
+        vcs.doClick()
+        assertTrue(isModified)
+    }
 
     fun previewAccentElements() =
         exercise { fixture, host ->
@@ -626,7 +745,7 @@ internal object StudioAccentSettingsScenarios {
 
     private suspend fun previewAccentElements(
         fixture: Fixture,
-        host: StudioAccentSettingsHost,
+        host: StudioSettingsHost,
     ): StudioDocument {
         host.toggleDisclosure("Accent Elements")
         val before = fixture.stored()
@@ -637,7 +756,11 @@ internal object StudioAccentSettingsScenarios {
         assertFalse(host.button("Sync with glow width").isEnabled)
         val current = host.accentPreviewPixels()
 
-        host.button("Disable all").doClick()
+        val disableAll =
+            components(host.panel)
+                .filterIsInstance<AbstractButton>()
+                .single { it.text == "Disable all" && host.shows(it) }
+        disableAll.doClick()
         assertFalse(inlays.isSelected)
         assertTrue(scope.isSelected)
         assertFalse(current.contentEquals(host.accentPreviewPixels()))
@@ -651,13 +774,13 @@ internal object StudioAccentSettingsScenarios {
         return before
     }
 
-    private fun StudioAccentSettingsHost.segment(label: String): JComponent =
+    private fun StudioSettingsHost.segment(label: String): JComponent =
         components(panel).filterIsInstance<JComponent>().single {
             val context = it.accessibleContext
             context?.accessibleName == label && context.accessibleAction != null
         }
 
-    private fun StudioAccentSettingsHost.accentPreviewPixels(): IntArray {
+    private fun StudioSettingsHost.accentPreviewPixels(): IntArray {
         val sample =
             components(panel).filterIsInstance<JComponent>().single {
                 it.accessibleContext?.accessibleName == "Global accent sample"
@@ -674,14 +797,14 @@ internal object StudioAccentSettingsScenarios {
         return image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
     }
 
-    private fun StudioAccentSettingsHost.comboWithOption(label: String): JComboBox<*> =
+    private fun StudioSettingsHost.comboWithOption(label: String): JComboBox<*> =
         components(panel).filterIsInstance<JComboBox<*>>().single { combo ->
             (0 until combo.itemCount).any { combo.getItemAt(it) == label }
         }
 
     private suspend fun toggleChromeMaster(
         fixture: Fixture,
-        host: StudioAccentSettingsHost,
+        host: StudioSettingsHost,
         toggle: AbstractButton,
     ): StudioDocument {
         assertTrue(host.shows(toggle))
@@ -941,12 +1064,12 @@ internal object StudioAccentSettingsScenarios {
             assertTrue(restored.shows(restored.button("Follow system appearance (Light / Dark)")))
         }
 
-    private fun StudioAccentSettingsHost.toggleDisclosure(title: String) {
+    private fun StudioSettingsHost.toggleDisclosure(title: String) {
         val group = components(panel).filterIsInstance<TitledSeparator>().single { it.text == title }
         group.dispatchEvent(MouseEvent(group, MouseEvent.MOUSE_RELEASED, 0, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
     }
 
-    private fun StudioAccentSettingsHost.hasVisibleText(text: String): Boolean =
+    private fun StudioSettingsHost.hasVisibleText(text: String): Boolean =
         components(panel).filterIsInstance<JLabel>().any { it.text == text && shows(it) }
 
     fun editOverridePins(project: Project) =
@@ -1172,15 +1295,15 @@ internal object StudioAccentSettingsScenarios {
             }
         }
 
-    private fun StudioAccentSettingsHost.visibleDiagnostics(): ProjectLanguageResolutionPanel =
+    private fun StudioSettingsHost.visibleDiagnostics(): ProjectLanguageResolutionPanel =
         components(panel).filterIsInstance<ProjectLanguageResolutionPanel>().single { shows(it) }
 
-    private fun StudioAccentSettingsHost.visiblePinTable(): StudioPinTable =
+    private fun StudioSettingsHost.visiblePinTable(): StudioPinTable =
         components(panel).filterIsInstance<StudioPinTable>().single { shows(it) }
 
     private fun StudioPinTable.projectKeys(): List<String> = (0 until rowCount).map { getValueAt(it, 2) as String }
 
-    private fun StudioAccentSettingsHost.pinAction(name: String) {
+    private fun StudioSettingsHost.pinAction(name: String) {
         val action =
             components(panel)
                 .filterIsInstance<ActionToolbar>()
@@ -1190,21 +1313,21 @@ internal object StudioAccentSettingsScenarios {
         ActionUtil.performActionDumbAwareWithCallbacks(action, TestActionEvent.createTestEvent(action))
     }
 
-    private fun StudioAccentSettingsHost.shows(component: Component): Boolean =
+    private fun StudioSettingsHost.shows(component: Component): Boolean =
         generateSequence(component) { it.parent }.takeWhile { it !== panel }.all { it.isVisible }
 
-    private fun StudioAccentSettingsHost.systemAccentRule(): JComboBox<*> =
+    private fun StudioSettingsHost.systemAccentRule(): JComboBox<*> =
         components(panel).filterIsInstance<JComboBox<*>>().single {
             it.itemCount == 3 && it.getItemAt(0) == "By profile"
         }
 
-    private fun StudioAccentSettingsHost.schemeSyncButton(): AbstractButton =
+    private fun StudioSettingsHost.schemeSyncButton(): AbstractButton =
         button("Sync editor color scheme with active Ayu theme")
 
-    private fun StudioAccentSettingsHost.button(label: String): AbstractButton =
+    private fun StudioSettingsHost.button(label: String): AbstractButton =
         components(panel).filterIsInstance<AbstractButton>().single { it.text == label }
 
-    private fun StudioAccentSettingsHost.nightThemeCombo(): JComboBox<*> =
+    private fun StudioSettingsHost.nightThemeCombo(): JComboBox<*> =
         components(panel).filterIsInstance<JComboBox<*>>().single {
             it.itemCount == 2 && it.getItemAt(0) == "Mirage"
         }
@@ -1894,7 +2017,7 @@ internal object StudioAccentSettingsScenarios {
         legacyChromeTint: Boolean = false,
         legacyGlowWidth: Int? = null,
         legacyAccent: LegacyAccentOptions = LegacyAccentOptions(),
-        action: suspend (Fixture, StudioAccentSettingsHost) -> Unit,
+        action: suspend (Fixture, StudioSettingsHost) -> Unit,
     ) {
         runBlocking {
             val root = createTempDirectory("studio-accent")
@@ -2300,13 +2423,16 @@ internal object StudioAccentSettingsScenarios {
             systemAppearanceAvailable: Boolean = false,
             observeRotation: Boolean = false,
             overrideContext: StudioOverrideContext? = null,
-        ): StudioAccentSettingsHost =
-            StudioAccentSettingsHost(
+        ): StudioSettingsHost =
+            StudioSettingsHost(
                 document,
                 AyuVariant.MIRAGE,
-                StudioSettingsSection.entries.filterNot { it == StudioSettingsSection.ACCENT }.map {
-                    StudioSectionContent(it, JPanel()) {}
-                },
+                listOf(
+                    StudioSettingsSection.FONT,
+                    StudioSettingsSection.SYNTAX,
+                    StudioSettingsSection.WORKSPACE,
+                    StudioSettingsSection.PLUGINS,
+                ).map { StudioSectionContent(it, JPanel()) {} },
                 if (observeRotation) coordinator(rotationAvailability) else settingsCoordinator,
                 StudioSettingsBindings(
                     retireDraft = { id ->
@@ -2427,7 +2553,7 @@ internal object StudioAccentSettingsScenarios {
     private fun components(root: Component): List<Component> =
         listOf(root) + if (root is Container) root.components.flatMap(::components) else emptyList()
 
-    private fun previewHex(host: StudioAccentSettingsHost): String {
+    private fun previewHex(host: StudioSettingsHost): String {
         val sample =
             components(host.panel).filterIsInstance<JComponent>().single {
                 it.accessibleContext?.accessibleName == "Global accent sample"
@@ -2435,10 +2561,10 @@ internal object StudioAccentSettingsScenarios {
         return sample.accessibleContext.accessibleDescription.substringAfterLast(' ')
     }
 
-    private suspend fun StudioAccentSettingsHost.applyDraft(): ApplyExecution =
+    private suspend fun StudioSettingsHost.applyDraft(): ApplyExecution =
         assertIs<Submission.Admitted<ApplyExecution>>(apply(UUID.randomUUID(), GENERATION)).result
 
-    private fun StudioAccentSettingsHost.clickSwatch(hex: String) {
+    private fun StudioSettingsHost.clickSwatch(hex: String) {
         components(panel)
             .filterIsInstance<JToggleButton>()
             .single { it.accessibleContext.accessibleName.endsWith("($hex)") }

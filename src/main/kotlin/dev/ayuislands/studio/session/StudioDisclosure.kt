@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.settings.VcsSection
 import dev.ayuislands.studio.fields.StudioFieldEdits
 import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
@@ -35,6 +36,9 @@ internal enum class StudioDisclosure(
     CHROME_TINTING("Chrome Tinting", "chromeTintingGroupExpanded"),
     ACCENT_ROTATION("Accent Rotation", "accentRotationGroupExpanded"),
     ACCENT_ELEMENTS("Accent Elements", "accentElementsGroupExpanded"),
+    VCS_DIFF(VcsSection.DIFF.title, "vcsDiffSectionExpanded"),
+    VCS_MERGE(VcsSection.MERGE.title, "vcsMergeSectionExpanded"),
+    VCS_BLAME(VcsSection.BLAME.title, "vcsBlameSectionExpanded"),
     ;
 
     fun expanded(ui: StudioFields): Boolean = (field(ui).value as RawValue.BooleanValue).value
@@ -59,3 +63,11 @@ internal enum class StudioDisclosure(
 
     private fun field(ui: StudioFields): StudioField = ui.records.single { it.key.name == fieldName }
 }
+
+internal val VcsSection.disclosure: StudioDisclosure
+    get() =
+        when (this) {
+            VcsSection.DIFF -> StudioDisclosure.VCS_DIFF
+            VcsSection.MERGE -> StudioDisclosure.VCS_MERGE
+            VcsSection.BLAME -> StudioDisclosure.VCS_BLAME
+        }
