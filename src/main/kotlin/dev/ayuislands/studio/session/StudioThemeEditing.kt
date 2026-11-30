@@ -36,6 +36,10 @@ internal sealed interface StudioThemeEdit {
     data class ProjectIconAccent(
         val enabled: Boolean,
     ) : StudioThemeEdit
+
+    data class QuickSwitcherWidget(
+        val visible: Boolean,
+    ) : StudioThemeEdit
 }
 
 internal data class StudioThemeSettings(
@@ -43,6 +47,7 @@ internal data class StudioThemeSettings(
     val followAppearance: Boolean,
     val nightTheme: StudioNightTheme,
     val projectIconAccent: Boolean,
+    val quickSwitcherVisible: Boolean,
 )
 
 /** The accepted System fields remain the base for every draft edit. */
@@ -63,6 +68,7 @@ internal object StudioThemeEditing {
             followAppearance = (value(FOLLOW_APPEARANCE) as RawValue.BooleanValue).value,
             nightTheme = nightTheme(value(NIGHT_THEME)),
             projectIconAccent = (value(PROJECT_ICON_ACCENT) as RawValue.BooleanValue).value,
+            quickSwitcherVisible = (value(QUICK_SWITCHER) as RawValue.BooleanValue).value,
         )
     }
 
@@ -78,6 +84,7 @@ internal object StudioThemeEditing {
                 is StudioThemeEdit.NightTheme ->
                     NIGHT_THEME to rememberNightTheme(accepted.field(NIGHT_THEME).value, edit.theme)
                 is StudioThemeEdit.ProjectIconAccent -> PROJECT_ICON_ACCENT to RawValue.BooleanValue(edit.enabled)
+                is StudioThemeEdit.QuickSwitcherWidget -> QUICK_SWITCHER to RawValue.BooleanValue(edit.visible)
             }
         val before = accepted.field(name)
         val other = pending.filterNot { it is SharedIntent.Field && it.before.key == before.key }
@@ -113,4 +120,5 @@ internal object StudioThemeEditing {
     private const val FOLLOW_APPEARANCE = "followSystemAppearance"
     private const val NIGHT_THEME = "lastDarkAppearanceTheme"
     private const val PROJECT_ICON_ACCENT = "projectIconAccentEnabled"
+    private const val QUICK_SWITCHER = "quickSwitcherWidgetEnabled"
 }

@@ -1,6 +1,9 @@
 package dev.ayuislands.studio.ui
 
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ChromeDecorationsProbe
+import dev.ayuislands.accent.ChromeSupport
+import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.ApplyRequest
@@ -38,6 +41,7 @@ import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioOverrideEdits
+import dev.ayuislands.studio.session.StudioRotationEditing
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeEditing
@@ -57,7 +61,8 @@ internal data class StudioSettingsBindings(
     val retireDraft: suspend (String) -> DraftWriteResult,
     val rememberExpanded: (StudioDisclosure, Boolean, (StudioDisclosureSave) -> Unit) -> Unit,
     val overrides: StudioOverrideContext? = null,
-    val chromeTinting: StudioChromeTintContext = StudioChromeTintContext(),
+    val chromeSupport: () -> ChromeSupport = ChromeDecorationsProbe::probe,
+    val isAppearanceLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
 )
 
 /** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
@@ -103,7 +108,13 @@ internal class StudioAccentSettingsHost(
             )
         }
     private val chromeTinting =
-        StudioChromeTintControls(bindings.chromeTinting, disclosure(StudioDisclosure.CHROME_TINTING), ::editAccent)
+        StudioChromeTintControls(bindings.chromeSupport, disclosure(StudioDisclosure.CHROME_TINTING), ::editAccent)
+    private val rotation =
+        StudioRotationControls(
+            disclosure(StudioDisclosure.ACCENT_ROTATION),
+            setWidgetVisible = { editTheme(StudioThemeEdit.QuickSwitcherWidget(it)) },
+            onDraftChanged = ::editAccent,
+        )
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -114,6 +125,7 @@ internal class StudioAccentSettingsHost(
                     JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
                         overrides?.let { add(it.component, BorderLayout.NORTH) }
                         add(chromeTinting.component, BorderLayout.CENTER)
+                        add(rotation.component, BorderLayout.SOUTH)
                     },
                     BorderLayout.SOUTH,
                 )
@@ -298,7 +310,11 @@ internal class StudioAccentSettingsHost(
     }
 
     private fun canApplyPremiumEdits(): Boolean {
-        if (session.work.drafts.any(StudioChromeTintEditing::hasEdits) && !bindings.chromeTinting.isLicensed()) {
+        val hasPremiumEdits =
+            session.work.drafts.any { draft ->
+                StudioChromeTintEditing.hasEdits(draft) || StudioRotationEditing.hasEdits(draft)
+            }
+        if (hasPremiumEdits && !bindings.isAppearanceLicensed()) {
             return false
         }
         return bindings.overrides?.isLicensed?.invoke() != false ||
@@ -350,7 +366,9 @@ internal class StudioAccentSettingsHost(
         )
         val themeSettings = StudioThemeEditing.project(document.shared.system, work.shared)
         theme.render(themeSettings, draftPolicy, isEditable)
-        chromeTinting.render(selected, isEditable)
+        val isLicensed = bindings.isAppearanceLicensed()
+        chromeTinting.render(selected, isEditable, isLicensed)
+        rotation.render(themeSettings.quickSwitcherVisible, selected, draftPolicy, isEditable, isLicensed)
         overrides?.render(
             StudioOverrideView(
                 StudioMappingsSnapshot(document.shared.mappings, work.shared),

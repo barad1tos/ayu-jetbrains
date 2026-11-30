@@ -104,6 +104,7 @@ import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
+import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioAccentUiOperation
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
@@ -279,6 +280,10 @@ class StudioAccentSettingsFlowTest {
     fun `chrome tinting preserves legacy choices and stages edits`() = StudioAccentSettingsScenarios.editChromeTinting()
 
     @Test
+    fun `rotation and Quick Switcher preferences stage and reopen`() =
+        StudioAccentSettingsScenarios.editAccentRotation()
+
+    @Test
     fun `failed apply preserves newer native values`() = StudioAccentSettingsScenarios.restoreOwnedValues()
 
     @Test
@@ -369,7 +374,7 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(before.currents, afterCancel.currents)
 
             statusBar.doClick()
-            fixture.chromeTintLicensed = false
+            fixture.appearanceLicensed = false
             val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
             assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
             assertFalse(master.isEnabled)
@@ -378,7 +383,7 @@ internal object StudioAccentSettingsScenarios {
             assertFalse(statusBar.isSelected)
             assertEquals(afterCancel, fixture.stored())
 
-            fixture.chromeTintLicensed = true
+            fixture.appearanceLicensed = true
             val changedSurface = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
             assertEquals(
                 listOf("chromeStatusBar"),
@@ -402,6 +407,75 @@ internal object StudioAccentSettingsScenarios {
                 assertTrue(reopened.button("Main toolbar").isSelected)
                 assertEquals(35, components(reopened.panel).filterIsInstance<JSlider>().single().value)
             }
+        }
+
+    fun editAccentRotation() =
+        exercise(systemExpanded = true, rotationEnabled = false) { fixture, _ ->
+            val before = fixture.stored()
+            fixture.host(before, systemAppearanceAvailable = true, observeRotation = true).use { host ->
+                host.toggleDisclosure("Quick Switcher")
+                val widget = host.button("Show quick-switcher widget in main toolbar")
+                val rotation = host.button("Enable accent rotation")
+                val systemAccent = host.button("Follow system accent color")
+                val mode = host.comboWithOption("Random color")
+                val interval = host.comboWithOption("12 hours")
+                assertTrue(host.shows(widget))
+                assertTrue(widget.isSelected)
+                assertFalse(rotation.isSelected)
+                assertFalse(host.shows(mode))
+
+                widget.doClick()
+                host.systemAccentRule().selectedItem = "By profile"
+                systemAccent.doClick()
+                rotation.doClick()
+                assertTrue(systemAccent.isSelected)
+                assertTrue(host.hasVisibleText("Paused while following system accent"))
+                mode.selectedItem = "Random color"
+                interval.selectedItem = "12 hours"
+                assertEquals(before, fixture.stored())
+                host.cancel()
+                assertTrue(widget.isSelected)
+                assertFalse(rotation.isSelected)
+                assertFalse(systemAccent.isSelected)
+                assertEquals("Preset cycle", mode.selectedItem)
+                assertEquals("6 hours", interval.selectedItem)
+
+                widget.doClick()
+                rotation.doClick()
+                interval.selectedItem = "12 hours"
+                val enabled = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                val enabledIntent = enabled.rotationIntent()
+                assertTrue(enabledIntent.enabled)
+                assertEquals(12, enabledIntent.intervalHoursRaw)
+                assertEquals(before.rotationIntent().modeRaw, enabledIntent.modeRaw)
+                val beforeSerial = before.runtime.rotation?.successfulStepSerial ?: 0L
+                val enabledSerial = requireNotNull(enabled.runtime.rotation).successfulStepSerial
+                assertEquals(beforeSerial + 1, enabledSerial)
+                assertEquals(
+                    RawValue.BooleanValue(false),
+                    enabled.shared.system.records
+                        .single { it.key.name == "quickSwitcherWidgetEnabled" }
+                        .value,
+                )
+
+                rotation.doClick()
+                val disabled = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(enabledIntent.copy(enabled = false), disabled.rotationIntent())
+                assertEquals(enabledSerial, disabled.runtime.rotation?.successfulStepSerial)
+            }
+            fixture.host(fixture.reopen()).use { reopened ->
+                assertFalse(reopened.button("Enable accent rotation").isSelected)
+                assertFalse(reopened.button("Show quick-switcher widget in main toolbar").isSelected)
+                assertEquals("12 hours", reopened.comboWithOption("12 hours").selectedItem)
+            }
+        }
+
+    private fun StudioDocument.rotationIntent() =
+        StudioAccentPolicy.rotationPreferences(currents.global.appearance, shared.systemAccentPolicy).intent
+
+    private fun StudioAccentSettingsHost.comboWithOption(label: String): JComboBox<*> =
+        components(panel).filterIsInstance<JComboBox<*>>().single { combo ->
+            (0 until combo.itemCount).any { combo.getItemAt(it) == label }
         }
 
     private suspend fun toggleChromeMaster(
@@ -1446,7 +1520,10 @@ internal object StudioAccentSettingsScenarios {
     fun previewApplyAndReopen() =
         exercise { fixture, host ->
             val initial = fixture.document
-            val picker = components(host.panel).filterIsInstance<JComboBox<*>>().single()
+            val picker =
+                components(host.panel).filterIsInstance<JComboBox<*>>().single {
+                    it.itemCount > 0 && it.getItemAt(0) !is String
+                }
             assertEquals(MIGRATED_ACCENT, previewHex(host))
             picker.selectedIndex = 1
             assertNotEquals(MIGRATED_ACCENT, previewHex(host))
@@ -1609,13 +1686,14 @@ internal object StudioAccentSettingsScenarios {
     private fun exercise(
         systemExpanded: Boolean? = null,
         legacyChromeTint: Boolean = false,
+        rotationEnabled: Boolean = true,
         action: suspend (Fixture, StudioAccentSettingsHost) -> Unit,
     ) {
         runBlocking {
             val root = createTempDirectory("studio-accent")
             try {
                 Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-                    Fixture(root, dispatcher, systemExpanded, legacyChromeTint).use { fixture ->
+                    Fixture(root, dispatcher, systemExpanded, legacyChromeTint, rotationEnabled).use { fixture ->
                         withContext(edt) {
                             val defaults = UIManager.getDefaults()
                             val snapshots = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
@@ -1639,6 +1717,7 @@ internal object StudioAccentSettingsScenarios {
         private val ioDispatcher: CoroutineDispatcher,
         systemExpanded: Boolean?,
         legacyChromeTint: Boolean,
+        rotationEnabled: Boolean,
     ) : AutoCloseable {
         private val queue = Mutex()
         private val defaultsOwner = UiDefaultsOwnership()
@@ -1668,7 +1747,7 @@ internal object StudioAccentSettingsScenarios {
                 <option name="mirageAccent" value="$MIGRATED_ACCENT" />
                 <option name="glowEnabled" value="false" />
                 <option name="glowShape" value="WAVEFORM" />
-                <option name="accentRotationEnabled" value="true" />
+                <option name="accentRotationEnabled" value="$rotationEnabled" />
                 <option name="accentRotationIntervalHours" value="6" />
                 <option name="accentRotationLastSwitchMs" value="1234" />
                 $disclosureOption
@@ -1692,7 +1771,7 @@ internal object StudioAccentSettingsScenarios {
         var afterEffects: () -> Unit = {}
         var afterRetirement: () -> Unit = {}
         var afterRelease: () -> Unit = {}
-        var chromeTintLicensed = true
+        var appearanceLicensed = true
         var beforeObservation: () -> Unit = {}
         var observedTarget: StudioTarget = StudioTarget.Global
         var observedTargetGeneration = GENERATION
@@ -2024,11 +2103,8 @@ internal object StudioAccentSettingsScenarios {
                         completed(runBlocking { preferences.setExpanded(disclosure, expanded, UUID.randomUUID()) })
                     },
                     overrides = overrideContext,
-                    chromeTinting =
-                        StudioChromeTintContext(
-                            isLicensed = { chromeTintLicensed },
-                            toolbarSupport = { ChromeSupport.Unsupported.NativeMacTitleBar },
-                        ),
+                    chromeSupport = { ChromeSupport.Unsupported.NativeMacTitleBar },
+                    isAppearanceLicensed = { appearanceLicensed },
                 ),
                 createAccentSection = { editAccent, revealSystemRule ->
                     StudioAccentSection(

@@ -84,12 +84,13 @@ internal object StudioAccentPolicy {
         appearance: AppearanceSnapshot,
         policy: SystemAccentPolicy,
     ): RotationPreferences {
-        val interval = appearance.accentValue("accentRotationIntervalHours") as RawValue.Integer
+        val enabled = appearance.accentValue(StudioRotationEditing.ENABLED_FIELD) as RawValue.BooleanValue
+        val interval = appearance.accentValue(StudioRotationEditing.INTERVAL_FIELD) as RawValue.Integer
         return RotationPreferences(
             intent =
                 RotationIntent(
-                    enabled = (appearance.accentValue("accentRotationEnabled") as RawValue.BooleanValue).value,
-                    modeRaw = (appearance.accentValue("accentRotationMode") as? RawValue.Text)?.value,
+                    enabled = enabled.value,
+                    modeRaw = (appearance.accentValue(StudioRotationEditing.MODE_FIELD) as? RawValue.Text)?.value,
                     intervalHoursRaw = interval.value,
                 ),
             followsSystem = followsSystem(appearance, policy),
