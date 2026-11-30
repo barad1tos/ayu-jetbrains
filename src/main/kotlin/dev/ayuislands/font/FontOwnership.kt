@@ -3,15 +3,7 @@ package dev.ayuislands.font
 import com.intellij.openapi.editor.colors.EditorColorsScheme
 import dev.ayuislands.settings.AyuIslandsState
 
-/**
- * Per-surface transitions: absent -> owned on managed apply; absent -> one-shot on installer apply;
- * mismatched owned -> suspended on apply; matching owned -> absent on restore; mismatched
- * owned/suspended -> released on managed restore; mismatched one-shot -> released only on
- * family-qualified restore. One-shot records authorize only an exact-family uninstall restore.
- * Released backups never authorize writes; explicit managed apply captures a fresh baseline from
- * one-shot or released state. Unknown records are untouched. A mismatch may be a manual edit or a
- * lossy native scheme reload.
- */
+/** Applies the shared Font ownership decisions to an IDE scheme and the legacy snapshot store. */
 internal class FontOwnership(
     private val scheme: EditorColorsScheme,
     private val state: AyuIslandsState,
@@ -65,17 +57,7 @@ internal class FontOwnership(
             return FontSnapshot.Inherited
         }
         val current = FontData.capture(surface.preferences(scheme))
-        return FontSnapshot.Explicit(
-            current.copy(
-                effectiveFamilies = listOf(family),
-                families = listOf(FontFamily(family, settings.fontSize)),
-                templateSize = settings.fontSize,
-                lineSpacing = settings.lineSpacing,
-                ligatures =
-                    if (surface == FontSurface.EDITOR) settings.enableLigatures else current.ligatures,
-                regularSubFamily = settings.weight.subFamily.takeIf(String::isNotEmpty),
-            ),
-        )
+        return FontSnapshot.Explicit(FontOwnershipPolicy.targetPreferences(surface, current, settings, family))
     }
 
     fun restore(family: String? = null): Boolean {
@@ -107,67 +89,9 @@ internal class FontOwnership(
             identities.hasUnconfirmedIdentity = true
             return false
         }
-        val current = surface.capture(scheme)
-        val record =
-            when (existing?.status) {
-                FontOwnershipStatus.SUSPENDED -> {
-                    return false
-                }
-
-                FontOwnershipStatus.OWNED -> {
-                    if (current != existing.applied) {
-                        retainBackup(key, existing, FontOwnershipStatus.SUSPENDED)
-                        return false
-                    }
-                    if (origin == FontApplyOrigin.ONE_SHOT) {
-                        existing.copy(status = FontOwnershipStatus.ONE_SHOT)
-                    } else {
-                        existing
-                    }
-                }
-
-                FontOwnershipStatus.ONE_SHOT -> {
-                    resolveOneShot(existing, current, origin) ?: return false
-                }
-
-                null,
-                FontOwnershipStatus.RELEASED,
-                -> {
-                    if (existing != null && origin == FontApplyOrigin.AUTOMATIC) return false
-                    val status =
-                        if (origin == FontApplyOrigin.ONE_SHOT) {
-                            FontOwnershipStatus.ONE_SHOT
-                        } else {
-                            FontOwnershipStatus.OWNED
-                        }
-                    FontOwnershipRecord(status, current, current)
-                }
-            }
-        return writeOwned(surface, key, target, record)
+        val decision = FontOwnershipPolicy.apply(existing, surface.capture(scheme), target, origin)
+        return applyDecision(surface, key, decision)
     }
-
-    private fun resolveOneShot(
-        existing: FontOwnershipRecord,
-        current: FontSnapshot,
-        origin: FontApplyOrigin,
-    ): FontOwnershipRecord? =
-        when (origin) {
-            FontApplyOrigin.AUTOMATIC -> {
-                null
-            }
-
-            FontApplyOrigin.EXPLICIT -> {
-                FontOwnershipRecord(FontOwnershipStatus.OWNED, current, current)
-            }
-
-            FontApplyOrigin.ONE_SHOT -> {
-                if (current == existing.applied) {
-                    existing
-                } else {
-                    FontOwnershipRecord(FontOwnershipStatus.ONE_SHOT, current, current)
-                }
-            }
-        }
 
     private fun restoreSurface(
         surface: FontSurface,
@@ -181,34 +105,33 @@ internal class FontOwnership(
                     identities.hasUnconfirmedIdentity = true
                     return false
                 }
-        if (record.status == FontOwnershipStatus.RELEASED) return false
-        if (record.status == FontOwnershipStatus.ONE_SHOT && family == null) return false
-        val appliedFamily =
-            (record.applied as? FontSnapshot.Explicit)
-                ?.preferences
-                ?.families
-                ?.firstOrNull()
-                ?.name
-        if (family != null && !family.equals(appliedFamily, ignoreCase = true)) return false
-        val canRestore =
-            record.status == FontOwnershipStatus.OWNED || record.status == FontOwnershipStatus.ONE_SHOT
-        if (!canRestore || surface.capture(scheme) != record.applied) {
-            retainBackup(key, record, FontOwnershipStatus.RELEASED)
-            return false
-        }
-        val changed = writeOwned(surface, key, record.baseline, record)
-        state.fontOwnershipSnapshots.remove(key)
-        return changed
+        val decision =
+            when (val plan = FontOwnershipPolicy.prepareRestore(record, family)) {
+                FontRestorePlan.Skip -> return false
+                is FontRestorePlan.Release -> plan.decision
+                is FontRestorePlan.CheckCurrent -> plan.decide(surface.capture(scheme))
+            }
+        return applyDecision(surface, key, decision)
     }
 
-    private fun retainBackup(
+    private fun applyDecision(
+        surface: FontSurface,
         key: String,
-        record: FontOwnershipRecord,
-        status: FontOwnershipStatus,
-    ) {
-        state.fontOwnershipSnapshots[key] = FontOwnershipCodec.encode(record.copy(status = status))
-        if (record.status == FontOwnershipStatus.OWNED) identities.hasChangedPreferences = true
-    }
+        decision: FontOwnershipDecision,
+    ): Boolean =
+        when (decision) {
+            FontOwnershipDecision.Unchanged -> false
+            is FontOwnershipDecision.Retain -> {
+                state.fontOwnershipSnapshots[key] = FontOwnershipCodec.encode(decision.record)
+                if (decision.changedManagedPreferences) identities.hasChangedPreferences = true
+                false
+            }
+            is FontOwnershipDecision.Write -> {
+                val changed = writeOwned(surface, key, decision.target, decision.record)
+                if (decision.releaseAfterWrite) state.fontOwnershipSnapshots.remove(key)
+                changed
+            }
+        }
 
     private fun writeOwned(
         surface: FontSurface,
