@@ -985,6 +985,102 @@ class FontFieldWritesTest {
             assertEquals(replacement, withContext(fontEdt) { scheme.metaProperties[FONT_OWNERSHIP_ID_KEY] })
         }
 
+    @Test
+    fun studioRestoresTheFontsAndReleasesTheNewIdentityAfterRestart() =
+        runBlocking {
+            val scheme = withContext(fontEdt) { failingScheme().apply { name = "New font scheme" } }
+            val enrollment = captureEnrollment(scheme) { FontSchemeCensus(arrayOf(scheme)) }
+            withFontJournal { _, journal, work ->
+                assertEquals(OwnerApply.Completed, journal.apply(work, qualifies = { true }) { enrollment })
+            }
+            val reloaded =
+                withContext(fontEdt) {
+                    reloadScheme(scheme).apply {
+                        assertTrue(isUseLigatures)
+                        assertEquals(SCHEME_ID.toString(), metaProperties[FONT_OWNERSHIP_ID_KEY])
+                        afterCopy = { assertEquals(SCHEME_ID.toString(), metaProperties[FONT_OWNERSHIP_ID_KEY]) }
+                    }
+                }
+            val original = observeStudioProcess().getOrThrow()
+            val restarted = StudioProcess(original.pid + 1, original.startedAt)
+            withColdFontJournal(reloaded, restarted) { store, journal, work ->
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                assertTrue(work.journal.receipts.all { it.status == RestoreStatus.RESTORED })
+                assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            }
+            withContext(fontEdt) {
+                assertFalse(reloaded.isUseLigatures)
+                assertNull(reloaded.metaProperties[FONT_OWNERSHIP_ID_KEY])
+            }
+        }
+
+    @Test
+    fun studioKeepsTheIdentityOfAnAcceptedMetadataOnlyEnrollmentAfterRestart() =
+        runBlocking {
+            val scheme = withContext(fontEdt) { failingScheme().apply { name = "New font scheme" } }
+            val census = { FontSchemeCensus(arrayOf(scheme)) }
+            val enrollment = StudioFontSchemeEnrollment(scheme, SCHEME_ID, OPERATION_ID, null, fontEdt, census)
+            withFontJournal { store, journal, work ->
+                assertEquals(OwnerApply.Completed, journal.apply(work, qualifies = { true }) { enrollment })
+                val pending = work.journal
+                assertIs<CommitResult.Committed>(store.commit(pending.token, pending.candidate.runtime))
+            }
+            val reloaded = withContext(fontEdt) { reloadScheme(scheme) }
+            val original = observeStudioProcess().getOrThrow()
+            val restarted = StudioProcess(original.pid + 1, original.startedAt)
+            withColdFontJournal(reloaded, restarted) { store, journal, work ->
+                assertEquals(OwnerAcceptance.Completed, journal.accept(work))
+                assertEquals(JournalResult.Acknowledged, store.finishAccepted(work.journal.token))
+            }
+            assertEquals(SCHEME_ID.toString(), withContext(fontEdt) { reloaded.metaProperties[FONT_OWNERSHIP_ID_KEY] })
+        }
+
+    @Test
+    fun studioClosesEnrollmentRecoveryAfterRestartWhenTheIdWasAlreadyReleased() =
+        runBlocking {
+            val scheme = withContext(fontEdt) { failingScheme().apply { name = "New font scheme" } }
+            val census = { FontSchemeCensus(arrayOf(scheme)) }
+            val enrollment = StudioFontSchemeEnrollment(scheme, SCHEME_ID, OPERATION_ID, null, fontEdt, census)
+            withFontJournal { _, journal, work ->
+                assertEquals(OwnerApply.Completed, journal.apply(work, qualifies = { true }) { enrollment })
+                // Interrupt after the metadata restore but before its journal acknowledgement.
+                enrollment.restore(emptyList())
+            }
+            val reloaded = withContext(fontEdt) { reloadScheme(scheme) }
+            val original = observeStudioProcess().getOrThrow()
+            val restarted = StudioProcess(original.pid + 1, original.startedAt)
+            withColdFontJournal(reloaded, restarted) { store, journal, work ->
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            }
+            assertNull(withContext(fontEdt) { reloaded.metaProperties[FONT_OWNERSHIP_ID_KEY] })
+        }
+
+    @Test
+    fun enrollmentPreservesAnIdentityInstalledBeforeItsFirstNativeWrite() =
+        runBlocking {
+            val scheme = withContext(fontEdt) { failingScheme() }
+            val enrollment = captureEnrollment(scheme) { FontSchemeCensus(arrayOf(scheme)) }
+            val replacement = UUID.randomUUID().toString()
+            withContext(fontEdt) { scheme.metaProperties.setProperty(FONT_OWNERSHIP_ID_KEY, replacement) }
+
+            withFontJournal { store, journal, work ->
+                val applied = journal.apply(work, qualifies = { true }) { enrollment }
+                assertIs<OwnerApply.OwnerFailed>(applied)
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            }
+            withContext(fontEdt) {
+                assertEquals(replacement, scheme.metaProperties[FONT_OWNERSHIP_ID_KEY])
+                assertFalse(scheme.isUseLigatures)
+            }
+        }
+
+    private fun reloadScheme(scheme: FailingFontScheme): FailingFontScheme {
+        val bytes = JDOMUtil.writeElement(scheme.writeScheme())
+        return FailingFontScheme(scheme.parentScheme).apply { readExternal(JDOMUtil.load(bytes)) }
+    }
+
     private suspend fun captureEnrollment(
         scheme: FailingFontScheme,
         observe: () -> FontSchemeCensus,

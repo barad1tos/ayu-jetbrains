@@ -4,8 +4,10 @@ import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme
 import com.intellij.openapi.options.SchemeState
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.font.FontSchemeCensus
+import dev.ayuislands.font.canonicalFontSchemeId
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.NativeValue
 import dev.ayuislands.studio.persistence.PortableReceipt
@@ -16,26 +18,30 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /** Writes one new scheme ID, then uses it to qualify the ordinary Font field writes. */
-internal class StudioFontSchemeEnrollment(
-    private val scheme: AbstractColorsScheme,
-    schemeId: UUID,
-    operation: UUID,
-    private val fields: StudioFontFieldOperation?,
+internal class StudioFontSchemeEnrollment private constructor(
+    private val capturedScheme: AbstractColorsScheme?,
+    private var receipt: PortableReceipt,
+    private val fields: StudioOwnerOperation?,
     private val nativeDispatcher: CoroutineDispatcher,
     private val observeSchemes: () -> FontSchemeCensus,
+    private var attempted: Boolean = false,
 ) : StudioOwnerOperation {
-    private val id = schemeId.toString()
-    private val identity = NativeFieldIdentity(id, "font/scheme/ownership", operation.toString())
-    private var receipt =
-        PortableReceipt(
-            id = "$operation/$id/${identity.field}",
-            owner = EffectOwner.FONT,
-            identity = identity,
-            before = NativeValue.Absent,
-            lastWritten = StudioNativeEvidence.envelope(observeStudioProcess().getOrThrow(), RawValue.Text(id)),
-            status = RestoreStatus.PENDING,
-        )
-    private var attempted = false
+    constructor(
+        scheme: AbstractColorsScheme,
+        schemeId: UUID,
+        operation: UUID,
+        fields: StudioFontFieldOperation?,
+        nativeDispatcher: CoroutineDispatcher,
+        observeSchemes: () -> FontSchemeCensus,
+    ) : this(
+        scheme,
+        prepareReceipt(schemeId, operation),
+        fields,
+        nativeDispatcher,
+        observeSchemes,
+    )
+
+    private val id = receipt.identity.resource
 
     override val receipts: List<PortableReceipt>
         get() = listOf(receipt) + fields?.receipts.orEmpty()
@@ -43,6 +49,10 @@ internal class StudioFontSchemeEnrollment(
     override suspend fun apply(writes: StudioNativeWrite): Boolean {
         if (!writes.execute(nativeDispatcher, ::claimIdentity)) return false
         return fields?.apply(writes) ?: true
+    }
+
+    override suspend fun prepareRestore(blocked: List<PortableReceipt>) {
+        fields?.prepareRestore(blocked)
     }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation {
@@ -68,11 +78,12 @@ internal class StudioFontSchemeEnrollment(
     }
 
     private fun claimIdentity() {
+        val scheme = checkNotNull(capturedScheme) { "Cannot enroll a Font scheme during recovery" }
         val census = observeSchemes()
-        check(census.observed(scheme) && id !in census && readIdentity() == null) {
+        check(census.observed(scheme) && id !in census && readIdentity(scheme) == null) {
             "The Font scheme no longer qualifies for enrollment"
         }
-        check(prepareSchemeSave()) { "The Font scheme cannot persist an ownership ID" }
+        check(prepareSchemeSave(scheme)) { "The Font scheme cannot persist an ownership ID" }
         attempted = true
         scheme.metaProperties.setProperty(FONT_OWNERSHIP_ID_KEY, id)
         check(observeSchemes().uniqueScheme(id) === scheme) { "The Font scheme identity did not settle" }
@@ -82,21 +93,64 @@ internal class StudioFontSchemeEnrollment(
     private fun releaseIdentity(blocked: List<PortableReceipt>): RestoreStatus {
         if (!attempted) return RestoreStatus.RESTORED
         val census = observeSchemes()
+        val scheme = capturedScheme ?: census.uniqueScheme(id) as? AbstractColorsScheme
+        if (scheme == null) return if (id in census) RestoreStatus.UNAVAILABLE else RestoreStatus.RESTORED
         if (!census.observed(scheme) || StudioFontFieldReceipts.isBlocked(receipt, blocked)) {
             return RestoreStatus.UNAVAILABLE
         }
-        val current = readIdentity() ?: return RestoreStatus.RESTORED
+        val current = readIdentity(scheme) ?: return RestoreStatus.RESTORED
         if (current != id) return RestoreStatus.FOREIGN
-        if (census.uniqueScheme(id) !== scheme || !prepareSchemeSave()) return RestoreStatus.UNAVAILABLE
+        if (census.uniqueScheme(id) !== scheme || !prepareSchemeSave(scheme)) return RestoreStatus.UNAVAILABLE
         scheme.metaProperties.remove(FONT_OWNERSHIP_ID_KEY)
-        check(readIdentity() == null) { "Could not release the Font scheme identity" }
+        check(readIdentity(scheme) == null) { "Could not release the Font scheme identity" }
         return RestoreStatus.RESTORED
     }
 
-    private fun readIdentity(): Any? = scheme.metaProperties[FONT_OWNERSHIP_ID_KEY]
+    private fun readIdentity(scheme: AbstractColorsScheme): Any? = scheme.metaProperties[FONT_OWNERSHIP_ID_KEY]
 
-    private fun prepareSchemeSave(): Boolean {
+    private fun prepareSchemeSave(scheme: AbstractColorsScheme): Boolean {
         scheme.setSaveNeeded(true)
         return scheme.schemeState == SchemeState.POSSIBLY_CHANGED
+    }
+
+    companion object {
+        const val RECEIPT_FIELD = "font/scheme/ownership"
+
+        fun reattach(
+            receipt: PortableReceipt,
+            fields: StudioOwnerOperation,
+            nativeDispatcher: CoroutineDispatcher,
+            observeSchemes: () -> FontSchemeCensus,
+        ): StudioFontSchemeEnrollment =
+            StudioFontSchemeEnrollment(null, receipt, fields, nativeDispatcher, observeSchemes, attempted = true)
+
+        fun readOrigin(
+            receipt: PortableReceipt,
+            operation: UUID,
+        ): StudioProcess {
+            val identity = receipt.identity
+            val id = identity.resource
+            require(receipt.owner == EffectOwner.FONT && identity.ownerToken == operation.toString())
+            require(identity.field == RECEIPT_FIELD && canonicalFontSchemeId(id) == id)
+            require(receipt.id == "$operation/$id/$RECEIPT_FIELD" && receipt.before == NativeValue.Absent)
+            require(receipt.status != RestoreStatus.KEPT_AFTER_RESTART)
+            require(StudioNativeEvidence.readValue(receipt.lastWritten) == RawValue.Text(id))
+            return StudioNativeEvidence.readProcess(receipt.lastWritten)
+        }
+
+        private fun prepareReceipt(
+            schemeId: UUID,
+            operation: UUID,
+        ): PortableReceipt {
+            val id = schemeId.toString()
+            return PortableReceipt(
+                id = "$operation/$id/$RECEIPT_FIELD",
+                owner = EffectOwner.FONT,
+                identity = NativeFieldIdentity(id, RECEIPT_FIELD, operation.toString()),
+                before = NativeValue.Absent,
+                lastWritten = StudioNativeEvidence.envelope(observeStudioProcess().getOrThrow(), RawValue.Text(id)),
+                status = RestoreStatus.PENDING,
+            )
+        }
     }
 }
