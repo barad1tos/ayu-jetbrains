@@ -49,6 +49,7 @@ internal class StudioElementControls(
     private val toggles = StudioElementEditing.elements.associateWith(::elementCheckbox)
     private val modeSelection = AtomicProperty<GlowTabMode?>(null)
     private val heightSelection = AtomicProperty<Int?>(null)
+    private val heightReadout = JBLabel()
     private val syncGlow =
         JBCheckBox("Sync with glow width").apply {
             addActionListener { if (isEnabled) edit { StudioElementEditing.syncGlowWidth(it, isSelected) } }
@@ -168,6 +169,7 @@ internal class StudioElementControls(
         heightRow =
             row("Underline thickness") {
                 thickness = segmentedButton<Int?>(HEIGHTS) { text = "${it}px" }.bind(heightSelection)
+                cell(heightReadout)
             }
         syncRow = row { cell(syncGlow) }
     }
@@ -181,9 +183,13 @@ internal class StudioElementControls(
         rendering = true
         try {
             val showGeometry = !isIslandsUi && (settings.tabMode != GlowTabMode.OFF || !isLicensed)
-            val effectiveHeight = glowWidth.takeIf { settings.syncGlowWidth } ?: settings.underlineHeight
+            val linkedHeight = glowWidth.takeIf { settings.syncGlowWidth }
+            val effectiveHeight = linkedHeight ?: settings.underlineHeight
             modeSelection.set(settings.tabMode)
             heightSelection.set(effectiveHeight.takeIf { it in HEIGHTS })
+            heightReadout.text =
+                if (linkedHeight != null) "$effectiveHeight px from Glow" else "$effectiveHeight px saved"
+            heightReadout.isVisible = effectiveHeight !in HEIGHTS
             modeRow.visible(isIslandsUi)
             heightRow.visible(showGeometry)
             syncRow.visible(showGeometry)

@@ -26,4 +26,6 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testRotationAndQuickSwitcherSettingsStageAndReopen() = StudioAccentSettingsScenarios.editAccentRotation()
 
     fun testAccentElementsPreviewStageAndReopen() = StudioAccentSettingsScenarios.editAccentElements()
+
+    fun testAccentElementsShowsTheLinkedGlowWidth() = StudioAccentSettingsScenarios.linkedAccentWidth()
 }

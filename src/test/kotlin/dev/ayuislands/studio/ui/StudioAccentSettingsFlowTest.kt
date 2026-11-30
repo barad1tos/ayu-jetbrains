@@ -289,6 +289,10 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.previewAccentElements()
 
     @Test
+    fun `Accent Elements shows the linked width and keeps the manual value`() =
+        StudioAccentSettingsScenarios.linkedAccentWidth()
+
+    @Test
     fun `failed apply preserves newer native values`() = StudioAccentSettingsScenarios.restoreOwnedValues()
 
     @Test
@@ -506,6 +510,29 @@ internal object StudioAccentSettingsScenarios {
                 assertTrue(full.accessibleContext.accessibleAction.doAccessibleAction(0))
                 val styled = assertIs<ApplySettlement.Accepted>(reopened.applyDraft().settlement).document
                 assertEquals(listOf("glowTabMode"), changedAccentFields(accepted, styled))
+            }
+        }
+
+    fun linkedAccentWidth() =
+        exercise(legacyGlowWidth = 10) { fixture, host ->
+            host.toggleDisclosure("Accent Elements")
+            val before = fixture.stored()
+            val sync = host.button("Sync with glow width")
+            assertTrue(sync.isEnabled)
+            assertFalse(sync.isSelected)
+
+            sync.doClick()
+            assertTrue(host.hasVisibleText("10 px from Glow"))
+            assertEquals(before, fixture.stored())
+            host.cancel()
+            assertFalse(sync.isSelected)
+            assertFalse(host.hasVisibleText("10 px from Glow"))
+
+            sync.doClick()
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(listOf("tabUnderlineGlowSync"), changedAccentFields(before, accepted))
+            fixture.host(fixture.reopen()).use { reopened ->
+                assertTrue(reopened.hasVisibleText("10 px from Glow"))
             }
         }
 
@@ -1773,13 +1800,21 @@ internal object StudioAccentSettingsScenarios {
         systemExpanded: Boolean? = null,
         legacyChromeTint: Boolean = false,
         rotationEnabled: Boolean = true,
+        legacyGlowWidth: Int? = null,
         action: suspend (Fixture, StudioAccentSettingsHost) -> Unit,
     ) {
         runBlocking {
             val root = createTempDirectory("studio-accent")
             try {
                 Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-                    Fixture(root, dispatcher, systemExpanded, legacyChromeTint, rotationEnabled).use { fixture ->
+                    Fixture(
+                        root,
+                        dispatcher,
+                        systemExpanded,
+                        legacyChromeTint,
+                        rotationEnabled,
+                        legacyGlowWidth,
+                    ).use { fixture ->
                         withContext(edt) {
                             val defaults = UIManager.getDefaults()
                             val snapshots = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
@@ -1804,6 +1839,7 @@ internal object StudioAccentSettingsScenarios {
         systemExpanded: Boolean?,
         legacyChromeTint: Boolean,
         rotationEnabled: Boolean,
+        legacyGlowWidth: Int?,
     ) : AutoCloseable {
         private val queue = Mutex()
         private val defaultsOwner = UiDefaultsOwnership()
@@ -1815,6 +1851,8 @@ internal object StudioAccentSettingsScenarios {
         val originalUnderline: Color = Color.decode(MIGRATED_ACCENT)
         private val disclosureOption =
             systemExpanded?.let { """<option name="systemGroupExpanded" value="$it" />""" }.orEmpty()
+        private val glowWidthOption =
+            legacyGlowWidth?.let { """<option name="softWidth" value="$it" />""" }.orEmpty()
         private val chromeOptions =
             if (legacyChromeTint) {
                 """
@@ -1831,12 +1869,13 @@ internal object StudioAccentSettingsScenarios {
             """
             <application><component name="AyuIslandsSettings">
                 <option name="mirageAccent" value="$MIGRATED_ACCENT" />
-                <option name="glowEnabled" value="false" />
+                <option name="glowEnabled" value="${legacyGlowWidth != null}" />
                 <option name="glowShape" value="WAVEFORM" />
                 <option name="accentRotationEnabled" value="$rotationEnabled" />
                 <option name="accentRotationIntervalHours" value="6" />
                 <option name="accentRotationLastSwitchMs" value="1234" />
                 $disclosureOption
+                $glowWidthOption
                 $chromeOptions
             </component></application>
             """.trimIndent().encodeToByteArray()
