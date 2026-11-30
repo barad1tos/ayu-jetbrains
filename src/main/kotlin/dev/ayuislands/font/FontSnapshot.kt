@@ -29,6 +29,9 @@ internal enum class FontSurface {
             CONSOLE -> scheme.consoleFontPreferences
         }
 
+    fun explicitOwner(scheme: EditorColorsScheme): FontPreferences? =
+        if (isAvailable(scheme) && !inherits(scheme)) preferences(scheme) else null
+
     fun capture(scheme: EditorColorsScheme): FontSnapshot = capture(scheme, FontData::capture)
 
     fun captureExact(scheme: EditorColorsScheme): FontSnapshot = capture(scheme, FontData::captureExact)
@@ -66,18 +69,16 @@ internal enum class FontSurface {
     /** Apply one group to the still-explicit owner observed by the caller. */
     fun writeField(
         scheme: EditorColorsScheme,
-        field: FontPreferenceField,
         owner: FontPreferences,
-        expected: FontData,
-        target: FontData,
+        change: FontFieldChange,
+        beforeWrite: (FontWriteStep) -> Unit = {},
     ): Boolean {
-        check(isAvailable(scheme) && !inherits(scheme) && preferences(scheme) === owner) {
-            "Font preference owner changed"
-        }
+        check(explicitOwner(scheme) === owner) { "Font preference owner changed" }
+        val (field, expected, target) = change
         val actual = FontData.captureExact(owner)
         check(field.matches(actual, expected)) { "Font preference group changed" }
         if (field.matches(actual, target)) return false
-        val mutation = FontPreferenceWrite(owner, field, expected, target)
+        val mutation = FontPreferenceWrite(owner, change, beforeWrite)
         (scheme as? AbstractColorsScheme)?.setSaveNeeded(true)
         writePreferences(scheme, mutation)
         check(
