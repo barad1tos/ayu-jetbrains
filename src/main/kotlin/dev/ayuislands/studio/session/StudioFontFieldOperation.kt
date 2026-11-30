@@ -8,6 +8,7 @@ import dev.ayuislands.font.FontFieldRollback
 import dev.ayuislands.font.FontPreferenceField
 import dev.ayuislands.font.FontSchemeCensus
 import dev.ayuislands.font.FontSurface
+import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy
@@ -47,7 +48,9 @@ internal class StudioFontFieldOperation private constructor(
         withContext(nativeDispatcher) {
             for (group in groups.asReversed()) {
                 if (StudioReceiptPolicy.isTerminal(group.receipt)) continue
-                if (group.checkpoint.hasAttemptedWrite && (!ownsScheme() || group.isBlocked(blocked))) {
+                if (group.checkpoint.hasAttemptedWrite &&
+                    (!ownsScheme() || StudioFontFieldReceipts.isBlocked(group.receipt, blocked))
+                ) {
                     group.deferRestore()
                 } else {
                     group.restore()
@@ -84,13 +87,6 @@ internal class StudioFontFieldOperation private constructor(
                 }
             receipt = receipt.copy(status = status)
         }
-
-        fun isBlocked(receipts: List<PortableReceipt>): Boolean =
-            receipts.any {
-                !StudioReceiptPolicy.isTerminal(it) &&
-                    it.identity.resource == receipt.identity.resource &&
-                    it.identity.field == receipt.identity.field
-            }
     }
 
     companion object {
@@ -100,21 +96,24 @@ internal class StudioFontFieldOperation private constructor(
             targets: List<StudioFontFieldTarget>,
             nativeDispatcher: CoroutineDispatcher,
             observeSchemes: () -> FontSchemeCensus = { FontSchemeCensus(EditorColorsManager.getInstance().allSchemes) },
-        ): StudioFontFieldOperation? =
-            withContext(nativeDispatcher) {
+        ): StudioFontFieldOperation? {
+            val origin = observeStudioProcess().getOrThrow()
+            return withContext(nativeDispatcher) {
                 require(targets.distinctBy(StudioFontFieldTarget::surface).size == targets.size)
                 val scheme =
                     checkNotNull(observeSchemes().uniqueScheme(schemeId.toString())) { "Font scheme is unavailable" }
-                val groups = targets.flatMap { prepareTarget(scheme, schemeId, operation, it) }
+                val groups = targets.flatMap { prepareTarget(scheme, schemeId, operation, it, origin) }
                 if (groups.isEmpty()) return@withContext null
                 StudioFontFieldOperation(schemeId, scheme, groups, nativeDispatcher, observeSchemes)
             }
+        }
 
         private fun prepareTarget(
             scheme: EditorColorsScheme,
             schemeId: UUID,
             operation: UUID,
             target: StudioFontFieldTarget,
+            origin: StudioProcess,
         ): List<PreparedGroup> =
             FontPreferenceField.entries
                 .filter { it in target.fields }
@@ -122,7 +121,8 @@ internal class StudioFontFieldOperation private constructor(
                     val captured =
                         FontFieldCheckpoint.capture(scheme, target.surface, field, target.values)
                             ?: return@mapNotNull null
-                    val receipt = StudioFontFieldReceipts.prepare(schemeId, target.surface, operation, captured.change)
+                    val receipt =
+                        StudioFontFieldReceipts.prepare(schemeId, target.surface, operation, captured.change, origin)
                     PreparedGroup(captured, receipt)
                 }
     }
