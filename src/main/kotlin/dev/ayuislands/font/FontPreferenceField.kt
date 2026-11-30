@@ -28,6 +28,18 @@ internal enum class FontPreferenceField {
         data.families.map { it.name to it.size?.toRawBits() }
 }
 
+internal data class FontFieldChange(
+    val field: FontPreferenceField,
+    val before: FontData,
+    val target: FontData,
+)
+
+/** Exact before and intended after-values of one synchronous setter. */
+internal data class FontWriteStep(
+    val before: FontData,
+    val target: FontData,
+)
+
 /** Exact expected observations after each setter of the native family copy. */
 internal fun fontFamilyWriteStates(
     before: FontData,
