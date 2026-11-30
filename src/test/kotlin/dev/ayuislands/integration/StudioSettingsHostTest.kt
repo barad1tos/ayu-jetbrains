@@ -38,4 +38,8 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testProfileSelectionUpdatesGlowAndVcs() = StudioAccentSettingsScenarios.previewGlowAndVcsProfile()
 
     fun testLicenseLossKeepsGlowAndVcsDrafts() = StudioAccentSettingsScenarios.keepPremiumEffectDrafts()
+
+    fun testWorkspaceAndPluginsUseSharedSettingsDraft() = StudioAccentSettingsScenarios.editSharedTabs()
+
+    fun testLicenseLossKeepsSharedDraftsAndFreePluginEdits() = StudioAccentSettingsScenarios.keepPremiumSharedDrafts()
 }

@@ -77,6 +77,7 @@ import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioAcceptedInput
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioOverrideEdit
 import dev.ayuislands.studio.model.StudioPinKind
@@ -547,10 +548,7 @@ internal object StudioAccentSettingsScenarios {
             val vcs = host.button("Enable VCS color customization")
             assertFalse(glow.isSelected)
             assertFalse(vcs.isSelected)
-            val picker =
-                components(host.panel).filterIsInstance<JComboBox<*>>().single {
-                    it.itemCount > 0 && it.getItemAt(0) !is String
-                }
+            val picker = host.profilePicker()
             picker.selectedIndex = 1
             assertTrue(glow.isSelected)
             assertTrue(vcs.isSelected)
@@ -590,6 +588,102 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals(intended, button.isSelected)
             }
         }
+
+    fun editSharedTabs() =
+        exercise { fixture, host ->
+            val before = fixture.stored()
+            val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+            tabs.selectedIndex = StudioSettingsSection.WORKSPACE.ordinal
+            val scrollbar = host.button("Hide vertical scrollbar")
+            assertTrue(host.shows(scrollbar))
+            assertFalse(scrollbar.isSelected)
+            scrollbar.doClick()
+            tabs.selectedIndex = StudioSettingsSection.PLUGINS.ordinal
+            val ignore = host.button(".ignore syntax colors")
+            assertTrue(host.shows(ignore))
+            assertTrue(ignore.isSelected)
+            ignore.doClick()
+            host.profilePicker().selectedIndex = 1
+            assertTrue(scrollbar.isSelected)
+            assertFalse(ignore.isSelected)
+            assertEquals(before, fixture.stored())
+            host.cancel()
+            assertFalse(scrollbar.isSelected)
+            assertTrue(ignore.isSelected)
+            assertFalse(host.isModified)
+
+            tabs.selectedIndex = StudioSettingsSection.WORKSPACE.ordinal
+            scrollbar.doClick()
+            scrollbar.doClick()
+            assertFalse(host.isModified)
+            scrollbar.doClick()
+            tabs.selectedIndex = StudioSettingsSection.PLUGINS.ordinal
+            ignore.doClick()
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(
+                listOf("hideEditorVScrollbar"),
+                changedFieldNames(before.shared.workspace, accepted.shared.workspace),
+            )
+            assertEquals(
+                listOf("ignorePluginSyntaxColorsEnabled"),
+                changedFieldNames(before.shared.plugins, accepted.shared.plugins),
+            )
+            assertEquals(before.currents, accepted.currents)
+            assertEquals(before.catalog, accepted.catalog)
+            fixture.host(fixture.reopen()).use { reopened ->
+                assertTrue(reopened.button("Hide vertical scrollbar").isSelected)
+                assertFalse(reopened.button(".ignore syntax colors").isSelected)
+            }
+        }
+
+    fun keepPremiumSharedDrafts() =
+        exercise { fixture, host ->
+            val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+            for ((section, name) in listOf(
+                StudioSettingsSection.WORKSPACE to "Hide vertical scrollbar",
+                StudioSettingsSection.PLUGINS to "Chrome tint",
+            )) {
+                val before = fixture.stored()
+                tabs.selectedIndex = section.ordinal
+                val control = host.button(name)
+                control.doClick()
+                val intended = control.isSelected
+                fixture.appearanceLicensed = false
+                val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
+                assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
+                assertEquals(before, fixture.stored())
+                assertTrue(host.isModified)
+                assertFalse(control.isEnabled)
+                assertEquals(intended, control.isSelected)
+
+                fixture.appearanceLicensed = true
+                assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement)
+                assertFalse(host.isModified)
+                assertEquals(intended, control.isSelected)
+            }
+
+            fixture.appearanceLicensed = false
+            host.cancel()
+            tabs.selectedIndex = StudioSettingsSection.PLUGINS.ordinal
+            val ignore = host.button(".ignore syntax colors")
+            assertTrue(ignore.isEnabled)
+            ignore.doClick()
+            assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement)
+            assertFalse(host.isModified)
+        }
+
+    private fun changedFieldNames(
+        before: StudioFields,
+        after: StudioFields,
+    ): List<String> =
+        before.records.zip(after.records).mapNotNull { (old, new) ->
+            old.key.name.takeIf { old != new }
+        }
+
+    private fun StudioSettingsHost.profilePicker(): JComboBox<*> {
+        val controls = components(panel).filterIsInstance<StudioProfileControls>().single()
+        return components(controls).filterIsInstance<JComboBox<*>>().single()
+    }
 
     private fun StudioSettingsHost.stageGlowAndVcs(
         tabs: JTabbedPane,
@@ -1844,10 +1938,7 @@ internal object StudioAccentSettingsScenarios {
     fun previewApplyAndReopen() =
         exercise { fixture, host ->
             val initial = fixture.document
-            val picker =
-                components(host.panel).filterIsInstance<JComboBox<*>>().single {
-                    it.itemCount > 0 && it.getItemAt(0) !is String
-                }
+            val picker = host.profilePicker()
             assertEquals(MIGRATED_ACCENT, previewHex(host))
             picker.selectedIndex = 1
             assertNotEquals(MIGRATED_ACCENT, previewHex(host))
@@ -2430,8 +2521,6 @@ internal object StudioAccentSettingsScenarios {
                 listOf(
                     StudioSettingsSection.FONT,
                     StudioSettingsSection.SYNTAX,
-                    StudioSettingsSection.WORKSPACE,
-                    StudioSettingsSection.PLUGINS,
                 ).map { StudioSectionContent(it, JPanel()) {} },
                 if (observeRotation) coordinator(rotationAvailability) else settingsCoordinator,
                 StudioSettingsBindings(
@@ -2567,7 +2656,7 @@ internal object StudioAccentSettingsScenarios {
     private fun StudioSettingsHost.clickSwatch(hex: String) {
         components(panel)
             .filterIsInstance<JToggleButton>()
-            .single { it.accessibleContext.accessibleName.endsWith("($hex)") }
+            .single { shows(it) && it.accessibleContext.accessibleName.endsWith("($hex)") }
             .doClick()
     }
 }

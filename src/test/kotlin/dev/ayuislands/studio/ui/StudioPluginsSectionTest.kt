@@ -138,7 +138,11 @@ class StudioPluginsSectionTest {
             val chrome = checkbox(root, "Chrome tint")
             val alpha = descendants(root).filterIsInstance<JSlider>().single()
 
-            section.render(initial, StudioPluginsAvailability(false, false, false), isEditable = true)
+            section.render(
+                initial,
+                StudioPluginsAvailability(isLicensed = false, hasCodeGlance = false, hasIndentRainbow = false),
+                isEditable = true,
+            )
             assertTrue(checkbox(root, ".ignore syntax colors").isEnabled)
             assertFalse(visibleWithin(indent, root))
             assertFalse(chrome.isEnabled)
@@ -156,7 +160,7 @@ class StudioPluginsSectionTest {
             assertFalse(alpha.isEnabled)
             assertEquals(153, alpha.value)
             alpha.value = 51
-            button(root, "Unlock Pro").doClick()
+            button(root, "Unlock plugin integrations").doClick()
             val link =
                 descendants(root).filterIsInstance<AbstractButton>().single {
                     it.accessibleContext.accessibleName == "Indent Rainbow plugin page"

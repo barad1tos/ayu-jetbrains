@@ -298,7 +298,10 @@ class SyntaxOverlayLoaderTest {
         val l = SyntaxOverlayLoader()
 
         for (variant in listOf("Mirage", "Dark", "Light")) {
-            val baselineByName = l.loadBaselineForVariant(variant).entries.associate { it.key.externalName to it.value }
+            assertTrue(l.cachedBaselineForVariant(variant).isEmpty())
+            val baseline = l.loadBaselineForVariant(variant)
+            assertSame(baseline, l.cachedBaselineForVariant(variant))
+            val baselineByName = baseline.entries.associate { it.key.externalName to it.value }
             for (keyName in requiredKeys) {
                 val attributes =
                     baselineByName[keyName]

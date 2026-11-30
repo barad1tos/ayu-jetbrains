@@ -19,14 +19,14 @@ internal object IgnoreSyntaxColors {
         }
     }
 
-    private const val IGNORE_COMMENT_KEY = "IGNORE.COMMENT"
+    const val IGNORE_COMMENT_KEY = "IGNORE.COMMENT"
     private const val IGNORE_SECTION_KEY = "IGNORE.SECTION"
     private const val IGNORE_HEADER_KEY = "IGNORE.HEADER"
-    private const val IGNORE_NEGATION_KEY = "IGNORE.NEGATION"
+    const val IGNORE_NEGATION_KEY = "IGNORE.NEGATION"
     private const val IGNORE_BRACKET_KEY = "IGNORE.BRACKET"
     private const val IGNORE_SLASH_KEY = "IGNORE.SLASH"
     private const val IGNORE_SYNTAX_KEY = "IGNORE.SYNTAX"
-    private const val IGNORE_VALUE_KEY = "IGNORE.VALUE"
+    const val IGNORE_VALUE_KEY = "IGNORE.VALUE"
     private const val IGNORE_UNUSED_ENTRY_KEY = "IGNORE.UNUSED_ENTRY"
 
     private val DARK_STOCK =

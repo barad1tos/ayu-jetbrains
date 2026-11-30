@@ -167,12 +167,17 @@ internal class StudioPluginsControls(
     ) {
         for ((target, control) in toggles) {
             control.isSelected = settings.isEnabled(target)
-            when (target) {
-                EXTERNAL_CHROME_TINT -> control.applyPremiumLock(gate, editable)
-                CODE_GLANCE_INTEGRATION -> control.applyPremiumLock(gate, editable && codeGlanceVisible.get())
-                INDENT_RAINBOW_INTEGRATION -> control.applyPremiumLock(gate, editable && indentVisible.get())
-                INDENT_ERRORS -> control.applyPremiumLock(gate, editable && indentDetails.get())
-                else -> control.isEnabled = editable
+            val available =
+                when (target) {
+                    CODE_GLANCE_INTEGRATION -> codeGlanceVisible.get()
+                    INDENT_RAINBOW_INTEGRATION -> indentVisible.get()
+                    INDENT_ERRORS -> indentDetails.get()
+                    else -> true
+                }
+            if (target.requiresPro) {
+                control.applyPremiumLock(gate, editable && available)
+            } else {
+                control.isEnabled = editable && available
             }
         }
     }
@@ -219,7 +224,7 @@ internal class StudioPluginsControls(
     private fun Panel.buildIntegrationGroup() {
         group("Plugin Integrations") {
             row { comment(PLUGIN_LOCKED_DESCRIPTION) }.visibleIf(locked)
-            row { link("Unlock Pro") { if (locked.get()) unlock() } }.visibleIf(locked)
+            row { link("Unlock plugin integrations") { if (locked.get()) unlock() } }.visibleIf(locked)
             row { cell(toggles.getValue(IGNORE_SYNTAX_COLORS)).comment("Use Ayu colors for .ignore files") }
             row { cell(ignoreSample).align(Align.FILL).resizableColumn() }.visibleIf(ignoreSampleVisible)
             integrationRow(CODE_GLANCE_INTEGRATION, StudioPluginTarget.CODE_GLANCE, codeGlanceVisible)

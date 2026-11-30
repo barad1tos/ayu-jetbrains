@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.openapi.editor.colors.TextAttributesKey
+import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
@@ -11,6 +13,7 @@ import dev.ayuislands.settings.PreviewChromePainter
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.session.StudioPluginsSettings
+import dev.ayuislands.syntax.IgnoreSyntaxColors
 import java.awt.BasicStroke
 import java.awt.Color
 import java.awt.Dimension
@@ -33,6 +36,33 @@ internal data class StudioPluginsPreviewFacts(
     val nativeIgnore: StudioList<StudioPluginCodeLine>?,
     val ayuIgnore: StudioList<StudioPluginCodeLine>?,
 )
+
+internal data class StudioIgnoreSamples(
+    val native: StudioList<StudioPluginCodeLine>,
+    val ayu: StudioList<StudioPluginCodeLine>?,
+)
+
+/** Use the shipped colors and their stock counterparts for the illustrative .ignore sample. */
+internal fun prepareIgnoreSamples(
+    variantTag: String,
+    bundled: Map<TextAttributesKey, TextAttributes>,
+): StudioIgnoreSamples {
+    val stock = IgnoreSyntaxColors.resolve(emptyMap(), variantTag, isEnabled = false)
+    val ayu = ignoreSampleLines(bundled).takeIf { it.isNotEmpty() }
+    return StudioIgnoreSamples(ignoreSampleLines(stock), ayu)
+}
+
+private fun ignoreSampleLines(attributes: Map<TextAttributesKey, TextAttributes>): StudioList<StudioPluginCodeLine> =
+    StudioList(
+        listOf(
+            IgnoreSyntaxColors.IGNORE_COMMENT_KEY to "# Generated output",
+            IgnoreSyntaxColors.IGNORE_VALUE_KEY to "build/",
+            IgnoreSyntaxColors.IGNORE_NEGATION_KEY to "!gradlew",
+        ).mapNotNull { (name, text) ->
+            val style = attributes[TextAttributesKey.find(name)] ?: return@mapNotNull null
+            style.foregroundColor?.let { StudioPluginCodeLine(text, it, style.fontType) }
+        },
+    )
 
 internal data class StudioPluginsPreviewView(
     val ignore: StudioList<StudioPluginCodeLine>?,
@@ -77,7 +107,8 @@ internal object StudioPluginsPreview {
                 ?: IndentPalette.forExternalAccent(accent.value)
         val alpha = IndentPreset.effectiveAlpha(settings.indentPreset, settings.indentAlpha)
         return palette.toColorStrings(alpha, highlightErrors).map { encoded ->
-            Color(encoded.toUInt(HEX_RADIX).toInt(), true)
+            val argb = encoded.toUInt(HEX_RADIX).toInt()
+            JBColor(Color(argb, true), Color(argb, true))
         }
     }
 

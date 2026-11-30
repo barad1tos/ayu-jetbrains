@@ -77,6 +77,9 @@ class SyntaxOverlayLoader internal constructor(
     fun loadBaselineForVariant(variantName: String): Map<TextAttributesKey, TextAttributes> =
         baselineAttributes(variantName).attributes
 
+    internal fun cachedBaselineForVariant(variantName: String): Map<TextAttributesKey, TextAttributes> =
+        baselineCache[variantName]?.attributes.orEmpty()
+
     fun fallbacksFor(variantName: String): Map<String, String> =
         baselineAttributes(variantName).fallbackKeyNames + overlayAttributes(variantName).fallbackKeyNames
 
