@@ -1,5 +1,10 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.font.FontData
+import dev.ayuislands.font.FontFamily
+import dev.ayuislands.font.FontFieldChange
+import dev.ayuislands.font.FontPreferenceField
+import dev.ayuislands.font.FontSurface
 import dev.ayuislands.studio.migration.MigrationResult
 import dev.ayuislands.studio.migration.StudioLegacyMigration
 import dev.ayuislands.studio.model.AcceptanceObservation
@@ -46,6 +51,7 @@ import dev.ayuislands.studio.persistence.StudioLegacyCapture
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyCandidate
+import dev.ayuislands.studio.session.StudioFontFieldReceipts
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -55,6 +61,7 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -62,6 +69,84 @@ import kotlin.test.assertNull
 class StudioAppearanceStoreTest {
     @TempDir
     lateinit var directory: Path
+
+    @Test
+    fun `font field receipts survive reopening a prepared apply`() {
+        val initial = document()
+        val operation = UUID.randomUUID()
+        val scheme = UUID.randomUUID()
+        val candidate = initial.copy(header = initial.header.copy(revision = 1, transactionId = operation.toString()))
+        val before = nativeFont()
+        val familyChange =
+            FontFieldChange(
+                FontPreferenceField.FAMILIES,
+                before,
+                before.copy(
+                    effectiveFamilies = listOf("Monospaced"),
+                    families = listOf(FontFamily("Monospaced", 17.5f)),
+                    templateSize = 17.5f,
+                ),
+            )
+        val spacingChange = FontFieldChange(FontPreferenceField.SPACING, before, before.copy(lineSpacing = 1.5f))
+        val editor = StudioFontFieldReceipts.prepare(scheme, FontSurface.EDITOR, operation, familyChange)
+        val console = StudioFontFieldReceipts.prepare(scheme, FontSurface.CONSOLE, operation, spacingChange)
+        val token =
+            open().use { store ->
+                initialize(store, initial)
+                val plan = recovery(StudioList(listOf(EffectOwner.FONT)))
+                val prepared = assertIs<PrepareResult.Prepared>(store.prepare(0, candidate, plan)).token
+                assertEquals(JournalResult.Acknowledged, store.recordRecovery(prepared, listOf(editor, console)))
+                prepared
+            }
+
+        open().use { store ->
+            val loaded = assertIs<StoreLoad.Recovering>(store.load())
+            val receipts = loaded.journal.receipts
+            val editorEvidence = StudioFontFieldReceipts.decode(receipts[0], operation)
+            val consoleEvidence = StudioFontFieldReceipts.decode(receipts[1], operation)
+            assertEquals(listOf(editor, console), receipts)
+            assertEquals(scheme, editorEvidence.schemeId)
+            assertEquals(FontSurface.EDITOR, editorEvidence.surface)
+            assertEquals(FontSurface.CONSOLE, consoleEvidence.surface)
+            assertEquals(familyChange, editorEvidence.change)
+            assertEquals(spacingChange, consoleEvidence.change)
+            val recoveredBefore = editorEvidence.change.before
+            val storedSizes = recoveredBefore.families.map { it.size?.toRawBits() }
+            assertEquals(before.families.map { it.size?.toRawBits() }, storedSizes)
+            assertNull(recoveredBefore.families[2].size)
+            assertEquals(RestoreStatus.PENDING, editorEvidence.status)
+            assertEquals(CommitResolution.NotCommitted, store.resolveOutcome(token))
+            assertEquals(initial, loaded.document)
+        }
+    }
+
+    @Test
+    fun `font receipt decoder requires the original owner and payload`() {
+        val operation = UUID.randomUUID()
+        val before = nativeFont()
+        val change = FontFieldChange(FontPreferenceField.LIGATURES, before, before.copy(ligatures = true))
+        val receipt = StudioFontFieldReceipts.prepare(UUID.randomUUID(), FontSurface.EDITOR, operation, change)
+        assertFailsWith<IllegalArgumentException> { StudioFontFieldReceipts.decode(receipt, UUID.randomUUID()) }
+        val snapshot = assertIs<NativeValue.Present>(receipt.before)
+        val payload = assertIs<RawValue.OrderedMap>(snapshot.value)
+        val futureFields = payload.entries.map { if (it.key == "version") it.copy(value = RawValue.Integer(2)) else it }
+        val futureVersion = payload.copy(entries = StudioList(futureFields))
+        val invalid =
+            listOf(
+                receipt.copy(owner = EffectOwner.GLOW),
+                receipt.copy(id = "different"),
+                receipt.copy(identity = receipt.identity.copy(resource = "not-a-scheme-id")),
+                receipt.copy(identity = receipt.identity.copy(field = "font/EDITOR/UNKNOWN")),
+                receipt.copy(status = RestoreStatus.KEPT_AFTER_RESTART),
+                receipt.copy(before = NativeValue.Absent),
+                receipt.copy(lastWritten = NativeValue.Present(RawValue.Text("unknown format"))),
+                receipt.copy(before = NativeValue.Present(futureVersion)),
+                receipt.copy(lastWritten = receipt.before),
+            )
+        invalid.forEach { rejected ->
+            assertFailsWith<IllegalArgumentException> { StudioFontFieldReceipts.decode(rejected, operation) }
+        }
+    }
 
     @Test
     fun `prepared project Apply is recoverable before commit and reopens with its accepted draft baseline`() {
@@ -356,6 +441,22 @@ class StudioAppearanceStoreTest {
     }
 
     private fun open(): StudioAppearanceStore = StudioAppearanceStore(openStudioFiles(directory))
+
+    private fun nativeFont(): FontData =
+        FontData(
+            effectiveFamilies = listOf("Dialog", "Unavailable fallback", "Monospaced"),
+            families =
+                listOf(
+                    FontFamily("Dialog", 16.5f),
+                    FontFamily("Unavailable fallback", -0f),
+                    FontFamily("Monospaced", null),
+                ),
+            templateSize = 13.25f,
+            lineSpacing = 1.2f,
+            ligatures = false,
+            regularSubFamily = "Regular",
+            boldSubFamily = null,
+        )
 
     private fun initialize(
         store: StudioAppearanceStore,
