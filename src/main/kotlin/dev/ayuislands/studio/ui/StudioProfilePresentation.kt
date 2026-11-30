@@ -2,6 +2,7 @@ package dev.ayuislands.studio.ui
 
 import dev.ayuislands.studio.model.CatalogIntent
 import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.ProfileId
@@ -30,6 +31,7 @@ internal class StudioProfilePresentation(
     private val document: StudioDocument,
     private val work: SessionWork,
     private val currentDraft: DraftId,
+    private val restoredDrafts: Set<DraftId>,
 ) {
     fun view(
         preview: PreviewMode,
@@ -44,7 +46,11 @@ internal class StudioProfilePresentation(
                 ProfileRowData(definition, intents[definition.id].orEmpty())
             }
         val names = profiles.groupingBy { it.displayName }.eachCount()
-        val detached = work.drafts.filter { it.id != currentDraft && it.source == null }
+        val detached =
+            work.drafts.filter { draft ->
+                val restoredEdits = draft.id in restoredDrafts && draft.tracking.intent != DraftIntent.FULL_PROFILE
+                draft.id != currentDraft && (draft.source == null || restoredEdits)
+            }
         val detachedNames = detached.groupingBy { it.sourceName }.eachCount()
         val rows =
             buildList {
@@ -78,7 +84,7 @@ internal class StudioProfilePresentation(
         val selected = work.drafts.single { it.id == work.selected }
         val source = selected.source?.id
         val choice =
-            if (selected.id == currentDraft || source == null) {
+            if (selected.id == currentDraft || source == null || detached.any { it.id == selected.id }) {
                 StudioProfileChoice.Draft(selected.id)
             } else {
                 StudioProfileChoice.Profile(source)

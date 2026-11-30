@@ -139,6 +139,7 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.coroutineScope
@@ -1143,6 +1144,129 @@ internal object StudioAccentSettingsScenarios {
                 assertTrue((0 until picker.itemCount).any { index -> picker.getItemAt(index).toString() == name })
             }
         }
+
+    fun restoreSavedDraft() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val editedColor = "#5CCFE6"
+            val stored = fixture.saveRecoverableDraft(editedColor)
+            val orphan = stored.sessions.single()
+            fixture.host(stored).use { host ->
+                assertFalse(host.isModified)
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+                val menu = assertIs<JMenu>(host.profileAction("Restore saved draft"))
+                assertEquals(1, menu.itemCount)
+                host.clickSwatch(editedColor)
+                assertFalse(menu.isEnabled)
+                menu.getItem(0).doClick()
+                assertEquals(stored, fixture.stored())
+                host.cancel()
+                assertTrue(menu.isEnabled)
+                host.restoreAndPreview(menu.getItem(0), editedColor)
+                assertTrue(host.isModified)
+
+                val afterRestore = fixture.stored()
+                assertEquals(stored.currents, afterRestore.currents)
+                assertEquals(stored.catalog, afterRestore.catalog)
+                val retired = afterRestore.sessions.single { record -> record.id == orphan.id }
+                assertEquals(SessionAvailability.RETIRED, retired.availability)
+                val active = afterRestore.sessions.single { record -> record.availability == SessionAvailability.LIVE }
+                assertEquals(orphan.work, active.work)
+                assertNotEquals(orphan.id, active.id)
+                val current = components(host.panel).filterIsInstance<JToggleButton>().single { it.text == "Current" }
+                current.doClick()
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+
+                val applied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(editedColor, currentAccent(applied))
+                assertEquals(applied, fixture.reopen())
+            }
+        }
+
+    fun refreshStaleRecoveryMenu() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val editedColor = "#5CCFE6"
+            val orphaned = fixture.saveRecoverableDraft(editedColor)
+            fixture.host(orphaned).use { first ->
+                fixture.host(orphaned).use { second ->
+                    val available = assertIs<JMenu>(first.profileAction("Restore saved draft"))
+                    val stale = assertIs<JMenu>(second.profileAction("Restore saved draft"))
+                    first.restoreAndPreview(available.getItem(0), editedColor)
+                    val accepted = fixture.stored()
+                    val displayed = restoreError(stale.getItem(0))
+                    assertFalse(stale.isVisible)
+                    assertEquals("This saved draft is no longer available.", displayed)
+                    assertFalse(second.isModified)
+                    assertEquals(accepted, fixture.stored())
+                }
+            }
+        }
+
+    fun retrySavedDraftRestore() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val editedColor = "#5CCFE6"
+            val stored = fixture.saveRecoverableDraft(editedColor)
+            fixture.host(stored).use { host ->
+                val menu = assertIs<JMenu>(host.profileAction("Restore saved draft"))
+                fixture.failRestoreAcknowledgements()
+                assertEquals("Could not restore the saved draft. Try again.", restoreError(menu.getItem(0)))
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+                assertFalse(host.isModified)
+
+                host.restoreAndPreview(menu.getItem(0), editedColor)
+                val restored = fixture.stored()
+                assertEquals(stored.header.revision + 1, restored.header.revision)
+                assertEquals(stored.currents, restored.currents)
+                assertEquals(stored.catalog, restored.catalog)
+                val source = stored.sessions.single()
+                val retired = restored.sessions.single { record -> record.id == source.id }
+                val destination = restored.sessions.single { record -> record.availability == SessionAvailability.LIVE }
+                assertEquals(SessionAvailability.RETIRED, retired.availability)
+                assertEquals(source.work, destination.work)
+                assertTrue(host.isModified)
+                assertFalse(menu.isVisible)
+            }
+        }
+
+    private suspend fun restoreError(action: JMenuItem): String {
+        val message = CompletableDeferred<String>()
+        val previous =
+            TestDialogManager.setTestDialog { text ->
+                message.complete(text)
+                Messages.OK
+            }
+        return try {
+            action.doClick()
+            withTimeout(5.seconds) { message.await() }
+        } finally {
+            TestDialogManager.setTestDialog(previous)
+        }
+    }
+
+    private suspend fun StudioSettingsHost.restoreAndPreview(
+        restore: JMenuItem,
+        expectedColor: String,
+    ) {
+        val sample =
+            components(panel).filterIsInstance<JComponent>().single {
+                it.accessibleContext?.accessibleName == "Global accent sample"
+            }
+        val accessible = sample.accessibleContext
+        val restored = CompletableDeferred<Unit>()
+        val listener =
+            PropertyChangeListener {
+                if (previewHex(this) == expectedColor) restored.complete(Unit)
+            }
+        accessible.addPropertyChangeListener(listener)
+        try {
+            restore.doClick()
+            withTimeout(5.seconds) { restored.await() }
+        } finally {
+            accessible.removePropertyChangeListener(listener)
+        }
+    }
 
     private fun StudioSettingsHost.profileAction(label: String): JMenuItem {
         val button =
@@ -3027,6 +3151,14 @@ internal object StudioAccentSettingsScenarios {
                         ),
                     fonts = fontContext,
                     profileNamePrompt = { _, _, _, _ -> enteredProfileName },
+                    draftRecovery =
+                        StudioDraftRecoveryBinding(
+                            scope = CoroutineScope(edt),
+                            observeTarget = {
+                                TargetObservation(observedTarget, observedTargetGeneration, TargetPresence.ACTIVE)
+                            },
+                            restore = { request, attached -> write { drafts.restoreWithReadback(request, attached) } },
+                        ),
                 ),
                 createAccentSection = { editAccent, revealSystemRule ->
                     StudioAccentSection(
@@ -3046,6 +3178,21 @@ internal object StudioAccentSettingsScenarios {
         suspend fun stored(): StudioDocument =
             withContext(ioDispatcher) { assertIs<StoreLoad.Ready>(store.load()).document }
 
+        suspend fun saveRecoverableDraft(color: String): StudioDocument =
+            write {
+                val session = journalRecord(document)
+                val draft = session.work.drafts.single()
+                val selected = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, AccentHex.unsafeOf(color))
+                val saved =
+                    session.copy(
+                        generation = session.generation + 1,
+                        availability = SessionAvailability.RECOVERED,
+                        work = session.work.copy(drafts = StudioList(listOf(selected))),
+                    )
+                assertIs<DraftWriteResult.Saved>(drafts.save(saved, UUID.randomUUID().toString()))
+                assertIs<StoreLoad.Ready>(store.load()).document
+            }
+
         suspend fun storedDuringCleanup(): StudioDocument =
             withContext(ioDispatcher) {
                 requireNotNull(assertIs<StoreLoad.Recovering>(store.load()).document)
@@ -3056,6 +3203,15 @@ internal object StudioAccentSettingsScenarios {
                 files.arm(
                     IoEvent(IoOperation.REPLACE, "state.xml", IoBoundary.AFTER),
                     IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
+                )
+            }
+
+        suspend fun failRestoreAcknowledgements() =
+            withContext(ioDispatcher) {
+                files.arm(
+                    IoEvent(IoOperation.REPLACE, "state.xml", IoBoundary.AFTER),
+                    IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
+                    IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.AFTER),
                 )
             }
 

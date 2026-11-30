@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.openapi.ui.Messages
 import com.intellij.ui.components.ActionLink
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ChromeDecorationsProbe
@@ -14,6 +15,7 @@ import dev.ayuislands.studio.model.CatalogCommand
 import dev.ayuislands.studio.model.CatalogStage
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftRecord
+import dev.ayuislands.studio.model.DraftRestoreReadback
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.PreviewMode
@@ -38,6 +40,7 @@ import dev.ayuislands.studio.session.StudioChromeTintEditing
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
+import dev.ayuislands.studio.session.StudioDraftRecovery
 import dev.ayuislands.studio.session.StudioElementEditing
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioOverrideEdits
@@ -69,6 +72,7 @@ internal data class StudioSettingsBindings(
     val fonts: StudioFontContext = StudioFontContext.platform(),
     val syntaxContext: SettingsOpenContext = SettingsOpenContext.EMPTY,
     val profileNamePrompt: StudioProfileNamePrompt = ::askStudioProfileName,
+    val draftRecovery: StudioDraftRecoveryBinding? = null,
 )
 
 /** Binds native Settings sections to one global draft and acceptance coordinator. */
@@ -89,16 +93,70 @@ internal class StudioSettingsHost(
         }
     private val registration = coordinator.liveSettings.track(session)
     private var currentDraft = session.work.selected
+    private var restoredDrafts = emptySet<DraftId>()
     private var preview = PreviewMode.CURRENT
     private var section = StudioSettingsSection.ACCENT
     private var authority = AuthorityStatus.READY
     private var pendingAcceptance: Submission.Retained? = null
     private var pendingRetirement: String? = null
     private var isBusy = false
+    private var isClosed = false
     private val canEdit: Boolean
-        get() = !isBusy && (authority == AuthorityStatus.READY || hasAcceptedCleanup)
+        get() = !isClosed && !isBusy && (authority == AuthorityStatus.READY || hasAcceptedCleanup)
+    private val canRestoreDraft: Boolean
+        get() = canEdit && !isModified && pendingRetirement == null
+    private val recovery: StudioDraftRecoveryControls? =
+        bindings.draftRecovery?.let { binding ->
+            StudioDraftRecoveryControls(binding) { request ->
+                if (!canRestoreDraft) {
+                    false
+                } else {
+                    whileBusy {
+                        val attached = coordinator.liveSettings.attachedIds()
+                        when (val result = binding.restore(request, attached)) {
+                            is DraftRestoreReadback.Restored -> {
+                                document = result.document
+                                val baseline = newSession().work.drafts.single()
+                                currentDraft = baseline.id
+                                val record = result.record
+                                val recovered = record.work
+                                restoredDrafts = recovered.drafts.map { it.id }.toSet()
+                                session =
+                                    record.copy(
+                                        generation = record.generation + 1,
+                                        work = recovered.copy(drafts = StudioList(recovered.drafts + baseline)),
+                                    )
+                                preview = PreviewMode.DRAFT
+                                true
+                            }
+                            is DraftRestoreReadback.Failed -> {
+                                result.document?.takeIf { it.header != document.header }?.let { latest ->
+                                    document = latest
+                                    session = newSession()
+                                    currentDraft = session.work.selected
+                                    restoredDrafts = emptySet()
+                                    preview = PreviewMode.CURRENT
+                                }
+                                val stillOffered =
+                                    StudioDraftRecovery
+                                        .offers(document, coordinator.liveSettings.attachedIds())
+                                        .any { it.id == request.source }
+                                val message =
+                                    if (stillOffered) {
+                                        "Could not restore the saved draft. Try again."
+                                    } else {
+                                        "This saved draft is no longer available."
+                                    }
+                                Messages.showErrorDialog(panel, message, "Restore Saved Draft")
+                                false
+                            }
+                        }
+                    }
+                }
+            }
+        }
     private val profileMenu =
-        StudioProfileMenu(bindings.profileNamePrompt) { command ->
+        StudioProfileMenu(bindings.profileNamePrompt, recovery?.menu) { command ->
             if (!canEdit) {
                 false
             } else {
@@ -230,7 +288,8 @@ internal class StudioSettingsHost(
         get() = pendingAcceptance?.execution?.settlement is ApplySettlement.AcceptedCleanupPending
 
     override fun close() {
-        runCleanupSteps(fonts::close, syntax::close, { overrides?.close() }, registration::close)
+        isClosed = true
+        runCleanupSteps(fonts::close, syntax::close, { overrides?.close() }, { recovery?.close() }, registration::close)
     }
 
     suspend fun apply(
@@ -317,6 +376,7 @@ internal class StudioSettingsHost(
                     // A failed acknowledgement still detaches this draft from the view.
                     session = newSession()
                     currentDraft = session.work.selected
+                    restoredDrafts = emptySet()
                     preview = PreviewMode.CURRENT
                     retirement
                 }
@@ -330,14 +390,14 @@ internal class StudioSettingsHost(
         }
 
     private suspend fun <T> whileBusy(action: suspend () -> T): T {
-        check(SwingUtilities.isEventDispatchThread() && !isBusy) { "The Studio view is busy or not on EDT" }
+        check(SwingUtilities.isEventDispatchThread() && !isBusy && !isClosed) { "The Studio view is unavailable" }
         isBusy = true
         return try {
             render()
             action()
         } finally {
             isBusy = false
-            render()
+            if (!isClosed) render()
         }
     }
 
@@ -497,13 +557,20 @@ internal class StudioSettingsHost(
                 isEditable,
             ),
         )
-        val profiles = StudioProfilePresentation(document, work, currentDraft).view(preview, isEditable, isBusy)
+        val profilePresentation = StudioProfilePresentation(document, work, currentDraft, restoredDrafts)
+        val profiles = profilePresentation.view(preview, isEditable, isBusy)
         val destination =
             selected.source?.let { source ->
                 val choice = StudioProfileChoice.Profile(source.id)
                 profiles.rows.single { it.choice == choice }
             }
         profileMenu.render(selected.id, destination, work.catalog, isEditable)
+        recovery?.render(
+            document,
+            session.target,
+            coordinator.liveSettings.attachedIds(),
+            canRestoreDraft,
+        )
         target.render(
             StudioSettingsView(
                 profiles,

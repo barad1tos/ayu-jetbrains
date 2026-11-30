@@ -14,6 +14,8 @@ internal class StudioLiveSessions {
 
     fun snapshot(): StudioList<StudioSessionRecord> = synchronized(sessions) { StudioList(sessions.values) }
 
+    fun attachedIds(): Set<String> = synchronized(sessions) { sessions.values.map { it.id }.toSet() }
+
     inner class Registration : AutoCloseable {
         fun update(session: StudioSessionRecord) {
             synchronized(sessions) {

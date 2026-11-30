@@ -17,6 +17,7 @@ import javax.swing.JPopupMenu
 /** Explicit commands from the profile menu capture the selected draft for the shared Settings session. */
 internal class StudioProfileMenu(
     private val namePrompt: StudioProfileNamePrompt,
+    savedDrafts: JMenu? = null,
     private val stage: (CatalogCommand) -> Boolean,
 ) : JPopupMenu() {
     private var draft: DraftId? = null
@@ -27,6 +28,10 @@ internal class StudioProfileMenu(
     private val rename = addItem("Rename profile…", ::renameProfile)
     private val remove = addItem("Remove profile…", ::removeProfile)
     private val undo = JMenu("Undo profile change").also { add(it) }
+
+    init {
+        savedDrafts?.let { add(it) }
+    }
 
     fun render(
         selectedDraft: DraftId,

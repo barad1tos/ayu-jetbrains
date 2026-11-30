@@ -23,6 +23,18 @@ internal data class DraftRestore(
     val target: TargetObservation,
 )
 
+internal sealed interface DraftRestoreReadback {
+    data class Restored(
+        val document: StudioDocument,
+        val record: StudioSessionRecord,
+    ) : DraftRestoreReadback
+
+    data class Failed(
+        val code: String,
+        val document: StudioDocument?,
+    ) : DraftRestoreReadback
+}
+
 internal sealed interface DraftWriteResult {
     data class Saved(
         val revision: Long,

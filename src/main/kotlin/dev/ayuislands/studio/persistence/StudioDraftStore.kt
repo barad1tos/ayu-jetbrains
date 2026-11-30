@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.persistence
 
 import dev.ayuislands.studio.model.DraftRestore
+import dev.ayuislands.studio.model.DraftRestoreReadback
 import dev.ayuislands.studio.model.DraftWritePlan
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.SessionAvailability
@@ -119,6 +120,41 @@ internal class StudioDraftStore(
             is StoreLoad.Recovering -> DraftWriteResult.Failed(RECOVERY_REQUIRED)
             StoreLoad.Empty -> DraftWriteResult.Failed(STORE_NOT_INITIALIZED)
         }
+    }
+
+    /** Called under the same application queue as other draft writes. */
+    fun restoreWithReadback(
+        request: DraftRestore,
+        attached: Set<String>,
+    ): DraftRestoreReadback {
+        val before = readReady()
+        if (request.source in attached || request.session in attached) {
+            return DraftRestoreReadback.Failed("draft-conflict", before)
+        }
+        readRestore(before, request)?.let { return it }
+        val written = restore(request, attached)
+        val observed = readReady()
+        readRestore(observed, request)?.let { return it }
+        val code = (written as? DraftWriteResult.Failed)?.code ?: "restore-unconfirmed"
+        return DraftRestoreReadback.Failed(code, observed)
+    }
+
+    private fun readReady(): StudioDocument? = (store.load() as? StoreLoad.Ready)?.document
+
+    private fun readRestore(
+        document: StudioDocument?,
+        request: DraftRestore,
+    ): DraftRestoreReadback.Restored? {
+        if (document?.header?.transactionId != request.transaction) return null
+        val source = document.sessions.singleOrNull { it.id == request.source }
+        if (source?.availability != SessionAvailability.RETIRED) return null
+        val restored =
+            document.sessions.singleOrNull {
+                it.id == request.session &&
+                    it.target == request.target.target &&
+                    it.availability == SessionAvailability.LIVE
+            } ?: return null
+        return DraftRestoreReadback.Restored(document, restored)
     }
 
     /** Retains the exact work as a retirement watermark; registered bindings cannot be discarded here. */
