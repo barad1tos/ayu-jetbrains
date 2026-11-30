@@ -42,4 +42,8 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testWorkspaceAndPluginsUseSharedSettingsDraft() = StudioAccentSettingsScenarios.editSharedTabs()
 
     fun testLicenseLossKeepsSharedDraftsAndFreePluginEdits() = StudioAccentSettingsScenarios.keepPremiumSharedDrafts()
+
+    fun testFontUsesTheSettingsDraftForEnableAndReapply() = StudioAccentSettingsScenarios.editFontTab()
+
+    fun testFontInventoryRefreshAfterCancelKeepsTheDraftClean() = StudioAccentSettingsScenarios.refreshFontInventory()
 }

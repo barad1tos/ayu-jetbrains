@@ -41,7 +41,7 @@ internal data class StudioFontAppearance(
 internal data class StudioFontView(
     val current: StudioFontAppearance,
     val draft: StudioFontAppearance,
-    val availability: StudioFontAvailability,
+    val availability: StudioFontAvailability?,
     val editable: Boolean,
     val system: StudioFields,
     val manualInstall: Boolean,
@@ -108,11 +108,11 @@ internal class StudioFontSection(
     fun render(view: StudioFontView) {
         val current = StudioFontProjection.settings(view.current.appearance)
         val draft = StudioFontProjection.settings(view.draft.appearance)
-        currentSample = sample(current, view.availability, view.current.accent)
-        draftSample = sample(draft, view.availability, view.draft.accent)
+        currentSample = view.availability?.let { sample(current, it, view.current.accent) }
+        draftSample = view.availability?.let { sample(draft, it, view.draft.accent) }
         controls.render(
             draft,
-            view.availability,
+            view.availability ?: NO_FONT_OBSERVATIONS,
             view.editable,
             view.manualInstall,
             StudioFontTerminalPolicy.selected(view.system),
@@ -143,3 +143,5 @@ internal class StudioFontSection(
         return StudioFontSample(settings, family, installed, accent)
     }
 }
+
+private val NO_FONT_OBSERVATIONS = StudioFontAvailability(emptyMap(), emptyList())

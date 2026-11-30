@@ -65,6 +65,7 @@ internal data class StudioSettingsBindings(
     val chromeSupport: () -> ChromeSupport = ChromeDecorationsProbe::probe,
     val isAppearanceLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
     val accentElements: StudioElementContext = StudioElementContext(),
+    val fonts: StudioFontContext = StudioFontContext.platform(),
 )
 
 /** Binds native Settings sections to one global draft and acceptance coordinator. */
@@ -128,6 +129,7 @@ internal class StudioSettingsHost(
     private val resetAccent = ActionLink("Reset accent to default…") { accent.reset() }
     private val profileSections = StudioProfileSections(::replaceDraft, ::stageDraft, ::disclosure)
     private val sharedSections = StudioSharedSections(variant, { document.shared }, { session.work }, ::update)
+    private val fonts = StudioFontComposition(bindings.fonts, ::stageDraft, sharedSections::stageSystem) { render() }
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -160,6 +162,7 @@ internal class StudioSettingsHost(
         StudioSettingsPanel(
             buildList {
                 add(accentContent)
+                add(fonts.content)
                 addAll(profileSections.content)
                 addAll(sharedSections.content)
                 addAll(otherSections)
@@ -170,7 +173,10 @@ internal class StudioSettingsHost(
                 preview = mode
                 render()
             },
-            selectSection = { section = it },
+            selectSection = {
+                section = it
+                if (it == StudioSettingsSection.FONT) fonts.open()
+            },
             openCommunityLink = openCommunityLink,
         ).also { render(it) }
 
@@ -184,6 +190,7 @@ internal class StudioSettingsHost(
         get() = pendingAcceptance?.execution?.settlement is ApplySettlement.AcceptedCleanupPending
 
     override fun close() {
+        fonts.close()
         overrides?.close()
         registration.close()
     }
@@ -414,6 +421,7 @@ internal class StudioSettingsHost(
         val themeSettings = StudioThemeEditing.project(document.shared.system, work.shared)
         theme.render(themeSettings, draftPolicy, isEditable)
         val isLicensed = bindings.isAppearanceLicensed()
+        fonts.render(accentView, sharedSections.system())
         profileSections.render(accentView, isLicensed)
         sharedSections.render(accentView, isLicensed)
         chromeTinting.render(selected, isEditable, isLicensed)

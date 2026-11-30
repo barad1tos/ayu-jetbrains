@@ -4,6 +4,7 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.ui.components.ActionLink
 import dev.ayuislands.font.FontCatalog
+import dev.ayuislands.font.FontDetector
 import dev.ayuislands.font.FontPreset
 import dev.ayuislands.font.FontStatus
 import dev.ayuislands.font.FontWeight
@@ -24,14 +25,23 @@ import dev.ayuislands.studio.ui.StudioCuratedFont
 import dev.ayuislands.studio.ui.StudioFontAction
 import dev.ayuislands.studio.ui.StudioFontAppearance
 import dev.ayuislands.studio.ui.StudioFontAvailability
+import dev.ayuislands.studio.ui.StudioFontContext
 import dev.ayuislands.studio.ui.StudioFontOperation
 import dev.ayuislands.studio.ui.StudioFontSection
 import dev.ayuislands.studio.ui.StudioFontView
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Rule
 import org.junit.Test
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.GraphicsEnvironment
 import java.awt.image.BufferedImage
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
@@ -42,10 +52,34 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class StudioFontSectionTest {
     @get:Rule
     val app = ApplicationRule()
+
+    @Test
+    fun `platform font inventory observes an external install after the detector was warmed`() =
+        runBlocking {
+            val family = FontPreset.AMBIENT.fontAliases.first()
+            val environment = mockk<GraphicsEnvironment>()
+            mockkStatic(GraphicsEnvironment::class)
+            try {
+                every { GraphicsEnvironment.getLocalGraphicsEnvironment() } returns environment
+                every { environment.availableFontFamilyNames } returns arrayOf("Monospaced")
+                FontDetector.invalidateCache()
+                assertFalse(FontDetector.isFamilyInstalled(family))
+                every { environment.availableFontFamilyNames } returns arrayOf("Monospaced", family)
+
+                val completed = CompletableDeferred<StudioFontAvailability?>()
+                StudioFontContext.platform().requestAvailability { completed.complete(it) }
+                val observed = checkNotNull(withTimeout(5.seconds) { completed.await() })
+                assertEquals(family, observed.curated[FontPreset.AMBIENT]?.family)
+            } finally {
+                unmockkStatic(GraphicsEnvironment::class)
+                FontDetector.invalidateCache()
+            }
+        }
 
     @Test
     fun `current and draft show different typography in the same sample before apply`() =
