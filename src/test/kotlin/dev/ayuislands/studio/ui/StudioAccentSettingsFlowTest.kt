@@ -5,6 +5,8 @@ import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.testFramework.TestActionEvent
 import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.ActionLink
@@ -419,7 +421,7 @@ internal object StudioAccentSettingsScenarios {
         }
 
     fun editAccentRotation() =
-        exercise(systemExpanded = true, rotationEnabled = false) { fixture, _ ->
+        exercise(systemExpanded = true, legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, _ ->
             val before = fixture.stored()
             fixture.host(before, systemAppearanceAvailable = true, observeRotation = true).use { host ->
                 host.toggleDisclosure("Quick Switcher")
@@ -535,6 +537,92 @@ internal object StudioAccentSettingsScenarios {
                 assertTrue(reopened.hasVisibleText("10 px from Glow"))
             }
         }
+
+    fun resetAccent() =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, _ ->
+            val before = fixture.stored()
+            fixture.host(before, systemAppearanceAvailable = true).use { host ->
+                val follow = host.button("Follow system accent color")
+                follow.doClick()
+                val baseline = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(SystemAccentPolicy.FORCE_OFF, baseline.shared.systemAccentPolicy)
+                val reset = host.button("Reset accent to default…")
+                assertTrue(host.shows(reset))
+
+                reset.answerReset(Messages.NO)
+                assertTrue(follow.isSelected)
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+                assertFalse(host.isModified)
+
+                reset.answerReset(Messages.YES)
+                assertFalse(follow.isSelected)
+                assertEquals(AyuVariant.MIRAGE.defaultAccent, previewHex(host))
+                host.button("Current").doClick()
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+                assertEquals(baseline, fixture.stored())
+                host.cancel()
+                assertTrue(follow.isSelected)
+                assertFalse(host.isModified)
+                assertEquals(baseline.currents, fixture.stored().currents)
+
+                reset.answerReset(Messages.YES)
+                val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(
+                    setOf("mirageAccent", "followSystemAccent"),
+                    changedAccentFields(baseline, accepted).toSet(),
+                )
+                assertEquals("", StudioAccentEditing.stored(accepted.currents.global.appearance, AyuVariant.MIRAGE))
+                assertEquals(baseline.shared, accepted.shared)
+                assertEquals(baseline.catalog, accepted.catalog)
+            }
+            fixture.host(fixture.reopen(), systemAppearanceAvailable = true).use { reopened ->
+                assertFalse(reopened.button("Follow system accent color").isSelected)
+                assertEquals(AyuVariant.MIRAGE.defaultAccent, previewHex(reopened))
+                reopened.button("Reset accent to default…").answerReset(Messages.YES)
+                assertFalse(reopened.isModified)
+            }
+        }
+
+    fun resetRetainedAccent() =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false, color = "")) { fixture, _ ->
+            UIManager.put(AccentUiKeys.TAB_UNDERLINE, Color.decode(PINNED_ACCENT))
+            val before = fixture.closePinnedProject()
+            val defaultAccent = AyuVariant.MIRAGE.defaultAccent
+            assertNull(StudioAccentEditing.stored(before.currents.global.appearance, AyuVariant.MIRAGE))
+            fixture.host(before).use { host ->
+                assertEquals(PINNED_ACCENT, previewHex(host))
+                val reset = host.button("Reset accent to default…")
+                reset.answerReset(Messages.YES)
+                assertTrue(host.isModified)
+                assertEquals(defaultAccent, previewHex(host))
+                assertEquals(before, fixture.stored())
+                host.cancel()
+                assertEquals(PINNED_ACCENT, previewHex(host))
+
+                reset.answerReset(Messages.YES)
+                val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertNull(accepted.runtime.effectiveContinuation?.accent)
+                assertEquals(before.currents.global.appearance, accepted.currents.global.appearance)
+                assertEquals(before.currents.projects, accepted.currents.projects)
+                assertEquals(before.shared, accepted.shared)
+                assertEquals(Color.decode(defaultAccent).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+            }
+            fixture.host(fixture.reopen()).use { assertEquals(defaultAccent, previewHex(it)) }
+        }
+
+    private fun AbstractButton.answerReset(answer: Int) {
+        val previous =
+            TestDialogManager.setTestDialog { message ->
+                assertTrue(message.contains("current variant"))
+                assertTrue(message.contains("Follow system accent"))
+                answer
+            }
+        try {
+            doClick()
+        } finally {
+            TestDialogManager.setTestDialog(previous)
+        }
+    }
 
     private suspend fun previewAccentElements(
         fixture: Fixture,
@@ -1796,11 +1884,16 @@ internal object StudioAccentSettingsScenarios {
             assertFalse(host.isModified)
         }
 
+    private data class LegacyAccentOptions(
+        val rotationEnabled: Boolean = true,
+        val color: String = MIGRATED_ACCENT,
+    )
+
     private fun exercise(
         systemExpanded: Boolean? = null,
         legacyChromeTint: Boolean = false,
-        rotationEnabled: Boolean = true,
         legacyGlowWidth: Int? = null,
+        legacyAccent: LegacyAccentOptions = LegacyAccentOptions(),
         action: suspend (Fixture, StudioAccentSettingsHost) -> Unit,
     ) {
         runBlocking {
@@ -1812,8 +1905,8 @@ internal object StudioAccentSettingsScenarios {
                         dispatcher,
                         systemExpanded,
                         legacyChromeTint,
-                        rotationEnabled,
                         legacyGlowWidth,
+                        legacyAccent,
                     ).use { fixture ->
                         withContext(edt) {
                             val defaults = UIManager.getDefaults()
@@ -1838,8 +1931,8 @@ internal object StudioAccentSettingsScenarios {
         private val ioDispatcher: CoroutineDispatcher,
         systemExpanded: Boolean?,
         legacyChromeTint: Boolean,
-        rotationEnabled: Boolean,
         legacyGlowWidth: Int?,
+        legacyAccent: LegacyAccentOptions,
     ) : AutoCloseable {
         private val queue = Mutex()
         private val defaultsOwner = UiDefaultsOwnership()
@@ -1848,7 +1941,7 @@ internal object StudioAccentSettingsScenarios {
         private var drafts = StudioDraftStore(store)
         private val options = root.resolve("options")
         private val settings: Path = options.resolve("ayuIslands.xml")
-        val originalUnderline: Color = Color.decode(MIGRATED_ACCENT)
+        val originalUnderline: Color = Color.decode(legacyAccent.color.ifEmpty { AyuVariant.MIRAGE.defaultAccent })
         private val disclosureOption =
             systemExpanded?.let { """<option name="systemGroupExpanded" value="$it" />""" }.orEmpty()
         private val glowWidthOption =
@@ -1868,10 +1961,10 @@ internal object StudioAccentSettingsScenarios {
         val legacy =
             """
             <application><component name="AyuIslandsSettings">
-                <option name="mirageAccent" value="$MIGRATED_ACCENT" />
+                <option name="mirageAccent" value="${legacyAccent.color}" />
                 <option name="glowEnabled" value="${legacyGlowWidth != null}" />
                 <option name="glowShape" value="WAVEFORM" />
-                <option name="accentRotationEnabled" value="$rotationEnabled" />
+                <option name="accentRotationEnabled" value="${legacyAccent.rotationEnabled}" />
                 <option name="accentRotationIntervalHours" value="6" />
                 <option name="accentRotationLastSwitchMs" value="1234" />
                 $disclosureOption
@@ -1998,7 +2091,7 @@ internal object StudioAccentSettingsScenarios {
 
         suspend fun closePinnedProject(rotatedColor: String? = null): StudioDocument {
             val key = StudioProjectKey("/work/a")
-            val before = saveProjectAppearance(MIGRATED_ACCENT, key, rotatedColor)
+            val before = saveProjectAppearance(null, key, rotatedColor)
             val target = StudioTarget.Project(key)
             val current = requireNotNull(StudioTargets.current(before, target))
             val observation =
@@ -2055,19 +2148,18 @@ internal object StudioAccentSettingsScenarios {
                 .single { it.key.name == "projectAccents" }
 
         suspend fun saveProjectAppearance(
-            color: String,
+            color: String?,
             key: StudioProjectKey = StudioProjectKey("/workspace/project"),
             rotatedColor: String? = null,
         ): StudioDocument =
             write {
                 val draft = journalRecord(document).work.drafts.single()
                 val appearance =
-                    StudioAccentEditing
-                        .choose(
-                            draft,
-                            AyuVariant.MIRAGE,
-                            AccentHex.unsafeOf(color),
-                        ).appearance
+                    if (color == null) {
+                        draft.appearance
+                    } else {
+                        StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, AccentHex.unsafeOf(color)).appearance
+                    }
                 val project =
                     StudioProjectRecord(key, "Project", document.currents.global.copy(appearance = appearance))
                 val owner = RuntimeOwner(StudioTarget.Project(key), project.current.revision)

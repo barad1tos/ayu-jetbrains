@@ -28,4 +28,8 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testAccentElementsPreviewStageAndReopen() = StudioAccentSettingsScenarios.editAccentElements()
 
     fun testAccentElementsShowsTheLinkedGlowWidth() = StudioAccentSettingsScenarios.linkedAccentWidth()
+
+    fun testResetAccentRequiresConfirmationAndApply() = StudioAccentSettingsScenarios.resetAccent()
+
+    fun testResetAccentReplacesTheRetainedProjectColor() = StudioAccentSettingsScenarios.resetRetainedAccent()
 }
