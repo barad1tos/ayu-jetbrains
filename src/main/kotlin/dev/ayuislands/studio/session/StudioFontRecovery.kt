@@ -146,7 +146,14 @@ internal class StudioFontRecovery private constructor(
                         byId[StudioFontFieldReceipts.restoreId(receipt)]?.let {
                             Restoration(it, StudioFontFieldReceipts.decodeRestore(it, receipt, operation))
                         }
-                    RecoveryGroup(receipt, evidence, restoration)
+                    // Font fields cannot start before the journal acknowledges the new identity.
+                    val original =
+                        if (enrollment?.status == RestoreStatus.PENDING && receipt.status == RestoreStatus.PENDING) {
+                            receipt.copy(status = RestoreStatus.RESTORED)
+                        } else {
+                            receipt
+                        }
+                    RecoveryGroup(original, evidence, restoration)
                 }
             val enrollmentOrigin =
                 enrollment?.let { receipt ->

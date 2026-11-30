@@ -46,10 +46,10 @@ internal class StudioFontSchemeEnrollment private constructor(
     override val receipts: List<PortableReceipt>
         get() = listOf(receipt) + fields?.receipts.orEmpty()
 
-    override suspend fun apply(writes: StudioNativeWrite): Boolean {
-        if (!writes.execute(nativeDispatcher, ::claimIdentity)) return false
-        return fields?.apply(writes) ?: true
-    }
+    override suspend fun applyPrerequisite(writes: StudioNativeWrite): Boolean =
+        writes.execute(nativeDispatcher, ::claimIdentity)
+
+    override suspend fun apply(writes: StudioNativeWrite): Boolean = fields?.apply(writes) ?: true
 
     override suspend fun prepareRestore(blocked: List<PortableReceipt>) {
         fields?.prepareRestore(blocked)

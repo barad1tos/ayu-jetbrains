@@ -901,13 +901,12 @@ class FontFieldWritesTest {
         }
 
     @Test
-    fun enrollmentLeavesTheSchemeUntouchedWhenTheApplyLeaseIsLostBeforeWrites() =
+    fun studioRecoversEnrollmentInterruptedBeforeItsFirstNativeWrite() =
         runBlocking {
-            val scheme = withContext(fontEdt) { failingScheme() }
+            val scheme = withContext(fontEdt) { failingScheme().apply { name = "New font scheme" } }
             val census = { FontSchemeCensus(arrayOf(scheme)) }
             val enrollment = captureEnrollment(scheme, census)
             val editor = FontSurface.EDITOR
-            val original = withContext(fontEdt) { editor.captureExact(scheme) }
 
             withFontJournal { store, journal, work ->
                 val result =
@@ -917,13 +916,19 @@ class FontFieldWritesTest {
                     }) { enrollment }
 
                 assertEquals(OwnerApply.LeaseLost, result)
+                assertTrue(work.journal.receipts.all { it.status == RestoreStatus.PENDING })
+            }
+            val reloaded = withContext(fontEdt) { reloadScheme(scheme) }
+            val original = withContext(fontEdt) { editor.captureExact(reloaded) }
+            val origin = observeStudioProcess().getOrThrow()
+            withColdFontJournal(reloaded, StudioProcess(origin.pid + 1, origin.startedAt)) { store, journal, work ->
                 assertEquals(OwnerRollback.Settled, journal.rollback(work))
                 assertTrue(work.journal.receipts.all { it.status == RestoreStatus.RESTORED })
                 assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
             }
             withContext(fontEdt) {
-                assertNull(scheme.metaProperties[FONT_OWNERSHIP_ID_KEY])
-                assertEquals(original, editor.captureExact(scheme))
+                assertNull(reloaded.metaProperties[FONT_OWNERSHIP_ID_KEY])
+                assertEquals(original, editor.captureExact(reloaded))
             }
         }
 
@@ -990,8 +995,13 @@ class FontFieldWritesTest {
         runBlocking {
             val scheme = withContext(fontEdt) { failingScheme().apply { name = "New font scheme" } }
             val enrollment = captureEnrollment(scheme) { FontSchemeCensus(arrayOf(scheme)) }
+            withContext(fontEdt) { scheme.failAfterCopy = true }
             withFontJournal { _, journal, work ->
-                assertEquals(OwnerApply.Completed, journal.apply(work, qualifies = { true }) { enrollment })
+                assertIs<OwnerApply.OwnerFailed>(journal.apply(work, qualifies = { true }) { enrollment })
+                assertEquals(
+                    listOf(RestoreStatus.OWNED, RestoreStatus.PENDING),
+                    work.journal.receipts.map { it.status },
+                )
             }
             val reloaded =
                 withContext(fontEdt) {

@@ -20,6 +20,9 @@ internal fun interface StudioNativeWrite {
 internal interface StudioOwnerOperation {
     val receipts: List<PortableReceipt>
 
+    /** Apply a prerequisite whose outcome must be acknowledged before dependent native writes. */
+    suspend fun applyPrerequisite(writes: StudioNativeWrite): Boolean = true
+
     /** Returns false if a native write was refused because qualification was lost. */
     suspend fun apply(writes: StudioNativeWrite): Boolean
 
