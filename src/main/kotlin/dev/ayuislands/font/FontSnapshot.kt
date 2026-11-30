@@ -29,14 +29,23 @@ internal enum class FontSurface {
             CONSOLE -> scheme.consoleFontPreferences
         }
 
-    fun capture(scheme: EditorColorsScheme): FontSnapshot {
-        val inherited =
-            when (this) {
-                EDITOR -> scheme.isUseAppFontPreferencesInEditor
-                CONSOLE -> scheme.isUseEditorFontPreferencesInConsole
-            }
-        return if (inherited) FontSnapshot.Inherited else FontSnapshot.Explicit(FontData.capture(preferences(scheme)))
+    fun capture(scheme: EditorColorsScheme): FontSnapshot = capture(scheme, FontData::capture)
+
+    fun captureExact(scheme: EditorColorsScheme): FontSnapshot = capture(scheme, FontData::captureExact)
+
+    private fun capture(
+        scheme: EditorColorsScheme,
+        read: (FontPreferences) -> FontData,
+    ): FontSnapshot {
+        if (inherits(scheme)) return FontSnapshot.Inherited
+        return FontSnapshot.Explicit(read(preferences(scheme)))
     }
+
+    private fun inherits(scheme: EditorColorsScheme): Boolean =
+        when (this) {
+            EDITOR -> scheme.isUseAppFontPreferencesInEditor
+            CONSOLE -> scheme.isUseEditorFontPreferencesInConsole
+        }
 
     fun write(
         scheme: EditorColorsScheme,
@@ -50,11 +59,40 @@ internal enum class FontSurface {
                     EDITOR -> scheme.setUseAppFontPreferencesInEditor()
                     CONSOLE -> scheme.setUseEditorFontPreferencesInConsole()
                 }
-            is FontSnapshot.Explicit ->
-                when (this) {
-                    EDITOR -> scheme.fontPreferences = snapshot.preferences.toPreferences()
-                    CONSOLE -> scheme.consoleFontPreferences = snapshot.preferences.toPreferences()
-                }
+            is FontSnapshot.Explicit -> writePreferences(scheme, snapshot.preferences.toPreferences())
+        }
+    }
+
+    /** Apply one group to the still-explicit owner observed by the caller. */
+    fun writeField(
+        scheme: EditorColorsScheme,
+        field: FontPreferenceField,
+        owner: FontPreferences,
+        expected: FontData,
+        target: FontData,
+    ): Boolean {
+        check(isAvailable(scheme) && !inherits(scheme) && preferences(scheme) === owner) {
+            "Font preference owner changed"
+        }
+        val actual = FontData.captureExact(owner)
+        check(field.matches(actual, expected)) { "Font preference group changed" }
+        if (field.matches(actual, target)) return false
+        val mutation = FontPreferenceWrite(owner, field, expected, target)
+        (scheme as? AbstractColorsScheme)?.setSaveNeeded(true)
+        writePreferences(scheme, mutation)
+        check(
+            mutation.applied && preferences(scheme) === owner && field.matches(FontData.captureExact(owner), target),
+        ) { "Font preference write did not settle" }
+        return true
+    }
+
+    private fun writePreferences(
+        scheme: EditorColorsScheme,
+        preferences: FontPreferences,
+    ) {
+        when (this) {
+            EDITOR -> scheme.fontPreferences = preferences
+            CONSOLE -> scheme.consoleFontPreferences = preferences
         }
     }
 }
@@ -108,18 +146,19 @@ internal data class FontData(
         }
 
     companion object {
-        fun capture(preferences: FontPreferences): FontData {
-            val captured = CapturedFontPreferences()
+        fun capture(preferences: FontPreferences): FontData = capture(preferences, exact = false)
+
+        fun captureExact(preferences: FontPreferences): FontData = capture(preferences, exact = true)
+
+        private fun capture(
+            preferences: FontPreferences,
+            exact: Boolean,
+        ): FontData {
+            val captured = CapturedFontPreferences(exact)
             preferences.copyTo(captured)
             return FontData(
                 effectiveFamilies = captured.effectiveFontFamilies.toList(),
-                families =
-                    captured.realFontFamilies.map {
-                        FontFamily(
-                            it,
-                            if (captured.hasSize(it)) captured.getSize2D(it) else null,
-                        )
-                    },
+                families = captured.realFontFamilies.map { FontFamily(it, captured.size(it)) },
                 templateSize = captured.templateSize,
                 lineSpacing = captured.lineSpacing,
                 ligatures = captured.useLigatures(),
@@ -130,10 +169,33 @@ internal data class FontData(
     }
 }
 
-/** Native copyTo supplies the template size through this public setter; no reflective field access. */
-private class CapturedFontPreferences : FontPreferencesImpl() {
+/** Native copyTo supplies template and raw per-family sizes through public setters. */
+private class CapturedFontPreferences(
+    exact: Boolean,
+) : FontPreferencesImpl() {
+    private val rawSizes = if (exact) mutableMapOf<String, Float>() else null
     var templateSize: Float = DEFAULT_FONT_SIZE.toFloat()
         private set
+
+    fun size(family: String): Float? =
+        if (rawSizes == null) {
+            if (hasSize(family)) getSize2D(family) else null
+        } else {
+            rawSizes[family]
+        }
+
+    override fun resetFontSizes() {
+        rawSizes?.clear()
+        super.resetFontSizes()
+    }
+
+    override fun setFontSize(
+        fontFamily: String,
+        size: Float,
+    ) {
+        rawSizes?.set(fontFamily, size)
+        super.setFontSize(fontFamily, size)
+    }
 
     override fun setTemplateFontSize(size: Float) {
         templateSize = size
