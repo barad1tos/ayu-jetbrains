@@ -20,4 +20,6 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
 
     fun testRescanUpdatesOverridesBeforeThePanelIsShown() =
         StudioAccentSettingsScenarios.refreshUnshownDiagnostics(project)
+
+    fun testChromeTintingPreservesLegacyChoicesAndStagesEdits() = StudioAccentSettingsScenarios.editChromeTinting()
 }

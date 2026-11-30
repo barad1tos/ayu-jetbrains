@@ -32,6 +32,7 @@ internal enum class StudioDisclosure(
 ) {
     SYSTEM("System", "systemGroupExpanded"),
     OVERRIDES("Overrides", "overridesGroupExpanded"),
+    CHROME_TINTING("Chrome Tinting", "chromeTintingGroupExpanded"),
     ;
 
     fun expanded(ui: StudioFields): Boolean = (field(ui).value as RawValue.BooleanValue).value
