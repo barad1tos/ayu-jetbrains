@@ -18,8 +18,8 @@ import dev.ayuislands.studio.session.Submission
 import java.awt.Component
 
 /** Run normal Apply checks after a staged decision. Edit returns to the chosen draft in Settings. */
-internal suspend fun submitWithProfileReview(
-    dialogs: ProfileReviewDialogs,
+internal suspend fun submitWithReview(
+    dialogs: StudioReviewDialogs,
     document: StudioDocument,
     request: ApplyRequest,
     restage: (SessionWork) -> StudioSessionRecord,
@@ -27,35 +27,56 @@ internal suspend fun submitWithProfileReview(
 ): Submission<ApplyExecution> {
     val result = submit(request)
     if (result !is Submission.Review) return result
-    resolveProfileRemovals(dialogs.parent, document, request, result, submit)?.let { return it }
+    val submitAfterReview: suspend (ApplyRequest) -> Submission<ApplyExecution> = { reviewed ->
+        reviewPersistedAfter(dialogs, reviewed, submit(reviewed), submit)
+    }
+    resolveProfileRemovals(dialogs.parent, document, request, result, submitAfterReview)?.let { return it }
+    val catalogReviews = result.items.filterIsInstance<AcceptanceReview.Catalog>()
     val captures =
-        result.items.mapNotNull {
-            ((it as? AcceptanceReview.Catalog)?.item as? CatalogReview.StaleCapture)?.difference
+        catalogReviews.mapNotNull {
+            (it.item as? CatalogReview.StaleCapture)?.difference
         }
     val hidden = result.items.filterIsInstance<AcceptanceReview.HiddenDraft>()
     if (
         captures.isEmpty() ||
-        captures.size + hidden.size != result.items.size ||
+        captures.size != catalogReviews.size ||
         hidden.any { draft -> captures.none { it.draft == draft.draft } }
     ) {
+        if (hidden.isEmpty()) return reviewPersistedAfter(dialogs, request, result, submit)
         val resolution = resolveHiddenDraft(dialogs, document, request.session.work, hidden) ?: return result
         val staged = restage(resolution.work)
-        return if (resolution is HiddenDraftResolution.Stage) submit(request.copy(session = staged)) else result
+        return if (resolution is HiddenDraftResolution.Stage) {
+            submitAfterReview(request.copy(session = staged))
+        } else {
+            result
+        }
     }
     val canKeep = hidden.isEmpty()
     return when (chooseCapture(dialogs.parent, captures, canKeep)) {
         0 -> {
             val refreshed = refreshCaptures(document, request.session.work, captures) ?: return result
-            submit(request.copy(session = restage(refreshed)))
+            submitAfterReview(request.copy(session = restage(refreshed)))
         }
         1 -> {
             if (!canKeep) return result
             val catalog = request.choices.catalog
             val approvals = catalog.copy(retained = StudioList(catalog.retained + captures))
-            submit(request.copy(choices = request.choices.copy(catalog = approvals)))
+            submitAfterReview(request.copy(choices = request.choices.copy(catalog = approvals)))
         }
         else -> result
     }
+}
+
+private suspend fun reviewPersistedAfter(
+    dialogs: StudioReviewDialogs,
+    request: ApplyRequest,
+    result: Submission<ApplyExecution>,
+    submit: suspend (ApplyRequest) -> Submission<ApplyExecution>,
+): Submission<ApplyExecution> {
+    if (result !is Submission.Review) return result
+    if (result.items.any { it is AcceptanceReview.Catalog || it is AcceptanceReview.HiddenDraft }) return result
+    val choices = resolvePersistedConflicts(dialogs, result.items, request.choices) ?: return result
+    return submit(request.copy(choices = choices))
 }
 
 private fun chooseCapture(

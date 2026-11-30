@@ -16,10 +16,11 @@ import dev.ayuislands.studio.session.StudioDraftPolicy
 import java.awt.Component
 import java.util.UUID
 
-internal class ProfileReviewDialogs(
+internal class StudioReviewDialogs(
     val parent: Component,
     val chooseDraft: HiddenDraftPrompt,
     val nameProfile: StudioProfileNamePrompt,
+    val chooseConflicts: PersistedConflictPrompt,
 )
 
 internal sealed interface HiddenDraftResolution {
@@ -35,7 +36,7 @@ internal sealed interface HiddenDraftResolution {
 }
 
 internal fun resolveHiddenDraft(
-    dialogs: ProfileReviewDialogs,
+    dialogs: StudioReviewDialogs,
     document: StudioDocument,
     work: SessionWork,
     reported: List<AcceptanceReview.HiddenDraft>,

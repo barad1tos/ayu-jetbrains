@@ -88,4 +88,13 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testHiddenDraftReviewStagesUserAndFactorySnapshots() = StudioAccentSettingsScenarios.saveHiddenDrafts()
 
     fun testHiddenFontReapplyCanReturnToItsDraft() = StudioAccentSettingsScenarios.reviewHiddenReapply()
+
+    fun testSettingsConflictDefaultsToKeepLatest() =
+        StudioAccentSettingsScenarios.reviewPersistedConflict(keepLatest = true)
+
+    fun testSettingsConflictCanUseMyChange() = StudioAccentSettingsScenarios.reviewPersistedConflict(keepLatest = false)
+
+    fun testSettingsConflictKeepsPerSettingChoices() = StudioAccentSettingsScenarios.reviewMixedConflicts()
+
+    fun testSettingsConflictFollowsProfileSnapshotReview() = StudioAccentSettingsScenarios.reviewCaptureBeforeConflict()
 }
