@@ -75,6 +75,7 @@ internal data class StudioSettingsBindings(
     val profileNamePrompt: StudioProfileNamePrompt = ::askStudioProfileName,
     val draftRecovery: StudioDraftRecoveryBinding? = null,
     val hiddenDraftPrompt: HiddenDraftPrompt = ::askHiddenDraft,
+    val conflictPrompt: PersistedConflictPrompt = ::askPersistedConflicts,
 )
 
 /** Binds native Settings sections to one global draft and acceptance coordinator. */
@@ -330,8 +331,13 @@ internal class StudioSettingsHost(
             reconcileCancellation(operation) {
                 val request = ApplyRequest(session, targetGeneration)
                 val result =
-                    submitWithProfileReview(
-                        ProfileReviewDialogs(panel, bindings.hiddenDraftPrompt, bindings.profileNamePrompt),
+                    submitWithReview(
+                        StudioReviewDialogs(
+                            panel,
+                            bindings.hiddenDraftPrompt,
+                            bindings.profileNamePrompt,
+                            bindings.conflictPrompt,
+                        ),
                         document,
                         request,
                         restage = { work ->

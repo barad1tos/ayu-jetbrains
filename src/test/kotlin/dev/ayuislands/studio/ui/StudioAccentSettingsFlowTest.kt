@@ -62,6 +62,7 @@ import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.CatalogIntent
+import dev.ayuislands.studio.model.ConflictChoice
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectLimitation
@@ -176,6 +177,7 @@ import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JMenu
 import javax.swing.JMenuItem
+import javax.swing.JRadioButton
 import javax.swing.JSlider
 import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
@@ -2734,6 +2736,7 @@ internal object StudioAccentSettingsScenarios {
 
     fun reviewSavedSwatch() =
         exercise { fixture, _ ->
+            fixture.conflictPrompt = { _, _ -> null }
             val before = fixture.closePinnedProject()
             val original = fixture.host(before)
             val concurrent = fixture.host(before)
@@ -2752,6 +2755,148 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(coral, currentAccent(fixture.stored()))
             assertEquals(Color.decode(coral).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             assertTrue(original.isModified)
+        }
+
+    fun reviewPersistedConflict(keepLatest: Boolean) =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, original ->
+            original.use {
+                val before = fixture.document
+                val latestColor = AYU_ACCENT_PRESETS.first().hex
+                val myColor = "#5CCFE6"
+                fixture.host(before).use { concurrent ->
+                    original.clickSwatch(myColor)
+                    concurrent.clickSwatch(latestColor)
+                    val latest = assertIs<ApplySettlement.Accepted>(concurrent.applyDraft().settlement).document
+                    var confirm = false
+                    var opened = false
+                    fixture.conflictPrompt = { parent, rows ->
+                        opened = true
+                        assertEquals(listOf(PersistedConflictRow("Mirage accent", latestColor, myColor)), rows)
+                        val dialog = StudioConflictDialog(parent, rows)
+                        try {
+                            assertEquals(listOf(ConflictChoice.KEEP_LATEST), dialog.choices)
+                            if (!keepLatest) {
+                                val useMine =
+                                    components(dialog.content).filterIsInstance<JRadioButton>().single { button ->
+                                        button.text == "Use my change"
+                                    }
+                                useMine.doClick()
+                                assertEquals(listOf(ConflictChoice.USE_MINE), dialog.choices)
+                            }
+                            dialog.choices.takeIf { confirm }
+                        } finally {
+                            if (!dialog.isDisposed) dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+                        }
+                    }
+
+                    assertIs<Submission.Review>(original.apply(UUID.randomUUID(), GENERATION))
+                    assertTrue(opened)
+                    assertTrue(original.isModified)
+                    assertEquals(latest.currents, fixture.stored().currents)
+                    assertEquals(latest.runtime, fixture.stored().runtime)
+
+                    confirm = true
+                    val applied = assertIs<ApplySettlement.Accepted>(original.applyDraft().settlement).document
+                    val expected = if (keepLatest) latestColor else myColor
+                    assertEquals(expected, currentAccent(applied))
+                    assertEquals(Color.decode(expected).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+                    assertEquals(latest.catalog, applied.catalog)
+                    assertFalse(original.isModified)
+                    assertEquals(applied, fixture.reopen())
+                }
+            }
+        }
+
+    fun reviewMixedConflicts() =
+        exercise(
+            systemExpanded = true,
+            legacyAccent = LegacyAccentOptions(rotationEnabled = false),
+        ) { fixture, initial ->
+            initial.close()
+            val before = fixture.document
+            val latestColor = AYU_ACCENT_PRESETS.first().hex
+            val myColor = "#5CCFE6"
+            fixture.host(before, systemAppearanceAvailable = true).use { original ->
+                fixture.host(before, systemAppearanceAvailable = true).use { concurrent ->
+                    original.clickSwatch(myColor)
+                    original.systemAccentRule().selectedItem = "By profile"
+                    concurrent.clickSwatch(latestColor)
+                    concurrent.systemAccentRule().selectedItem = "On for all profiles"
+                    val latest = assertIs<ApplySettlement.Accepted>(concurrent.applyDraft().settlement).document
+                    fixture.conflictPrompt = { parent, rows ->
+                        assertEquals(
+                            listOf(
+                                PersistedConflictRow("Mirage accent", latestColor, myColor),
+                                PersistedConflictRow("System accent rule", "On for all profiles", "By profile"),
+                            ),
+                            rows,
+                        )
+                        val dialog = StudioConflictDialog(parent, rows)
+                        try {
+                            val settings = assertIs<JList<*>>(dialog.preferredFocusedComponent)
+                            val buttons = components(dialog.content).filterIsInstance<JRadioButton>()
+                            val useMine = buttons.single { it.text == "Use my change" }
+                            val keepLatest = buttons.single { it.text == "Keep latest" }
+                            useMine.doClick()
+                            settings.selectedIndex = 1
+                            assertTrue(keepLatest.isSelected)
+                            settings.selectedIndex = 0
+                            assertTrue(useMine.isSelected)
+                            dialog.choices
+                        } finally {
+                            if (!dialog.isDisposed) dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+                        }
+                    }
+                    val accepted = assertIs<ApplySettlement.Accepted>(original.applyDraft().settlement).document
+                    assertEquals(myColor, currentAccent(accepted))
+                    assertEquals(latest.shared, accepted.shared)
+                    assertEquals(latest.catalog, accepted.catalog)
+                    assertFalse(original.isModified)
+                    assertEquals(accepted, fixture.reopen())
+                }
+            }
+        }
+
+    fun reviewCaptureBeforeConflict() =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, original ->
+            original.use {
+                val before = fixture.document
+                val profileId = requireNotNull(before.currents.global.source).id
+                val profile = before.catalog.single { definition -> definition.id == profileId }
+                val latestColor = AYU_ACCENT_PRESETS.first().hex
+                val myColor = "#5CCFE6"
+                fixture.host(before).use { concurrent ->
+                    original.profileAction("Update profile").doClick()
+                    original.clickSwatch(myColor)
+                    concurrent.clickSwatch(latestColor)
+                    val latest = assertIs<ApplySettlement.Accepted>(concurrent.applyDraft().settlement).document
+                    val reviewed = mutableListOf<String>()
+                    fixture.conflictPrompt = { _, rows ->
+                        assertEquals(listOf("snapshot"), reviewed)
+                        assertEquals(listOf(PersistedConflictRow("Mirage accent", latestColor, myColor)), rows)
+                        reviewed.add("setting")
+                        listOf(ConflictChoice.USE_MINE)
+                    }
+                    val previous =
+                        TestDialogManager.setTestDialog { message ->
+                            assertTrue(profile.name in message)
+                            reviewed.add("snapshot")
+                            0
+                        }
+                    val accepted =
+                        try {
+                            assertIs<ApplySettlement.Accepted>(original.applyDraft().settlement).document
+                        } finally {
+                            TestDialogManager.setTestDialog(previous)
+                        }
+                    assertEquals(listOf("snapshot", "setting"), reviewed)
+                    assertEquals(myColor, currentAccent(accepted))
+                    val updated = accepted.catalog.single { definition -> definition.id == profile.id }
+                    assertEquals(myColor, StudioAccentEditing.sample(updated.appearance, AyuVariant.MIRAGE).value)
+                    assertEquals(latest.catalog.map(ProfileDefinition::id), accepted.catalog.map(ProfileDefinition::id))
+                    assertFalse(original.isModified)
+                }
+            }
         }
 
     fun replaceRetainedPin() =
@@ -3103,6 +3248,7 @@ internal object StudioAccentSettingsScenarios {
         var fontAvailability: FontAvailability? = null
         var enteredProfileName: String? = null
         var hiddenDraftPrompt: HiddenDraftPrompt? = null
+        var conflictPrompt: PersistedConflictPrompt? = null
 
         init {
             Files.createDirectories(options)
@@ -3437,6 +3583,7 @@ internal object StudioAccentSettingsScenarios {
                     fonts = fontContext,
                     profileNamePrompt = { _, _, _, _ -> enteredProfileName },
                     hiddenDraftPrompt = { parent, rows -> (hiddenDraftPrompt ?: ::askHiddenDraft)(parent, rows) },
+                    conflictPrompt = { parent, rows -> (conflictPrompt ?: ::askPersistedConflicts)(parent, rows) },
                     draftRecovery =
                         StudioDraftRecoveryBinding(
                             scope = CoroutineScope(edt),
