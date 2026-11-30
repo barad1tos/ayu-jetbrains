@@ -156,6 +156,44 @@ class FontPresetOwnershipTest {
     }
 
     @Test
+    fun releasesSuspendedBackupWithoutReadingScheme() {
+        SwingUtilities.invokeAndWait {
+            var preferencesReadable = true
+            val native =
+                object : EditorColorsSchemeImpl(scheme) {
+                    override fun getFontPreferences(): FontPreferences {
+                        check(preferencesReadable) { "Suspended editor preferences are unavailable" }
+                        return super.getFontPreferences()
+                    }
+                }
+            replaceScheme(native)
+            native.setUseEditorFontPreferencesInConsole()
+            settings.state.fontPresetEnabled = true
+            FontPresetApplicator.apply(FontSettings.fromPreset(FontPreset.AMBIENT))
+            native.setEditorFontSize(23.5f)
+            FontPresetApplicator.applyFromState()
+            val ownershipSnapshots = settings.state.fontOwnershipSnapshots
+            val suspended = JDOMUtil.load(ownershipSnapshots.values.single())
+            assertEquals("SUSPENDED", suspended.getAttributeValue("status"))
+
+            preferencesReadable = false
+            try {
+                FontPresetApplicator.revert()
+            } finally {
+                preferencesReadable = true
+            }
+
+            val released = JDOMUtil.load(ownershipSnapshots.values.single())
+            assertEquals("RELEASED", released.getAttributeValue("status"))
+            assertEquals(
+                JDOMUtil.writeElement(suspended.getChild("baseline")),
+                JDOMUtil.writeElement(released.getChild("baseline")),
+            )
+            assertEquals(23.5f, native.editorFontSize2D)
+        }
+    }
+
+    @Test
     fun unavailablePresetDoesNotApplyFallbackAfterReload() {
         SwingUtilities.invokeAndWait {
             val original = scheme.clone() as EditorColorsScheme
