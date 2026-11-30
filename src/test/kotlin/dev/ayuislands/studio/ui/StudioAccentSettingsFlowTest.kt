@@ -173,6 +173,7 @@ import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
+import javax.swing.JList
 import javax.swing.JMenu
 import javax.swing.JMenuItem
 import javax.swing.JSlider
@@ -1064,6 +1065,177 @@ internal object StudioAccentSettingsScenarios {
                 assertTrue(host.isModified)
             }
         }
+
+    fun reviewHiddenDraft() =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, initialHost ->
+            initialHost.close()
+            var choice: HiddenDraftAction? = null
+            var rows = emptyList<HiddenDraftRow>()
+            fixture.hiddenDraftPrompt = { _, offered ->
+                rows = offered
+                choice?.let { HiddenDraftChoice(offered.single().draft, it) }
+            }
+            val before = fixture.document
+            fixture.host(before).use { host ->
+                val picker = host.profilePicker()
+                val factory = picker.getItemAt(1).toString()
+                val editedColor = "#5CCFE6"
+                picker.selectedIndex = 1
+                val baseline = previewHex(host)
+                host.clickSwatch(editedColor)
+                picker.selectedIndex = 0
+
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertEquals(listOf(factory), rows.map(HiddenDraftRow::name))
+                assertNull(rows.single().update)
+                assertEquals(0, picker.selectedIndex)
+                assertEquals(before.currents, fixture.stored().currents)
+
+                choice = HiddenDraftAction.EDIT
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertEquals(1, picker.selectedIndex)
+                assertEquals(editedColor, previewHex(host))
+                assertEquals(before.currents, fixture.stored().currents)
+                picker.selectedIndex = 0
+
+                choice = HiddenDraftAction.DISCARD
+                var confirmation = Messages.NO
+                val previous =
+                    TestDialogManager.setTestDialog { message ->
+                        assertTrue(factory in message)
+                        confirmation
+                    }
+                try {
+                    assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                    confirmation = Messages.YES
+                    assertIs<Submission.NoChanges>(host.apply(UUID.randomUUID(), GENERATION))
+                } finally {
+                    TestDialogManager.setTestDialog(previous)
+                }
+                val result = fixture.stored()
+                assertEquals(before.currents, result.currents)
+                assertEquals(before.catalog, result.catalog)
+                val drafts =
+                    result.sessions
+                        .single()
+                        .work
+                        .drafts
+                assertFalse(drafts.any(StudioDraftPolicy::isDirty))
+                assertFalse(host.isModified)
+                picker.selectedIndex = 1
+                assertEquals(baseline, previewHex(host))
+            }
+        }
+
+    fun saveHiddenDrafts() =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, initialHost ->
+            initialHost.close()
+            val before = fixture.document
+            val customId = requireNotNull(before.currents.global.source).id
+            val custom = before.catalog.single { it.id == customId }
+            val cyan = "#5CCFE6"
+            val coral = AYU_ACCENT_PRESETS.first().hex
+            fixture.host(before).use { host ->
+                val picker = host.profilePicker()
+                val factory = picker.getItemAt(1).toString()
+                val userIndex = (1 until picker.itemCount).single { picker.getItemAt(it).toString() == custom.name }
+                picker.selectedIndex = 1
+                host.clickSwatch(cyan)
+                picker.selectedIndex = userIndex
+                host.clickSwatch(coral)
+                picker.selectedIndex = 0
+                fixture.hiddenDraftPrompt = { parent, rows ->
+                    assertEquals(listOf(factory, custom.name), rows.map(HiddenDraftRow::name))
+                    assertEquals(customId, rows.last().update)
+                    chooseHiddenDraft(parent, rows, 1, HiddenDraftAction.UPDATE)
+                }
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertEquals(before.catalog, fixture.stored().catalog)
+                assertEquals(before.currents, fixture.stored().currents)
+
+                val createdName = "My cyan workspace"
+                fixture.enteredProfileName = createdName
+                fixture.hiddenDraftPrompt = { parent, rows ->
+                    assertEquals(listOf(factory), rows.map(HiddenDraftRow::name))
+                    chooseHiddenDraft(parent, rows, 0, HiddenDraftAction.CREATE)
+                }
+                val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(before.currents, accepted.currents)
+                assertEquals(before.catalog.map { it.name } + createdName, accepted.catalog.map { it.name })
+                val updated = accepted.catalog.single { it.id == customId }
+                val created = accepted.catalog.last()
+                assertEquals(coral, StudioAccentEditing.sample(updated.appearance, AyuVariant.MIRAGE).value)
+                assertEquals(cyan, StudioAccentEditing.sample(created.appearance, AyuVariant.MIRAGE).value)
+                assertEquals(accepted, fixture.reopen())
+            }
+        }
+
+    fun reviewHiddenReapply() =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, host ->
+            host.use {
+                fixture.fontAvailability = FontAvailability.AVAILABLE
+                val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+                tabs.selectedIndex = StudioSettingsSection.FONT.ordinal
+                host.button("Apply font preset").doClick()
+                val before = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                val reapply = host.button("Reapply preset")
+                if (!host.shows(reapply)) host.toggleDisclosure("Customize")
+                assertTrue(host.shows(reapply))
+                reapply.doClick()
+                val picker = host.profilePicker()
+                picker.selectedIndex = 1
+                fixture.enteredProfileName = "Unresolved reapply"
+
+                var action = HiddenDraftAction.CREATE
+                fixture.hiddenDraftPrompt = { parent, rows ->
+                    val dialog = StudioHiddenDraftDialog(parent, rows)
+                    try {
+                        val actions = components(dialog.content).filterIsInstance<JComboBox<*>>().single()
+                        val offered = (0 until actions.itemCount).map(actions::getItemAt)
+                        assertEquals(listOf(HiddenDraftAction.EDIT, HiddenDraftAction.DISCARD), offered)
+                        HiddenDraftChoice(rows.single().draft, action)
+                    } finally {
+                        if (!dialog.isDisposed) dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+                    }
+                }
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                val pending = fixture.stored()
+                assertEquals(before.catalog, pending.catalog)
+                val work = pending.sessions.single().work
+                assertTrue(work.catalog.isEmpty())
+                assertTrue(work.drafts.any { draft -> draft.tracking.reapply.isNotEmpty() })
+                action = HiddenDraftAction.EDIT
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertEquals(0, picker.selectedIndex)
+                assertTrue(host.isModified)
+
+                val applied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(before.currents, applied.currents)
+                assertEquals(before.catalog, applied.catalog)
+                assertFalse(host.isModified)
+            }
+        }
+
+    private fun chooseHiddenDraft(
+        parent: Component,
+        rows: List<HiddenDraftRow>,
+        index: Int,
+        action: HiddenDraftAction,
+    ): HiddenDraftChoice {
+        val dialog = StudioHiddenDraftDialog(parent, rows)
+        try {
+            val drafts = assertIs<JList<*>>(dialog.preferredFocusedComponent)
+            val actions = components(dialog.content).filterIsInstance<JComboBox<*>>().single()
+            assertEquals(rows, (0 until drafts.model.size).map(drafts.model::getElementAt))
+            assertFalse((0 until actions.itemCount).any { actions.getItemAt(it) == HiddenDraftAction.UPDATE })
+            drafts.selectedIndex = index
+            assertTrue((0 until actions.itemCount).any { actions.getItemAt(it) == action })
+            actions.selectedItem = action
+            return requireNotNull(dialog.choice)
+        } finally {
+            if (!dialog.isDisposed) dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+        }
+    }
 
     fun removeReferencedProfile() =
         exercise { fixture, initialHost ->
@@ -2930,6 +3102,7 @@ internal object StudioAccentSettingsScenarios {
         var observedTargetGeneration = GENERATION
         var fontAvailability: FontAvailability? = null
         var enteredProfileName: String? = null
+        var hiddenDraftPrompt: HiddenDraftPrompt? = null
 
         init {
             Files.createDirectories(options)
@@ -3263,6 +3436,7 @@ internal object StudioAccentSettingsScenarios {
                         ),
                     fonts = fontContext,
                     profileNamePrompt = { _, _, _, _ -> enteredProfileName },
+                    hiddenDraftPrompt = { parent, rows -> (hiddenDraftPrompt ?: ::askHiddenDraft)(parent, rows) },
                     draftRecovery =
                         StudioDraftRecoveryBinding(
                             scope = CoroutineScope(edt),

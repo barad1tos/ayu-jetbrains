@@ -74,6 +74,7 @@ internal data class StudioSettingsBindings(
     val syntaxContext: SettingsOpenContext = SettingsOpenContext.EMPTY,
     val profileNamePrompt: StudioProfileNamePrompt = ::askStudioProfileName,
     val draftRecovery: StudioDraftRecoveryBinding? = null,
+    val hiddenDraftPrompt: HiddenDraftPrompt = ::askHiddenDraft,
 )
 
 /** Binds native Settings sections to one global draft and acceptance coordinator. */
@@ -330,7 +331,7 @@ internal class StudioSettingsHost(
                 val request = ApplyRequest(session, targetGeneration)
                 val result =
                     submitWithProfileReview(
-                        panel,
+                        ProfileReviewDialogs(panel, bindings.hiddenDraftPrompt, bindings.profileNamePrompt),
                         document,
                         request,
                         restage = { work ->

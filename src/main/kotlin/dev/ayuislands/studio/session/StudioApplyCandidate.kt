@@ -124,7 +124,7 @@ internal object StudioApplyCandidate {
         draft: DraftRecord,
         intents: List<CatalogIntent>,
     ): Boolean =
-        draft.tracking.reapply.isEmpty() &&
+        !StudioDraftPolicy.hasReapply(draft) &&
             intents.any { intent ->
                 when (intent) {
                     is CatalogIntent.Create ->

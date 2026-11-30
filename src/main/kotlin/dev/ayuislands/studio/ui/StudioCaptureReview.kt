@@ -17,9 +17,9 @@ import dev.ayuislands.studio.session.StudioCatalogPolicy
 import dev.ayuislands.studio.session.Submission
 import java.awt.Component
 
-/** Resolve only the reported catalog captures, then run the normal Apply checks again. */
+/** Run normal Apply checks after a staged decision. Edit returns to the chosen draft in Settings. */
 internal suspend fun submitWithProfileReview(
-    parent: Component,
+    dialogs: ProfileReviewDialogs,
     document: StudioDocument,
     request: ApplyRequest,
     restage: (SessionWork) -> StudioSessionRecord,
@@ -27,7 +27,7 @@ internal suspend fun submitWithProfileReview(
 ): Submission<ApplyExecution> {
     val result = submit(request)
     if (result !is Submission.Review) return result
-    resolveProfileRemovals(parent, document, request, result, submit)?.let { return it }
+    resolveProfileRemovals(dialogs.parent, document, request, result, submit)?.let { return it }
     val captures =
         result.items.mapNotNull {
             ((it as? AcceptanceReview.Catalog)?.item as? CatalogReview.StaleCapture)?.difference
@@ -38,10 +38,12 @@ internal suspend fun submitWithProfileReview(
         captures.size + hidden.size != result.items.size ||
         hidden.any { draft -> captures.none { it.draft == draft.draft } }
     ) {
-        return result
+        val resolution = resolveHiddenDraft(dialogs, document, request.session.work, hidden) ?: return result
+        val staged = restage(resolution.work)
+        return if (resolution is HiddenDraftResolution.Stage) submit(request.copy(session = staged)) else result
     }
     val canKeep = hidden.isEmpty()
-    return when (chooseCapture(parent, captures, canKeep)) {
+    return when (chooseCapture(dialogs.parent, captures, canKeep)) {
         0 -> {
             val refreshed = refreshCaptures(document, request.session.work, captures) ?: return result
             submit(request.copy(session = restage(refreshed)))
