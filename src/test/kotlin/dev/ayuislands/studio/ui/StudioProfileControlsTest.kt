@@ -22,6 +22,7 @@ import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.JLabel
 import javax.swing.JList
+import javax.swing.JPopupMenu
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
@@ -355,7 +356,20 @@ class StudioProfileControlsTest {
     fun `profile actions are emitted only by the explicit menu control`(): Unit =
         onEdt {
             var actions = 0
-            val controls = StudioProfileControls({}, {}, { actions++ })
+            val popup =
+                object : JPopupMenu() {
+                    override fun show(
+                        invoker: Component,
+                        x: Int,
+                        y: Int,
+                    ) {
+                        assertEquals("Profile actions", invoker.accessibleContext.accessibleName)
+                        assertEquals(0, x)
+                        assertEquals(invoker.height, y)
+                        actions++
+                    }
+                }
+            val controls = StudioProfileControls({}, {}, popup)
             controls.render(view())
             assertEquals(0, actions)
             descendants(controls)

@@ -24,6 +24,7 @@ import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 import javax.swing.JToggleButton
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
@@ -34,13 +35,23 @@ import javax.swing.plaf.basic.ComboPopup
 internal class StudioProfileControls(
     private val select: (StudioProfileChoice) -> Unit,
     private val preview: (PreviewMode) -> Unit,
-    actions: (() -> Unit)? = null,
+    actions: JPopupMenu? = null,
 ) : JPanel() {
     private val picker = ProfilePicker()
     private val current = JToggleButton("Current")
     private val draft = JToggleButton("Draft")
     private val profileBadge = newFeatureBadgeLabel(true).apply { isVisible = false }
     private val previewBadge = newFeatureBadgeLabel(true).apply { isVisible = false }
+    private val menuButton =
+        actions?.let { menu ->
+            JButton("…").apply {
+                accessibleContext.accessibleName = "Profile actions"
+                toolTipText = "Profile actions"
+                componentPopupMenu = menu
+                menu.invoker = this
+                addActionListener { menu.show(this, 0, height) }
+            }
+        }
     private var badgesInitialized = false
     private var rendered: StudioProfileView? = null
     private var isRendering = false
@@ -60,15 +71,7 @@ internal class StudioProfileControls(
         fields.add(heading("Preview", current, previewBadge))
         fields.add(modes)
         add(fields, BorderLayout.CENTER)
-        if (actions != null) {
-            val menu =
-                JButton("…").apply {
-                    accessibleContext.accessibleName = "Profile actions"
-                    toolTipText = "Profile actions"
-                    addActionListener { actions() }
-                }
-            add(menu, BorderLayout.EAST)
-        }
+        menuButton?.let { add(it, BorderLayout.EAST) }
         picker.renderer = ProfileRenderer()
         picker.addItemListener { event ->
             if (!isRendering && event.stateChange == ItemEvent.SELECTED) selected()
@@ -85,6 +88,7 @@ internal class StudioProfileControls(
             picker.model = DefaultComboBoxModel(items.toTypedArray())
             picker.selectedItem = items.singleOrNull { it.row.choice == view.selected }
             picker.isEnabled = view.rows.any { it.isEnabled }
+            menuButton?.isEnabled = picker.isEnabled
             current.isSelected = view.preview == PreviewMode.CURRENT
             draft.isSelected = view.preview == PreviewMode.DRAFT
             current.isEnabled = view.isPreviewEnabled

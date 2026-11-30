@@ -48,4 +48,10 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testFontInventoryRefreshAfterCancelKeepsTheDraftClean() = StudioAccentSettingsScenarios.refreshFontInventory()
 
     fun testSyntaxKeepsProDraftsAndAppliesFreePresets() = StudioAccentSettingsScenarios.editSyntaxTab()
+
+    fun testCreateProfileStagesTheExactDraftWithoutActivatingIt() = StudioAccentSettingsScenarios.createProfile()
+
+    fun testRenameAndUpdateProfilePreserveItsIdentityAndOrder() = StudioAccentSettingsScenarios.editSavedProfile()
+
+    fun testProfileNameDialogRetainsInvalidTextForCorrection() = StudioAccentSettingsScenarios.validateProfileName()
 }
