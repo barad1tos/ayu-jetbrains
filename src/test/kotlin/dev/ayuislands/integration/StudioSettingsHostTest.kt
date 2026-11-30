@@ -82,4 +82,8 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testStaleDiscardCannotRetireRestoredDraft() = StudioAccentSettingsScenarios.discardAlreadyRestoredDraft()
 
     fun testFailedDiscardKeepsTheDraftAndRefreshesCurrent() = StudioAccentSettingsScenarios.retrySavedDraftDiscard()
+
+    fun testHiddenDraftReviewCanReturnEditAndDiscard() = StudioAccentSettingsScenarios.reviewHiddenDraft()
+
+    fun testHiddenDraftReviewStagesUserAndFactorySnapshots() = StudioAccentSettingsScenarios.saveHiddenDrafts()
 }
