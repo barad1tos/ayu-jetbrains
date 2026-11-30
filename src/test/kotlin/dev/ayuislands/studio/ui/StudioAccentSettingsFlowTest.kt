@@ -931,7 +931,7 @@ internal object StudioAccentSettingsScenarios {
                 fixture.enteredProfileName = "Renamed workspace"
                 host.profileAction("Rename profile…").doClick()
                 assertEquals("Renamed workspace", picker.selectedItem.toString())
-                host.clickSwatch("#FFCD66")
+                host.clickSwatch("#5CCFE6")
                 host.profileAction("Update profile").doClick()
                 assertEquals(before, fixture.stored())
 
@@ -968,6 +968,98 @@ internal object StudioAccentSettingsScenarios {
                 } finally {
                     if (!dialog.isDisposed) dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
                 }
+            }
+        }
+
+    fun reviewProfileCapture(keepCaptured: Boolean) =
+        exercise { fixture, host ->
+            host.use {
+                val before = fixture.stored()
+                val profileName = "My captured workspace"
+                fixture.enteredProfileName = profileName
+                host.profileAction("Create profile…").doClick()
+                val newAccent = "#5CCFE6"
+                assertNotEquals(newAccent, currentAccent(before))
+                host.clickSwatch(newAccent)
+                var decision = 2
+                val previous =
+                    TestDialogManager.setTestDialog { message ->
+                        assertTrue(message.contains(profileName))
+                        decision
+                    }
+                val applied =
+                    try {
+                        assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                        assertEquals(before.catalog, fixture.stored().catalog)
+                        assertEquals(before.currents, fixture.stored().currents)
+                        assertTrue(host.isModified)
+                        decision = if (keepCaptured) 1 else 0
+                        assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                    } finally {
+                        TestDialogManager.setTestDialog(previous)
+                    }
+                assertEquals(newAccent, currentAccent(applied))
+                val expected =
+                    if (keepCaptured) before.currents.global.appearance else applied.currents.global.appearance
+                assertEquals(expected, applied.catalog.single { it.name == profileName }.appearance)
+                assertEquals(before.currents.global.source, applied.currents.global.source)
+                assertEquals(applied, fixture.reopen())
+            }
+        }
+
+    fun selectUpdatedProfile(openFirst: Boolean = false) =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, host ->
+            host.use {
+                val before = fixture.stored()
+                val id = requireNotNull(before.currents.global.source).id
+                val saved = before.catalog.single { profile -> profile.id == id }
+                val newAccent = "#5CCFE6"
+                assertNotEquals(newAccent, currentAccent(before))
+                val picker = host.profilePicker()
+                val profileIndex =
+                    (1 until picker.itemCount).single { index ->
+                        picker.getItemAt(index).toString() == saved.name
+                    }
+                if (openFirst) {
+                    picker.selectedIndex = profileIndex
+                    picker.selectedIndex = 0
+                }
+                host.clickSwatch(newAccent)
+                host.profileAction("Update profile").doClick()
+                picker.selectedIndex = profileIndex
+                assertEquals(newAccent, previewHex(host))
+                val applied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(newAccent, currentAccent(applied))
+                assertEquals(applied.currents.global.appearance, applied.catalog.single { it.id == id }.appearance)
+            }
+        }
+
+    fun returnFromHiddenCapture() =
+        exercise { fixture, host ->
+            host.use {
+                val before = fixture.stored()
+                val capturedId = requireNotNull(before.currents.global.source).id
+                val name = before.catalog.single { profile -> profile.id == capturedId }.name
+                host.profileAction("Update profile").doClick()
+                host.clickSwatch("#5CCFE6")
+                host.profilePicker().selectedIndex = 1
+                var opened = false
+                val previous =
+                    TestDialogManager.setTestDialog { message ->
+                        assertTrue(message.contains(name))
+                        opened = true
+                        1
+                    }
+                try {
+                    assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                } finally {
+                    TestDialogManager.setTestDialog(previous)
+                }
+                assertTrue(opened)
+                val stored = fixture.stored()
+                assertEquals(before.catalog, stored.catalog)
+                assertEquals(before.currents, stored.currents)
+                assertTrue(host.isModified)
             }
         }
 

@@ -54,4 +54,15 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testRenameAndUpdateProfilePreserveItsIdentityAndOrder() = StudioAccentSettingsScenarios.editSavedProfile()
 
     fun testProfileNameDialogRetainsInvalidTextForCorrection() = StudioAccentSettingsScenarios.validateProfileName()
+
+    fun testProfileApplyCanKeepTheCapturedSnapshot() = StudioAccentSettingsScenarios.reviewProfileCapture(true)
+
+    fun testProfileApplyCanRefreshTheCapturedSnapshot() = StudioAccentSettingsScenarios.reviewProfileCapture(false)
+
+    fun testProfilePickerUsesTheStagedUpdate() = StudioAccentSettingsScenarios.selectUpdatedProfile()
+
+    fun testProfilePickerRefreshesAnUneditedDraft() =
+        StudioAccentSettingsScenarios.selectUpdatedProfile(openFirst = true)
+
+    fun testHiddenProfileCaptureCanReturnToSettings() = StudioAccentSettingsScenarios.returnFromHiddenCapture()
 }

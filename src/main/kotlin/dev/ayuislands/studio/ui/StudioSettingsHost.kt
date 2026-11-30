@@ -237,7 +237,18 @@ internal class StudioSettingsHost(
                 if (retirement is DraftWriteResult.Failed) return@whileBusy Submission.FlushFailed(retirement.code)
             }
             reconcileCancellation(operation) {
-                when (val result = coordinator.submit(ApplyRequest(session, targetGeneration), operation)) {
+                val request = ApplyRequest(session, targetGeneration)
+                val result =
+                    submitWithProfileReview(
+                        panel,
+                        document,
+                        request,
+                        restage = { work ->
+                            update(work)
+                            session
+                        },
+                    ) { reviewed -> submitDraft(reviewed, operation) }
+                when (result) {
                     is Submission.Admitted -> result.also { settle(operation, it.result) }
                     is Submission.Retained -> result.also { settle(it.operation, it.execution) }
                     is Submission.StoreUnavailable -> result.also { authority = AuthorityStatus.READ_ONLY }
@@ -245,6 +256,16 @@ internal class StudioSettingsHost(
                     else -> result
                 }
             }
+        }
+
+    private suspend fun submitDraft(
+        request: ApplyRequest,
+        operation: UUID,
+    ): Submission<ApplyExecution> =
+        if (canApplyPremiumEdits()) {
+            coordinator.submit(request, operation)
+        } else {
+            Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
         }
 
     private suspend fun resumePending(operation: UUID): Submission<ApplyExecution>? {
