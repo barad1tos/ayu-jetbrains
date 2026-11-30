@@ -5,6 +5,8 @@ import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.testFramework.TestActionEvent
 import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.ActionLink
@@ -535,6 +537,65 @@ internal object StudioAccentSettingsScenarios {
                 assertTrue(reopened.hasVisibleText("10 px from Glow"))
             }
         }
+
+    fun resetAccent() =
+        exercise(rotationEnabled = false) { fixture, _ ->
+            val before = fixture.stored()
+            fixture.host(before, systemAppearanceAvailable = true).use { host ->
+                val follow = host.button("Follow system accent color")
+                follow.doClick()
+                val baseline = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(SystemAccentPolicy.FORCE_OFF, baseline.shared.systemAccentPolicy)
+                val reset = host.button("Reset accent to default…")
+                assertTrue(host.shows(reset))
+
+                reset.answerReset(Messages.NO)
+                assertTrue(follow.isSelected)
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+                assertFalse(host.isModified)
+
+                reset.answerReset(Messages.YES)
+                assertFalse(follow.isSelected)
+                assertEquals(AyuVariant.MIRAGE.defaultAccent, previewHex(host))
+                host.button("Current").doClick()
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+                assertEquals(baseline, fixture.stored())
+                host.cancel()
+                assertTrue(follow.isSelected)
+                assertFalse(host.isModified)
+                assertEquals(baseline.currents, fixture.stored().currents)
+
+                reset.answerReset(Messages.YES)
+                val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(
+                    setOf("mirageAccent", "followSystemAccent"),
+                    changedAccentFields(baseline, accepted).toSet(),
+                )
+                assertEquals("", StudioAccentEditing.stored(accepted.currents.global.appearance, AyuVariant.MIRAGE))
+                assertEquals(baseline.shared, accepted.shared)
+                assertEquals(baseline.catalog, accepted.catalog)
+            }
+            fixture.host(fixture.reopen(), systemAppearanceAvailable = true).use { reopened ->
+                assertFalse(reopened.button("Follow system accent color").isSelected)
+                assertEquals(AyuVariant.MIRAGE.defaultAccent, previewHex(reopened))
+                reopened.button("Reset accent to default…").answerReset(Messages.YES)
+                assertFalse(reopened.isModified)
+            }
+        }
+
+    private fun AbstractButton.answerReset(answer: Int) {
+        val previous =
+            TestDialogManager.setTestDialog { message ->
+                assertTrue(message.contains("current variant"))
+                assertTrue(message.contains("Follow system accent"))
+                answer
+            }
+        try {
+            doClick()
+        } finally {
+            TestDialogManager.setTestDialog(previous)
+        }
+    }
 
     private suspend fun previewAccentElements(
         fixture: Fixture,

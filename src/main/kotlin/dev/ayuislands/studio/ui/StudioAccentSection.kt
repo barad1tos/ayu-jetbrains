@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.ActionLink
@@ -80,6 +81,21 @@ internal class StudioAccentSection(
     fun highlightElement(element: AccentElementId?) {
         sample.highlightedElement = element
         sample.updatePreview()
+    }
+
+    fun reset() {
+        val before = rendered?.takeIf { it.isEditable } ?: return
+        val answer =
+            Messages.showYesNoDialog(
+                "Reset this profile's accent for the current variant and turn off Follow system accent?",
+                "Reset Accent",
+                Messages.getWarningIcon(),
+            )
+        if (answer != Messages.YES) return
+        val current = rendered?.takeIf { it.isEditable } ?: return
+        if (!sameColorTarget(before, current)) return
+        val next = StudioAccentEditing.reset(current.draft, current.variant)
+        if (next != current.draft) onDraftChanged(next)
     }
 
     private fun component(): JPanel =

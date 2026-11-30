@@ -52,6 +52,31 @@ internal object StudioAccentEditing {
         )
     }
 
+    fun reset(
+        draft: DraftRecord,
+        variant: AyuVariant,
+    ): DraftRecord {
+        val color = field(draft.appearance, variant)
+        val initial = field(draft.tracking.initial, variant).value
+        val default = if (initial == RawValue.Null) RawValue.Null else RawValue.Text("")
+        val cleared =
+            if (color.value == default || color.value == RawValue.Null) {
+                draft
+            } else {
+                StudioDraftPolicy.edit(
+                    draft,
+                    FieldAddress(color.key),
+                    FieldValue.Present(default),
+                    RotationAcceptanceOrigin.LOCAL_APPEARANCE_EDIT,
+                )
+            }
+        return if (StudioAccentPolicy.profileFollowsSystem(cleared.appearance)) {
+            StudioAccentPolicy.editProfileFollow(cleared, false)
+        } else {
+            cleared
+        }
+    }
+
     fun reapplies(
         appearance: AppearanceSnapshot,
         variant: AyuVariant,

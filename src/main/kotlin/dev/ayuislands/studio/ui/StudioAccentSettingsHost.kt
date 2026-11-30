@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.ui.components.ActionLink
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ChromeDecorationsProbe
 import dev.ayuislands.accent.ChromeSupport
@@ -125,6 +126,7 @@ internal class StudioAccentSettingsHost(
             ::editAccent,
             accent::highlightElement,
         )
+    private val resetAccent = ActionLink("Reset accent to default…") { accent.reset() }
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -139,6 +141,10 @@ internal class StudioAccentSettingsHost(
                             JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
                                 add(rotation.component, BorderLayout.NORTH)
                                 add(elements.component, BorderLayout.CENTER)
+                                add(
+                                    JPanel(BorderLayout()).apply { add(resetAccent, BorderLayout.LINE_START) },
+                                    BorderLayout.SOUTH,
+                                )
                             },
                             BorderLayout.SOUTH,
                         )
@@ -368,6 +374,7 @@ internal class StudioAccentSettingsHost(
         val selected = work.drafts.single { it.id == work.selected }
         val accepted = document.currents.global
         val isEditable = !isBusy && (authority == AuthorityStatus.READY || hasAcceptedCleanup)
+        resetAccent.isEnabled = isEditable
         val retainedAccent = StudioAccentContinuationPolicy.retainedColor(document, StudioTarget.Global, variant)
         val acceptedPolicy = document.shared.systemAccentPolicy
         val draftPolicy = StudioAccentPolicy.draftPolicy(acceptedPolicy, work.shared)
