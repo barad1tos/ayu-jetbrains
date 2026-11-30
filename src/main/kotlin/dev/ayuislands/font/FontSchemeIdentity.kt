@@ -14,13 +14,8 @@ internal class FontSchemeIdentity(
     schemes: Array<EditorColorsScheme>,
     private val state: AyuIslandsState,
 ) {
-    private val owners =
-        schemes
-            .mapNotNull { scheme ->
-                canonicalId(scheme.metaProperties[METADATA_KEY])?.let { it to scheme }
-            }.groupBy({ it.first }, { it.second })
-            .toMutableMap()
-    private val duplicates = owners.filterValues { it.size > 1 }.keys
+    private var census = FontSchemeCensus(schemes)
+    private val duplicates = census.duplicateIds
 
     var hasUnconfirmedIdentity = false
     var hasChangedPreferences = false
@@ -29,7 +24,7 @@ internal class FontSchemeIdentity(
         hasUnconfirmedIdentity = duplicates.isNotEmpty()
         for ((key, raw) in state.fontOwnershipSnapshots.toMap()) {
             val id = recordId(key)
-            if (id == null || id !in owners) hasUnconfirmedIdentity = true
+            if (id == null || id !in census) hasUnconfirmedIdentity = true
             if (state.fontOwnershipVersion != FontOwnership.VERSION || id !in duplicates) continue
             val record = FontOwnershipCodec.decode(raw) ?: continue
             if (
@@ -46,10 +41,10 @@ internal class FontSchemeIdentity(
         scheme: EditorColorsScheme,
         origin: FontApplyOrigin? = null,
     ): String? {
-        val raw = scheme.metaProperties[METADATA_KEY]
-        val id = canonicalId(raw)
+        val raw = scheme.metaProperties[FONT_OWNERSHIP_ID_KEY]
+        val id = canonicalFontSchemeId(raw)
         val invalidMetadata = raw != null && id == null
-        val ambiguousOwner = id != null && owners[id]?.singleOrNull() !== scheme
+        val ambiguousOwner = id != null && census.uniqueScheme(id) !== scheme
         if (invalidMetadata || ambiguousOwner) {
             hasUnconfirmedIdentity = true
             return null
@@ -64,13 +59,13 @@ internal class FontSchemeIdentity(
         do {
             freshId = UUID.randomUUID().toString()
         } while (
-            freshId in owners ||
+            freshId in census ||
             FontSurface.entries.any { key(freshId, it) in state.fontOwnershipSnapshots }
         )
         // Metadata alone must survive saving even when the requested fonts already match.
         scheme.setSaveNeeded(true)
-        scheme.metaProperties.setProperty(METADATA_KEY, freshId)
-        owners[freshId] = listOf(scheme)
+        scheme.metaProperties.setProperty(FONT_OWNERSHIP_ID_KEY, freshId)
+        census = census.withAdoptedScheme(freshId, scheme)
         return freshId
     }
 
@@ -115,7 +110,6 @@ internal class FontSchemeIdentity(
         private val LOG = logger<FontSchemeIdentity>()
         private const val KEY_PARTS = 3
         private const val KEY_PREFIX = "v${FontOwnership.VERSION}"
-        private const val METADATA_KEY = "dev.ayuislands.fontOwnershipId"
 
         fun key(
             id: String,
@@ -127,16 +121,7 @@ internal class FontSchemeIdentity(
             if (parts.size != KEY_PARTS || parts[0] != KEY_PREFIX || FontSurface.entries.none { it.name == parts[1] }) {
                 return null
             }
-            return canonicalId(parts[2])
+            return canonicalFontSchemeId(parts[2])
         }
-
-        private fun canonicalId(raw: Any?): String? =
-            (raw as? String)?.let { value ->
-                try {
-                    value.takeIf { UUID.fromString(it).toString() == it }
-                } catch (_: IllegalArgumentException) {
-                    null
-                }
-            }
     }
 }
