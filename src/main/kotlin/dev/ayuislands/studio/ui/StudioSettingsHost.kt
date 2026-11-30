@@ -10,6 +10,7 @@ import dev.ayuislands.settings.runCleanupSteps
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
+import dev.ayuislands.studio.model.CatalogCommand
 import dev.ayuislands.studio.model.CatalogStage
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftRecord
@@ -103,7 +104,14 @@ internal class StudioSettingsHost(
             } else {
                 when (val result = StudioCatalogPolicy.stage(document, session.work, command)) {
                     is CatalogStage.Staged -> {
-                        if (result.work != session.work) update(result.work)
+                        val selected = session.work.drafts.single { it.id == session.work.selected }
+                        val work =
+                            if (command is CatalogCommand.Delete && selected.source?.id == command.id) {
+                                result.work.copy(selected = currentDraft)
+                            } else {
+                                result.work
+                            }
+                        if (work != session.work) update(work)
                         true
                     }
                     is CatalogStage.Rejected -> false
@@ -495,7 +503,7 @@ internal class StudioSettingsHost(
                 val choice = StudioProfileChoice.Profile(source.id)
                 profiles.rows.single { it.choice == choice }
             }
-        profileMenu.render(selected.id, destination, isEditable)
+        profileMenu.render(selected.id, destination, work.catalog, isEditable)
         target.render(
             StudioSettingsView(
                 profiles,

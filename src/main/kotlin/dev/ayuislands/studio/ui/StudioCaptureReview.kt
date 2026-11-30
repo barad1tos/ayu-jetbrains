@@ -27,6 +27,7 @@ internal suspend fun submitWithProfileReview(
 ): Submission<ApplyExecution> {
     val result = submit(request)
     if (result !is Submission.Review) return result
+    resolveProfileRemovals(parent, document, request, result, submit)?.let { return it }
     val captures =
         result.items.mapNotNull {
             ((it as? AcceptanceReview.Catalog)?.item as? CatalogReview.StaleCapture)?.difference

@@ -172,6 +172,7 @@ import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
+import javax.swing.JMenu
 import javax.swing.JMenuItem
 import javax.swing.JSlider
 import javax.swing.JTabbedPane
@@ -1060,6 +1061,86 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals(before.catalog, stored.catalog)
                 assertEquals(before.currents, stored.currents)
                 assertTrue(host.isModified)
+            }
+        }
+
+    fun removeReferencedProfile() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val projectKey = StudioProjectKey("/workspace/closed-project")
+            val before = fixture.saveProjectAppearance("#5CCFE6", projectKey)
+            val profileId = requireNotNull(before.currents.global.source).id
+            val name = before.catalog.single { profile -> profile.id == profileId }.name
+            fixture.host(before).use { host ->
+                host.profileAction("Remove profile…").doClick()
+                assertTrue(host.isModified)
+                assertEquals(before, fixture.stored())
+                var decision = Messages.NO
+                val previous =
+                    TestDialogManager.setTestDialog { message ->
+                        assertTrue(message.contains(name))
+                        assertTrue(message.contains(projectKey.value))
+                        decision
+                    }
+                val applied =
+                    try {
+                        assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                        val pending = fixture.stored()
+                        assertEquals(before.catalog, pending.catalog)
+                        assertEquals(before.currents, pending.currents)
+                        decision = Messages.YES
+                        assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                    } finally {
+                        TestDialogManager.setTestDialog(previous)
+                    }
+                assertEquals(before.catalog.filterNot { profile -> profile.id == profileId }, applied.catalog)
+                assertEquals(before.currents.global.copy(source = null), applied.currents.global)
+                val project = before.currents.projects.single()
+                val detached = project.copy(current = project.current.copy(source = null))
+                assertEquals(detached, applied.currents.projects.single())
+                assertEquals("Current appearance", host.profilePicker().selectedItem.toString())
+                assertEquals(applied, fixture.reopen())
+            }
+        }
+
+    fun removeBrowsedProfile() =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, host ->
+            host.use {
+                val name = "Saved workspace"
+                fixture.enteredProfileName = name
+                host.profileAction("Create profile…").doClick()
+                host.applyDraft()
+                val currentColor = "#5CCFE6"
+                host.clickSwatch(currentColor)
+                val before = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                val picker = host.profilePicker()
+                val remove = host.profileAction("Remove profile…")
+                picker.selectedIndex = 1
+                assertFalse(remove.isEnabled)
+                val profileIndex = picker.itemCount - 1
+                picker.selectedIndex = profileIndex
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+                remove.doClick()
+                assertEquals(currentColor, previewHex(host))
+                assertTrue(host.isModified)
+
+                val undo = assertIs<JMenu>(host.profileAction("Undo profile change"))
+                undo.getItem(0).doClick()
+                assertFalse(host.isModified)
+                assertEquals(before, fixture.stored())
+                picker.selectedIndex = profileIndex
+                remove.doClick()
+
+                val previous = TestDialogManager.setTestDialog { Messages.YES }
+                val applied =
+                    try {
+                        assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                    } finally {
+                        TestDialogManager.setTestDialog(previous)
+                    }
+                assertEquals(before.currents, applied.currents)
+                assertEquals(before.catalog.filterNot { profile -> profile.name == name }, applied.catalog)
+                assertTrue((0 until picker.itemCount).any { index -> picker.getItemAt(index).toString() == name })
             }
         }
 

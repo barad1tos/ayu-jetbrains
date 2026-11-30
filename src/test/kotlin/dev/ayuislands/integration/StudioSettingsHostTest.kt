@@ -65,4 +65,8 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
         StudioAccentSettingsScenarios.selectUpdatedProfile(openFirst = true)
 
     fun testHiddenProfileCaptureCanReturnToSettings() = StudioAccentSettingsScenarios.returnFromHiddenCapture()
+
+    fun testRemovingProfileKeepsClosedProjectAppearance() = StudioAccentSettingsScenarios.removeReferencedProfile()
+
+    fun testRemovingBrowsedProfileDoesNotActivateIt() = StudioAccentSettingsScenarios.removeBrowsedProfile()
 }
