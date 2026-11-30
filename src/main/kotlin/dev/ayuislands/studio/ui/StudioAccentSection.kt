@@ -158,29 +158,6 @@ internal class StudioAccentSection(
         if (draft != view.draft) onDraftChanged(draft)
     }
 
-    private fun previewAccent(
-        view: StudioAccentView,
-        selected: PreviewMode,
-    ): AccentHex {
-        if (selected == PreviewMode.CURRENT) {
-            return view.retainedAccent ?: StudioAccentEditing.sample(view.accepted, view.variant)
-        }
-        val draft = view.draft
-        val retained = view.retainedAccent?.takeIf { view.acceptedSystemPolicy == view.systemPolicy }
-        if (retained != null && draft.tracking.intent != DraftIntent.FULL_PROFILE) {
-            val changesSource =
-                StudioAccentContinuationPolicy.replacesAccent(
-                    view.accepted,
-                    draft.appearance,
-                    draft.tracking.reapply,
-                    view.variant,
-                    view.systemPolicy,
-                )
-            if (!changesSource) return retained
-        }
-        return StudioAccentEditing.sample(draft.appearance, view.variant)
-    }
-
     private fun edit(pick: (StudioAccentView) -> AccentHex?) {
         val before = editableView() ?: return
         val color = pick(before) ?: return
@@ -204,3 +181,37 @@ internal class StudioAccentSection(
         return sameDraft && before.retainedAccent == current.retainedAccent && sameSwatch
     }
 }
+
+/** Accent and Glow use the same local Current/Draft color. */
+internal fun previewAccent(
+    view: StudioAccentView,
+    selected: PreviewMode,
+): AccentHex {
+    if (selected == PreviewMode.CURRENT) {
+        return view.retainedAccent ?: StudioAccentEditing.sample(view.accepted, view.variant)
+    }
+    val draft = view.draft
+    val retained = view.retainedAccent?.takeIf { view.acceptedSystemPolicy == view.systemPolicy }
+    if (retained != null && draft.tracking.intent != DraftIntent.FULL_PROFILE) {
+        val changesSource =
+            StudioAccentContinuationPolicy.replacesAccent(
+                view.accepted,
+                draft.appearance,
+                draft.tracking.reapply,
+                view.variant,
+                view.systemPolicy,
+            )
+        if (!changesSource) return retained
+    }
+    return StudioAccentEditing.sample(draft.appearance, view.variant)
+}
+
+internal fun globalAccent(
+    appearance: AppearanceSnapshot,
+    policy: SystemAccentPolicy,
+    variant: AyuVariant,
+): StudioGlobalAccent =
+    StudioGlobalAccent(
+        StudioAccentEditing.sample(appearance, variant),
+        StudioAccentPolicy.followsSystem(appearance, policy),
+    )

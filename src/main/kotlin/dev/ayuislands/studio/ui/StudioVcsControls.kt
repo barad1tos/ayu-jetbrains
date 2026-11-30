@@ -27,8 +27,7 @@ import javax.swing.SwingConstants
 
 /** Native controls consume a draft presentation and report explicit EDT gestures to the host. */
 internal class StudioVcsControls(
-    expanded: Map<VcsSection, Boolean>,
-    disclose: (VcsSection, Boolean) -> Unit,
+    disclosures: Map<VcsSection, StudioDisclosureBinding>,
     unlock: () -> Unit,
     private val onEdit: (StudioVcsEdit) -> Unit,
 ) : JPanel(BorderLayout()) {
@@ -52,14 +51,40 @@ internal class StudioVcsControls(
                 row { cell(sample).resizableColumn().align(Align.FILL) }
                 row { label("Stock VCS colors") }.visibleIf(stockColors)
                 for ((section, controls) in groups) {
-                    val group = collapsibleGroup(section.title) { controls.addRows(this, presetsEditable) }
-                    group.expanded = expanded.getValue(section)
-                    group.addExpandedListener { disclose(section, it) }
-                    group.visibleIf(sectionsVisible)
+                    addGroup(section, controls, disclosures.getValue(section))
                 }
             },
             BorderLayout.CENTER,
         )
+    }
+
+    private fun Panel.addGroup(
+        section: VcsSection,
+        controls: VcsPresetControls,
+        disclosure: StudioDisclosureBinding,
+    ) {
+        val group = collapsibleGroup(section.title) { controls.addRows(this, presetsEditable) }
+        val status = JLabel()
+        val statusRow = row { cell(status) }.visible(false)
+        var restoring = false
+        group.expanded = disclosure.initial
+        group.addExpandedListener { expanded ->
+            if (!restoring) {
+                disclosure.save(expanded) { message, confirmed ->
+                    status.text = message
+                    statusRow.visible(message != null)
+                    if (confirmed != null) {
+                        restoring = true
+                        try {
+                            group.expanded = confirmed
+                        } finally {
+                            restoring = false
+                        }
+                    }
+                }
+            }
+        }
+        group.visibleIf(sectionsVisible)
     }
 
     fun render(

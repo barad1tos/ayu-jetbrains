@@ -20,13 +20,12 @@ internal data class StudioVcsView(
 
 /** The host supplies its latest draft for each edit and owns disclosure memory. */
 internal class StudioVcsSection(
-    expanded: Map<VcsSection, Boolean>,
+    disclosures: Map<VcsSection, StudioDisclosureBinding>,
     stage: ((DraftRecord) -> DraftRecord) -> Unit,
-    disclose: (VcsSection, Boolean) -> Unit,
     unlock: () -> Unit,
 ) {
     private val controls =
-        StudioVcsControls(expanded, disclose, unlock) { edit ->
+        StudioVcsControls(disclosures, unlock) { edit ->
             stage { working -> StudioVcsEditing.edit(working, edit) }
         }
     private var presentation: VcsPresentation? = null

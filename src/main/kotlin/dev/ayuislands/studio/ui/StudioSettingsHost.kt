@@ -6,7 +6,6 @@ import dev.ayuislands.accent.ChromeDecorationsProbe
 import dev.ayuislands.accent.ChromeSupport
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.studio.model.AcceptanceBlock
-import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
@@ -32,7 +31,6 @@ import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
-import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
@@ -68,14 +66,14 @@ internal data class StudioSettingsBindings(
     val accentElements: StudioElementContext = StudioElementContext(),
 )
 
-/** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
-internal class StudioAccentSettingsHost(
+/** Binds native Settings sections to one global draft and acceptance coordinator. */
+internal class StudioSettingsHost(
     initial: StudioDocument,
     private val variant: AyuVariant,
     otherSections: List<StudioSectionContent>,
     private val coordinator: StudioApplyCoordinator,
     private val bindings: StudioSettingsBindings,
-    createAccentSection: (editAccent: (DraftRecord) -> Unit, revealSystemRule: () -> Unit) -> StudioAccentSection,
+    createAccentSection: (replaceDraft: (DraftRecord) -> Unit, revealSystemRule: () -> Unit) -> StudioAccentSection,
     version: String,
     openCommunityLink: (StudioCommunityLink) -> Unit,
 ) : AutoCloseable {
@@ -93,7 +91,7 @@ internal class StudioAccentSettingsHost(
     private var pendingAcceptance: Submission.Retained? = null
     private var pendingRetirement: String? = null
     private var isBusy = false
-    private val accent = createAccentSection(::editAccent, ::focusAccentRule)
+    private val accent = createAccentSection(::replaceDraft, ::focusAccentRule)
     private val theme =
         StudioThemeControls(
             accent.systemAppearanceAvailable,
@@ -111,22 +109,23 @@ internal class StudioAccentSettingsHost(
             )
         }
     private val chromeTinting =
-        StudioChromeTintControls(bindings.chromeSupport, disclosure(StudioDisclosure.CHROME_TINTING), ::editAccent)
+        StudioChromeTintControls(bindings.chromeSupport, disclosure(StudioDisclosure.CHROME_TINTING), ::replaceDraft)
     private val rotation =
         StudioRotationControls(
             disclosure(StudioDisclosure.ACCENT_ROTATION),
             setWidgetVisible = { editTheme(StudioThemeEdit.QuickSwitcherWidget(it)) },
-            onDraftChanged = ::editAccent,
+            onDraftChanged = ::replaceDraft,
         )
     private val blockedElements = bindings.accentElements.blockedElements()
     private val elements =
         StudioElementControls(
             disclosure(StudioDisclosure.ACCENT_ELEMENTS),
             blockedElements,
-            ::editAccent,
+            ::replaceDraft,
             accent::highlightElement,
         )
     private val resetAccent = ActionLink("Reset accent to default…") { accent.reset() }
+    private val profileSections = StudioProfileSections(::replaceDraft, ::stageDraft, ::disclosure)
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -157,7 +156,11 @@ internal class StudioAccentSettingsHost(
 
     val panel =
         StudioSettingsPanel(
-            listOf(accentContent) + otherSections,
+            buildList {
+                add(accentContent)
+                addAll(profileSections.content)
+                addAll(otherSections)
+            },
             version = version,
             selectProfile = ::selectProfile,
             selectPreview = { mode ->
@@ -303,10 +306,17 @@ internal class StudioAccentSettingsHost(
             StudioSessionRecords.current(document, StudioTarget.Global, UUID.randomUUID().toString(), newDraftId()),
         )
 
-    private fun editAccent(draft: DraftRecord) {
+    private fun replaceDraft(draft: DraftRecord) {
         val work = session.work
         val drafts = work.drafts.map { if (it.id == draft.id) draft else it }
         update(work.copy(drafts = StudioList(drafts)))
+    }
+
+    private fun stageDraft(edit: (DraftRecord) -> DraftRecord) {
+        val work = session.work
+        val selected = work.drafts.single { it.id == work.selected }
+        val next = edit(selected)
+        if (next != selected) replaceDraft(next)
     }
 
     private fun editTheme(edit: StudioThemeEdit) {
@@ -336,7 +346,8 @@ internal class StudioAccentSettingsHost(
             session.work.drafts.any { draft ->
                 StudioChromeTintEditing.hasEdits(draft) ||
                     StudioRotationEditing.hasEdits(draft) ||
-                    StudioElementEditing.hasEdits(draft)
+                    StudioElementEditing.hasEdits(draft) ||
+                    draft.hasGlowOrVcsEdits()
             }
         if (hasPremiumEdits && !bindings.isAppearanceLicensed()) {
             return false
@@ -378,7 +389,7 @@ internal class StudioAccentSettingsHost(
         val retainedAccent = StudioAccentContinuationPolicy.retainedColor(document, StudioTarget.Global, variant)
         val acceptedPolicy = document.shared.systemAccentPolicy
         val draftPolicy = StudioAccentPolicy.draftPolicy(acceptedPolicy, work.shared)
-        accent.render(
+        val accentView =
             StudioAccentView(
                 variant,
                 selected,
@@ -388,19 +399,20 @@ internal class StudioAccentSettingsHost(
                 retainedAccent,
                 acceptedPolicy,
                 blockedElements.keys,
-            ),
-        )
+            )
+        accent.render(accentView)
         val themeSettings = StudioThemeEditing.project(document.shared.system, work.shared)
         theme.render(themeSettings, draftPolicy, isEditable)
         val isLicensed = bindings.isAppearanceLicensed()
+        profileSections.render(accentView, isLicensed)
         chromeTinting.render(selected, isEditable, isLicensed)
         rotation.render(themeSettings.quickSwitcherVisible, selected, draftPolicy, isEditable, isLicensed)
         elements.render(selected, bindings.accentElements.isIslandsUi(), isEditable, isLicensed)
         overrides?.render(
             StudioOverrideView(
                 StudioMappingsSnapshot(document.shared.mappings, work.shared),
-                globalAccent(accepted.appearance, acceptedPolicy),
-                globalAccent(selected.appearance, draftPolicy),
+                globalAccent(accepted.appearance, acceptedPolicy, variant),
+                globalAccent(selected.appearance, draftPolicy, variant),
                 themeSettings.projectIconAccent,
                 isEditable,
             ),
@@ -411,21 +423,12 @@ internal class StudioAccentSettingsHost(
                 profiles,
                 section,
                 authority,
-                retainedAccent ?: StudioAccentEditing.sample(accepted.appearance, variant),
+                previewAccent(accentView, PreviewMode.CURRENT),
                 StudioList(emptyList()),
                 acceptedCleanupPending = hasAcceptedCleanup,
             ),
         )
     }
-
-    private fun globalAccent(
-        appearance: AppearanceSnapshot,
-        policy: SystemAccentPolicy,
-    ): StudioGlobalAccent =
-        StudioGlobalAccent(
-            StudioAccentEditing.sample(appearance, variant),
-            StudioAccentPolicy.followsSystem(appearance, policy),
-        )
 
     private fun profileView(
         selected: DraftRecord,
