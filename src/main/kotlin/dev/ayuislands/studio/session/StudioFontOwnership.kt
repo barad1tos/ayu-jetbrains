@@ -26,6 +26,8 @@ internal class StudioFontOwnership(
     private val entries = (snapshots.value as RawValue.OrderedMap).entries.associateBy(RawValue.Entry::key)
     private val version = (schema.value as RawValue.Integer).value
 
+    operator fun contains(owner: StudioFontOwner): Boolean = owner.key in entries
+
     fun read(owner: StudioFontOwner): FontOwnershipRecord? {
         if (version !in 0..VERSION) return null
         val entry = entries[owner.key] ?: return null

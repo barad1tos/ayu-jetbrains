@@ -11,6 +11,7 @@ import dev.ayuislands.rotation.planRotationResume
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
@@ -73,6 +74,7 @@ internal fun planFocusHandoff(
         native = StudioList(emptyList()),
         lease = AcceptanceLease(header.revision, target.generation, incoming.capabilityRevision),
         rotation = null,
+        trigger = AcceptanceTrigger.FOCUS_HANDOFF,
     )
 }
 
