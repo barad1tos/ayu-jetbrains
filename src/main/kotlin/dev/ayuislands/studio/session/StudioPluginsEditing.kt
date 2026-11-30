@@ -52,6 +52,14 @@ internal object StudioPluginsEditing {
             },
         )
 
+    fun requiresPro(key: LegacyFieldKey): Boolean {
+        if (key.source != LegacyStore.SETTINGS) return false
+        return when (key.name) {
+            INDENT_PRESET, INDENT_ALPHA -> true
+            else -> StudioPluginsToggle.entries.any { it.requiresPro && it.field == key.name }
+        }
+    }
+
     private fun values(edit: StudioPluginsEdit): List<Pair<String, RawValue>> =
         when (edit) {
             is StudioPluginsEdit.Toggle -> listOf(edit.target.field to RawValue.BooleanValue(edit.enabled))

@@ -6,17 +6,18 @@ import dev.ayuislands.indent.IndentPreset
 
 internal enum class StudioPluginsToggle(
     val field: String,
+    val requiresPro: Boolean = false,
 ) {
     EXTERNAL_ENHANCEMENTS("externalThemeEnhancementsEnabled"),
     EXTERNAL_QUICK_SWITCHER("externalThemeQuickSwitcherEnabled"),
     EXTERNAL_GLOW("externalThemeGlowEnabled"),
     EXTERNAL_CODE_GLANCE("externalThemeCodeGlanceProEnabled"),
     EXTERNAL_INDENT_RAINBOW("externalThemeIndentRainbowEnabled"),
-    EXTERNAL_CHROME_TINT("externalThemeChromeTintEnabled"),
+    EXTERNAL_CHROME_TINT("externalThemeChromeTintEnabled", requiresPro = true),
     OVERRIDE_NATIVE_ACCENT("externalThemeAccentOverrideEnabled"),
-    CODE_GLANCE_INTEGRATION("cgpIntegrationEnabled"),
-    INDENT_RAINBOW_INTEGRATION("irIntegrationEnabled"),
-    INDENT_ERRORS("irErrorHighlightEnabled"),
+    CODE_GLANCE_INTEGRATION("cgpIntegrationEnabled", requiresPro = true),
+    INDENT_RAINBOW_INTEGRATION("irIntegrationEnabled", requiresPro = true),
+    INDENT_ERRORS("irErrorHighlightEnabled", requiresPro = true),
     IGNORE_SYNTAX_COLORS("ignorePluginSyntaxColorsEnabled"),
 }
 

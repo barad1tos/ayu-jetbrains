@@ -41,6 +41,7 @@ import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioElementEditing
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioOverrideEdits
+import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioRotationEditing
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioThemeEdit
@@ -126,6 +127,7 @@ internal class StudioSettingsHost(
         )
     private val resetAccent = ActionLink("Reset accent to default…") { accent.reset() }
     private val profileSections = StudioProfileSections(::replaceDraft, ::stageDraft, ::disclosure)
+    private val sharedSections = StudioSharedSections(variant, { document.shared }, { session.work }, ::update)
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
@@ -159,6 +161,7 @@ internal class StudioSettingsHost(
             buildList {
                 add(accentContent)
                 addAll(profileSections.content)
+                addAll(sharedSections.content)
                 addAll(otherSections)
             },
             version = version,
@@ -342,18 +345,25 @@ internal class StudioSettingsHost(
     }
 
     private fun canApplyPremiumEdits(): Boolean {
-        val hasPremiumEdits =
+        val sharedEdits = session.work.shared.filterIsInstance<SharedIntent.Field>()
+        val hasPremiumProfileEdits =
             session.work.drafts.any { draft ->
                 StudioChromeTintEditing.hasEdits(draft) ||
                     StudioRotationEditing.hasEdits(draft) ||
                     StudioElementEditing.hasEdits(draft) ||
                     draft.hasGlowOrVcsEdits()
             }
-        if (hasPremiumEdits && !bindings.isAppearanceLicensed()) {
+        val workspaceFields = document.shared.workspace.records
+        val hasPremiumSharedEdits =
+            sharedEdits.any { edit ->
+                val key = edit.before.key
+                StudioPluginsEditing.requiresPro(key) || workspaceFields.any { it.key == key }
+            }
+        if ((hasPremiumProfileEdits || hasPremiumSharedEdits) && !bindings.isAppearanceLicensed()) {
             return false
         }
         return bindings.overrides?.isLicensed?.invoke() != false ||
-            session.work.shared.filterIsInstance<SharedIntent.Field>().none {
+            sharedEdits.none {
                 it.before.key.source == LegacyStore.MAPPINGS || StudioThemeEditing.enablesProjectIcon(it)
             }
     }
@@ -405,6 +415,7 @@ internal class StudioSettingsHost(
         theme.render(themeSettings, draftPolicy, isEditable)
         val isLicensed = bindings.isAppearanceLicensed()
         profileSections.render(accentView, isLicensed)
+        sharedSections.render(accentView, isLicensed)
         chromeTinting.render(selected, isEditable, isLicensed)
         rotation.render(themeSettings.quickSwitcherVisible, selected, draftPolicy, isEditable, isLicensed)
         elements.render(selected, bindings.accentElements.isIslandsUi(), isEditable, isLicensed)
