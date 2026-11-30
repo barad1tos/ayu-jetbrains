@@ -47,6 +47,7 @@ internal fun resolveHiddenDraft(
     val rows = reviewRows(document, work, drafts)
     val choice = dialogs.chooseDraft(dialogs.parent, rows) ?: return null
     val row = rows.singleOrNull { it.draft == choice.draft } ?: return null
+    if (choice.action !in row.actions) return null
     return when (choice.action) {
         HiddenDraftAction.EDIT -> HiddenDraftResolution.Edit(work.copy(selected = row.draft))
         HiddenDraftAction.UPDATE -> {
@@ -84,7 +85,7 @@ private fun reviewRows(
     return drafts.zip(names) { draft, name ->
         val caption = if (counts.getValue(name) > 1) "$name · ${draft.id.value.take(REVIEW_ID_LENGTH)}" else name
         val update = draft.source?.id?.takeIf { it in editableIds && it !in removed }
-        HiddenDraftRow(draft.id, caption, update)
+        HiddenDraftRow(draft.id, caption, update, StudioDraftPolicy.hasReapply(draft))
     }
 }
 

@@ -86,4 +86,6 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testHiddenDraftReviewCanReturnEditAndDiscard() = StudioAccentSettingsScenarios.reviewHiddenDraft()
 
     fun testHiddenDraftReviewStagesUserAndFactorySnapshots() = StudioAccentSettingsScenarios.saveHiddenDrafts()
+
+    fun testHiddenFontReapplyCanReturnToItsDraft() = StudioAccentSettingsScenarios.reviewHiddenReapply()
 }

@@ -1170,6 +1170,52 @@ internal object StudioAccentSettingsScenarios {
             }
         }
 
+    fun reviewHiddenReapply() =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, host ->
+            host.use {
+                fixture.fontAvailability = FontAvailability.AVAILABLE
+                val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+                tabs.selectedIndex = StudioSettingsSection.FONT.ordinal
+                host.button("Apply font preset").doClick()
+                val before = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                val reapply = host.button("Reapply preset")
+                if (!host.shows(reapply)) host.toggleDisclosure("Customize")
+                assertTrue(host.shows(reapply))
+                reapply.doClick()
+                val picker = host.profilePicker()
+                picker.selectedIndex = 1
+                fixture.enteredProfileName = "Unresolved reapply"
+
+                var action = HiddenDraftAction.CREATE
+                fixture.hiddenDraftPrompt = { parent, rows ->
+                    val dialog = StudioHiddenDraftDialog(parent, rows)
+                    try {
+                        val actions = components(dialog.content).filterIsInstance<JComboBox<*>>().single()
+                        val offered = (0 until actions.itemCount).map(actions::getItemAt)
+                        assertEquals(listOf(HiddenDraftAction.EDIT, HiddenDraftAction.DISCARD), offered)
+                        HiddenDraftChoice(rows.single().draft, action)
+                    } finally {
+                        if (!dialog.isDisposed) dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
+                    }
+                }
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                val pending = fixture.stored()
+                assertEquals(before.catalog, pending.catalog)
+                val work = pending.sessions.single().work
+                assertTrue(work.catalog.isEmpty())
+                assertTrue(work.drafts.any { draft -> draft.tracking.reapply.isNotEmpty() })
+                action = HiddenDraftAction.EDIT
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertEquals(0, picker.selectedIndex)
+                assertTrue(host.isModified)
+
+                val applied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+                assertEquals(before.currents, applied.currents)
+                assertEquals(before.catalog, applied.catalog)
+                assertFalse(host.isModified)
+            }
+        }
+
     private fun chooseHiddenDraft(
         parent: Component,
         rows: List<HiddenDraftRow>,

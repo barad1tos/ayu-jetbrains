@@ -30,7 +30,16 @@ internal data class HiddenDraftRow(
     val draft: DraftId,
     val name: String,
     val update: ProfileId?,
+    val hasReapply: Boolean,
 ) {
+    val actions: List<HiddenDraftAction>
+        get() =
+            if (hasReapply) {
+                listOf(HiddenDraftAction.EDIT, HiddenDraftAction.DISCARD)
+            } else {
+                HiddenDraftAction.entries.filter { it != HiddenDraftAction.UPDATE || update != null }
+            }
+
     override fun toString(): String = name
 }
 
@@ -61,6 +70,7 @@ internal class StudioHiddenDraftDialog(
             selectedIndex = 0
         }
     private val actions = ComboBox<HiddenDraftAction>()
+    private val instruction = JLabel()
     val content: JComponent = reviewPanel()
 
     val choice: HiddenDraftChoice?
@@ -91,7 +101,7 @@ internal class StudioHiddenDraftDialog(
                 add(actions, BorderLayout.CENTER)
             }
         return JPanel(BorderLayout(0, spacing.fieldGap)).apply {
-            add(JLabel("Choose what to do with a draft before applying your changes."), BorderLayout.NORTH)
+            add(instruction, BorderLayout.NORTH)
             add(JBScrollPane(drafts), BorderLayout.CENTER)
             add(choices, BorderLayout.SOUTH)
         }
@@ -99,8 +109,13 @@ internal class StudioHiddenDraftDialog(
 
     private fun renderActions() {
         val draft = drafts.selectedValue
-        val available = HiddenDraftAction.entries.filter { it != HiddenDraftAction.UPDATE || draft?.update != null }
-        actions.model = DefaultComboBoxModel(available.toTypedArray())
+        actions.model = DefaultComboBoxModel(draft?.actions.orEmpty().toTypedArray())
+        instruction.text =
+            if (draft?.hasReapply == true) {
+                "Choose Edit draft to return to the pending preset reapply."
+            } else {
+                "Choose what to do with a draft before applying your changes."
+            }
         isOKActionEnabled = draft != null
     }
 }

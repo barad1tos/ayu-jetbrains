@@ -72,8 +72,9 @@ internal object StudioDraftPolicy {
         )
     }
 
-    fun isDirty(draft: DraftRecord): Boolean =
-        draft.appearance != draft.tracking.initial || draft.tracking.reapply.isNotEmpty()
+    fun isDirty(draft: DraftRecord): Boolean = draft.appearance != draft.tracking.initial || hasReapply(draft)
+
+    fun hasReapply(draft: DraftRecord): Boolean = draft.tracking.reapply.isNotEmpty()
 
     private fun trackEntryOrder(
         address: FieldAddress,
