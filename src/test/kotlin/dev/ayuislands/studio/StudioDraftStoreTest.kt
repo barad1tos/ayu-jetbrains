@@ -1,5 +1,7 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.studio.model.DraftDiscard
+import dev.ayuislands.studio.model.DraftDiscardReadback
 import dev.ayuislands.studio.model.DraftRestore
 import dev.ayuislands.studio.model.DraftRestoreReadback
 import dev.ayuislands.studio.model.DraftWriteResult
@@ -341,6 +343,37 @@ class StudioDraftStoreTest {
                 latest.sessions.single(),
             )
             assertEquals(document.currents, latest.currents)
+        }
+    }
+
+    @Test
+    fun `Discard readback protects newer work and confirms its own retired revision on retry`() {
+        val document = catalogTestDocument()
+        val orphan = editedJournalRecord(document)
+        val files = FaultingStudioFiles(openStudioFiles(directory))
+        StudioAppearanceStore(files).use { store ->
+            initialize(store, document)
+            val drafts = StudioDraftStore(store)
+            assertIs<DraftWriteResult.Saved>(drafts.save(orphan, "orphan"))
+            val saved = assertIs<StoreLoad.Ready>(store.load()).document
+            val stale = DraftDiscard(orphan.id, orphan.generation - 1, "stale")
+            assertEquals(DraftDiscardReadback.Failed(saved), drafts.discardWithReadback(stale, emptySet()))
+            assertEquals(StoreLoad.Ready(saved), store.load())
+            val request = DraftDiscard(orphan.id, orphan.generation, "discard")
+            assertEquals(DraftDiscardReadback.Failed(saved), drafts.discardWithReadback(request, setOf(orphan.id)))
+
+            files.arm(
+                IoEvent(IoOperation.REPLACE, "state.xml", IoBoundary.AFTER),
+                IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
+                IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.AFTER),
+            )
+            assertIs<DraftDiscardReadback.Failed>(drafts.discardWithReadback(request, emptySet()))
+            val confirmed = assertIs<DraftDiscardReadback.Discarded>(drafts.discardWithReadback(request, emptySet()))
+            val retired = orphan.copy(generation = orphan.generation + 1, availability = SessionAvailability.RETIRED)
+            assertEquals(listOf(retired), confirmed.document.sessions)
+            assertEquals(saved.header.revision + 1, confirmed.document.header.revision)
+            assertEquals(saved.currents, confirmed.document.currents)
+            assertEquals(saved.catalog, confirmed.document.catalog)
         }
     }
 

@@ -1230,12 +1230,124 @@ internal object StudioAccentSettingsScenarios {
             }
         }
 
-    private suspend fun restoreError(action: JMenuItem): String {
+    fun discardSavedDraft() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            fixture.saveRecoverableDraft("#5CCFE6", "first-saved-draft")
+            val stored = fixture.saveRecoverableDraft("#FF8F40", "second-saved-draft")
+            val (first, second) = stored.sessions
+            fixture.host(stored).use { host ->
+                val discard = assertIs<JMenu>(host.profileAction("Discard saved draft…"))
+                val restore = assertIs<JMenu>(host.profileAction("Restore saved draft"))
+                assertEquals(2, discard.itemCount)
+                assertEquals(2, restore.itemCount)
+                val item = discard.getItem(0)
+                val caption = item.text.removePrefix("Discard ")
+                val confirmation = savedDraftDialog(item, Messages.NO)
+                assertTrue(caption in confirmation)
+                assertEquals(stored, fixture.stored())
+                assertEquals(2, discard.itemCount)
+                assertFalse(host.isModified)
+
+                assertEquals(confirmation, savedDraftDialog(item, Messages.YES))
+                withTimeout(5.seconds) { while (discard.itemCount != 1 || !discard.isEnabled) yield() }
+                assertEquals(1, restore.itemCount)
+                val durable = fixture.reopen()
+                assertEquals(stored.currents, durable.currents)
+                assertEquals(stored.catalog, durable.catalog)
+                assertEquals(stored.runtime, durable.runtime)
+                val retired = first.copy(generation = first.generation + 1, availability = SessionAvailability.RETIRED)
+                assertEquals(listOf(retired, second), durable.sessions)
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+                assertFalse(host.isModified)
+            }
+        }
+
+    fun discardAlreadyRestoredDraft() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val editedColor = "#5CCFE6"
+            val stored = fixture.saveRecoverableDraft(editedColor)
+            fixture.host(stored).use { first ->
+                fixture.host(stored).use { second ->
+                    val restore = assertIs<JMenu>(first.profileAction("Restore saved draft"))
+                    val stale = assertIs<JMenu>(second.profileAction("Discard saved draft…"))
+                    first.restoreAndPreview(restore.getItem(0), editedColor)
+                    val before = fixture.stored()
+                    val displayed = confirmFailingDiscard(stale.getItem(0))
+                    assertEquals("This version of the saved draft is no longer available.", displayed)
+                    assertFalse(stale.isVisible)
+                    assertFalse(second.isModified)
+                    assertTrue(first.isModified)
+                    assertEquals(before, fixture.stored())
+                }
+            }
+        }
+
+    fun retrySavedDraftDiscard() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val stored = fixture.saveRecoverableDraft("#FF8F40")
+            val currentColor = "#5CCFE6"
+            fixture.host(stored).use { first ->
+                fixture.host(stored).use { second ->
+                    val discard = assertIs<JMenu>(second.profileAction("Discard saved draft…"))
+                    first.clickSwatch(currentColor)
+                    val accepted = assertIs<ApplySettlement.Accepted>(first.applyDraft().settlement).document
+                    assertEquals(MIGRATED_ACCENT, previewHex(second))
+                    fixture.failNextMetadataCommit()
+                    val displayed = confirmFailingDiscard(discard.getItem(0))
+                    assertEquals("Could not discard the saved draft. Try again.", displayed)
+                    assertEquals(accepted, fixture.stored())
+                    assertEquals(currentColor, previewHex(second))
+                    assertFalse(second.isModified)
+
+                    savedDraftDialog(discard.getItem(0), Messages.YES)
+                    withTimeout(5.seconds) { while (discard.isVisible) yield() }
+                    val durable = fixture.stored()
+                    assertEquals(accepted.currents, durable.currents)
+                    assertEquals(accepted.catalog, durable.catalog)
+                    val orphan = stored.sessions.single()
+                    val retired =
+                        orphan.copy(generation = orphan.generation + 1, availability = SessionAvailability.RETIRED)
+                    val expected = accepted.sessions.map { record -> if (record.id == orphan.id) retired else record }
+                    assertEquals(expected, durable.sessions)
+                    assertEquals(currentColor, previewHex(second))
+                    assertFalse(second.isModified)
+                }
+            }
+        }
+
+    private suspend fun confirmFailingDiscard(action: JMenuItem): String {
+        val problem = CompletableDeferred<String>()
+        val previous =
+            TestDialogManager.setTestDialog { text ->
+                if (text.startsWith("Discard ")) {
+                    Messages.YES
+                } else {
+                    problem.complete(text)
+                    Messages.OK
+                }
+            }
+        return try {
+            action.doClick()
+            withTimeout(5.seconds) { problem.await() }
+        } finally {
+            TestDialogManager.setTestDialog(previous)
+        }
+    }
+
+    private suspend fun restoreError(action: JMenuItem): String = savedDraftDialog(action, Messages.OK)
+
+    private suspend fun savedDraftDialog(
+        action: JMenuItem,
+        answer: Int,
+    ): String {
         val message = CompletableDeferred<String>()
         val previous =
             TestDialogManager.setTestDialog { text ->
                 message.complete(text)
-                Messages.OK
+                answer
             }
         return try {
             action.doClick()
@@ -3158,6 +3270,7 @@ internal object StudioAccentSettingsScenarios {
                                 TargetObservation(observedTarget, observedTargetGeneration, TargetPresence.ACTIVE)
                             },
                             restore = { request, attached -> write { drafts.restoreWithReadback(request, attached) } },
+                            discard = { request, attached -> write { drafts.discardWithReadback(request, attached) } },
                         ),
                 ),
                 createAccentSection = { editAccent, revealSystemRule ->
@@ -3178,9 +3291,12 @@ internal object StudioAccentSettingsScenarios {
         suspend fun stored(): StudioDocument =
             withContext(ioDispatcher) { assertIs<StoreLoad.Ready>(store.load()).document }
 
-        suspend fun saveRecoverableDraft(color: String): StudioDocument =
+        suspend fun saveRecoverableDraft(
+            color: String,
+            id: String = "session",
+        ): StudioDocument =
             write {
-                val session = journalRecord(document)
+                val session = journalRecord(document).copy(id = id)
                 val draft = session.work.drafts.single()
                 val selected = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, AccentHex.unsafeOf(color))
                 val saved =

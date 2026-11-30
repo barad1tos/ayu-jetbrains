@@ -13,6 +13,7 @@ import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.CatalogCommand
 import dev.ayuislands.studio.model.CatalogStage
+import dev.ayuislands.studio.model.DraftDiscardReadback
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.DraftRestoreReadback
@@ -103,12 +104,40 @@ internal class StudioSettingsHost(
     private var isClosed = false
     private val canEdit: Boolean
         get() = !isClosed && !isBusy && (authority == AuthorityStatus.READY || hasAcceptedCleanup)
-    private val canRestoreDraft: Boolean
+    private val canManageSavedDrafts: Boolean
         get() = canEdit && !isModified && pendingRetirement == null
     private val recovery: StudioDraftRecoveryControls? =
         bindings.draftRecovery?.let { binding ->
-            StudioDraftRecoveryControls(binding) { request ->
-                if (!canRestoreDraft) {
+            StudioDraftRecoveryControls(
+                binding,
+                retire = { request ->
+                    if (!canManageSavedDrafts) {
+                        false
+                    } else {
+                        whileBusy {
+                            val result = binding.discard(request, coordinator.liveSettings.attachedIds())
+                            refreshDraftOffers(result.document)
+                            if (result is DraftDiscardReadback.Failed) {
+                                val stillOffered =
+                                    StudioDraftRecovery
+                                        .offers(document, coordinator.liveSettings.attachedIds())
+                                        .any { it.id == request.source && it.generation == request.generation }
+                                val message =
+                                    if (stillOffered) {
+                                        "Could not discard the saved draft. Try again."
+                                    } else {
+                                        "This version of the saved draft is no longer available."
+                                    }
+                                Messages.showErrorDialog(panel, message, "Discard Saved Draft")
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    }
+                },
+            ) { request ->
+                if (!canManageSavedDrafts) {
                     false
                 } else {
                     whileBusy {
@@ -130,13 +159,7 @@ internal class StudioSettingsHost(
                                 true
                             }
                             is DraftRestoreReadback.Failed -> {
-                                result.document?.takeIf { it.header != document.header }?.let { latest ->
-                                    document = latest
-                                    session = newSession()
-                                    currentDraft = session.work.selected
-                                    restoredDrafts = emptySet()
-                                    preview = PreviewMode.CURRENT
-                                }
+                                refreshDraftOffers(result.document)
                                 val stillOffered =
                                     StudioDraftRecovery
                                         .offers(document, coordinator.liveSettings.attachedIds())
@@ -156,7 +179,7 @@ internal class StudioSettingsHost(
             }
         }
     private val profileMenu =
-        StudioProfileMenu(bindings.profileNamePrompt, recovery?.menu) { command ->
+        StudioProfileMenu(bindings.profileNamePrompt, recovery?.menus.orEmpty()) { command ->
             if (!canEdit) {
                 false
             } else {
@@ -337,16 +360,17 @@ internal class StudioSettingsHost(
 
     private suspend fun resumePending(operation: UUID): Submission<ApplyExecution>? {
         val retained = pendingAcceptance ?: return null
-        val execution = requireNotNull(resumeApply(retained.operation))
+        val existingOperation = retained.operation
+        val execution =
+            reconcileCancellation(existingOperation) {
+                requireNotNull(coordinator.retry(existingOperation)?.also { settle(existingOperation, it) })
+            }
         return when {
             execution.settlement !is ApplySettlement.Finished || !hasDraftChanges -> Submission.Admitted(execution)
-            operation == retained.operation -> Submission.Blocked(AcceptanceBlock.INVALID_REQUEST)
+            operation == existingOperation -> Submission.Blocked(AcceptanceBlock.INVALID_REQUEST)
             else -> null
         }
     }
-
-    private suspend fun resumeApply(operation: UUID): ApplyExecution? =
-        reconcileCancellation(operation) { coordinator.retry(operation)?.also { settle(operation, it) } }
 
     private suspend fun <T> reconcileCancellation(
         operation: UUID,
@@ -399,6 +423,20 @@ internal class StudioSettingsHost(
             isBusy = false
             if (!isClosed) render()
         }
+    }
+
+    private fun refreshDraftOffers(latest: StudioDocument?) {
+        if (latest == null || latest.header == document.header) return
+        val appearanceChanged =
+            latest.currents != document.currents ||
+                latest.catalog != document.catalog ||
+                latest.shared != document.shared
+        document = latest
+        if (!appearanceChanged) return
+        session = newSession()
+        currentDraft = session.work.selected
+        restoredDrafts = emptySet()
+        preview = PreviewMode.CURRENT
     }
 
     private suspend fun settle(
@@ -569,7 +607,7 @@ internal class StudioSettingsHost(
             document,
             session.target,
             coordinator.liveSettings.attachedIds(),
-            canRestoreDraft,
+            canManageSavedDrafts,
         )
         target.render(
             StudioSettingsView(
