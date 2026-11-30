@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ex.ActionUtil
@@ -14,6 +15,7 @@ import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ChromeSupport
 import dev.ayuislands.accent.ExternalAccentSource
 import dev.ayuislands.accent.ProjectLanguageDetectionListener
 import dev.ayuislands.accent.ProjectLanguageDetector
@@ -118,6 +120,10 @@ import dev.ayuislands.studio.session.StudioQuickToggle
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -149,11 +155,14 @@ import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.JSlider
 import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.coroutines.CoroutineContext
 import kotlin.io.path.createTempDirectory
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -166,6 +175,18 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 class StudioAccentSettingsFlowTest {
+    @BeforeTest
+    fun provideDisclosureShortcuts() {
+        mockkStatic(ActionManager::class)
+        every { ActionManager.getInstance() } returns mockk(relaxed = true)
+    }
+
+    @AfterTest
+    fun restoreActionManager() {
+        SwingUtilities.invokeAndWait {}
+        unmockkStatic(ActionManager::class)
+    }
+
     @Test
     fun `Quick Switcher reviews an unsaved edit in open Settings`() = StudioAccentSettingsScenarios.reviewOpenSettings()
 
@@ -255,6 +276,9 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.editEditorSchemeSync()
 
     @Test
+    fun `chrome tinting preserves legacy choices and stages edits`() = StudioAccentSettingsScenarios.editChromeTinting()
+
+    @Test
     fun `failed apply preserves newer native values`() = StudioAccentSettingsScenarios.restoreOwnedValues()
 
     @Test
@@ -316,6 +340,106 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(before.currents, accepted.currents)
             assertFalse(fixture.host(fixture.reopen()).schemeSyncButton().isSelected)
         }
+
+    fun editChromeTinting() =
+        exercise(legacyChromeTint = true) { fixture, host ->
+            val master = host.button("Enable chrome tinting")
+            val statusBar = host.button("Status bar")
+            val toolbar = host.button("Main toolbar")
+            val slider = components(host.panel).filterIsInstance<JSlider>().single()
+            assertTrue(host.shows(statusBar))
+            assertTrue(statusBar.isSelected)
+            assertTrue(toolbar.isSelected)
+            assertFalse(toolbar.isEnabled)
+            assertTrue(toolbar.toolTipText.contains("native title bar"))
+            assertEquals(50, slider.value)
+            slider.valueIsAdjusting = true
+            slider.valueIsAdjusting = false
+            assertFalse(host.isModified)
+
+            val before = toggleChromeMaster(fixture, host, master)
+            assertEquals(RawValue.Integer(75), before.chromeIntensity())
+            statusBar.doClick()
+            assertTrue(host.isModified)
+            assertEquals(before, fixture.stored())
+            host.cancel()
+            assertTrue(statusBar.isSelected)
+            assertFalse(host.isModified)
+            val afterCancel = fixture.stored()
+            assertEquals(before.currents, afterCancel.currents)
+
+            statusBar.doClick()
+            fixture.chromeTintLicensed = false
+            val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
+            assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
+            assertFalse(master.isEnabled)
+            assertFalse(statusBar.isEnabled)
+            assertFalse(slider.isEnabled)
+            assertFalse(statusBar.isSelected)
+            assertEquals(afterCancel, fixture.stored())
+
+            fixture.chromeTintLicensed = true
+            val changedSurface = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(
+                listOf("chromeStatusBar"),
+                changedChromeFields(before, changedSurface),
+            )
+            slider.value = 35
+            val changedIntensity = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(listOf("chromeTintIntensity"), changedChromeFields(changedSurface, changedIntensity))
+            assertEquals(RawValue.Integer(35), changedIntensity.chromeIntensity())
+
+            host.toggleDisclosure("Chrome Tinting")
+            assertFalse(host.isModified)
+            host.close()
+            fixture.host(fixture.reopen()).use { reopened ->
+                val restored = reopened.button("Status bar")
+                assertFalse(reopened.shows(restored))
+                reopened.toggleDisclosure("Chrome Tinting")
+                assertTrue(reopened.shows(restored))
+                assertFalse(restored.isSelected)
+                assertFalse(reopened.button("Enable chrome tinting").isSelected)
+                assertTrue(reopened.button("Main toolbar").isSelected)
+                assertEquals(35, components(reopened.panel).filterIsInstance<JSlider>().single().value)
+            }
+        }
+
+    private suspend fun toggleChromeMaster(
+        fixture: Fixture,
+        host: StudioAccentSettingsHost,
+        toggle: AbstractButton,
+    ): StudioDocument {
+        assertTrue(host.shows(toggle))
+        assertFalse(toggle.isSelected)
+        val before = fixture.stored()
+        toggle.doClick()
+        assertTrue(toggle.isSelected)
+        assertEquals(before, fixture.stored())
+        host.cancel()
+        assertFalse(toggle.isSelected)
+
+        toggle.doClick()
+        val enabled = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+        assertEquals(listOf("chromeTintingEnabled"), changedChromeFields(before, enabled))
+        toggle.doClick()
+        val disabled = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+        assertEquals(listOf("chromeTintingEnabled"), changedChromeFields(enabled, disabled))
+        return disabled
+    }
+
+    private fun StudioDocument.chromeIntensity(): RawValue =
+        currents.global.appearance.accent.records
+            .single { it.key.name == "chromeTintIntensity" }
+            .value
+
+    private fun changedChromeFields(
+        before: StudioDocument,
+        after: StudioDocument,
+    ): List<String> =
+        before.currents.global.appearance.accent.records
+            .zip(after.currents.global.appearance.accent.records)
+            .filter { (old, new) -> old != new }
+            .map { (old, _) -> old.key.name }
 
     fun editSystemAppearance() =
         exercise(systemExpanded = true) { fixture, portableHost ->
@@ -1484,13 +1608,14 @@ internal object StudioAccentSettingsScenarios {
 
     private fun exercise(
         systemExpanded: Boolean? = null,
+        legacyChromeTint: Boolean = false,
         action: suspend (Fixture, StudioAccentSettingsHost) -> Unit,
     ) {
         runBlocking {
             val root = createTempDirectory("studio-accent")
             try {
                 Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-                    Fixture(root, dispatcher, systemExpanded).use { fixture ->
+                    Fixture(root, dispatcher, systemExpanded, legacyChromeTint).use { fixture ->
                         withContext(edt) {
                             val defaults = UIManager.getDefaults()
                             val snapshots = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
@@ -1513,6 +1638,7 @@ internal object StudioAccentSettingsScenarios {
         private val root: Path,
         private val ioDispatcher: CoroutineDispatcher,
         systemExpanded: Boolean?,
+        legacyChromeTint: Boolean,
     ) : AutoCloseable {
         private val queue = Mutex()
         private val defaultsOwner = UiDefaultsOwnership()
@@ -1524,6 +1650,18 @@ internal object StudioAccentSettingsScenarios {
         val originalUnderline: Color = Color.decode(MIGRATED_ACCENT)
         private val disclosureOption =
             systemExpanded?.let { """<option name="systemGroupExpanded" value="$it" />""" }.orEmpty()
+        private val chromeOptions =
+            if (legacyChromeTint) {
+                """
+                <option name="chromeTintingGroupExpanded" value="true" />
+                <option name="chromeTintingEnabled" value="false" />
+                <option name="chromeStatusBar" value="true" />
+                <option name="chromeMainToolbar" value="true" />
+                <option name="chromeTintIntensity" value="75" />
+                """.trimIndent()
+            } else {
+                ""
+            }
         val legacy =
             """
             <application><component name="AyuIslandsSettings">
@@ -1534,6 +1672,7 @@ internal object StudioAccentSettingsScenarios {
                 <option name="accentRotationIntervalHours" value="6" />
                 <option name="accentRotationLastSwitchMs" value="1234" />
                 $disclosureOption
+                $chromeOptions
             </component></application>
             """.trimIndent().encodeToByteArray()
         val document: StudioDocument
@@ -1553,6 +1692,7 @@ internal object StudioAccentSettingsScenarios {
         var afterEffects: () -> Unit = {}
         var afterRetirement: () -> Unit = {}
         var afterRelease: () -> Unit = {}
+        var chromeTintLicensed = true
         var beforeObservation: () -> Unit = {}
         var observedTarget: StudioTarget = StudioTarget.Global
         var observedTargetGeneration = GENERATION
@@ -1884,6 +2024,11 @@ internal object StudioAccentSettingsScenarios {
                         completed(runBlocking { preferences.setExpanded(disclosure, expanded, UUID.randomUUID()) })
                     },
                     overrides = overrideContext,
+                    chromeTinting =
+                        StudioChromeTintContext(
+                            isLicensed = { chromeTintLicensed },
+                            toolbarSupport = { ChromeSupport.Unsupported.NativeMacTitleBar },
+                        ),
                 ),
                 createAccentSection = { editAccent, revealSystemRule ->
                     StudioAccentSection(

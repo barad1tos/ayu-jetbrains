@@ -65,7 +65,7 @@ internal class StudioQuickSwitcherSession(
         val fields = if (toggle == StudioQuickToggle.GLOW) appearance.glow else appearance.accent
         val enabled = fields.records.single { it.key.name == toggle.field }.value == RawValue.BooleanValue(true)
         if (!enabled || toggle != StudioQuickToggle.CHROME) return enabled
-        return fields.records.any { it.key.name in chromeSurfaces && it.value == RawValue.BooleanValue(true) }
+        return StudioChromeTintEditing.hasSelectedSurface(appearance)
     }
 
     suspend fun setToggle(
@@ -183,17 +183,12 @@ internal class StudioQuickSwitcherSession(
         }
         return result
     }
-
-    private companion object {
-        val chromeSurfaces =
-            setOf("chromeStatusBar", "chromeMainToolbar", "chromeToolWindowStripe", "chromeNavBar", "chromePanelBorder")
-    }
 }
 
 internal enum class StudioQuickToggle(
     val field: String,
 ) {
-    CHROME("chromeTintingEnabled"),
+    CHROME(StudioChromeTintEditing.ENABLED_FIELD),
     GLOW(StudioGlowField.ENABLED.key.name),
     ROTATION("accentRotationEnabled"),
     FOLLOW_SYSTEM("followSystemAccent"),

@@ -32,6 +32,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
+import dev.ayuislands.studio.session.StudioChromeTintEditing
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
@@ -56,6 +57,7 @@ internal data class StudioSettingsBindings(
     val retireDraft: suspend (String) -> DraftWriteResult,
     val rememberExpanded: (StudioDisclosure, Boolean, (StudioDisclosureSave) -> Unit) -> Unit,
     val overrides: StudioOverrideContext? = null,
+    val chromeTinting: StudioChromeTintContext = StudioChromeTintContext(),
 )
 
 /** Binds one global Accent settings view to the supplied shared acceptance and draft writers. */
@@ -100,13 +102,21 @@ internal class StudioAccentSettingsHost(
                 setProjectIconAccent = { editTheme(StudioThemeEdit.ProjectIconAccent(it)) },
             )
         }
+    private val chromeTinting =
+        StudioChromeTintControls(bindings.chromeTinting, disclosure(StudioDisclosure.CHROME_TINTING), ::editAccent)
     private val accentContent =
         StudioSectionContent(
             StudioSettingsSection.ACCENT,
             JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
                 add(accent.content.component, BorderLayout.NORTH)
                 add(theme.component, BorderLayout.CENTER)
-                overrides?.let { add(it.component, BorderLayout.SOUTH) }
+                add(
+                    JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
+                        overrides?.let { add(it.component, BorderLayout.NORTH) }
+                        add(chromeTinting.component, BorderLayout.CENTER)
+                    },
+                    BorderLayout.SOUTH,
+                )
             },
             accent.content.preview,
         )
@@ -144,7 +154,7 @@ internal class StudioAccentSettingsHost(
     ): Submission<ApplyExecution> =
         whileBusy {
             resumePending(operation)?.let { return@whileBusy it }
-            if (!canApplyOverrides()) return@whileBusy Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
+            if (!canApplyPremiumEdits()) return@whileBusy Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
             pendingRetirement?.let { abandonedId ->
                 val retirement = finishRetirement(abandonedId)
                 if (retirement is DraftWriteResult.Failed) return@whileBusy Submission.FlushFailed(retirement.code)
@@ -287,11 +297,15 @@ internal class StudioAccentSettingsHost(
         if (pending != work.shared) update(work.copy(shared = pending))
     }
 
-    private fun canApplyOverrides(): Boolean =
-        bindings.overrides?.isLicensed?.invoke() != false ||
+    private fun canApplyPremiumEdits(): Boolean {
+        if (session.work.drafts.any(StudioChromeTintEditing::hasEdits) && !bindings.chromeTinting.isLicensed()) {
+            return false
+        }
+        return bindings.overrides?.isLicensed?.invoke() != false ||
             session.work.shared.filterIsInstance<SharedIntent.Field>().none {
                 it.before.key.source == LegacyStore.MAPPINGS || StudioThemeEditing.enablesProjectIcon(it)
             }
+    }
 
     private fun disclosure(section: StudioDisclosure): StudioDisclosureBinding =
         StudioDisclosureBinding(section, section.expanded(document.auxiliary.ui), bindings.rememberExpanded)
@@ -336,17 +350,16 @@ internal class StudioAccentSettingsHost(
         )
         val themeSettings = StudioThemeEditing.project(document.shared.system, work.shared)
         theme.render(themeSettings, draftPolicy, isEditable)
-        overrides?.let { controls ->
-            controls.render(
-                StudioOverrideView(
-                    StudioMappingsSnapshot(document.shared.mappings, work.shared),
-                    globalAccent(accepted.appearance, acceptedPolicy),
-                    globalAccent(selected.appearance, draftPolicy),
-                    themeSettings.projectIconAccent,
-                    isEditable,
-                ),
-            )
-        }
+        chromeTinting.render(selected, isEditable)
+        overrides?.render(
+            StudioOverrideView(
+                StudioMappingsSnapshot(document.shared.mappings, work.shared),
+                globalAccent(accepted.appearance, acceptedPolicy),
+                globalAccent(selected.appearance, draftPolicy),
+                themeSettings.projectIconAccent,
+                isEditable,
+            ),
+        )
         val profiles = profileView(selected, isEditable)
         target.render(
             StudioSettingsView(

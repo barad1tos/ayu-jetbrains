@@ -171,7 +171,7 @@ class AyuIslandsChromePanel : SettingsParticipant {
             if (probeAllowsMainToolbar) {
                 null
             } else {
-                disabledMainToolbarComment()
+                ChromeDecorationsProbe.probe().mainToolbarUnavailableComment().orEmpty()
             }
         mainToolbarComment = disabledToolbarComment
 
@@ -382,41 +382,6 @@ class AyuIslandsChromePanel : SettingsParticipant {
         section.update { it.copy(intensity = it.intensity.coerceIn(MIN_INTENSITY, MAX_INTENSITY)) }
     }
 
-    /**
-     * Per-OS honest comment for the disabled Main Toolbar row.
-     *
-     * IDE 2026.1+ removed the "Merge main menu with window title" toggle from Appearance
-     * Settings AND the underlying custom-header registry entries. An earlier revision of
-     * this panel offered an actionable link to Settings → Appearance, but the target
-     * option no longer exists on macOS, so the link navigated users to a panel with
-     * nothing relevant to toggle. Instead, explain honestly per platform what the
-     * situation is so the user knows why MainToolbar tint is disabled.
-     *
-     * Reads the reason code from [ChromeDecorationsProbe.probe] instead of re-sampling
-     * `SystemInfo` — keeps the probe as the single source of truth for "why chrome
-     * tinting is unavailable".
-     */
-    private fun disabledMainToolbarComment(): String {
-        val unsupported = ChromeDecorationsProbe.probe() as? ChromeSupport.Unsupported ?: return ""
-        return when (unsupported) {
-            ChromeSupport.Unsupported.NativeMacTitleBar -> {
-                "Disabled: macOS paints the native title bar (IDE 2026.1+ no longer exposes a toggle)."
-            }
-
-            ChromeSupport.Unsupported.WindowsNoCustomHeader -> {
-                "Disabled: your IDE is not using custom window decorations."
-            }
-
-            ChromeSupport.Unsupported.GnomeSsd -> {
-                "Disabled: your window manager paints the native title bar."
-            }
-
-            ChromeSupport.Unsupported.UnknownOs -> {
-                "Disabled: your OS paints the native title bar."
-            }
-        }
-    }
-
     // ── @TestOnly seams ───────────────────────────────────────────────────────
     //
     // Project convention (see OverridesGroupBuilderProportionsTest) is to test UI
@@ -504,7 +469,7 @@ class AyuIslandsChromePanel : SettingsParticipant {
     companion object {
         private val LOG = logger<AyuIslandsChromePanel>()
         private const val GROUP_TITLE = "Chrome Tinting"
-        private const val MIN_INTENSITY = 10
+        internal const val MIN_INTENSITY = 10
 
         /**
          * User-facing cap for the chrome tint intensity slider.
@@ -526,7 +491,18 @@ class AyuIslandsChromePanel : SettingsParticipant {
          * value can be persisted back on their next interaction.
          */
         internal const val MAX_INTENSITY = 50
-        private const val INTENSITY_MAJOR_TICK = 10
-        private const val INTENSITY_MINOR_TICK = 5
+        internal const val INTENSITY_MAJOR_TICK = 10
+        internal const val INTENSITY_MINOR_TICK = 5
     }
 }
+
+/** Explains toolbar unavailability from the same platform observation used to disable the control. */
+internal fun ChromeSupport.mainToolbarUnavailableComment(): String? =
+    when (this) {
+        ChromeSupport.Supported -> null
+        ChromeSupport.Unsupported.NativeMacTitleBar ->
+            "Disabled: macOS paints the native title bar (IDE 2026.1+ no longer exposes a toggle)."
+        ChromeSupport.Unsupported.WindowsNoCustomHeader -> "Disabled: your IDE is not using custom window decorations."
+        ChromeSupport.Unsupported.GnomeSsd -> "Disabled: your window manager paints the native title bar."
+        ChromeSupport.Unsupported.UnknownOs -> "Disabled: your OS paints the native title bar."
+    }
