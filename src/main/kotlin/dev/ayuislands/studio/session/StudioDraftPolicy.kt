@@ -6,6 +6,7 @@ import dev.ayuislands.studio.fields.StudioFieldEdits
 import dev.ayuislands.studio.fields.StudioFieldValues
 import dev.ayuislands.studio.migration.StudioFieldMapping
 import dev.ayuislands.studio.model.AcceptedAppearance
+import dev.ayuislands.studio.model.CatalogIntent
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.DraftRecord
@@ -105,44 +106,38 @@ internal object StudioDraftPolicy {
         id: DraftId,
         current: AcceptedAppearance,
     ): SessionWork {
+        val update =
+            work.catalog
+                .filterIsInstance<CatalogIntent.Update>()
+                .singleOrNull { it.profileId == profile.id }
+                ?.after
+        val definition = update?.takeUnless { it.appearance == profile.appearance } ?: profile
         val existing =
             work.drafts.singleOrNull {
                 it.source?.id == profile.id &&
                     it.tracking.intent == DraftIntent.FULL_PROFILE
             }
         if (existing != null) {
+            val matching = if (update != null && !isDirty(existing)) refreshSnapshot(existing, definition) else existing
+            val selected =
+                matching.copy(
+                    sourceName = definition.name,
+                    tracking = matching.tracking.copy(rotationOrigin = RotationAcceptanceOrigin.PROFILE_ACTIVATION),
+                )
             return work.copy(
-                selected = existing.id,
-                drafts =
-                    StudioList(
-                        work.drafts.map {
-                            if (it.id ==
-                                existing.id
-                            ) {
-                                it.copy(
-                                    sourceName = profile.name,
-                                    tracking =
-                                        it.tracking.copy(
-                                            rotationOrigin = RotationAcceptanceOrigin.PROFILE_ACTIVATION,
-                                        ),
-                                )
-                            } else {
-                                it
-                            }
-                        },
-                    ),
+                selected = selected.id,
+                drafts = StudioList(work.drafts.map { if (it.id == selected.id) selected else it }),
             )
         }
         require(work.drafts.none { it.id == id }) { "Draft identity is already in use" }
-        val reference = sourceReference(profile)
-        val appearance = StudioFieldMapping.copyAppearance(profile.appearance)
+        val appearance = StudioFieldMapping.copyAppearance(definition.appearance)
         val draft =
             DraftRecord(
                 id,
-                reference,
+                sourceReference(definition),
                 current,
                 appearance,
-                sourceName = profile.name,
+                sourceName = definition.name,
                 tracking =
                     DraftTracking(
                         appearance,
@@ -151,6 +146,18 @@ internal object StudioDraftPolicy {
                     ),
             )
         return work.copy(drafts = StudioList(work.drafts + draft), selected = draft.id)
+    }
+
+    private fun refreshSnapshot(
+        draft: DraftRecord,
+        definition: ProfileDefinition,
+    ): DraftRecord {
+        val snapshot = StudioFieldMapping.copyAppearance(definition.appearance)
+        return draft.copy(
+            source = sourceReference(definition),
+            appearance = snapshot,
+            tracking = draft.tracking.copy(initial = snapshot),
+        )
     }
 
     fun discard(draft: DraftRecord): DraftRecord =

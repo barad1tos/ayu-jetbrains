@@ -10,22 +10,18 @@ import dev.ayuislands.settings.runCleanupSteps
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
+import dev.ayuislands.studio.model.CatalogStage
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.PreviewMode
-import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioOverrideEdit
 import dev.ayuislands.studio.model.StudioProfileChoice
-import dev.ayuislands.studio.model.StudioProfileKind
-import dev.ayuislands.studio.model.StudioProfileLabel
-import dev.ayuislands.studio.model.StudioProfileRow
-import dev.ayuislands.studio.model.StudioProfileView
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioSettingsView
 import dev.ayuislands.studio.model.StudioTarget
@@ -36,6 +32,7 @@ import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioApplyCoordinator
+import dev.ayuislands.studio.session.StudioCatalogPolicy
 import dev.ayuislands.studio.session.StudioChromeTintEditing
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
@@ -70,6 +67,7 @@ internal data class StudioSettingsBindings(
     val accentElements: StudioElementContext = StudioElementContext(),
     val fonts: StudioFontContext = StudioFontContext.platform(),
     val syntaxContext: SettingsOpenContext = SettingsOpenContext.EMPTY,
+    val profileNamePrompt: StudioProfileNamePrompt = ::askStudioProfileName,
 )
 
 /** Binds native Settings sections to one global draft and acceptance coordinator. */
@@ -96,6 +94,22 @@ internal class StudioSettingsHost(
     private var pendingAcceptance: Submission.Retained? = null
     private var pendingRetirement: String? = null
     private var isBusy = false
+    private val canEdit: Boolean
+        get() = !isBusy && (authority == AuthorityStatus.READY || hasAcceptedCleanup)
+    private val profileMenu =
+        StudioProfileMenu(bindings.profileNamePrompt) { command ->
+            if (!canEdit) {
+                false
+            } else {
+                when (val result = StudioCatalogPolicy.stage(document, session.work, command)) {
+                    is CatalogStage.Staged -> {
+                        if (result.work != session.work) update(result.work)
+                        true
+                    }
+                    is CatalogStage.Rejected -> false
+                }
+            }
+        }
     private val accent = createAccentSection(::replaceDraft, ::focusAccentRule)
     private val theme =
         StudioThemeControls(
@@ -195,6 +209,7 @@ internal class StudioSettingsHost(
                 }
             },
             openCommunityLink = openCommunityLink,
+            profileActions = profileMenu,
         ).also { render(it) }
 
     val isModified: Boolean
@@ -222,7 +237,18 @@ internal class StudioSettingsHost(
                 if (retirement is DraftWriteResult.Failed) return@whileBusy Submission.FlushFailed(retirement.code)
             }
             reconcileCancellation(operation) {
-                when (val result = coordinator.submit(ApplyRequest(session, targetGeneration), operation)) {
+                val request = ApplyRequest(session, targetGeneration)
+                val result =
+                    submitWithProfileReview(
+                        panel,
+                        document,
+                        request,
+                        restage = { work ->
+                            update(work)
+                            session
+                        },
+                    ) { reviewed -> submitDraft(reviewed, operation) }
+                when (result) {
                     is Submission.Admitted -> result.also { settle(operation, it.result) }
                     is Submission.Retained -> result.also { settle(it.operation, it.execution) }
                     is Submission.StoreUnavailable -> result.also { authority = AuthorityStatus.READ_ONLY }
@@ -230,6 +256,16 @@ internal class StudioSettingsHost(
                     else -> result
                 }
             }
+        }
+
+    private suspend fun submitDraft(
+        request: ApplyRequest,
+        operation: UUID,
+    ): Submission<ApplyExecution> =
+        if (canApplyPremiumEdits()) {
+            coordinator.submit(request, operation)
+        } else {
+            Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
         }
 
     private suspend fun resumePending(operation: UUID): Submission<ApplyExecution>? {
@@ -400,7 +436,7 @@ internal class StudioSettingsHost(
             when (choice) {
                 is StudioProfileChoice.Draft -> work.copy(selected = choice.id)
                 is StudioProfileChoice.Profile -> {
-                    val definition = document.catalog.single { it.id == choice.id }
+                    val definition = availableProfiles(document, work).single { it.id == choice.id }
                     StudioDraftPolicy.select(work, definition, newDraftId(), document.currents.global)
                 }
             }
@@ -417,7 +453,7 @@ internal class StudioSettingsHost(
         val work = session.work
         val selected = work.drafts.single { it.id == work.selected }
         val accepted = document.currents.global
-        val isEditable = !isBusy && (authority == AuthorityStatus.READY || hasAcceptedCleanup)
+        val isEditable = canEdit
         resetAccent.isEnabled = isEditable
         val retainedAccent = StudioAccentContinuationPolicy.retainedColor(document, StudioTarget.Global, variant)
         val acceptedPolicy = document.shared.systemAccentPolicy
@@ -453,7 +489,13 @@ internal class StudioSettingsHost(
                 isEditable,
             ),
         )
-        val profiles = profileView(selected, isEditable)
+        val profiles = StudioProfilePresentation(document, work, currentDraft).view(preview, isEditable, isBusy)
+        val destination =
+            selected.source?.let { source ->
+                val choice = StudioProfileChoice.Profile(source.id)
+                profiles.rows.single { it.choice == choice }
+            }
+        profileMenu.render(selected.id, destination, isEditable)
         target.render(
             StudioSettingsView(
                 profiles,
@@ -464,42 +506,6 @@ internal class StudioSettingsHost(
                 acceptedCleanupPending = hasAcceptedCleanup,
             ),
         )
-    }
-
-    private fun profileView(
-        selected: DraftRecord,
-        isEditable: Boolean,
-    ): StudioProfileView {
-        val current = document.currents.global
-        val name = document.catalog.singleOrNull { it.id == current.source?.id }?.name ?: "Custom"
-        val rows =
-            listOf(
-                StudioProfileRow(
-                    StudioProfileChoice.Draft(currentDraft),
-                    StudioProfileLabel(name),
-                    StudioProfileKind.DETACHED,
-                    StudioList(emptyList()),
-                    isCurrent = true,
-                    isEnabled = isEditable,
-                ),
-            ) +
-                document.catalog.map { profile ->
-                    StudioProfileRow(
-                        StudioProfileChoice.Profile(profile.id),
-                        StudioProfileLabel(profile.name),
-                        if (profile is ProfileDefinition.Factory) StudioProfileKind.FACTORY else StudioProfileKind.USER,
-                        StudioList(emptyList()),
-                        isCurrent = profile.id == current.source?.id,
-                        isEnabled = isEditable,
-                    )
-                }
-        val choice =
-            if (selected.id == currentDraft) {
-                StudioProfileChoice.Draft(selected.id)
-            } else {
-                StudioProfileChoice.Profile(requireNotNull(selected.source).id)
-            }
-        return StudioProfileView(StudioList(rows), choice, name, preview, !isBusy, hasDraftChanges)
     }
 
     private fun newDraftId() = DraftId(UUID.randomUUID().toString())

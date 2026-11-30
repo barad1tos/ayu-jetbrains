@@ -40,7 +40,7 @@ internal object StudioCatalogStaging {
         work: SessionWork,
         command: CatalogCommand.Create,
     ): CatalogStage {
-        val name = validName(command.name) ?: return CatalogStage.Rejected(CatalogError.INVALID_NAME)
+        val name = normalizedName(command.name) ?: return CatalogStage.Rejected(CatalogError.INVALID_NAME)
         val draft =
             work.drafts.singleOrNull { it.id == command.draft }
                 ?: return CatalogStage.Rejected(CatalogError.MISSING_DRAFT)
@@ -99,7 +99,7 @@ internal object StudioCatalogStaging {
         work: SessionWork,
         command: CatalogCommand.Rename,
     ): CatalogStage {
-        val name = validName(command.name) ?: return CatalogStage.Rejected(CatalogError.INVALID_NAME)
+        val name = normalizedName(command.name) ?: return CatalogStage.Rejected(CatalogError.INVALID_NAME)
         val created =
             work.catalog.filterIsInstance<CatalogIntent.Create>().singleOrNull {
                 it.definition.id ==
@@ -157,7 +157,7 @@ internal object StudioCatalogStaging {
         return CatalogStage.Staged(work.copy(catalog = StudioList(intents)))
     }
 
-    private fun validName(entered: String): String? {
+    fun normalizedName(entered: String): String? {
         if (entered.any { it.isISOControl() || it == '\u2028' || it == '\u2029' }) return null
         if (!hasCompleteSurrogates(entered)) return null
         return entered.trim().takeIf { it.isNotEmpty() }

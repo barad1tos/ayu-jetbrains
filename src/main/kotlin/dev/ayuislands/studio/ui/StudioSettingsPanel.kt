@@ -22,6 +22,7 @@ import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 
 /** An already-created native section; its preview binding consumes explicit local view inputs. */
 internal class StudioSectionContent(
@@ -40,7 +41,7 @@ internal class StudioSettingsPanel(
     selectPreview: (PreviewMode) -> Unit,
     selectSection: (StudioSettingsSection) -> Unit,
     openCommunityLink: (StudioCommunityLink) -> Unit,
-    profileActions: (() -> Unit)? = null,
+    profileActions: JPopupMenu? = null,
 ) : JPanel() {
     private val content = orderedContent(sections)
     private val profiles = StudioProfileControls(selectProfile, selectPreview, profileActions)
