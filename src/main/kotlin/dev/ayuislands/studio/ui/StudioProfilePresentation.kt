@@ -4,6 +4,7 @@ import dev.ayuislands.studio.model.CatalogIntent
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.ProfileDefinition
+import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
@@ -16,6 +17,8 @@ import dev.ayuislands.studio.model.StudioProfileView
 import dev.ayuislands.studio.session.StudioApplyCandidate
 
 private const val SHORT_ID_LENGTH = 8
+
+internal fun ProfileId.shortLabel(): String = value.substringAfter(':').take(SHORT_ID_LENGTH)
 
 internal fun availableProfiles(
     document: StudioDocument,
@@ -108,7 +111,7 @@ private class ProfileRowData(
         val qualifier =
             if (duplicate) {
                 val label = if (factory) "Factory" else "User"
-                "$label · ${definition.id.value.substringAfter(':').take(SHORT_ID_LENGTH)}"
+                "$label · ${definition.id.shortLabel()}"
             } else {
                 null
             }
@@ -127,7 +130,7 @@ private class ProfileRowData(
             kind,
             StudioList(changes),
             isCurrent = current,
-            isEnabled = enabled,
+            isEnabled = enabled && StudioProfileChange.DELETE !in changes,
         )
     }
 }
