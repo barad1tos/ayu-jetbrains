@@ -41,6 +41,10 @@ internal class StudioSharedSections(
 
     val content = listOf(workspace.content, plugins.content)
 
+    fun system(): StudioFields = StudioSharedDraft.project(accepted().system, work().shared)
+
+    fun stageSystem(edit: (StudioFields) -> List<SharedIntent.Field>) = stage(accepted().system, edit)
+
     fun render(
         view: StudioAccentView,
         isLicensed: Boolean,

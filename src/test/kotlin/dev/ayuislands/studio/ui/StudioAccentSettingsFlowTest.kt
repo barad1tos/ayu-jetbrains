@@ -27,6 +27,8 @@ import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.accent.toolbar.QuickSwitcherProfilesSection
+import dev.ayuislands.font.FontPreset
+import dev.ayuislands.font.FontStatus
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.ClockSample
@@ -113,6 +115,7 @@ import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
+import dev.ayuislands.studio.session.StudioFontTerminal
 import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.StudioLastProjectClose
 import dev.ayuislands.studio.session.StudioLastProjectObservation
@@ -671,6 +674,115 @@ internal object StudioAccentSettingsScenarios {
             assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement)
             assertFalse(host.isModified)
         }
+
+    fun editFontTab() =
+        exercise { fixture, host ->
+            val before = fixture.stored()
+            fixture.fontAvailability = FontAvailability.AVAILABLE
+            val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+            tabs.selectedIndex = StudioSettingsSection.FONT.ordinal
+            val enable = host.button("Apply font preset")
+            assertTrue(host.shows(enable))
+            assertFalse(enable.isSelected)
+            enable.doClick()
+            assertTrue(host.isModified)
+            assertEquals(before, fixture.stored())
+            assertIs<DraftWriteResult.Saved>(host.cancel())
+            assertFalse(enable.isSelected)
+            assertFalse(host.isModified)
+
+            enable.doClick()
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(
+                listOf("fontPresetEnabled"),
+                changedFieldNames(before.currents.global.appearance.font, accepted.currents.global.appearance.font),
+            )
+            assertEquals(before.shared, accepted.shared)
+            assertFalse(host.isModified)
+
+            val reapply = host.button("Reapply preset")
+            if (!host.shows(reapply)) host.toggleDisclosure("Customize")
+            assertTrue(host.shows(reapply))
+            reapply.doClick()
+            assertTrue(host.isModified)
+            assertEquals(accepted, fixture.stored())
+            val reapplied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(accepted.currents, reapplied.currents)
+            assertFalse(host.isModified)
+            fixture.host(fixture.reopen()).use { reopened ->
+                assertTrue(reopened.button("Apply font preset").isSelected)
+            }
+        }
+
+    fun refreshFontInventory() =
+        exercise { fixture, _ ->
+            val before = fixture.stored()
+            val observations = mutableListOf<(StudioFontAvailability?) -> Unit>()
+            val requests = mutableListOf<StudioFontAction.Resource>()
+            val completions = mutableListOf<() -> Unit>()
+            val context =
+                StudioFontContext(
+                    showManualInstall = true,
+                    requestAvailability = { observations.add(it) },
+                    handleResource = { action, complete ->
+                        requests.add(action)
+                        completions.add(complete)
+                    },
+                )
+            fixture.host(before, fontContext = context).use { host ->
+                val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+                assertTrue(observations.isEmpty())
+                tabs.selectedIndex = StudioSettingsSection.FONT.ordinal
+                val enable = host.button("Apply font preset")
+                val install = host.button("Install font")
+                enable.doClick()
+                assertFalse(host.shows(install))
+                observations.single()(fontInventory(FontStatus.NOT_INSTALLED))
+                assertTrue(host.shows(install))
+                tabs.selectedIndex = StudioSettingsSection.ACCENT.ordinal
+                tabs.selectedIndex = StudioSettingsSection.FONT.ordinal
+                assertEquals(2, observations.size)
+                observations.last()(fontInventory(FontStatus.NOT_INSTALLED))
+                val systemTerminal = StudioFontTerminal.SYSTEM.displayName
+                val terminal = host.comboWithOption(systemTerminal)
+                terminal.selectedItem = systemTerminal
+                host.button("Open Terminal").doClick()
+                install.doClick()
+                assertEquals(
+                    listOf(
+                        StudioFontAction.OpenInstallTerminal(FontPreset.AMBIENT, StudioFontTerminal.SYSTEM),
+                        StudioFontAction.ManageFont(FontPreset.AMBIENT, StudioFontOperation.INSTALL),
+                    ),
+                    requests,
+                )
+                assertEquals(before, fixture.stored())
+
+                host.cancel()
+                assertFalse(enable.isSelected)
+                assertFalse(host.isModified)
+                completions.last()()
+                observations.last()(fontInventory(FontStatus.HEALTHY))
+                assertFalse(host.isModified)
+                assertEquals(before.currents, fixture.stored().currents)
+                assertEquals(before.shared, fixture.stored().shared)
+
+                enable.doClick()
+                assertTrue(host.hasVisibleText("Installed"))
+                assertFalse(host.shows(install))
+                host.button("Reinstall").doClick()
+                completions.last()()
+                host.close()
+                observations.last()(fontInventory(FontStatus.NOT_INSTALLED))
+                assertTrue(host.hasVisibleText("Installed"))
+                assertFalse(host.shows(install))
+            }
+        }
+
+    private fun fontInventory(status: FontStatus): StudioFontAvailability =
+        StudioFontAvailability(
+            curated = mapOf(FontPreset.AMBIENT to StudioCuratedFont(status, null)),
+            families = listOf("Monospaced"),
+        )
 
     private fun changedFieldNames(
         before: StudioFields,
@@ -2514,14 +2626,12 @@ internal object StudioAccentSettingsScenarios {
             systemAppearanceAvailable: Boolean = false,
             observeRotation: Boolean = false,
             overrideContext: StudioOverrideContext? = null,
+            fontContext: StudioFontContext = StudioFontContext.platform(),
         ): StudioSettingsHost =
             StudioSettingsHost(
                 document,
                 AyuVariant.MIRAGE,
-                listOf(
-                    StudioSettingsSection.FONT,
-                    StudioSettingsSection.SYNTAX,
-                ).map { StudioSectionContent(it, JPanel()) {} },
+                listOf(StudioSectionContent(StudioSettingsSection.SYNTAX, JPanel()) {}),
                 if (observeRotation) coordinator(rotationAvailability) else settingsCoordinator,
                 StudioSettingsBindings(
                     retireDraft = { id ->
@@ -2543,6 +2653,7 @@ internal object StudioAccentSettingsScenarios {
                             isIslandsUi = { islandsUi },
                             blockedElements = { emptyMap() },
                         ),
+                    fonts = fontContext,
                 ),
                 createAccentSection = { editAccent, revealSystemRule ->
                     StudioAccentSection(
