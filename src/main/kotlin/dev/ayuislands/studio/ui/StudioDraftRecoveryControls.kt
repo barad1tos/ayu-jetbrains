@@ -1,5 +1,8 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.openapi.ui.Messages
+import dev.ayuislands.studio.model.DraftDiscard
+import dev.ayuislands.studio.model.DraftDiscardReadback
 import dev.ayuislands.studio.model.DraftRestore
 import dev.ayuislands.studio.model.DraftRestoreReadback
 import dev.ayuislands.studio.model.StudioDocument
@@ -20,17 +23,22 @@ internal class StudioDraftRecoveryBinding(
     val scope: CoroutineScope,
     val observeTarget: () -> TargetObservation,
     val restore: suspend (DraftRestore, Set<String>) -> DraftRestoreReadback,
+    val discard: suspend (DraftDiscard, Set<String>) -> DraftDiscardReadback,
 )
 
 internal class StudioDraftRecoveryControls(
     private val binding: StudioDraftRecoveryBinding,
+    private val retire: suspend (DraftDiscard) -> Boolean,
     private val attach: suspend (DraftRestore) -> Boolean,
 ) : AutoCloseable {
     private val job = SupervisorJob(binding.scope.coroutineContext[Job])
     private val scope = CoroutineScope(binding.scope.coroutineContext + job)
     private var pending: DraftRestore? = null
+    private var pendingDiscard: DraftDiscard? = null
     private var entries: List<RecoveryEntry> = emptyList()
-    val menu = JMenu("Restore saved draft")
+    private val restoreMenu = JMenu("Restore saved draft")
+    private val discardMenu = JMenu("Discard saved draft…")
+    val menus: List<JMenu> = listOf(restoreMenu, discardMenu)
 
     fun render(
         document: StudioDocument,
@@ -44,43 +52,51 @@ internal class StudioDraftRecoveryControls(
                 .filter { it.target == target && StudioApplyCandidate.hasPending(it.work) }
                 .map { record ->
                     val draft = record.work.drafts.single { it.id == record.work.selected }
-                    RecoveryEntry(record.id, draft.sourceName ?: "Saved draft")
+                    RecoveryEntry(record.id, record.generation, draft.sourceName ?: "Saved draft")
                 }
         if (entries != this.entries) {
             this.entries = entries
-            rebuildMenu(entries)
+            rebuildMenus(entries)
         }
-        menu.isVisible = entries.isNotEmpty()
-        menu.isEnabled = menu.isVisible && isEnabled
-        menu.toolTipText =
-            if (menu.isVisible && !menu.isEnabled) {
-                "Apply or cancel the current edits before restoring a saved draft."
-            } else {
-                null
-            }
+        for (menu in menus) {
+            menu.isVisible = entries.isNotEmpty()
+            menu.isEnabled = menu.isVisible && isEnabled
+            menu.toolTipText =
+                if (menu.isVisible && !menu.isEnabled) {
+                    "Apply or cancel the current edits before managing saved drafts."
+                } else {
+                    null
+                }
+        }
     }
 
     override fun close() {
         job.cancel()
     }
 
-    private fun rebuildMenu(entries: List<RecoveryEntry>) {
-        menu.removeAll()
+    private fun rebuildMenus(entries: List<RecoveryEntry>) {
+        menus.forEach(JMenu::removeAll)
         val names = entries.groupingBy { it.name }.eachCount()
-        for ((id, name) in entries) {
-            val caption = if (names.getValue(name) > 1) "$name · ${id.take(DRAFT_ID_LABEL_LENGTH)}" else name
-            menu.add(
+        for (entry in entries) {
+            val name = entry.name
+            val caption = if (names.getValue(name) > 1) "$name · ${entry.id.take(DRAFT_ID_LABEL_LENGTH)}" else name
+            restoreMenu.add(
                 JMenuItem("Restore $caption").apply {
-                    addActionListener { restore(id) }
+                    addActionListener { restore(entry.id) }
+                },
+            )
+            discardMenu.add(
+                JMenuItem("Discard $caption").apply {
+                    addActionListener { discard(entry, caption) }
                 },
             )
         }
     }
 
     private fun restore(source: String) {
-        if (!menu.isEnabled) return
+        if (!restoreMenu.isEnabled) return
         scope.launch {
-            if (!menu.isEnabled) return@launch
+            if (!restoreMenu.isEnabled) return@launch
             val target = binding.observeTarget()
             val request =
                 pending?.takeIf { it.source == source && it.target == target }
@@ -89,10 +105,33 @@ internal class StudioDraftRecoveryControls(
             if (attach(request)) pending = null
         }
     }
+
+    private fun discard(
+        entry: RecoveryEntry,
+        caption: String,
+    ) {
+        if (!discardMenu.isEnabled) return
+        val answer =
+            Messages.showYesNoDialog(
+                "Discard ‘$caption’? This removes the draft from the recovery list.",
+                "Discard Saved Draft",
+                Messages.getWarningIcon(),
+            )
+        if (answer != Messages.YES) return
+        scope.launch {
+            if (!discardMenu.isEnabled || entry !in entries) return@launch
+            val request =
+                pendingDiscard?.takeIf { it.source == entry.id && it.generation == entry.generation }
+                    ?: DraftDiscard(entry.id, entry.generation, UUID.randomUUID().toString())
+            pendingDiscard = request
+            if (retire(request)) pendingDiscard = null
+        }
+    }
 }
 
 private data class RecoveryEntry(
     val id: String,
+    val generation: Long,
     val name: String,
 )
 

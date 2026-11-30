@@ -55,6 +55,7 @@ internal object StudioDraftRecovery {
         source: String,
         transactionId: String,
         attached: Set<String>,
+        expectedGeneration: Long? = null,
     ): DraftWritePlan {
         val record =
             document.sessions.singleOrNull { it.id == source }
@@ -64,6 +65,9 @@ internal object StudioDraftRecovery {
             SessionAvailability.RETIRED
         ) {
             return DraftWritePlan.Unchanged(document.header.revision)
+        }
+        if (expectedGeneration != null && record.generation != expectedGeneration) {
+            return DraftWritePlan.Rejected(DraftWriteIssue.STALE)
         }
         val retired = record.copy(generation = record.generation + 1, availability = SessionAvailability.RETIRED)
         return StudioJournalPolicy.save(document, retired, transactionId)

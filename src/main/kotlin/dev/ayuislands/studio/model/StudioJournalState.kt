@@ -35,6 +35,24 @@ internal sealed interface DraftRestoreReadback {
     ) : DraftRestoreReadback
 }
 
+internal data class DraftDiscard(
+    val source: String,
+    val generation: Long,
+    val transaction: String,
+)
+
+internal sealed interface DraftDiscardReadback {
+    val document: StudioDocument?
+
+    data class Discarded(
+        override val document: StudioDocument,
+    ) : DraftDiscardReadback
+
+    data class Failed(
+        override val document: StudioDocument?,
+    ) : DraftDiscardReadback
+}
+
 internal sealed interface DraftWriteResult {
     data class Saved(
         val revision: Long,

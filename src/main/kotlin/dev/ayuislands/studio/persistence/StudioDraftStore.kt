@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.persistence
 
+import dev.ayuislands.studio.model.DraftDiscard
+import dev.ayuislands.studio.model.DraftDiscardReadback
 import dev.ayuislands.studio.model.DraftRestore
 import dev.ayuislands.studio.model.DraftRestoreReadback
 import dev.ayuislands.studio.model.DraftWritePlan
@@ -162,6 +164,7 @@ internal class StudioDraftStore(
         sessionId: String,
         transactionId: String,
         attached: Set<String>,
+        expectedGeneration: Long? = null,
     ): DraftWriteResult {
         val loaded = store.load()
         if (loaded is StoreLoad.Recovering) {
@@ -171,7 +174,9 @@ internal class StudioDraftStore(
         return when (ready) {
             is StoreLoad.Ready -> {
                 pendingWrite = null
-                when (val plan = StudioDraftRecovery.discard(ready.document, sessionId, transactionId, attached)) {
+                val plan =
+                    StudioDraftRecovery.discard(ready.document, sessionId, transactionId, attached, expectedGeneration)
+                when (plan) {
                     is DraftWritePlan.Write ->
                         write(
                             ready.document,
@@ -188,6 +193,25 @@ internal class StudioDraftStore(
             is StoreLoad.ReadOnly -> DraftWriteResult.Failed("store-${ready.issue.name.lowercase()}")
             is StoreLoad.Recovering -> DraftWriteResult.Failed(RECOVERY_REQUIRED)
             StoreLoad.Empty -> DraftWriteResult.Failed(STORE_NOT_INITIALIZED)
+        }
+    }
+
+    /** Called under the same application queue as other draft writes. */
+    fun discardWithReadback(
+        request: DraftDiscard,
+        attached: Set<String>,
+    ): DraftDiscardReadback {
+        if (request.source in attached) return DraftDiscardReadback.Failed(readReady())
+        discard(request.source, request.transaction, attached, request.generation)
+        val observed = readReady()
+        val retired = observed?.sessions?.singleOrNull { it.id == request.source }
+        return if (observed?.header?.transactionId == request.transaction &&
+            retired?.availability == SessionAvailability.RETIRED &&
+            retired.generation == request.generation + 1
+        ) {
+            DraftDiscardReadback.Discarded(observed)
+        } else {
+            DraftDiscardReadback.Failed(observed)
         }
     }
 

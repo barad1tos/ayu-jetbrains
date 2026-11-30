@@ -76,4 +76,10 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
         StudioAccentSettingsScenarios.refreshStaleRecoveryMenu()
 
     fun testRetryRestoresDraftAfterLostAcknowledgement() = StudioAccentSettingsScenarios.retrySavedDraftRestore()
+
+    fun testDiscardSavedDraftRequiresConfirmation() = StudioAccentSettingsScenarios.discardSavedDraft()
+
+    fun testStaleDiscardCannotRetireRestoredDraft() = StudioAccentSettingsScenarios.discardAlreadyRestoredDraft()
+
+    fun testFailedDiscardKeepsTheDraftAndRefreshesCurrent() = StudioAccentSettingsScenarios.retrySavedDraftDiscard()
 }
