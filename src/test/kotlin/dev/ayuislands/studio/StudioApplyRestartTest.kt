@@ -27,8 +27,13 @@ import dev.ayuislands.rotation.RotationTimerGeneration
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
+import dev.ayuislands.studio.model.AcceptanceObservation
+import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
+import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.DraftWriteResult
+import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldValue
@@ -38,6 +43,8 @@ import dev.ayuislands.studio.model.StudioGlowField
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
@@ -52,12 +59,14 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.StudioDraftStore
 import dev.ayuislands.studio.persistence.StudioFiles
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.RotationCommandOutcome
 import dev.ayuislands.studio.runtime.RotationStepAdmission
 import dev.ayuislands.studio.runtime.RotationStepAttempt
 import dev.ayuislands.studio.runtime.prepareRotationStep
+import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
@@ -66,15 +75,18 @@ import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioGlowFocusReceipts
 import dev.ayuislands.studio.session.StudioGlowPaneReceipts
-import dev.ayuislands.studio.session.StudioGlowRecovery
 import dev.ayuislands.studio.session.StudioNativeEvidence
 import dev.ayuislands.studio.session.StudioNativeTokens
 import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioOwnerOperation
 import dev.ayuislands.studio.session.StudioRecoveryLease
 import dev.ayuislands.studio.session.StudioSessionRecords
+import dev.ayuislands.studio.session.StudioWorkspaceReceipts
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.WorkspaceNativeField
 import dev.ayuislands.studio.session.glowFieldReceiptId
+import dev.ayuislands.studio.session.withGlow
+import dev.ayuislands.studio.session.withWorkspaceScrollbars
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -89,6 +101,7 @@ import java.nio.file.Path
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executors
+import javax.swing.ScrollPaneConstants
 import javax.swing.border.LineBorder
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -102,12 +115,241 @@ class StudioApplyRestartTest {
     lateinit var directory: Path
 
     @Test
+    fun `application startup finishes accepted recovery before publishing settings`() {
+        val owner = receipt(EffectOwner.GLOW)
+        val (_, accepted) = prepare(listOf(owner), committed = true)
+        val effects = NativeState(owner to 1)
+        reopenApplication(effects::resume) { application ->
+            val ready = assertIs<StudioApplicationState.Ready>(application.start())
+            assertEquals(accepted, ready.document)
+            assertEquals(1, effects.values.getValue(owner.id))
+            assertEquals(listOf("resume-accepted", "accept-GLOW", "release-accepted"), effects.events)
+            assertNull(ready.coordinator.retry(APPLY))
+        }
+        StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+            assertEquals(StoreLoad.Ready(accepted), store.load())
+        }
+    }
+
+    @Test
+    fun `application can retry rollback when the native owner becomes available`() {
+        val owner = receipt(EffectOwner.GLOW)
+        val (before, _) = prepare(listOf(owner))
+        val effects = NativeState(owner to 1).apply { canReattach = { false } }
+        reopenApplication(effects::resume) { application ->
+            val unavailable = assertIs<StudioApplicationState.Unavailable>(application.start())
+            val pending = assertIs<StudioBootstrapResult.Recovering>(unavailable.reason).state
+            assertEquals(listOf(owner), pending.journal.receipts)
+            assertEquals(1, effects.values.getValue(owner.id))
+            assertEquals(unavailable, application.start())
+            assertTrue(effects.events.isEmpty())
+
+            effects.canReattach = { true }
+            val ready = assertIs<StudioApplicationState.Ready>(application.retry())
+            assertEquals(before, ready.document)
+            assertEquals(0, effects.values.getValue(owner.id))
+            assertEquals(listOf("resume-rollback", "restore-GLOW", "release-rollback"), effects.events)
+            assertNull(ready.coordinator.retry(APPLY))
+        }
+        StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+            assertEquals(StoreLoad.Ready(before), store.load())
+        }
+    }
+
+    @Test
+    fun `application Apply flushes the draft before a changed target blocks acceptance`() {
+        val initial = catalogTestDocument()
+        val draft = editedJournalRecord(initial)
+        StudioAppearanceStore(openStudioFiles(directory)).use { store -> persistInitial(store, initial) }
+        reopenApplication(
+            resume = { _, _ -> error("A changed target must not start recovery") },
+            observeApply = { request, latest ->
+                assertEquals(draft, latest.sessions.single())
+                ApplyInputs(
+                    ApplyContext(
+                        AcceptanceObservation(
+                            AuthorityStatus.READY,
+                            TargetObservation(request.session.target, 2, TargetPresence.ACTIVE),
+                        ),
+                        StudioList(emptyList()),
+                    ),
+                    EffectObservation(1),
+                )
+            },
+        ) { application ->
+            val ready = assertIs<StudioApplicationState.Ready>(application.start())
+            val request = ApplyRequest(draft, 1)
+            assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), ready.coordinator.submit(request, APPLY))
+            application.close()
+            assertEquals(Submission.StoreUnavailable(StoreIssue.CLOSED), ready.coordinator.submit(request, OTHER))
+        }
+        StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+            val saved = assertIs<StoreLoad.Ready>(store.load()).document
+            assertEquals(initial.currents, saved.currents)
+            assertEquals(draft, saved.sessions.single())
+        }
+    }
+
+    @Test
+    fun `application recovers a committed draft without acquiring an Apply lease`() {
+        val initial = catalogTestDocument()
+        val draft = editedJournalRecord(initial)
+        StudioAppearanceStore(openStudioFiles(directory)).use { store -> persistInitial(store, initial) }
+        val files = openStudioFiles(directory)
+        val interrupted =
+            object : StudioFiles by files {
+                override fun remove(name: String) {
+                    if (name == "pending.xml") throw IOException("Draft cleanup interrupted")
+                    files.remove(name)
+                }
+            }
+        StudioAppearanceStore(interrupted).use { store ->
+            assertIs<DraftWriteResult.Saved>(StudioDraftStore(store).save(draft, OTHER.toString()))
+            val journal = assertIs<StoreLoad.Recovering>(store.load()).journal
+            assertEquals(OTHER.toString(), journal.token.transactionId)
+            assertEquals(RecoveryPurpose.DraftWrite, journal.recovery.purpose)
+        }
+
+        var requestedApplyRecovery = false
+        reopenApplication(
+            resume = { _, _ ->
+                requestedApplyRecovery = true
+                null
+            },
+        ) { application ->
+            val ready = assertIs<StudioApplicationState.Ready>(application.start())
+            assertEquals(initial.currents, ready.document.currents)
+            assertEquals(draft, ready.document.sessions.single())
+        }
+        assertFalse(requestedApplyRecovery)
+        StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+            assertIs<StoreLoad.Ready>(store.load())
+        }
+    }
+
+    @Test
     fun `a new IDE process retires uncommitted Glow receipts and keeps the saved draft`() =
         verifyGlowRecovery(committed = false)
 
     @Test
     fun `a new IDE process completes committed Glow cleanup with the accepted document`() =
         verifyGlowRecovery(committed = true)
+
+    @Test
+    fun `Glow alone can finish rollback after restart with no other native lease`() {
+        val (initial, _) = prepare(glowReceipts())
+        reopenGlow({ GLOW_RESTART }, recordRelease = null) { coordinator, store ->
+            assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
+            assertEquals(StoreLoad.Ready(initial), store.load())
+        }
+    }
+
+    @Test
+    fun `mixed recovery keeps Glow records when another owner cannot attach`() {
+        val receipts = glowReceipts() + receipt(EffectOwner.WORKSPACE)
+        val (initial, _) = prepare(receipts)
+        reopenGlow({ GLOW_RESTART }, recordRelease = null) { coordinator, store ->
+            assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
+            val pending = assertIs<StoreLoad.Recovering>(store.load())
+            assertEquals(initial, pending.document)
+            assertEquals(receipts, pending.journal.receipts)
+        }
+    }
+
+    @Test
+    fun `mixed recovery finishes Glow and the attached Workspace owner together`() {
+        val workspace = receipt(EffectOwner.WORKSPACE)
+        val (initial, _) = prepare(glowReceipts() + workspace)
+        val effects = NativeState(workspace to 1)
+        reopen(
+            resume = effects::resume,
+            decorateLeases = { leases, dispatcher -> bindGlowRecovery(leases, dispatcher) { GLOW_RESTART } },
+        ) { coordinator, store ->
+            assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
+            assertEquals(StoreLoad.Ready(initial), store.load())
+            assertEquals(0, effects.values.getValue(workspace.id))
+            assertEquals(listOf("resume-rollback", "restore-WORKSPACE", "release-rollback"), effects.events)
+        }
+    }
+
+    @Test
+    fun `Glow and Workspace settle one journal after their original process is gone`() {
+        val receipts = glowReceipts() + workspaceScrollbarReceipt()
+        val (initial, _) = prepare(receipts)
+        var process = GLOW_ORIGIN
+        reopen(
+            resume = { _, _ -> null },
+            decorateLeases = { leases, dispatcher ->
+                val glow = bindGlowRecovery(leases, dispatcher) { process }
+                bindWorkspaceRecovery(glow, dispatcher) { process }
+            },
+        ) { coordinator, store ->
+            assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
+            assertEquals(receipts, assertIs<StoreLoad.Recovering>(store.load()).journal.receipts)
+            process = GLOW_RESTART
+            assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
+            assertEquals(StoreLoad.Ready(initial), store.load())
+        }
+    }
+
+    @Test
+    fun `scrollbar recovery leaves persistent Workspace settings pending after restart`() {
+        val owner = "workspace/$APPLY/root-path"
+        val rootPath =
+            StudioWorkspaceReceipts
+                .create(
+                    NativeFieldIdentity("$owner/0", WorkspaceNativeField.ROOT_PATH.name, owner),
+                    GLOW_ORIGIN,
+                    RawValue.BooleanValue(true),
+                    RawValue.BooleanValue(false),
+                ).copy(status = RestoreStatus.OWNED)
+        assertWorkspaceJournalRetained(rootPath)
+    }
+
+    @Test
+    fun `scrollbar recovery cannot settle a receipt from another transaction`() {
+        assertWorkspaceJournalRetained(workspaceScrollbarReceipt(transaction = OTHER))
+    }
+
+    @Test
+    fun `scrollbar recovery cannot settle one transaction from two original processes`() {
+        val anotherOrigin = GLOW_ORIGIN.copy(pid = 41)
+        assertWorkspaceJournalRetained(
+            workspaceScrollbarReceipt(),
+            workspaceScrollbarReceipt(resourceIndex = 1, process = anotherOrigin),
+        )
+    }
+
+    private fun assertWorkspaceJournalRetained(vararg receipts: PortableReceipt) {
+        val stored = receipts.toList()
+        val (initial, _) = prepare(stored)
+        reopen(
+            resume = { _, _ -> null },
+            decorateLeases = { leases, dispatcher -> bindWorkspaceRecovery(leases, dispatcher) { GLOW_RESTART } },
+        ) { coordinator, store ->
+            assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
+            val pending = assertIs<StoreLoad.Recovering>(store.load())
+            assertEquals(initial, pending.document)
+            assertEquals(stored, pending.journal.receipts)
+        }
+    }
+
+    private fun workspaceScrollbarReceipt(
+        transaction: UUID = APPLY,
+        resourceIndex: Int = 0,
+        process: StudioProcess = GLOW_ORIGIN,
+    ): PortableReceipt {
+        val owner = "workspace/$transaction/scrollbars"
+        val identity =
+            NativeFieldIdentity("$owner/$resourceIndex", WorkspaceNativeField.PROJECT_SCROLLBAR_POLICY.name, owner)
+        return StudioWorkspaceReceipts
+            .create(
+                identity,
+                process,
+                RawValue.Integer(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS),
+                RawValue.Integer(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER),
+            ).copy(status = RestoreStatus.OWNED)
+    }
 
     @Test
     fun `restart restores a written Accent field after interrupted rotation without advancing history`() {
@@ -164,12 +406,14 @@ class StudioApplyRestartTest {
         val receipts = glowReceipts()
         val (initial, _) = prepare(receipts)
         val releases = mutableListOf<StudioDocument?>()
-        var current: StudioProcess? = GLOW_ORIGIN.copy(startedAt = null)
-        reopen(glowRecovery({ current }, releases::add)) { coordinator, store ->
+        var current: StudioProcess? = null
+        reopenGlow({ current }, releases::add) { coordinator, store ->
             val settlement = coordinator.retry(APPLY)?.settlement
             assertIs<ApplySettlement.RecoveryRequired>(settlement)
             assertEquals(receipts, assertIs<StoreLoad.Recovering>(store.load()).journal.receipts)
 
+            current = GLOW_ORIGIN.copy(startedAt = null)
+            assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
             current = GLOW_ORIGIN
             assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
             assertTrue(releases.isEmpty())
@@ -207,7 +451,7 @@ class StudioApplyRestartTest {
         val foreign = glowReceipts(recordRestore = true).single { it.status == RestoreStatus.FOREIGN }
         val (initial, _) = prepare(listOf(foreign))
         val releases = mutableListOf<StudioDocument?>()
-        reopen(glowRecovery({ GLOW_ORIGIN }, releases::add)) { coordinator, store ->
+        reopenGlow({ GLOW_ORIGIN }, releases::add) { coordinator, store ->
             assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
             assertEquals(StoreLoad.Ready(initial), store.load())
             assertEquals(listOf<StudioDocument?>(null), releases)
@@ -365,11 +609,13 @@ class StudioApplyRestartTest {
         val effects = NativeState(owner to 1)
         val attached = CompletableDeferred<Unit>()
         val deliver = CompletableDeferred<Unit>()
-        val pause: suspend () -> Unit = {
+        val resume: suspend (PendingJournal, CommitResolution) -> StudioRecoveryLease? = { journal, decision ->
+            val lease = effects.resume(journal, decision)
             attached.complete(Unit)
             deliver.await()
+            lease
         }
-        reopen(effects::resume, afterResume = pause) { coordinator, _ ->
+        reopen(resume) { coordinator, _ ->
             coroutineScope {
                 val first = launch { coordinator.retry(APPLY) }
                 attached.await()
@@ -403,12 +649,13 @@ class StudioApplyRestartTest {
         val releases = mutableListOf<StudioDocument?>()
         var recoveredReceipts = emptyList<PortableReceipt>()
         lateinit var reopenedStore: StudioAppearanceStore
-        val resume =
-            glowRecovery({ GLOW_RESTART }) { accepted ->
+        reopenGlow(
+            observeProcess = { GLOW_RESTART },
+            recordRelease = { accepted ->
                 releases.add(accepted)
                 recoveredReceipts = assertIs<StoreLoad.Recovering>(reopenedStore.load()).journal.receipts
-            }
-        reopen(resume) { coordinator, store ->
+            },
+        ) { coordinator, store ->
             reopenedStore = store
             val settlement = coordinator.retry(APPLY)?.settlement
             val expected = if (committed) ApplySettlement.Accepted(candidate) else ApplySettlement.NotAccepted
@@ -436,8 +683,7 @@ class StudioApplyRestartTest {
     private fun assertGlowJournalRetained(receipts: List<PortableReceipt>) {
         val (initial, _) = prepare(receipts)
         val releases = mutableListOf<StudioDocument?>()
-        val resume = glowRecovery({ GLOW_RESTART }, releases::add)
-        reopen(resume) { coordinator, store ->
+        reopenGlow({ GLOW_RESTART }, releases::add) { coordinator, store ->
             val settlement = coordinator.retry(APPLY)?.settlement
             assertIs<ApplySettlement.RecoveryRequired>(settlement)
             val pending = assertIs<StoreLoad.Recovering>(store.load())
@@ -447,25 +693,55 @@ class StudioApplyRestartTest {
         }
     }
 
-    private fun glowRecovery(
+    private fun reopenGlow(
         observeProcess: () -> StudioProcess?,
-        recordRelease: (StudioDocument?) -> Unit,
-    ): (PendingJournal, CommitResolution) -> StudioRecoveryLease =
-        { journal, _ ->
-            object : StudioRecoveryLease {
-                override suspend fun recover(
-                    owner: EffectOwner,
-                    receipts: StudioList<PortableReceipt>,
-                ): StudioOwnerOperation? {
-                    assertEquals(EffectOwner.GLOW, owner)
-                    return StudioGlowRecovery.reattach(journal.token, receipts, observeProcess())
-                }
+        recordRelease: ((StudioDocument?) -> Unit)?,
+        block: suspend (StudioApplyCoordinator, StudioAppearanceStore) -> Unit,
+    ) {
+        reopen(
+            resume = { _, _ ->
+                recordRelease?.let { publishRelease ->
+                    object : StudioRecoveryLease {
+                        override suspend fun recover(
+                            owner: EffectOwner,
+                            receipts: StudioList<PortableReceipt>,
+                        ): StudioOwnerOperation = error("Unexpected delegated recovery owner: $owner")
 
-                override suspend fun release(accepted: StudioDocument?) {
-                    recordRelease(accepted)
+                        override suspend fun release(accepted: StudioDocument?) = publishRelease(accepted)
+                    }
                 }
-            }
-        }
+            },
+            decorateLeases = { leases, dispatcher -> bindGlowRecovery(leases, dispatcher, observeProcess) },
+            block = block,
+        )
+    }
+
+    private fun bindGlowRecovery(
+        leases: StudioApplyLeases,
+        dispatcher: CoroutineDispatcher,
+        observeProcess: () -> StudioProcess?,
+    ): StudioApplyLeases =
+        leases.withGlow(
+            nativeDispatcher = dispatcher,
+            observeTargets = { error("Recovery must not observe live Glow targets") },
+            refresh = { _, _ -> error("Recovery must not refresh a lost widget") },
+            observeProcess = {
+                observeProcess()?.let { Result.success(it) }
+                    ?: Result.failure(IllegalStateException("Process observation unavailable"))
+            },
+        )
+
+    private fun bindWorkspaceRecovery(
+        leases: StudioApplyLeases,
+        dispatcher: CoroutineDispatcher,
+        observeProcess: () -> StudioProcess,
+    ): StudioApplyLeases =
+        leases.withWorkspaceScrollbars(
+            dispatcher,
+            observeTargets = { error("Recovery must not observe live scrollbars") },
+            isLicensed = { error("Recovery must not check the current license") },
+            observeProcess = { Result.success(observeProcess()) },
+        )
 
     private fun glowReceipts(recordRestore: Boolean = false): List<PortableReceipt> {
         val paneOwner = "glow/$APPLY"
@@ -648,18 +924,50 @@ class StudioApplyRestartTest {
         assertEquals(JournalResult.Acknowledged, store.finishAccepted(first))
     }
 
-    private fun reopen(
+    private fun reopenApplication(
         resume: (PendingJournal, CommitResolution) -> StudioRecoveryLease?,
+        observeApply: suspend (ApplyRequest, StudioDocument) -> ApplyInputs = { _, _ ->
+            error("Startup recovery must not plan a new Apply")
+        },
+        block: suspend (StudioApplication) -> Unit,
+    ) {
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
+            val application =
+                StudioApplication(
+                    openStore = { StudioAppearanceStore(openStudioFiles(directory)) },
+                    optionsDirectory = directory.resolve("options"),
+                    userHome = "/home/ayu",
+                    ioDispatcher = dispatcher,
+                    observeApply = observeApply,
+                    applyLeases =
+                        StudioApplyLeases(
+                            acquire = { error("Startup recovery must not acquire a new Apply") },
+                            recover = { journal, decision -> resume(journal, decision) },
+                        ),
+                    transactionId = { "bootstrap" },
+                )
+            runBlocking {
+                try {
+                    block(application)
+                } finally {
+                    application.close()
+                }
+            }
+        }
+    }
+
+    private fun reopen(
+        resume: suspend (PendingJournal, CommitResolution) -> StudioRecoveryLease?,
         loseCleanup: Boolean = false,
         readFault: ReadFault? = null,
-        afterResume: suspend () -> Unit = {},
+        decorateLeases: (StudioApplyLeases, CoroutineDispatcher) -> StudioApplyLeases = { leases, _ -> leases },
         block: suspend (StudioApplyCoordinator, StudioAppearanceStore) -> Unit,
     ) {
         val queue = Mutex()
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
             val files = Faults(openStudioFiles(directory), loseCleanup, readFault)
             StudioAppearanceStore(files).use { store ->
-                runBlocking { block(coordinator(store, dispatcher, queue, resume, afterResume), store) }
+                runBlocking { block(coordinator(store, dispatcher, queue, resume, decorateLeases), store) }
             }
         }
     }
@@ -668,8 +976,8 @@ class StudioApplyRestartTest {
         store: StudioAppearanceStore,
         dispatcher: CoroutineDispatcher,
         queue: Mutex,
-        resume: (PendingJournal, CommitResolution) -> StudioRecoveryLease?,
-        afterResume: suspend () -> Unit,
+        resume: suspend (PendingJournal, CommitResolution) -> StudioRecoveryLease?,
+        decorateLeases: (StudioApplyLeases, CoroutineDispatcher) -> StudioApplyLeases,
     ): StudioApplyCoordinator =
         StudioApplyCoordinator(
             store,
@@ -678,12 +986,15 @@ class StudioApplyRestartTest {
             flush = { error("Recovery must not flush another draft") },
             observe = { _, _ -> error("Recovery must not plan a new Apply") },
             leases =
-                StudioApplyLeases(
-                    acquire = { error("Recovery must not acquire a new Apply") },
-                    recover = { journal, decision ->
-                        assertTrue(queue.isLocked)
-                        resume(journal, decision).also { afterResume() }
-                    },
+                decorateLeases(
+                    StudioApplyLeases(
+                        acquire = { error("Recovery must not acquire a new Apply") },
+                        recover = { journal, decision ->
+                            assertTrue(queue.isLocked)
+                            resume(journal, decision)
+                        },
+                    ),
+                    dispatcher,
                 ),
         )
 

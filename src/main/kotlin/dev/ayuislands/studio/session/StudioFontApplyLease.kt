@@ -17,6 +17,7 @@ import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioRuntimeState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -194,3 +195,35 @@ internal class StudioFontApplyLease(
         return StudioFontObservations(editorBaseline, consoleSnapshot)
     }
 }
+
+/** Uses the same scheme census for native Font capture and restart recovery. */
+internal fun StudioApplyLeases.withFont(
+    nativeDispatcher: CoroutineDispatcher,
+    resolveFamily: suspend (FontSettings) -> String?,
+    observeActive: () -> EditorColorsScheme,
+    observeSchemes: () -> FontSchemeCensus,
+    observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
+): StudioApplyLeases =
+    bindNativeOwner(
+        EffectOwner.FONT,
+        acquireOwner = { plan, acquireDelegate ->
+            StudioFontApplyLease(
+                acquireDelegate(),
+                plan,
+                nativeDispatcher,
+                resolveFamily,
+                observeActive,
+                observeSchemes,
+            )
+        },
+        reattach = { journal, receipts ->
+            val operation = checkNotNull(journal.applyRecoveryId())
+            StudioFontRecovery.reattach(
+                operation,
+                receipts,
+                observeProcess().getOrNull(),
+                nativeDispatcher,
+                observeSchemes,
+            )
+        },
+    )

@@ -83,6 +83,7 @@ import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerOperation
 import dev.ayuislands.studio.session.StudioOwnerWork
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.withGlow
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -1630,41 +1631,37 @@ class StudioOwnerJournalTest {
                     }
                 val leases =
                     StudioApplyLeases(
-                        acquire = { plan ->
-                            StudioGlowApplyLease(
-                                lease,
-                                plan,
-                                StudioProcess(17, Instant.EPOCH),
-                                glowEdt,
-                                observeTargets = {
-                                    listOf(
-                                        StudioGlowApplyLease.Target(
-                                            selected.manager,
-                                            StudioGlowPlanning.Accents(Color.MAGENTA, Color.MAGENTA),
-                                            available = true,
-                                            scope = StudioGlowApplyLease.Scope.PANES_AND_FOCUS,
-                                        ),
-                                        StudioGlowApplyLease.Target(
-                                            peer.manager,
-                                            StudioGlowPlanning.Accents(null, Color.MAGENTA),
-                                            available = true,
-                                            scope = StudioGlowApplyLease.Scope.FOCUS_ONLY,
-                                        ),
-                                    )
-                                },
-                                refresh = { manager, accepted ->
-                                    assertSame(selected.manager, manager)
-                                    if (accepted == null) {
-                                        assertSame(pane, selected.attached())
-                                    } else {
-                                        selected.verifyEmpty()
-                                    }
-                                    refreshes.add(accepted)
-                                    if (refreshes.size == 1) throw refreshFailure
-                                },
+                        acquire = { lease },
+                        recover = { _, _ -> error("Apply must settle the live Glow owner") },
+                    ).withGlow(
+                        nativeDispatcher = glowEdt,
+                        observeTargets = {
+                            listOf(
+                                StudioGlowApplyLease.Target(
+                                    selected.manager,
+                                    StudioGlowPlanning.Accents(Color.MAGENTA, Color.MAGENTA),
+                                    available = true,
+                                    scope = StudioGlowApplyLease.Scope.PANES_AND_FOCUS,
+                                ),
+                                StudioGlowApplyLease.Target(
+                                    peer.manager,
+                                    StudioGlowPlanning.Accents(null, Color.MAGENTA),
+                                    available = true,
+                                    scope = StudioGlowApplyLease.Scope.FOCUS_ONLY,
+                                ),
                             )
                         },
-                        recover = { _, _ -> error("Apply must settle the live Glow owner") },
+                        refresh = { manager, accepted ->
+                            assertSame(selected.manager, manager)
+                            if (accepted == null) {
+                                assertSame(pane, selected.attached())
+                            } else {
+                                selected.verifyEmpty()
+                            }
+                            refreshes.add(accepted)
+                            if (refreshes.size == 1) throw refreshFailure
+                        },
+                        observeProcess = { Result.success(StudioProcess(17, Instant.EPOCH)) },
                     )
                 val coordinator =
                     StudioApplyCoordinator(

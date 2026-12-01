@@ -12,6 +12,7 @@ import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioFiles
 import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.session.StudioApplyLeases
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -392,7 +393,19 @@ class StudioBootstrapTest {
     private fun open(): StudioAppearanceStore = StudioAppearanceStore(openStudioFiles(studio))
 
     private fun createApplication(openStore: () -> StudioAppearanceStore = ::open): StudioApplication =
-        StudioApplication(openStore, options, "/home/ayu", ioDispatcher) { "application" }
+        StudioApplication(
+            openStore = openStore,
+            optionsDirectory = options,
+            userHome = "/home/ayu",
+            ioDispatcher = ioDispatcher,
+            observeApply = { _, _ -> error("Bootstrap must not plan an Apply") },
+            applyLeases =
+                StudioApplyLeases(
+                    acquire = { error("Bootstrap must not acquire a native lease") },
+                    recover = { _, _ -> error("Initial migration has no native receipts") },
+                ),
+            transactionId = { "application" },
+        )
 
     private fun bootstrap(store: StudioAppearanceStore): StudioBootstrap = StudioBootstrap(store, options, "/home/ayu")
 

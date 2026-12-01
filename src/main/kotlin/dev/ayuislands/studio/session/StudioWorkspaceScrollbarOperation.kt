@@ -10,14 +10,29 @@ import dev.ayuislands.editor.ScrollbarSize
 import dev.ayuislands.projectview.ProjectScrollbarOwner
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.settings.WorkspaceToggle
+import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
+import dev.ayuislands.studio.persistence.PreparedToken
 import dev.ayuislands.studio.persistence.RestoreStatus
+import dev.ayuislands.studio.persistence.StudioReceiptPolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+
+private val editorScrollbarFields = listOf(WorkspaceNativeField.EDITOR_SIZE, WorkspaceNativeField.EDITOR_BASELINE)
+private val projectScrollbarFields =
+    listOf(WorkspaceNativeField.PROJECT_SCROLLBAR_POLICY, WorkspaceNativeField.PROJECT_SCROLLBAR_BASELINE)
+private val scrollbarReceiptFields = (editorScrollbarFields + projectScrollbarFields).map { it.name }.toSet()
+private val scrollbarToggles =
+    setOf(
+        WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR,
+        WorkspaceToggle.EDITOR_HORIZONTAL_SCROLLBAR,
+        WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR,
+    )
 
 /** Journals selected Editor and Project View scrollbar effects under one Workspace owner. */
 internal class StudioWorkspaceScrollbarOperation private constructor(
@@ -104,7 +119,7 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
     private class EditorCheckpoint(
         override val native: EditorScrollbarManager.Checkpoint,
     ) : ScrollbarCheckpoint {
-        override val fields get() = FIELDS
+        override val fields get() = editorScrollbarFields
 
         override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
             when (native.applyQualified { write(it) }) {
@@ -130,8 +145,6 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
             native.records.map { tokens.token(it.bar) to status(it.state) }
 
         private companion object {
-            val FIELDS = listOf(WorkspaceNativeField.EDITOR_SIZE, WorkspaceNativeField.EDITOR_BASELINE)
-
             fun value(
                 field: WorkspaceNativeField,
                 snapshot: EditorScrollbarSnapshot,
@@ -168,7 +181,7 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
     private class ProjectCheckpoint(
         override val native: ProjectScrollbarOwner.Checkpoint,
     ) : ScrollbarCheckpoint {
-        override val fields get() = FIELDS
+        override val fields get() = projectScrollbarFields
 
         override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
             write { check(native.apply()) { "Prepared Project View scrollbar changed before Apply" } }
@@ -197,9 +210,6 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
             listOf(tokens.token(native.pane) to status(native.phase))
 
         private companion object {
-            val FIELDS =
-                listOf(WorkspaceNativeField.PROJECT_SCROLLBAR_POLICY, WorkspaceNativeField.PROJECT_SCROLLBAR_BASELINE)
-
             fun baseline(policy: ProjectScrollbarOwner.Policy): RawValue =
                 policy.baseline?.let(RawValue::Integer) ?: RawValue.Null
 
@@ -259,11 +269,47 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
                         }.orEmpty()
                 val checkpoints = editors + projects
                 if (checkpoints.isEmpty()) return@withContext null
-                val context = ReceiptContext("workspace/$transactionId/scrollbars", process)
+                val context = ReceiptContext(scrollbarOwner(transactionId), process)
                 val captured = checkpoints.flatMap { it.evidence(context) }
                 StudioWorkspaceScrollbarOperation(checkpoints, context.tokens, nativeDispatcher, captured)
             }
         }
+
+        fun reattach(
+            token: PreparedToken,
+            receipts: StudioList<PortableReceipt>,
+            currentProcess: StudioProcess?,
+        ): StudioOwnerOperation? {
+            if (receipts.isEmpty() || receipts.any { it.identity.field !in scrollbarReceiptFields }) return null
+            val owner = scrollbarOwner(token.transactionId)
+            require(receipts.all { StudioWorkspaceReceipts.matchesIndexedIdentity(it, owner) }) {
+                "Workspace scrollbar receipt identity does not match the transaction"
+            }
+            val origin = StudioNativeEvidence.readProcess(receipts.first().before)
+            require(
+                receipts.all {
+                    StudioNativeEvidence.readProcess(it.before) == origin &&
+                        StudioNativeEvidence.readProcess(it.lastWritten) == origin
+                },
+            ) {
+                "Workspace scrollbar receipts disagree on their process"
+            }
+            val recovered = StudioWorkspaceReceipts.recoverLost(receipts, currentProcess)
+            if (!recovered.all(StudioReceiptPolicy::isTerminal)) return null
+            return object : StudioOwnerOperation {
+                override val receipts = recovered
+
+                override suspend fun apply(writes: StudioNativeWrite): Boolean =
+                    error("Cannot apply during Workspace scrollbar recovery")
+
+                override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
+                    RestoreContinuation.COMPLETE
+
+                override suspend fun accept() = Unit
+            }
+        }
+
+        private fun scrollbarOwner(transactionId: String): String = "workspace/$transactionId/scrollbars"
 
         private fun selected(
             selection: StudioWorkspaceSelection,
@@ -271,3 +317,40 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
         ): Boolean? = selection.settings.isHidden(toggle).takeIf { toggle in selection.toggles }
     }
 }
+
+/** Places the existing scrollbar checkpoints behind Workspace Apply and restart recovery. */
+internal fun StudioApplyLeases.withWorkspaceScrollbars(
+    nativeDispatcher: CoroutineDispatcher,
+    observeTargets: (AcceptancePlan.Commit) -> StudioWorkspaceScrollbarOperation.Targets,
+    isLicensed: () -> Boolean,
+    observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
+): StudioApplyLeases =
+    bindNativeOwner(
+        EffectOwner.WORKSPACE,
+        acquireOwner = { plan, acquireDelegate ->
+            val selection =
+                StudioWorkspaceProjection.resolve(plan.document.shared.workspace, plan.route.workspace, isLicensed())
+            val selectedToggles = selection.toggles
+            check(selectedToggles.size == selection.addresses.size && scrollbarToggles.containsAll(selectedToggles)) {
+                "Workspace Apply requires another native effect"
+            }
+            val process = observeProcess().getOrThrow()
+            val delegate = acquireDelegate()
+            object : StudioApplyLease by delegate {
+                override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
+                    if (owner != EffectOwner.WORKSPACE) return delegate.capture(owner)
+                    val targets = withContext(nativeDispatcher) { observeTargets(plan) }
+                    return StudioWorkspaceScrollbarOperation.capture(
+                        targets,
+                        selection,
+                        process,
+                        plan.document.header.transactionId,
+                        nativeDispatcher,
+                    )
+                }
+            }
+        },
+        reattach = { journal, receipts ->
+            StudioWorkspaceScrollbarOperation.reattach(journal.token, receipts, observeProcess().getOrNull())
+        },
+    )

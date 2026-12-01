@@ -75,3 +75,28 @@ internal class StudioGlowApplyLease(
         delegate.release(accepted)
     }
 }
+
+/** Routes live Glow capture and restart recovery through the same owner binding. */
+internal fun StudioApplyLeases.withGlow(
+    nativeDispatcher: CoroutineDispatcher,
+    observeTargets: (AcceptancePlan.Commit) -> List<StudioGlowApplyLease.Target>,
+    refresh: (GlowOverlayManager, StudioDocument?) -> Unit,
+    observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
+): StudioApplyLeases =
+    bindNativeOwner(
+        EffectOwner.GLOW,
+        acquireOwner = { plan, acquireDelegate ->
+            val process = observeProcess().getOrThrow()
+            StudioGlowApplyLease(
+                acquireDelegate(),
+                plan,
+                process,
+                nativeDispatcher,
+                observeTargets = { observeTargets(plan) },
+                refresh = refresh,
+            )
+        },
+        reattach = { journal, receipts ->
+            StudioGlowRecovery.reattach(journal.token, receipts, observeProcess().getOrNull())
+        },
+    )
