@@ -82,7 +82,11 @@ internal fun planStudioFontPreset(
     }
     val consoleOwner = StudioFontOwner(scheme, FontSurface.CONSOLE)
     val release =
-        if (settings.applyToConsole) null else planConsoleRelease(ownership.read(consoleOwner), observations.console)
+        if (settings.applyToConsole) {
+            null
+        } else {
+            planStudioFontRelease(FontSurface.CONSOLE, ownership.read(consoleOwner), observations.console)
+        }
     if (release != null) {
         records[consoleOwner] = release.record
         release.fields?.let(targets::add)
@@ -97,17 +101,18 @@ internal fun planStudioFontPreset(
     )
 }
 
-private data class ConsoleRelease(
+internal data class StudioFontReleasePlan(
     val record: FontOwnershipRecord?,
     val restored: FontSnapshot? = null,
     val fields: StudioFontFieldTarget? = null,
     val preservedManualPreferences: Boolean = false,
 )
 
-private fun planConsoleRelease(
+internal fun planStudioFontRelease(
+    surface: FontSurface,
     record: FontOwnershipRecord?,
     current: FontSnapshot?,
-): ConsoleRelease? {
+): StudioFontReleasePlan? {
     if (record == null || current == null) return null
     val decision =
         when (val plan = FontOwnershipPolicy.prepareRestore(record, family = null)) {
@@ -118,20 +123,21 @@ private fun planConsoleRelease(
     return when (decision) {
         FontOwnershipDecision.Unchanged -> null
         is FontOwnershipDecision.Retain ->
-            ConsoleRelease(decision.record, preservedManualPreferences = decision.changedManagedPreferences)
-        is FontOwnershipDecision.Write -> planConsoleRestore(current, decision.target)
+            StudioFontReleasePlan(decision.record, preservedManualPreferences = decision.changedManagedPreferences)
+        is FontOwnershipDecision.Write -> planBaselineRestore(surface, current, decision.target)
     }
 }
 
-private fun planConsoleRestore(
+private fun planBaselineRestore(
+    surface: FontSurface,
     current: FontSnapshot,
     baseline: FontSnapshot,
-): ConsoleRelease? {
-    if (current == baseline) return ConsoleRelease(null, restored = baseline)
-    // Managed console presets only change explicit fields and always retain an inherited console.
+): StudioFontReleasePlan? {
+    if (current == baseline) return StudioFontReleasePlan(null, restored = baseline)
+    // Field restoration retains the current native preference mode.
     if (current !is FontSnapshot.Explicit || baseline !is FontSnapshot.Explicit) return null
-    val fields = fontTarget(FontSurface.CONSOLE, current.preferences, baseline.preferences)
-    return ConsoleRelease(null, baseline, fields)
+    val fields = fontTarget(surface, current.preferences, baseline.preferences)
+    return StudioFontReleasePlan(null, baseline, fields)
 }
 
 private fun fontTarget(

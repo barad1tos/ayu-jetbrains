@@ -54,7 +54,7 @@ internal class StudioFontInheritance private constructor(
     override suspend fun accept() = Unit
 
     fun followedBy(fields: StudioOwnerOperation?): StudioOwnerOperation =
-        if (fields == null) this else EditorAndFields(this, fields)
+        if (fields == null) this else StudioFontOperations(listOf(this, fields))
 
     private fun restoreMode(blocked: List<PortableReceipt>): RestoreStatus {
         if (!attempted) return RestoreStatus.RESTORED
@@ -82,24 +82,6 @@ internal class StudioFontInheritance private constructor(
 
     private fun resolveScheme(): EditorColorsScheme? =
         observeSchemes().uniqueScheme(receipt.identity.resource)?.takeIf { captured == null || it === captured }
-
-    private class EditorAndFields(
-        private val editor: StudioFontInheritance,
-        private val fields: StudioOwnerOperation,
-    ) : StudioOwnerOperation {
-        override val receipts: List<PortableReceipt> get() = editor.receipts + fields.receipts
-
-        override suspend fun apply(writes: StudioNativeWrite): Boolean = editor.apply(writes) && fields.apply(writes)
-
-        override suspend fun prepareRestore(blocked: List<PortableReceipt>) = fields.prepareRestore(blocked)
-
-        override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation {
-            if (fields.restore(blocked) == RestoreContinuation.REQUIRED) return RestoreContinuation.REQUIRED
-            return editor.restore(blocked)
-        }
-
-        override suspend fun accept() = fields.accept()
-    }
 
     companion object {
         const val RECEIPT_FIELD = "font/EDITOR/inheritance"

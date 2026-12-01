@@ -781,6 +781,88 @@ class FontFieldWritesTest {
         }
 
     @Test
+    fun disablingFontsRestoresManagedFieldsOnEveryAvailableScheme() =
+        runBlocking {
+            val first = studioScheme()
+            val secondId = UUID.randomUUID()
+            val second = studioScheme(secondId)
+            val schemes = arrayOf<EditorColorsScheme>(first, second)
+            val surfaces = listOf(FontSurface.EDITOR, FontSurface.CONSOLE)
+            val baselines = withContext(fontEdt) { schemes.map { scheme -> surfaces.map { it.captureExact(scheme) } } }
+            val accepted = manageFontSchemes(first, second)
+            val manual =
+                withContext(fontEdt) {
+                    second.lineSpacing = 1.9f
+                    FontSurface.EDITOR.captureExact(second)
+                }
+
+            val result =
+                submitStudioPreset(
+                    accepted,
+                    studioPresetRequest(accepted, applyToConsole = true, fontSize = 18f, enabled = false),
+                    observeActive = { second },
+                    observeSchemes = { FontSchemeCensus(schemes) },
+                )
+
+            val disabled = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            val ownership = StudioFontOwnership(disabled.runtime)
+            for (surface in surfaces) assertNull(ownership.read(StudioFontOwner(SCHEME_ID, surface)))
+            assertNull(ownership.read(StudioFontOwner(secondId, FontSurface.CONSOLE)))
+            val preserved = checkNotNull(ownership.read(StudioFontOwner(secondId, FontSurface.EDITOR)))
+            assertEquals(FontOwnershipStatus.RELEASED, preserved.status)
+            withContext(fontEdt) {
+                assertEquals(baselines[0], surfaces.map { it.captureExact(first) })
+                assertEquals(manual, FontSurface.EDITOR.captureExact(second))
+                assertEquals(baselines[1][1], FontSurface.CONSOLE.captureExact(second))
+            }
+        }
+
+    @Test
+    fun failedFontDisableRestoresPreviouslyWrittenSchemes() =
+        runBlocking {
+            val first = studioScheme()
+            val second = studioScheme(UUID.randomUUID())
+            val schemes = arrayOf<EditorColorsScheme>(first, second)
+            val surfaces = listOf(FontSurface.EDITOR, FontSurface.CONSOLE)
+            val accepted = manageFontSchemes(first, second)
+            val before =
+                withContext(fontEdt) {
+                    second.failAfterConsoleCopy = true
+                    schemes.map { scheme -> surfaces.map { it.captureExact(scheme) } }
+                }
+
+            val result =
+                submitStudioPreset(
+                    accepted,
+                    studioPresetRequest(accepted, applyToConsole = true, fontSize = 18f, enabled = false),
+                    observeActive = { second },
+                    observeSchemes = { FontSchemeCensus(schemes) },
+                )
+
+            val failure = assertIs<ApplyFailure.Effects>(result.failure)
+            val ownerFailure = assertIs<OwnerApply.OwnerFailed>(failure.result)
+            assertEquals("Console font setter lost its acknowledgement", ownerFailure.cause.message)
+            assertEquals(ApplySettlement.NotAccepted, result.settlement)
+            val after = withContext(fontEdt) { schemes.map { scheme -> surfaces.map { it.captureExact(scheme) } } }
+            assertEquals(before, after)
+            StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
+                val reopened = assertIs<StoreLoad.Ready>(store.load()).document
+                assertEquals(accepted.runtime, reopened.runtime)
+                assertEquals(accepted.currents, reopened.currents)
+            }
+        }
+
+    private suspend fun manageFontSchemes(
+        first: EditorColorsScheme,
+        second: EditorColorsScheme,
+    ): StudioDocument {
+        val firstApply = applyStudioPreset(first, catalogTestDocument(), applyToConsole = true)
+        val accepted = assertIs<ApplySettlement.Accepted>(firstApply.settlement).document
+        val secondApply = applyStudioPreset(second, accepted, applyToConsole = true, fontSize = 20f)
+        return assertIs<ApplySettlement.Accepted>(secondApply.settlement).document
+    }
+
+    @Test
     fun studioApplyReportsPreservedManualFontsOnlyAfterCommit() =
         runBlocking {
             val scheme = studioScheme()
@@ -1417,6 +1499,7 @@ class FontFieldWritesTest {
         initial: StudioDocument,
         applyToConsole: Boolean,
         fontSize: Float,
+        enabled: Boolean = true,
     ): ApplyRequest {
         val sessionId = UUID.randomUUID().toString()
         val draftId = DraftId(sessionId)
@@ -1431,7 +1514,7 @@ class FontFieldWritesTest {
         val customization = RawValue.Entry(FontPreset.CUSTOM.name, RawValue.Text(settings.encode()))
         val fields =
             listOf(
-                StudioFontFields.enabled to RawValue.BooleanValue(true),
+                StudioFontFields.enabled to RawValue.BooleanValue(enabled),
                 StudioFontFields.presetName to RawValue.Text(FontPreset.CUSTOM.name),
                 StudioFontFields.console to RawValue.BooleanValue(applyToConsole),
                 StudioFontFields.customizations to RawValue.OrderedMap(StudioList(listOf(customization))),

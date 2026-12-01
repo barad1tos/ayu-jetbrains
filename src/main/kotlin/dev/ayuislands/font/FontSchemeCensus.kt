@@ -23,6 +23,9 @@ internal class FontSchemeCensus private constructor(
 
     fun uniqueScheme(id: String): EditorColorsScheme? = owners[id]?.singleOrNull()
 
+    fun uniqueSchemes(): Map<String, EditorColorsScheme> =
+        owners.mapNotNull { (id, schemes) -> schemes.singleOrNull()?.let { id to it } }.toMap()
+
     fun observed(scheme: EditorColorsScheme): Boolean = observedSchemes.any { it === scheme }
 
     operator fun contains(id: String): Boolean = id in owners
