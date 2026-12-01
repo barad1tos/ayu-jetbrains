@@ -204,6 +204,18 @@ class StudioRecoveryXmlTest {
     }
 
     @Test
+    fun `draft recovery has a distinct purpose and cannot own native effects`() {
+        val draft = RecoveryPlan(StudioTarget.Global, StudioList(emptyList()), purpose = RecoveryPurpose.DraftWrite)
+        assertEquals(draft, readPlan(draft))
+        assertFailsWith<IllegalArgumentException> {
+            readPlan(draft.copy(owners = StudioList(listOf(EffectOwner.GLOW))))
+        }
+        val encoded = StudioRecoveryXml.write(draft)
+        val contradictory = StudioXmlNode("recovery", children = encoded.children + StudioXmlNode("metadata-purpose"))
+        assertFailsWith<IllegalArgumentException> { StudioRecoveryXml.read(contradictory) }
+    }
+
+    @Test
     fun `recovery cannot address a blank project identity`() {
         val target = StudioTarget.Project(StudioProjectKey(" \t"))
         val plan = RecoveryPlan(target, StudioList(emptyList()), purpose = RecoveryPurpose.Metadata)

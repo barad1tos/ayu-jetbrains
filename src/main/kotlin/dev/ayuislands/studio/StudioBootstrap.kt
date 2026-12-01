@@ -59,7 +59,7 @@ internal class StudioBootstrap(
             is StoreLoad.Ready -> StudioBootstrapResult.Ready(loaded.document)
             is StoreLoad.Recovering ->
                 when (loaded.journal.recovery.purpose) {
-                    RecoveryPurpose.Metadata -> recoverEffectFree(loaded)
+                    RecoveryPurpose.DraftWrite, RecoveryPurpose.Metadata -> recoverEffectFree(loaded)
                     is RecoveryPurpose.RotationSchedule, is RecoveryPurpose.RotationStep -> recoverRotation(loaded)
                     is RecoveryPurpose.RotationRetry -> recoverRotationRetry(loaded)
                     else -> recoverInitial(loaded)

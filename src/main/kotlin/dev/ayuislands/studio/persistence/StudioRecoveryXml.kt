@@ -14,6 +14,7 @@ internal object StudioRecoveryXml {
     private const val BLOCKS_EFFECT = "blocks-effect"
     private const val ROTATION_STEP = "rotation-step"
     private const val RUNTIME_PURPOSE = "runtime-purpose"
+    private const val DRAFT_PURPOSE = "draft-purpose"
     private const val METADATA_PURPOSE = "metadata-purpose"
     private const val EXPLICIT_THEME = "explicit-theme"
 
@@ -33,7 +34,16 @@ internal object StudioRecoveryXml {
     fun read(node: StudioXmlNode): RecoveryPlan {
         require(node.name == "recovery")
         node.requireShape(
-            childNames = setOf("target", "owner", "limitation", ROTATION_STEP, RUNTIME_PURPOSE, METADATA_PURPOSE),
+            childNames =
+                setOf(
+                    "target",
+                    "owner",
+                    "limitation",
+                    ROTATION_STEP,
+                    RUNTIME_PURPOSE,
+                    DRAFT_PURPOSE,
+                    METADATA_PURPOSE,
+                ),
         )
         val owners =
             node.children.filter { it.name == "owner" }.map {
@@ -58,9 +68,9 @@ internal object StudioRecoveryXml {
                 readPurpose(node),
             )
         when (plan.purpose) {
-            RecoveryPurpose.Metadata ->
+            RecoveryPurpose.DraftWrite, RecoveryPurpose.Metadata ->
                 require(owners.isEmpty() && limitations.isEmpty() && plan.rotationStep == null) {
-                    "Metadata cannot own native effects"
+                    "Effect-free recovery cannot own native effects"
                 }
             is RecoveryPurpose.RotationStep, is RecoveryPurpose.RotationRetry -> {
                 requireNotNull(plan.rotationStep) { "Missing automatic rotation candidate" }
@@ -89,6 +99,7 @@ internal object StudioRecoveryXml {
     private fun writePurpose(purpose: RecoveryPurpose): StudioXmlNode? =
         when (purpose) {
             RecoveryPurpose.UserAcceptance -> null
+            RecoveryPurpose.DraftWrite -> StudioXmlNode(DRAFT_PURPOSE)
             RecoveryPurpose.Metadata -> StudioXmlNode(METADATA_PURPOSE)
             is RecoveryPurpose.RotationStep -> writeRuntime("step", purpose.operationId)
             is RecoveryPurpose.RotationRetry -> writeRuntime("retry", purpose.operationId)
@@ -114,13 +125,22 @@ internal object StudioRecoveryXml {
 
     private fun readPurpose(node: StudioXmlNode): RecoveryPurpose {
         val metadata = node.optionalChild(METADATA_PURPOSE)
+        val draft = node.optionalChild(DRAFT_PURPOSE)
         val runtime = node.optionalChild(RUNTIME_PURPOSE)
+        require(listOfNotNull(metadata, draft, runtime).size <= 1) { "Conflicting recovery purposes" }
+        if (draft != null) {
+            draft.requireShape()
+            return RecoveryPurpose.DraftWrite
+        }
         if (metadata != null) {
             metadata.requireShape()
-            require(runtime == null) { "Metadata cannot own an automatic runtime operation" }
             return RecoveryPurpose.Metadata
         }
         if (runtime == null) return RecoveryPurpose.UserAcceptance
+        return readRuntimePurpose(runtime)
+    }
+
+    private fun readRuntimePurpose(runtime: StudioXmlNode): RecoveryPurpose {
         val operation = UUID.fromString(runtime.attribute("operation"))
         val kind = runtime.attribute("kind")
         if (kind == "native") return RecoveryPurpose.NativeChange(operation, readNativeChange(runtime))

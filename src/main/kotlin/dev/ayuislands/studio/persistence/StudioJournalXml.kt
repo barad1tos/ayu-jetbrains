@@ -71,7 +71,12 @@ internal object StudioJournalXml {
         require(decoded is DecodeResult.Ready) { "Invalid journal candidate" }
         node.child("receipts").requireShape()
         val recovery = StudioRecoveryXml.read(node.child("recovery"))
-        require(recovery.purpose != RecoveryPurpose.Metadata || base != null) { "Metadata requires a base" }
+        when (recovery.purpose) {
+            RecoveryPurpose.DraftWrite, RecoveryPurpose.Metadata -> {
+                require(base != null) { "Effect-free updates require a base" }
+            }
+            else -> Unit
+        }
         return PendingJournal(token, base, decoded.document, recovery, StudioList(emptyList()))
     }
 

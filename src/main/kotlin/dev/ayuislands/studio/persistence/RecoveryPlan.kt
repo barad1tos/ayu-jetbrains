@@ -17,9 +17,11 @@ internal data class RecoveryPlan(
     val purpose: RecoveryPurpose = RecoveryPurpose.UserAcceptance,
 )
 
-/** Distinguishes automatic work without inferring meaning from opaque transaction identifiers. */
+/** Identifies the writer responsible for recovery without interpreting transaction identifiers. */
 internal sealed interface RecoveryPurpose {
     data object UserAcceptance : RecoveryPurpose
+
+    data object DraftWrite : RecoveryPurpose
 
     data object Metadata : RecoveryPurpose
 
