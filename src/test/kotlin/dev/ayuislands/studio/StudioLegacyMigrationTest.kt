@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.glow.GlowShape
 import dev.ayuislands.rotation.FullIntervalReason
 import dev.ayuislands.rotation.RotationResume
 import dev.ayuislands.rotation.RotationSchedule
@@ -18,19 +19,31 @@ import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.SourcePresence
 import dev.ayuislands.studio.model.StudioBytes
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioFieldCatalog
+import dev.ayuislands.studio.model.StudioFieldOwner
 import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioProjectRecord
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.persistence.LegacyCapture
 import dev.ayuislands.studio.persistence.LegacyCaptureIssue
 import dev.ayuislands.studio.persistence.StudioLegacyCapture
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.persistence.StudioStateCodec
+import dev.ayuislands.vcs.VcsColorCategory
+import dev.ayuislands.vcs.VcsColorPreset
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class StudioLegacyMigrationTest {
     @Test
@@ -140,6 +153,82 @@ class StudioLegacyMigrationTest {
                 .toByteArray(),
         )
         assertContentEquals(StudioStateCodec.encode(document), StudioStateCodec.encode(migrate(input)))
+
+        val legacy = assertNotNull(StudioLegacyProjection.project(document, StudioTarget.Global))
+        assertEquals("WAVEFORM", legacy.settings.glowShape)
+        assertEquals("UNKNOWN_FONT", legacy.settings.fontPresetName)
+        assertEquals("FUTURE_MODE", legacy.settings.commitPanelWidthMode)
+        assertEquals(listOf("z", "a"), legacy.settings.forceOverrides.toList())
+        assertEquals(listOf("z" to "FUTURE_STYLE", "a" to ""), legacy.syntax.customStyles.toList())
+        val syntax = legacy.syntax.toPresetConfig()
+        assertTrue(syntax.customStyles.isEmpty())
+        assertTrue(legacy.settings.effectiveFollowSystemAccent())
+        assertEquals(GlowShape.WAVEFORM, legacy.settings.glowSettings().shape)
+        assertTrue(legacy.settings.isIslandEnabled("Editor"))
+        assertFalse(legacy.settings.isIslandEnabled("Commit"))
+        assertEquals(VcsColorPreset.NEON, legacy.settings.effectiveVcsPresetFor(VcsColorCategory.DIFF_VIEWER))
+        assertLegacyReadParity(document)
+    }
+
+    @Test
+    fun `each legacy getter reads its own stored field`() {
+        val captured = assertIs<LegacyCapture.Ready>(StudioLegacyCapture.read(source(), "projection", "/home/ayu"))
+        val snapshot = captured.snapshot
+        val fields = snapshot.fields.records
+        for (changed in fields) {
+            val updated =
+                fields.map { field ->
+                    if (field.key == changed.key) field.copy(value = alternateLegacyValue(field.value)) else field
+                }
+            val candidate = snapshot.copy(fields = snapshot.fields.copy(records = StudioList(updated)))
+            val document = assertIs<MigrationResult.Ready>(StudioLegacyMigration.plan(candidate)).document
+            assertLegacyReadParity(document)
+        }
+    }
+
+    @Test
+    fun `system policy masks the stored profile choice without changing it`() {
+        for (follow in listOf(false, true)) {
+            val option = "<option name='followSystemAccent' value='$follow' />"
+            val document = migrate(source(settings = component("AyuIslandsSettings", option)))
+            val expected =
+                listOf(
+                    SystemAccentPolicy.FORCE_ON to true,
+                    SystemAccentPolicy.FORCE_OFF to false,
+                    SystemAccentPolicy.BY_PROFILE to follow,
+                )
+            for ((policy, effective) in expected) {
+                val revised = document.copy(shared = document.shared.copy(systemAccentPolicy = policy))
+                val view = assertNotNull(StudioLegacyProjection.project(revised, StudioTarget.Global))
+                assertEquals(follow, view.settings.followSystemAccent, policy.name)
+                assertEquals(effective, view.settings.effectiveFollowSystemAccent(), policy.name)
+            }
+        }
+    }
+
+    @Test
+    fun `legacy reads capture a single accepted target and generation`() {
+        fun migratedAccent(swatch: String): StudioDocument {
+            val option = "<option name='mirageAccent' value='$swatch' />"
+            return migrate(source(settings = component("AyuIslandsSettings", option)))
+        }
+
+        val key = StudioProjectKey("/work/project")
+        val global = migratedAccent("#FFAA33")
+        val other = migratedAccent("#5CCFE6")
+        val project = StudioProjectRecord(key, "Project", other.currents.global)
+        val selected = global.copy(currents = global.currents.copy(projects = StudioList(listOf(project))))
+        val target = StudioTarget.Project(key)
+
+        val before = assertNotNull(StudioLegacyProjection.project(selected, target))
+        assertEquals("#5CCFE6", before.settings.mirageAccent)
+        assertEquals("#FFAA33", StudioLegacyProjection.project(selected, StudioTarget.Global)?.settings?.mirageAccent)
+        assertNull(StudioLegacyProjection.project(global, target))
+
+        val revised = project.copy(current = global.currents.global)
+        val updated = selected.copy(currents = selected.currents.copy(projects = StudioList(listOf(revised))))
+        assertEquals("#FFAA33", StudioLegacyProjection.project(updated, target)?.settings?.mirageAccent)
+        assertEquals("#5CCFE6", before.settings.mirageAccent)
     }
 
     @Test
@@ -187,6 +276,12 @@ class StudioLegacyMigrationTest {
         val values = assertIs<RawValue.OrderedMap>(document.shared.mappings.value("projectAccents"))
         assertEquals(listOf("/home/ayu/z", "/work/a"), values.entries.map { it.key })
         assertEquals(original, document.header.migration)
+        val legacy = assertNotNull(StudioLegacyProjection.project(document, StudioTarget.Global))
+        val preserved = listOf("/home/ayu/z" to "#FFCD66", "/work/a" to "#5CCFE6")
+        assertEquals(preserved, legacy.mappings.projectAccents.toList())
+        assertFailsWith<UnsupportedOperationException> {
+            (legacy.mappings.projectAccents as MutableMap<String, String>)["/work/a"] = "#FFAA33"
+        }
 
         val collision = entries("/home/ayu/z")
         val rejected = assertIs<LegacyCapture.Blocked>(StudioLegacyCapture.read(collision, "transaction", "/home/ayu"))
@@ -229,6 +324,88 @@ class StudioLegacyMigrationTest {
         val capture = assertIs<LegacyCapture.Ready>(StudioLegacyCapture.read(source, "transaction", "/home/ayu"))
         return assertIs<MigrationResult.Ready>(StudioLegacyMigration.plan(capture.snapshot)).document
     }
+
+    private fun assertLegacyReadParity(document: StudioDocument) {
+        val view = assertNotNull(StudioLegacyProjection.project(document, StudioTarget.Global))
+        val stores =
+            mapOf(
+                LegacyStore.SETTINGS to view.settings,
+                LegacyStore.SYNTAX to view.syntax,
+                LegacyStore.MAPPINGS to view.mappings,
+            )
+        for ((source, name, owner) in StudioFieldCatalog.fields) {
+            val store = stores.getValue(source)
+            val getter = if (name.startsWith("is")) name else "get" + name.replaceFirstChar { it.uppercaseChar() }
+            val stored = acceptedFields(document, owner).value(name)
+            val method = store.javaClass.getMethod(getter)
+            val projected = method.invoke(store)
+            assertEquals(rawReadValue(stored), normalizedRead(projected), "$source $name")
+        }
+    }
+
+    private fun acceptedFields(
+        document: StudioDocument,
+        owner: StudioFieldOwner,
+    ): StudioFields {
+        val appearance = document.currents.global.appearance
+        return when (owner) {
+            StudioFieldOwner.ACCENT -> appearance.accent
+            StudioFieldOwner.FONT -> appearance.font
+            StudioFieldOwner.GLOW -> appearance.glow
+            StudioFieldOwner.SYNTAX -> appearance.syntax
+            StudioFieldOwner.VCS -> appearance.vcs
+            StudioFieldOwner.PLUGINS -> document.shared.plugins
+            StudioFieldOwner.WORKSPACE -> document.shared.workspace
+            StudioFieldOwner.SYSTEM -> document.shared.system
+            StudioFieldOwner.MAPPINGS -> document.shared.mappings
+            StudioFieldOwner.RUNTIME -> document.runtime.legacy
+            StudioFieldOwner.RESOURCES -> document.auxiliary.resources
+            StudioFieldOwner.UI -> document.auxiliary.ui
+            StudioFieldOwner.MIGRATION -> document.auxiliary.legacyMarkers
+        }
+    }
+
+    private fun rawReadValue(value: RawValue): Any? =
+        when (value) {
+            RawValue.Null -> null
+            is RawValue.BooleanValue -> value.value
+            is RawValue.Text -> value.value
+            is RawValue.Integer -> value.value
+            is RawValue.LongValue -> value.value
+            is RawValue.FloatBits -> value.bits
+            is RawValue.OrderedMap -> value.entries.map { (key, raw) -> key to assertIs<RawValue.Text>(raw).value }
+            is RawValue.OrderedSet -> value.values.toList()
+            is RawValue.Bytes, is RawValue.OrderedList -> error("Unexpected legacy field type")
+        }
+
+    private fun alternateLegacyValue(value: RawValue): RawValue =
+        when (value) {
+            RawValue.Null -> RawValue.Text("retained value")
+            is RawValue.BooleanValue -> RawValue.BooleanValue(!value.value)
+            is RawValue.Text -> RawValue.Text("${value.value} retained")
+            is RawValue.Integer -> RawValue.Integer(value.value xor 1)
+            is RawValue.LongValue -> RawValue.LongValue(value.value xor 1L)
+            is RawValue.FloatBits -> RawValue.FloatBits(value.bits xor 1)
+            is RawValue.OrderedMap ->
+                RawValue.OrderedMap(
+                    StudioList(
+                        listOf(
+                            RawValue.Entry("z", RawValue.Text("first")),
+                            RawValue.Entry("a", RawValue.Text("second")),
+                        ),
+                    ),
+                )
+            is RawValue.OrderedSet -> RawValue.OrderedSet(StudioList(listOf("z", "a")))
+            is RawValue.Bytes, is RawValue.OrderedList -> error("Unexpected legacy field type")
+        }
+
+    private fun normalizedRead(value: Any?): Any? =
+        when (value) {
+            is Float -> value.toRawBits()
+            is Map<*, *> -> value.toList()
+            is Set<*> -> value.toList()
+            else -> value
+        }
 
     private fun source(
         settings: String? = null,
