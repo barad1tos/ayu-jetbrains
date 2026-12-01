@@ -1,10 +1,17 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.persistence.StoreDataException
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.StudioDraftStore
+import dev.ayuislands.studio.session.ApplyInputs
+import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.StudioApplyCoordinator
+import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.applyRecoveryId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -18,6 +25,7 @@ internal sealed interface StudioApplicationState {
 
     data class Ready(
         val document: StudioDocument,
+        val coordinator: StudioApplyCoordinator,
     ) : StudioApplicationState
 
     data class Unavailable(
@@ -33,10 +41,14 @@ internal class StudioApplication(
     private val optionsDirectory: Path,
     private val userHome: String,
     private val ioDispatcher: CoroutineDispatcher,
+    private val observeApply: suspend (ApplyRequest, StudioDocument) -> ApplyInputs,
+    private val applyLeases: StudioApplyLeases,
     private val transactionId: () -> String,
 ) {
     private val lifecycle = Mutex()
+    private val transactions = Mutex()
     private var store: StudioAppearanceStore? = null
+    private var applyCoordinator: StudioApplyCoordinator? = null
     private var state: StudioApplicationState = StudioApplicationState.Loading
 
     suspend fun start(): StudioApplicationState = open(retry = false)
@@ -48,7 +60,9 @@ internal class StudioApplication(
             lifecycle.withLock {
                 if (state == StudioApplicationState.Closed) return@withLock
                 state = StudioApplicationState.Closed
-                withContext(ioDispatcher) { releaseStore() }
+                transactions.withLock {
+                    withContext(ioDispatcher) { releaseStore() }
+                }
             }
         }
     }
@@ -64,14 +78,42 @@ internal class StudioApplication(
 
     private suspend fun loadAndPublish(): StudioApplicationState {
         state = StudioApplicationState.Loading
-        val result = withContext(ioDispatcher) { loadStore() }
+        val loaded = withContext(ioDispatcher) { loadStore() }
+        val result = if (loaded is StudioBootstrapResult.Recovering) recoverApply(loaded) else loaded
         val next =
             when (result) {
-                is StudioBootstrapResult.Ready -> StudioApplicationState.Ready(result.document)
+                is StudioBootstrapResult.Ready -> StudioApplicationState.Ready(result.document, retainedCoordinator())
                 else -> StudioApplicationState.Unavailable(result)
             }
         state = next
         return next
+    }
+
+    private suspend fun recoverApply(pending: StudioBootstrapResult.Recovering): StudioBootstrapResult {
+        val operation = pending.state.journal.applyRecoveryId() ?: return pending
+        val coordinator = retainedCoordinator()
+        val settlement = coordinator.retry(operation)?.settlement
+        if (settlement !is ApplySettlement.Finished) return pending
+        coordinator.acknowledge(operation)
+        return withContext(ioDispatcher) { loadStore() }
+    }
+
+    private fun retainedCoordinator(): StudioApplyCoordinator {
+        applyCoordinator?.let { return it }
+        val owner = requireNotNull(store)
+        val drafts = StudioDraftStore(owner)
+        return StudioApplyCoordinator(
+            store = owner,
+            queue = transactions,
+            ioDispatcher = ioDispatcher,
+            flush = { record ->
+                transactions.withLock {
+                    withContext(ioDispatcher) { drafts.save(record, transactionId()) }
+                }
+            },
+            observe = observeApply,
+            leases = applyLeases,
+        ).also { applyCoordinator = it }
     }
 
     private fun loadStore(): StudioBootstrapResult {
@@ -90,6 +132,7 @@ internal class StudioApplication(
     private fun releaseStore() {
         val owner = store
         store = null
+        applyCoordinator = null
         owner?.close()
     }
 }

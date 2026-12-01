@@ -221,7 +221,7 @@ internal class StudioDraftStore(
         record: StudioSessionRecord,
         restore: DraftRestore? = null,
     ): DraftWriteResult {
-        val recovery = RecoveryPlan(record.target, StudioList(emptyList()))
+        val recovery = RecoveryPlan(record.target, StudioList(emptyList()), purpose = RecoveryPurpose.DraftWrite)
         val attempt = DraftWrite(candidate, recovery, restore = restore)
         pendingWrite = attempt
         val prepared = store.prepare(latest.header.revision, candidate, recovery)

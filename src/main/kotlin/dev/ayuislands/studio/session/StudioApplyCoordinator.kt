@@ -689,6 +689,16 @@ private fun ApplyFailure?.canRetryRotation(): Boolean =
         else -> false
     }
 
+internal fun PendingJournal.applyRecoveryId(): UUID? {
+    val operation =
+        try {
+            UUID.fromString(token.transactionId)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+    return operation.takeIf { matchesApplyRecovery(it) }
+}
+
 private fun PendingJournal.matchesApplyRecovery(operation: UUID): Boolean {
     if (token.transactionId != operation.toString() || token.baseRevision < 0) return false
     return when (val purpose = recovery.purpose) {
