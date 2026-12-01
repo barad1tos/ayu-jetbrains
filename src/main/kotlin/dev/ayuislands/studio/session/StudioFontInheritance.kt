@@ -70,14 +70,7 @@ internal class StudioFontInheritance private constructor(
 
     private fun matchesPartialCopy(current: FontSnapshot): Boolean {
         if (receipt.status != RestoreStatus.PENDING || current !is FontSnapshot.Explicit) return false
-        val inherited = change.inherited
-        val desired = change.target.preferences
-        val familySteps = fontFamilyWriteStates(inherited, desired)
-        // The native snapshot copy writes families before ligatures, spacing, and the subfamilies.
-        val ligatures = familySteps.last().copy(ligatures = desired.ligatures)
-        val spacing = ligatures.copy(lineSpacing = desired.lineSpacing)
-        val regular = spacing.copy(regularSubFamily = desired.regularSubFamily)
-        return current.preferences in listOf(inherited, ligatures, spacing, regular) + familySteps
+        return isPartialFontModeCopy(current.preferences, change.inherited, change.target.preferences)
     }
 
     private fun resolveScheme(): EditorColorsScheme? =
@@ -144,4 +137,17 @@ internal class StudioFontInheritance private constructor(
             )
         }
     }
+}
+
+internal fun isPartialFontModeCopy(
+    observed: FontData,
+    inherited: FontData,
+    destination: FontData,
+): Boolean {
+    val familySteps = fontFamilyWriteStates(inherited, destination)
+    // The native snapshot copy writes families before ligatures, spacing, and the subfamilies.
+    val ligatures = familySteps.last().copy(ligatures = destination.ligatures)
+    val spacing = ligatures.copy(lineSpacing = destination.lineSpacing)
+    val regular = spacing.copy(regularSubFamily = destination.regularSubFamily)
+    return observed in listOf(inherited, ligatures, spacing, regular) + familySteps
 }

@@ -105,6 +105,7 @@ internal data class StudioFontReleasePlan(
     val record: FontOwnershipRecord?,
     val restored: FontSnapshot? = null,
     val fields: StudioFontFieldTarget? = null,
+    val inheritedEditorBefore: FontSnapshot.Explicit? = null,
     val preservedManualPreferences: Boolean = false,
 )
 
@@ -134,7 +135,9 @@ private fun planBaselineRestore(
     baseline: FontSnapshot,
 ): StudioFontReleasePlan? {
     if (current == baseline) return StudioFontReleasePlan(null, restored = baseline)
-    // Field restoration retains the current native preference mode.
+    if (surface == FontSurface.EDITOR && current is FontSnapshot.Explicit && baseline == FontSnapshot.Inherited) {
+        return StudioFontReleasePlan(null, restored = baseline, inheritedEditorBefore = current)
+    }
     if (current !is FontSnapshot.Explicit || baseline !is FontSnapshot.Explicit) return null
     val fields = fontTarget(surface, current.preferences, baseline.preferences)
     return StudioFontReleasePlan(null, baseline, fields)

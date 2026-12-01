@@ -33,9 +33,21 @@ internal fun captureStudioFontDisable(
         val releases = captureFontReleases(target, ownership)
         if (releases.isEmpty()) continue
         val fields = releases.values.mapNotNull(StudioFontReleasePlan::fields)
-        val operation =
+        val fieldOperation =
             StudioFontFieldOperation.captureObserved(transaction, target, fields, nativeDispatcher, observeSchemes)
-        if (operation != null) operations.add(operation)
+        if (fieldOperation != null) operations.add(fieldOperation)
+        val editorBefore = releases[FontSurface.EDITOR]?.inheritedEditorBefore
+        if (editorBefore != null) {
+            val release =
+                StudioFontInheritanceRelease.capture(
+                    target,
+                    transaction,
+                    editorBefore,
+                    nativeDispatcher,
+                    observeSchemes,
+                )
+            operations.add(release)
+        }
         val records =
             releases
                 .mapKeys { (surface, _) -> StudioFontOwner(target.id, surface) }

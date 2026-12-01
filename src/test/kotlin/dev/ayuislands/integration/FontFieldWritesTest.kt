@@ -79,7 +79,9 @@ import dev.ayuislands.studio.session.StudioFontFieldReceipts
 import dev.ayuislands.studio.session.StudioFontFieldTarget
 import dev.ayuislands.studio.session.StudioFontFields
 import dev.ayuislands.studio.session.StudioFontInheritance
+import dev.ayuislands.studio.session.StudioFontInheritanceRelease
 import dev.ayuislands.studio.session.StudioFontModeChange
+import dev.ayuislands.studio.session.StudioFontOperations
 import dev.ayuislands.studio.session.StudioFontOwner
 import dev.ayuislands.studio.session.StudioFontOwnership
 import dev.ayuislands.studio.session.StudioFontRecovery
@@ -852,6 +854,82 @@ class FontFieldWritesTest {
             }
         }
 
+    @Test
+    fun disablingFontsReturnsManagedEditorsToApplicationFonts() =
+        runBlocking {
+            val first = studioScheme()
+            val secondId = UUID.randomUUID()
+            val second = studioScheme(secondId)
+            val editor = FontSurface.EDITOR
+            val originals =
+                withContext(fontEdt) {
+                    listOf(first, second).map { scheme ->
+                        scheme.setUseAppFontPreferencesInEditor()
+                        scheme.setUseEditorFontPreferencesInConsole()
+                        FontData.captureExact(editor.preferences(scheme))
+                    }
+                }
+            val accepted = manageFontSchemes(first, second)
+
+            val result = disableStudioPreset(accepted, first, second)
+
+            val disabled = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            val ownership = StudioFontOwnership(disabled.runtime)
+            assertNull(ownership.read(StudioFontOwner(SCHEME_ID, editor)))
+            assertNull(ownership.read(StudioFontOwner(secondId, editor)))
+            withContext(fontEdt) {
+                for ((index, scheme) in listOf(first, second).withIndex()) {
+                    assertEquals(FontSnapshot.Inherited, editor.captureExact(scheme))
+                    assertEquals(originals[index], FontData.captureExact(editor.preferences(scheme)))
+                    assertEquals(FontSnapshot.Inherited, FontSurface.CONSOLE.captureExact(scheme))
+                }
+            }
+        }
+
+    @Test
+    fun failedApplicationFontReleaseKeepsTheAcceptedExplicitEditors() =
+        runBlocking {
+            val first = studioScheme()
+            val second = studioScheme(UUID.randomUUID())
+            val editor = FontSurface.EDITOR
+            withContext(fontEdt) {
+                first.setUseAppFontPreferencesInEditor()
+                second.setUseAppFontPreferencesInEditor()
+            }
+            val accepted = manageFontSchemes(first, second)
+            val before =
+                withContext(fontEdt) {
+                    second.failAfterAppFontRestore = true
+                    listOf(editor.captureExact(first), editor.captureExact(second))
+                }
+
+            val result = disableStudioPreset(accepted, first, second)
+
+            val failure = assertIs<ApplyFailure.Effects>(result.failure)
+            val ownerFailure = assertIs<OwnerApply.OwnerFailed>(failure.result)
+            assertEquals("App-font setter lost its acknowledgement", ownerFailure.cause.message)
+            assertEquals(ApplySettlement.NotAccepted, result.settlement)
+            val after = withContext(fontEdt) { listOf(editor.captureExact(first), editor.captureExact(second)) }
+            assertEquals(before, after)
+            StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
+                val reopened = assertIs<StoreLoad.Ready>(store.load()).document
+                assertEquals(accepted.runtime, reopened.runtime)
+                assertEquals(accepted.currents, reopened.currents)
+            }
+        }
+
+    private suspend fun disableStudioPreset(
+        accepted: StudioDocument,
+        first: EditorColorsScheme,
+        second: EditorColorsScheme,
+    ): ApplyExecution =
+        submitStudioPreset(
+            accepted,
+            studioPresetRequest(accepted, applyToConsole = true, fontSize = 18f, enabled = false),
+            observeActive = { second },
+            observeSchemes = { FontSchemeCensus(arrayOf(first, second)) },
+        )
+
     private suspend fun manageFontSchemes(
         first: EditorColorsScheme,
         second: EditorColorsScheme,
@@ -1342,6 +1420,100 @@ class FontFieldWritesTest {
             }
         }
 
+    @Test
+    fun changedEditorFontRejectsThePreparedRelease() =
+        runBlocking {
+            val scheme = studioScheme()
+            val release = captureInheritanceRelease(scheme)
+            val manual =
+                withContext(fontEdt) {
+                    scheme.lineSpacing = 1.95f
+                    FontSurface.EDITOR.captureExact(scheme)
+                }
+
+            withFontJournal { store, journal, work ->
+                val failed = assertIs<OwnerApply.OwnerFailed>(journal.apply(work, qualifies = { true }) { release })
+                assertEquals("The managed editor font changed before release", failed.cause.message)
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                val receipt = work.journal.receipts.single()
+                assertEquals(RestoreStatus.RESTORED, receipt.status)
+                assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            }
+            assertEquals(manual, withContext(fontEdt) { FontSurface.EDITOR.captureExact(scheme) })
+        }
+
+    @Test
+    fun rollbackKeepsAHandEditedEditorFontAfterRelease() =
+        runBlocking {
+            val scheme = studioScheme()
+            val release = captureInheritanceRelease(scheme)
+            withFontJournal { store, journal, work ->
+                assertEquals(OwnerApply.Completed, journal.apply(work, qualifies = { true }) { release })
+                val manual =
+                    withContext(fontEdt) {
+                        val editor = FontSurface.EDITOR
+                        val chosen = FontData.captureExact(editor.preferences(scheme)).copy(lineSpacing = 1.95f)
+                        editor.write(scheme, FontSnapshot.Explicit(chosen))
+                        editor.captureExact(scheme)
+                    }
+
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                val receipt = work.journal.receipts.single()
+                assertEquals(RestoreStatus.FOREIGN, receipt.status)
+                assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+                assertEquals(manual, withContext(fontEdt) { FontSurface.EDITOR.captureExact(scheme) })
+            }
+        }
+
+    @Test
+    fun restartedFontReleaseRestoresBothPreviouslyExplicitEditors() =
+        runBlocking {
+            val schemes = listOf(studioScheme(), studioScheme(UUID.randomUUID()))
+            val editor = FontSurface.EDITOR
+            val font = FontSettings.fromPreset(FontPreset.AMBIENT).copy(fontSize = 18f, lineSpacing = 1.75f)
+            val census = { FontSchemeCensus(schemes.toTypedArray()) }
+            val originals =
+                withContext(fontEdt) {
+                    schemes.map { scheme ->
+                        scheme.name = "Font release ${scheme.metaProperties[FONT_OWNERSHIP_ID_KEY]}"
+                        val preferences =
+                            FontOwnershipPolicy.targetPreferences(editor, editor.read(scheme), font, "Monospaced")
+                        editor.write(scheme, FontSnapshot.Explicit(preferences))
+                        assertIs<FontSnapshot.Explicit>(editor.captureExact(scheme))
+                    }
+                }
+            val releases = schemes.map { captureInheritanceRelease(it, census) }
+            withFontJournal { _, journal, work ->
+                val applied = journal.apply(work, qualifies = { true }) { StudioFontOperations(releases) }
+                assertEquals(OwnerApply.Completed, applied)
+                withContext(fontEdt) { schemes.last().failBeforeSpacing = true }
+                val failed = assertIs<OwnerRollback.OwnerFailed>(journal.rollback(work))
+                assertEquals("Font copy stopped before spacing", failed.cause.message)
+            }
+
+            val reloaded = withContext(fontEdt) { schemes.map(::reloadScheme) }
+            val origin = observeStudioProcess().getOrThrow()
+            val restarted = StudioProcess(origin.pid + 1, origin.startedAt)
+            val (first, second) = reloaded
+            withColdFontJournal(first, restarted, additionalSchemes = listOf(second)) { store, journal, work ->
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                assertTrue(work.journal.receipts.all { it.status == RestoreStatus.RESTORED })
+                assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            }
+            assertEquals(originals, withContext(fontEdt) { reloaded.map { editor.captureExact(it) } })
+        }
+
+    private suspend fun captureInheritanceRelease(
+        scheme: FailingFontScheme,
+        census: () -> FontSchemeCensus = { FontSchemeCensus(arrayOf(scheme)) },
+    ): StudioFontInheritanceRelease =
+        withContext(fontEdt) {
+            val id = UUID.fromString(scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY))
+            val target = StudioFontSchemeTarget(id, scheme)
+            val before = assertIs<FontSnapshot.Explicit>(FontSurface.EDITOR.captureExact(scheme))
+            StudioFontInheritanceRelease.capture(target, OPERATION_ID, before, fontEdt, census)
+        }
+
     private suspend fun reloadInterruptedInheritedEditor(interruptCopy: Boolean = false): FailingFontScheme {
         val scheme =
             withContext(fontEdt) {
@@ -1552,6 +1724,7 @@ class FontFieldWritesTest {
     private suspend fun withColdFontJournal(
         scheme: EditorColorsScheme,
         process: StudioProcess,
+        additionalSchemes: List<EditorColorsScheme> = emptyList(),
         verify: suspend (StudioAppearanceStore, StudioOwnerJournal, StudioOwnerWork) -> Unit,
     ) {
         StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
@@ -1559,7 +1732,7 @@ class FontFieldWritesTest {
             val work =
                 StudioOwnerWork(pending) { _, receipts ->
                     StudioFontRecovery.reattach(OPERATION_ID, receipts, process, fontEdt) {
-                        FontSchemeCensus(arrayOf(scheme))
+                        FontSchemeCensus((listOf(scheme) + additionalSchemes).toTypedArray())
                     }
                 }
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
@@ -1668,6 +1841,7 @@ class FontFieldWritesTest {
         var failAfterCopy = false
         var failAfterConsoleCopy = false
         var failBeforeSpacing = false
+        var failAfterAppFontRestore = false
         var afterCopy: (() -> Unit)? = null
         var copies = 0
             private set
@@ -1693,6 +1867,14 @@ class FontFieldWritesTest {
             if (failAfterCopy) {
                 failAfterCopy = false
                 error("Font setter lost its acknowledgement")
+            }
+        }
+
+        override fun setUseAppFontPreferencesInEditor() {
+            super.setUseAppFontPreferencesInEditor()
+            if (failAfterAppFontRestore) {
+                failAfterAppFontRestore = false
+                error("App-font setter lost its acknowledgement")
             }
         }
 
