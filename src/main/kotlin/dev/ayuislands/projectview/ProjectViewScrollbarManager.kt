@@ -255,9 +255,19 @@ class ProjectViewScrollbarManager private constructor(
     companion object {
         private val LOG = logger<ProjectViewScrollbarManager>()
         private const val TOOL_WINDOW_ID = "Project"
-        private const val SHOW_URL_KEY = "project.tree.structure.show.url"
+        internal const val SHOW_URL_KEY = "project.tree.structure.show.url"
 
         private fun showUrlRegistryValue(): RegistryValue = Registry.get(SHOW_URL_KEY)
+
+        internal fun prepareRootPath(
+            managers: List<ProjectViewScrollbarManager>,
+            hidePath: Boolean,
+        ): RootPathLease.Checkpoint? {
+            val live = managers.filterNot { it.disposed || it.project.isDisposed }
+            val manager = live.firstOrNull() ?: return null
+            val projects = live.map { it.project }.toSet()
+            return manager.rootPathLease.prepare(projects, hidePath, manager.registryValueProvider())
+        }
 
         fun getInstance(project: Project): ProjectViewScrollbarManager =
             project.getService(

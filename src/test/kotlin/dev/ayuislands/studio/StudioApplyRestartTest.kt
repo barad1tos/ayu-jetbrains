@@ -86,7 +86,7 @@ import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.WorkspaceNativeField
 import dev.ayuislands.studio.session.glowFieldReceiptId
 import dev.ayuislands.studio.session.withGlow
-import dev.ayuislands.studio.session.withWorkspaceScrollbars
+import dev.ayuislands.studio.session.withWorkspaceEffects
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -736,7 +736,7 @@ class StudioApplyRestartTest {
         dispatcher: CoroutineDispatcher,
         observeProcess: () -> StudioProcess,
     ): StudioApplyLeases =
-        leases.withWorkspaceScrollbars(
+        leases.withWorkspaceEffects(
             dispatcher,
             observeTargets = { error("Recovery must not observe live scrollbars") },
             isLicensed = { error("Recovery must not check the current license") },

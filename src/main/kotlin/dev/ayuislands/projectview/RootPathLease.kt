@@ -123,12 +123,17 @@ internal class RootPathLease {
     internal inner class Checkpoint internal constructor(
         private val registryValue: RegistryValue,
         private val beforeLease: RootPathLeaseState,
-        private val beforeNative: RootPathReading,
+        val beforeNative: RootPathReading,
         private val plan: RootPathLeasePlan,
     ) : AccentCheckpoint {
-        private var phase = Phase.PREPARED
+        var phase = Phase.PREPARED
+            private set
         private var expectedNative = beforeNative
         private var nativeRelinquished = false
+
+        val beforeMetadata: RootPathMetadata get() = beforeLease.metadata
+        val plannedMetadata: RootPathMetadata get() = plan.after.metadata
+        val plannedWrite: RootPathWrite? get() = plan.write
 
         override val hasPending: Boolean get() = phase == Phase.OWNED
 
@@ -214,7 +219,7 @@ internal class RootPathLease {
         }
     }
 
-    private enum class Phase { PREPARED, OWNED, FOREIGN, RESTORED, ACCEPTED }
+    internal enum class Phase { PREPARED, OWNED, FOREIGN, RESTORED, ACCEPTED }
 
     companion object {
         fun getInstance(): RootPathLease = service()

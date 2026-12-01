@@ -7,8 +7,13 @@ import dev.ayuislands.editor.EditorScrollbarManager
 import dev.ayuislands.editor.EditorScrollbarSnapshot
 import dev.ayuislands.editor.EditorScrollbarWrite
 import dev.ayuislands.editor.ScrollbarSize
+import dev.ayuislands.projectview.ProjectRootRendererOwner
 import dev.ayuislands.projectview.ProjectScrollbarOwner
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
+import dev.ayuislands.projectview.RootPathLease
+import dev.ayuislands.projectview.RootPathMetadata
+import dev.ayuislands.projectview.RootPathReading
+import dev.ayuislands.projectview.RootPathWrite
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
@@ -26,17 +31,23 @@ import kotlinx.coroutines.withContext
 private val editorScrollbarFields = listOf(WorkspaceNativeField.EDITOR_SIZE, WorkspaceNativeField.EDITOR_BASELINE)
 private val projectScrollbarFields =
     listOf(WorkspaceNativeField.PROJECT_SCROLLBAR_POLICY, WorkspaceNativeField.PROJECT_SCROLLBAR_BASELINE)
-private val scrollbarReceiptFields = (editorScrollbarFields + projectScrollbarFields).map { it.name }.toSet()
-private val scrollbarToggles =
+private val ephemeralFields =
+    buildSet {
+        editorScrollbarFields.mapTo(this) { it.name }
+        projectScrollbarFields.mapTo(this) { it.name }
+        add(WorkspaceNativeField.PROJECT_RENDERER.name)
+    }
+private val supportedToggles =
     setOf(
         WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR,
         WorkspaceToggle.EDITOR_HORIZONTAL_SCROLLBAR,
         WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR,
+        WorkspaceToggle.PROJECT_ROOT_PATH,
     )
 
-/** Journals selected Editor and Project View scrollbar effects under one Workspace owner. */
-internal class StudioWorkspaceScrollbarOperation private constructor(
-    private val checkpoints: List<ScrollbarCheckpoint>,
+/** Journals selected native effects under one Workspace owner. */
+internal class StudioWorkspaceOperation private constructor(
+    private val checkpoints: List<WorkspaceCheckpoint>,
     private val tokens: StudioNativeTokens,
     private val nativeDispatcher: CoroutineDispatcher,
     captured: List<PortableReceipt>,
@@ -70,7 +81,7 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
                     val problem =
                         runCatchingPreservingCancellation {
                             check(!checkpoint.native.hasPending || !isBlocked(checkpoint, blocked)) {
-                                "Workspace scrollbar restoration is blocked by a newer write"
+                                "Workspace restoration is blocked by a newer write"
                             }
                             checkpoint.native.restore()
                         }.exceptionOrNull()
@@ -85,12 +96,12 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
 
     override suspend fun accept() =
         withContext(nativeDispatcher) {
-            checkpoints.forEach(ScrollbarCheckpoint::commit)
+            checkpoints.forEach(WorkspaceCheckpoint::commit)
             checkpoints.forEach { it.native.releaseResources() }
         }
 
     private fun isBlocked(
-        checkpoint: ScrollbarCheckpoint,
+        checkpoint: WorkspaceCheckpoint,
         newer: List<PortableReceipt>,
     ): Boolean =
         checkpoint.statuses(tokens).any { (resource, status) ->
@@ -103,7 +114,7 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
         receipts = StudioList(receipts.map { it.copy(status = states.getValue(it.identity.resource)) })
     }
 
-    private sealed interface ScrollbarCheckpoint {
+    private sealed interface WorkspaceCheckpoint {
         val native: AccentCheckpoint
         val fields: List<WorkspaceNativeField>
 
@@ -118,7 +129,7 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
 
     private class EditorCheckpoint(
         override val native: EditorScrollbarManager.Checkpoint,
-    ) : ScrollbarCheckpoint {
+    ) : WorkspaceCheckpoint {
         override val fields get() = editorScrollbarFields
 
         override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
@@ -180,7 +191,7 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
 
     private class ProjectCheckpoint(
         override val native: ProjectScrollbarOwner.Checkpoint,
-    ) : ScrollbarCheckpoint {
+    ) : WorkspaceCheckpoint {
         override val fields get() = projectScrollbarFields
 
         override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
@@ -223,6 +234,101 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
         }
     }
 
+    private class RootPathCheckpoint(
+        override val native: RootPathLease.Checkpoint,
+    ) : WorkspaceCheckpoint {
+        override val fields get() = FIELDS
+
+        override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
+            write { check(native.apply()) { "Prepared root path Registry changed before Apply" } }
+
+        override fun evidence(context: ReceiptContext): List<PortableReceipt> =
+            listOf(
+                context.receipt(
+                    ProjectViewScrollbarManager.SHOW_URL_KEY,
+                    WorkspaceNativeField.ROOT_PATH,
+                    value(observation(native.beforeNative), native.beforeMetadata),
+                    value(planned(), native.plannedMetadata),
+                ),
+            )
+
+        override fun statuses(tokens: StudioNativeTokens): List<Pair<String, RestoreStatus>> =
+            listOf(ProjectViewScrollbarManager.SHOW_URL_KEY to status(native.phase))
+
+        private fun planned(): RawValue =
+            when (val write = native.plannedWrite) {
+                null -> observation(native.beforeNative)
+                is RootPathWrite.SetVisibility ->
+                    StudioNativeEvidence.record("setVisibility" to RawValue.BooleanValue(write.shown))
+                is RootPathWrite.RestoreRaw -> StudioNativeEvidence.record("setRaw" to RawValue.Text(write.raw))
+                RootPathWrite.Reset -> StudioNativeEvidence.record("reset" to RawValue.BooleanValue(true))
+            }
+
+        private companion object {
+            val FIELDS = listOf(WorkspaceNativeField.ROOT_PATH)
+
+            fun observation(reading: RootPathReading): RawValue =
+                StudioNativeEvidence.record(
+                    "raw" to RawValue.Text(reading.raw),
+                    "shown" to RawValue.BooleanValue(reading.baseline.shown),
+                    "changed" to RawValue.BooleanValue(reading.baseline.changed),
+                )
+
+            fun value(
+                registry: RawValue,
+                metadata: RootPathMetadata,
+            ): RawValue =
+                StudioNativeEvidence.record(
+                    "registry" to registry,
+                    "leaseActive" to RawValue.BooleanValue(metadata.active),
+                    "leaseShown" to RawValue.BooleanValue(metadata.shown),
+                    "leaseChanged" to RawValue.BooleanValue(metadata.changed),
+                )
+
+            fun status(phase: RootPathLease.Phase): RestoreStatus =
+                when (phase) {
+                    RootPathLease.Phase.PREPARED -> RestoreStatus.PENDING
+                    RootPathLease.Phase.OWNED, RootPathLease.Phase.ACCEPTED -> RestoreStatus.OWNED
+                    RootPathLease.Phase.FOREIGN -> RestoreStatus.FOREIGN
+                    RootPathLease.Phase.RESTORED -> RestoreStatus.RESTORED
+                }
+        }
+    }
+
+    private class RootRendererCheckpoint(
+        override val native: ProjectRootRendererOwner.Checkpoint,
+    ) : WorkspaceCheckpoint {
+        override val fields get() = FIELDS
+
+        override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
+            write { check(native.apply()) { "Prepared Project View root renderer changed before Apply" } }
+
+        override fun evidence(context: ReceiptContext): List<PortableReceipt> =
+            listOf(
+                context.receipt(
+                    context.tokens.token(native.tree),
+                    WorkspaceNativeField.PROJECT_RENDERER,
+                    StudioNativeEvidence.reference(context.tokens.token(native.before)),
+                    StudioNativeEvidence.reference(context.tokens.token(native.planned)),
+                ),
+            )
+
+        override fun statuses(tokens: StudioNativeTokens): List<Pair<String, RestoreStatus>> =
+            listOf(tokens.token(native.tree) to status(native.phase))
+
+        private companion object {
+            val FIELDS = listOf(WorkspaceNativeField.PROJECT_RENDERER)
+
+            fun status(phase: ProjectRootRendererOwner.Phase): RestoreStatus =
+                when (phase) {
+                    ProjectRootRendererOwner.Phase.PREPARED -> RestoreStatus.PENDING
+                    ProjectRootRendererOwner.Phase.OWNED, ProjectRootRendererOwner.Phase.ACCEPTED -> RestoreStatus.OWNED
+                    ProjectRootRendererOwner.Phase.FOREIGN -> RestoreStatus.FOREIGN
+                    ProjectRootRendererOwner.Phase.RESTORED -> RestoreStatus.RESTORED
+                }
+        }
+    }
+
     private class ReceiptContext(
         private val owner: String,
         private val process: StudioProcess,
@@ -249,10 +355,12 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
             val vertical = selected(selection, WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR)
             val horizontal = selected(selection, WorkspaceToggle.EDITOR_HORIZONTAL_SCROLLBAR)
             val projectHorizontal = selected(selection, WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR)
-            if (vertical == null && horizontal == null && projectHorizontal == null) return null
+            val hideRoot = selected(selection, WorkspaceToggle.PROJECT_ROOT_PATH)
+            val hasEditorSelection = vertical != null || horizontal != null
+            if (!hasEditorSelection && projectHorizontal == null && hideRoot == null) return null
             return withContext(nativeDispatcher) {
                 val editors =
-                    if (vertical == null && horizontal == null) {
+                    if (!hasEditorSelection) {
                         emptyList()
                     } else {
                         targets.editors
@@ -267,11 +375,17 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
                                 .mapNotNull { it.prepareScrollbar(hide) }
                                 .map(::ProjectCheckpoint)
                         }.orEmpty()
-                val checkpoints = editors + projects
+                val roots = hideRoot?.let { captureRootDisplay(targets.projects, it) }.orEmpty()
+                val checkpoints =
+                    buildList {
+                        addAll(editors)
+                        addAll(projects)
+                        addAll(roots)
+                    }
                 if (checkpoints.isEmpty()) return@withContext null
-                val context = ReceiptContext(scrollbarOwner(transactionId), process)
+                val context = ReceiptContext(workspaceOwner(transactionId), process)
                 val captured = checkpoints.flatMap { it.evidence(context) }
-                StudioWorkspaceScrollbarOperation(checkpoints, context.tokens, nativeDispatcher, captured)
+                StudioWorkspaceOperation(checkpoints, context.tokens, nativeDispatcher, captured)
             }
         }
 
@@ -280,10 +394,10 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
             receipts: StudioList<PortableReceipt>,
             currentProcess: StudioProcess?,
         ): StudioOwnerOperation? {
-            if (receipts.isEmpty() || receipts.any { it.identity.field !in scrollbarReceiptFields }) return null
-            val owner = scrollbarOwner(token.transactionId)
+            if (receipts.isEmpty() || receipts.any { it.identity.field !in ephemeralFields }) return null
+            val owner = workspaceOwner(token.transactionId)
             require(receipts.all { StudioWorkspaceReceipts.matchesIndexedIdentity(it, owner) }) {
-                "Workspace scrollbar receipt identity does not match the transaction"
+                "Workspace receipt identity does not match the transaction"
             }
             val origin = StudioNativeEvidence.readProcess(receipts.first().before)
             require(
@@ -292,7 +406,7 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
                         StudioNativeEvidence.readProcess(it.lastWritten) == origin
                 },
             ) {
-                "Workspace scrollbar receipts disagree on their process"
+                "Workspace receipts disagree on their process"
             }
             val recovered = StudioWorkspaceReceipts.recoverLost(receipts, currentProcess)
             if (!recovered.all(StudioReceiptPolicy::isTerminal)) return null
@@ -300,7 +414,7 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
                 override val receipts = recovered
 
                 override suspend fun apply(writes: StudioNativeWrite): Boolean =
-                    error("Cannot apply during Workspace scrollbar recovery")
+                    error("Cannot apply during Workspace recovery")
 
                 override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
                     RestoreContinuation.COMPLETE
@@ -309,7 +423,16 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
             }
         }
 
-        private fun scrollbarOwner(transactionId: String): String = "workspace/$transactionId/scrollbars"
+        private fun workspaceOwner(transactionId: String): String = "workspace/$transactionId/scrollbars"
+
+        private fun captureRootDisplay(
+            managers: List<ProjectViewScrollbarManager>,
+            hidePath: Boolean,
+        ): List<WorkspaceCheckpoint> =
+            buildList {
+                ProjectViewScrollbarManager.prepareRootPath(managers, hidePath)?.let { add(RootPathCheckpoint(it)) }
+                managers.mapNotNullTo(this) { it.prepareRootRenderer(hidePath)?.let(::RootRendererCheckpoint) }
+            }
 
         private fun selected(
             selection: StudioWorkspaceSelection,
@@ -318,10 +441,10 @@ internal class StudioWorkspaceScrollbarOperation private constructor(
     }
 }
 
-/** Places the existing scrollbar checkpoints behind Workspace Apply and restart recovery. */
-internal fun StudioApplyLeases.withWorkspaceScrollbars(
+/** Places native checkpoints behind Workspace Apply and qualifies recovery from their receipts. */
+internal fun StudioApplyLeases.withWorkspaceEffects(
     nativeDispatcher: CoroutineDispatcher,
-    observeTargets: (AcceptancePlan.Commit) -> StudioWorkspaceScrollbarOperation.Targets,
+    observeTargets: (AcceptancePlan.Commit) -> StudioWorkspaceOperation.Targets,
     isLicensed: () -> Boolean,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
 ): StudioApplyLeases =
@@ -331,7 +454,7 @@ internal fun StudioApplyLeases.withWorkspaceScrollbars(
             val selection =
                 StudioWorkspaceProjection.resolve(plan.document.shared.workspace, plan.route.workspace, isLicensed())
             val selectedToggles = selection.toggles
-            check(selectedToggles.size == selection.addresses.size && scrollbarToggles.containsAll(selectedToggles)) {
+            check(selectedToggles.size == selection.addresses.size && supportedToggles.containsAll(selectedToggles)) {
                 "Workspace Apply requires another native effect"
             }
             val process = observeProcess().getOrThrow()
@@ -340,7 +463,7 @@ internal fun StudioApplyLeases.withWorkspaceScrollbars(
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.WORKSPACE) return delegate.capture(owner)
                     val targets = withContext(nativeDispatcher) { observeTargets(plan) }
-                    return StudioWorkspaceScrollbarOperation.capture(
+                    return StudioWorkspaceOperation.capture(
                         targets,
                         selection,
                         process,
@@ -351,6 +474,6 @@ internal fun StudioApplyLeases.withWorkspaceScrollbars(
             }
         },
         reattach = { journal, receipts ->
-            StudioWorkspaceScrollbarOperation.reattach(journal.token, receipts, observeProcess().getOrNull())
+            StudioWorkspaceOperation.reattach(journal.token, receipts, observeProcess().getOrNull())
         },
     )
