@@ -43,7 +43,7 @@ internal object StudioWorkspaceReceipts {
         require(identity.resource.isNotBlank() && identity.ownerToken.isNotBlank())
         WorkspaceNativeField.valueOf(identity.field)
         return PortableReceipt(
-            "${identity.ownerToken}/${identity.resource}/${identity.field}",
+            receiptId(identity),
             EffectOwner.WORKSPACE,
             identity,
             envelope(process, beforeRaw),
@@ -51,6 +51,22 @@ internal object StudioWorkspaceReceipts {
             RestoreStatus.PENDING,
         )
     }
+
+    fun matchesIndexedIdentity(
+        receipt: PortableReceipt,
+        ownerToken: String,
+    ): Boolean {
+        val identity = receipt.identity
+        val ordinal = identity.resource.substringAfterLast('/').toIntOrNull() ?: return false
+        return receipt.owner == EffectOwner.WORKSPACE &&
+            identity.ownerToken == ownerToken &&
+            ordinal >= 0 &&
+            identity.resource == "$ownerToken/$ordinal" &&
+            receipt.id == receiptId(identity)
+    }
+
+    private fun receiptId(identity: NativeFieldIdentity): String =
+        "${identity.ownerToken}/${identity.resource}/${identity.field}"
 
     /** Only proven process loss retires ephemeral effects or permits retaining ToolWindow geometry. */
     fun recoverLost(

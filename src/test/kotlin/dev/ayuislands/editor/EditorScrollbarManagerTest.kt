@@ -23,10 +23,14 @@ import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.model.AcceptanceLease
+import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
-import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
@@ -40,11 +44,13 @@ import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.session.OwnerAcceptance
 import dev.ayuislands.studio.session.OwnerApply
 import dev.ayuislands.studio.session.OwnerRollback
+import dev.ayuislands.studio.session.StudioApplyLease
+import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
 import dev.ayuislands.studio.session.StudioWorkspaceEditing
-import dev.ayuislands.studio.session.StudioWorkspaceProjection
 import dev.ayuislands.studio.session.StudioWorkspaceScrollbarOperation
+import dev.ayuislands.studio.session.withWorkspaceScrollbars
 import dev.ayuislands.ui.ComponentTreeRefreshedListener
 import dev.ayuislands.ui.ComponentTreeRefreshedTopic
 import io.mockk.every
@@ -61,7 +67,6 @@ import org.junit.jupiter.api.io.TempDir
 import java.awt.Dimension
 import java.beans.PropertyChangeListener
 import java.nio.file.Path
-import java.time.Instant
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import javax.swing.JPanel
@@ -1078,6 +1083,32 @@ class EditorScrollbarManagerTest {
             toggles = listOf(WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR),
         )
 
+    @Test
+    fun `scrollbar Apply rejects a mixed Workspace selection before acquiring any native targets`() =
+        runBlocking {
+            val candidate = catalogTestDocument()
+            val fields = candidate.shared.workspace.records
+            val addresses =
+                listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, WorkspaceToggle.PROJECT_ROOT_PATH).map { toggle ->
+                    FieldAddress(fields.single { it.key.name == toggle.field }.key)
+                }
+            val nativeDispatcher = Executor { SwingUtilities.invokeLater(it) }.asCoroutineDispatcher()
+            val leases =
+                StudioApplyLeases(
+                    acquire = { error("The base lease must remain unacquired") },
+                    recover = { _, _ -> null },
+                ).withWorkspaceScrollbars(
+                    nativeDispatcher,
+                    observeTargets = { error("The scrollbar targets must remain unobserved") },
+                    isLicensed = { true },
+                    observeProcess = { error("The process must remain unobserved") },
+                )
+
+            val plan = workspaceApplyPlan(candidate, addresses)
+            val failure = assertFailsWith<IllegalStateException> { leases.acquire(plan) }
+            assertEquals("Workspace Apply requires another native effect", failure.message)
+        }
+
     private fun exerciseJournaledScrollbars(
         outcome: JournalOutcome,
         toggles: List<WorkspaceToggle> = listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR),
@@ -1106,7 +1137,6 @@ class EditorScrollbarManagerTest {
                 .flatMap { StudioWorkspaceEditing.edits(fields, WorkspacePanelEvent.Toggle(it, true)) }
                 .associate { it.after.key to it.after }
         val edited = fields.copy(records = StudioList(fields.records.map { changes[it.key] ?: it }))
-        val selection = StudioWorkspaceProjection.resolve(edited, changes.keys.map(::FieldAddress), true)
         val plan = RecoveryPlan(StudioTarget.Global, StudioList(emptyList()))
         assertEquals(StoreLoad.Empty, store.load())
         assertEquals(JournalResult.Acknowledged, store.preserveSource(before.header.migration))
@@ -1133,6 +1163,17 @@ class EditorScrollbarManagerTest {
             }
         try {
             if (scenario.failProjectWrite) withContext(nativeDispatcher) { failProjectAfterWrite(projectPane) }
+            val applyPlan = workspaceApplyPlan(candidate, changes.keys.map(::FieldAddress))
+            val lease =
+                StudioApplyLeases(acquire = { mockk<StudioApplyLease>() }, recover = { _, _ -> null })
+                    .withWorkspaceScrollbars(
+                        nativeDispatcher,
+                        observeTargets = {
+                            assertTrue(SwingUtilities.isEventDispatchThread())
+                            StudioWorkspaceScrollbarOperation.Targets(listOf(manager), listOfNotNull(projectManager))
+                        },
+                        isLicensed = { true },
+                    ).acquire(applyPlan)
             var nativeAttempts = 0
             val applied =
                 owners.apply(
@@ -1157,15 +1198,7 @@ class EditorScrollbarManagerTest {
                         }
                         nativeAttempts != scenario.outcome.refuseWrite
                     },
-                ) {
-                    StudioWorkspaceScrollbarOperation.capture(
-                        StudioWorkspaceScrollbarOperation.Targets(listOf(manager), listOfNotNull(projectManager)),
-                        selection,
-                        StudioProcess(501, Instant.EPOCH),
-                        journal.token.transactionId,
-                        nativeDispatcher,
-                    )
-                }
+                ) { owner -> lease.capture(owner) }
             refreshProjectWhileOwned(scenario.outcome, projectManager, nativeDispatcher)
             when {
                 scenario.failProjectWrite ->
@@ -1219,6 +1252,25 @@ class EditorScrollbarManagerTest {
             }
         }
     }
+
+    private fun workspaceApplyPlan(
+        candidate: StudioDocument,
+        addresses: List<FieldAddress>,
+    ): AcceptancePlan.Commit =
+        AcceptancePlan.Commit(
+            target = StudioTarget.Global,
+            document = candidate,
+            route =
+                StudioEffectRoute(
+                    owners = StudioList(listOf(EffectOwner.WORKSPACE)),
+                    workspace = StudioList(addresses),
+                ),
+            limitations = StudioList(emptyList()),
+            native = StudioList(emptyList()),
+            lease = AcceptanceLease(0, 1, 1),
+            rotation = null,
+            trigger = AcceptanceTrigger.USER_APPLY,
+        )
 
     private suspend fun refreshProjectWhileOwned(
         outcome: JournalOutcome,

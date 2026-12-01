@@ -81,9 +81,12 @@ import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioOwnerOperation
 import dev.ayuislands.studio.session.StudioRecoveryLease
 import dev.ayuislands.studio.session.StudioSessionRecords
+import dev.ayuislands.studio.session.StudioWorkspaceReceipts
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.WorkspaceNativeField
 import dev.ayuislands.studio.session.glowFieldReceiptId
 import dev.ayuislands.studio.session.withGlow
+import dev.ayuislands.studio.session.withWorkspaceScrollbars
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -98,6 +101,7 @@ import java.nio.file.Path
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executors
+import javax.swing.ScrollPaneConstants
 import javax.swing.border.LineBorder
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -266,6 +270,85 @@ class StudioApplyRestartTest {
             assertEquals(0, effects.values.getValue(workspace.id))
             assertEquals(listOf("resume-rollback", "restore-WORKSPACE", "release-rollback"), effects.events)
         }
+    }
+
+    @Test
+    fun `Glow and Workspace settle one journal after their original process is gone`() {
+        val receipts = glowReceipts() + workspaceScrollbarReceipt()
+        val (initial, _) = prepare(receipts)
+        var process = GLOW_ORIGIN
+        reopen(
+            resume = { _, _ -> null },
+            decorateLeases = { leases, dispatcher ->
+                val glow = bindGlowRecovery(leases, dispatcher) { process }
+                bindWorkspaceRecovery(glow, dispatcher) { process }
+            },
+        ) { coordinator, store ->
+            assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
+            assertEquals(receipts, assertIs<StoreLoad.Recovering>(store.load()).journal.receipts)
+            process = GLOW_RESTART
+            assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
+            assertEquals(StoreLoad.Ready(initial), store.load())
+        }
+    }
+
+    @Test
+    fun `scrollbar recovery leaves persistent Workspace settings pending after restart`() {
+        val owner = "workspace/$APPLY/root-path"
+        val rootPath =
+            StudioWorkspaceReceipts
+                .create(
+                    NativeFieldIdentity("$owner/0", WorkspaceNativeField.ROOT_PATH.name, owner),
+                    GLOW_ORIGIN,
+                    RawValue.BooleanValue(true),
+                    RawValue.BooleanValue(false),
+                ).copy(status = RestoreStatus.OWNED)
+        assertWorkspaceJournalRetained(rootPath)
+    }
+
+    @Test
+    fun `scrollbar recovery cannot settle a receipt from another transaction`() {
+        assertWorkspaceJournalRetained(workspaceScrollbarReceipt(transaction = OTHER))
+    }
+
+    @Test
+    fun `scrollbar recovery cannot settle one transaction from two original processes`() {
+        val anotherOrigin = GLOW_ORIGIN.copy(pid = 41)
+        assertWorkspaceJournalRetained(
+            workspaceScrollbarReceipt(),
+            workspaceScrollbarReceipt(resourceIndex = 1, process = anotherOrigin),
+        )
+    }
+
+    private fun assertWorkspaceJournalRetained(vararg receipts: PortableReceipt) {
+        val stored = receipts.toList()
+        val (initial, _) = prepare(stored)
+        reopen(
+            resume = { _, _ -> null },
+            decorateLeases = { leases, dispatcher -> bindWorkspaceRecovery(leases, dispatcher) { GLOW_RESTART } },
+        ) { coordinator, store ->
+            assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
+            val pending = assertIs<StoreLoad.Recovering>(store.load())
+            assertEquals(initial, pending.document)
+            assertEquals(stored, pending.journal.receipts)
+        }
+    }
+
+    private fun workspaceScrollbarReceipt(
+        transaction: UUID = APPLY,
+        resourceIndex: Int = 0,
+        process: StudioProcess = GLOW_ORIGIN,
+    ): PortableReceipt {
+        val owner = "workspace/$transaction/scrollbars"
+        val identity =
+            NativeFieldIdentity("$owner/$resourceIndex", WorkspaceNativeField.PROJECT_SCROLLBAR_POLICY.name, owner)
+        return StudioWorkspaceReceipts
+            .create(
+                identity,
+                process,
+                RawValue.Integer(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS),
+                RawValue.Integer(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER),
+            ).copy(status = RestoreStatus.OWNED)
     }
 
     @Test
@@ -646,6 +729,18 @@ class StudioApplyRestartTest {
                 observeProcess()?.let { Result.success(it) }
                     ?: Result.failure(IllegalStateException("Process observation unavailable"))
             },
+        )
+
+    private fun bindWorkspaceRecovery(
+        leases: StudioApplyLeases,
+        dispatcher: CoroutineDispatcher,
+        observeProcess: () -> StudioProcess,
+    ): StudioApplyLeases =
+        leases.withWorkspaceScrollbars(
+            dispatcher,
+            observeTargets = { error("Recovery must not observe live scrollbars") },
+            isLicensed = { error("Recovery must not check the current license") },
+            observeProcess = { Result.success(observeProcess()) },
         )
 
     private fun glowReceipts(recordRestore: Boolean = false): List<PortableReceipt> {
