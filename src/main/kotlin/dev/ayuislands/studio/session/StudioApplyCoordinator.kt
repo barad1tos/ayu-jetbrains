@@ -5,6 +5,7 @@ import dev.ayuislands.rotation.RotationHandoffKind
 import dev.ayuislands.rotation.RotationStepBlock
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectLimitation
@@ -310,10 +311,10 @@ internal class StudioApplyCoordinator(
                             val native = leases.acquire(admitted)
                             val lease = if (hasFocus != null) FocusApplyLease(native, hasFocus) else native
                             val purpose =
-                                if (hasFocus != null) {
-                                    RecoveryPurpose.ContextHandoff(operation, RotationHandoffKind.FOCUS)
-                                } else {
-                                    RecoveryPurpose.UserAcceptance
+                                when (admitted.trigger) {
+                                    AcceptanceTrigger.FOCUS_HANDOFF ->
+                                        RecoveryPurpose.ContextHandoff(operation, RotationHandoffKind.FOCUS)
+                                    AcceptanceTrigger.USER_APPLY -> RecoveryPurpose.UserAcceptance
                                 }
                             ActiveApply(request, operation, admitted, lease, purpose).also { activeApply = it }
                         }

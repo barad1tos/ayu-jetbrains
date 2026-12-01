@@ -6,6 +6,8 @@ import dev.ayuislands.rotation.RotationIntent
 import dev.ayuislands.rotation.RotationResumePlan
 import dev.ayuislands.rotation.RuntimeOwner
 
+internal enum class AcceptanceTrigger { USER_APPLY, FOCUS_HANDOFF }
+
 internal sealed interface AcceptancePlan {
     data object NoChanges : AcceptancePlan
 
@@ -26,6 +28,7 @@ internal sealed interface AcceptancePlan {
         val native: StudioList<NativeResolution>,
         val lease: AcceptanceLease,
         val rotation: RotationApplyPlan?,
+        val trigger: AcceptanceTrigger,
     ) : AcceptancePlan
 }
 

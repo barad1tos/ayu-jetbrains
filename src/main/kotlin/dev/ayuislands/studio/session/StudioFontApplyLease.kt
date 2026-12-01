@@ -1,7 +1,11 @@
 package dev.ayuislands.studio.session
 
 import com.intellij.openapi.editor.colors.EditorColorsScheme
+import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme
+import com.intellij.openapi.options.SchemeState
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
+import dev.ayuislands.font.FontApplyOrigin
+import dev.ayuislands.font.FontData
 import dev.ayuislands.font.FontOwnershipStatus
 import dev.ayuislands.font.FontSchemeCensus
 import dev.ayuislands.font.FontSchemeIdentity
@@ -10,6 +14,7 @@ import dev.ayuislands.font.FontSnapshot
 import dev.ayuislands.font.FontSurface
 import dev.ayuislands.font.canonicalFontSchemeId
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioRuntimeState
@@ -17,7 +22,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-/** Applies an enabled preset to the explicit preferences of the already identified active scheme. */
+/** Captures native Font changes and verifies their ownership before publishing them. */
 internal class StudioFontApplyLease(
     private val delegate: StudioApplyLease,
     private val plan: AcceptancePlan.Commit,
@@ -26,91 +31,166 @@ internal class StudioFontApplyLease(
     private val observeActive: () -> EditorColorsScheme,
     private val observeSchemes: () -> FontSchemeCensus,
 ) : StudioApplyLease by delegate {
-    private data class PreparedPreset(
-        val scheme: EditorColorsScheme,
-        val schemeId: UUID,
-        val preset: StudioFontPresetPlan,
+    private data class PreparedFont(
+        val activeScheme: EditorColorsScheme?,
+        val schemes: List<StudioFontSchemeChanges>,
     )
 
-    private var prepared: PreparedPreset? = null
+    private data class SelectedScheme(
+        val target: StudioFontSchemeTarget,
+        val enrollment: AbstractColorsScheme? = null,
+    )
+
+    private var prepared: PreparedFont? = null
 
     override suspend fun qualifies(): Boolean {
         if (!delegate.qualifies()) return false
-        val font = prepared ?: return true
-        return withContext(nativeDispatcher) { observeActive() === font.scheme }
+        val activeScheme = prepared?.activeScheme ?: return true
+        return withContext(nativeDispatcher) { observeActive() === activeScheme }
     }
 
     override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
         if (owner != EffectOwner.FONT) return delegate.capture(owner)
         val current = checkNotNull(StudioTargets.current(plan.document, plan.target))
         val font = StudioFontProjection.settings(current.appearance)
-        if (!font.enabled) return delegate.capture(owner)
-        val settings = checkNotNull(font.resolved) { "The accepted Font preset is unavailable" }
-        val family = resolveFamily(settings)
-        check(!family.isNullOrBlank()) { "The accepted Font family is unavailable" }
-        return withContext(nativeDispatcher) {
-            val scheme = observeActive()
-            val id = canonicalFontSchemeId(scheme.metaProperties[FONT_OWNERSHIP_ID_KEY])
-            check(id != null && observeSchemes().uniqueScheme(id) === scheme) {
-                "The active Font scheme has no unique owner"
+        if (!font.enabled) return captureDisabled(owner)
+        val origin =
+            when (plan.trigger) {
+                AcceptanceTrigger.USER_APPLY -> FontApplyOrigin.EXPLICIT
+                AcceptanceTrigger.FOCUS_HANDOFF -> FontApplyOrigin.AUTOMATIC
             }
-            val schemeId = UUID.fromString(id)
-            val ownership = StudioFontOwnership(plan.document.runtime)
-            val currentPreferences = readExplicitPreferences(scheme, settings)
-            val preset = planStudioFontPreset(schemeId, settings, family, currentPreferences, ownership)
-            ownership.replace(preset.records)
-            prepared = PreparedPreset(scheme, schemeId, preset)
-            if (preset.targets.isEmpty()) return@withContext null
-            StudioFontFieldOperation.capture(
-                UUID.fromString(plan.document.header.transactionId),
-                schemeId,
-                preset.targets,
-                nativeDispatcher,
-                observeSchemes,
-            )
-        }
+        val settings = font.resolved
+        if (settings == null && origin == FontApplyOrigin.AUTOMATIC) return null
+        checkNotNull(settings) { "The accepted Font preset is unavailable" }
+        val family = resolveFamily(settings)
+        if (family.isNullOrBlank() && origin == FontApplyOrigin.AUTOMATIC) return null
+        check(!family.isNullOrBlank()) { "The accepted Font family is unavailable" }
+        return withContext(nativeDispatcher) { capturePreset(settings.copy(fontFamily = family), origin) }
     }
 
     override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
         val runtime = delegate.settledRuntime(candidate)
         val font = prepared ?: return runtime
         withContext(nativeDispatcher) {
-            val scheme = font.scheme
-            check(observeSchemes().uniqueScheme(font.schemeId.toString()) === scheme) {
-                "The Font scheme owner changed during Apply"
-            }
-            for ((owner, record) in font.preset.records) {
-                if (record.status != FontOwnershipStatus.OWNED) continue
-                val surface = owner.surface
-                check(surface.isAvailable(scheme) && surface.captureExact(scheme) == record.applied) {
-                    "The managed Font preferences changed during Apply"
+            val census = observeSchemes()
+            for ((target, _, expectedFonts) in font.schemes) {
+                val (id, scheme) = target
+                check(census.uniqueScheme(id.toString()) === scheme) { "The Font scheme owner changed during Apply" }
+                for ((surface, expected) in expectedFonts) {
+                    check(surface.isAvailable(scheme) && surface.captureExact(scheme) == expected) {
+                        "The managed Font preferences changed during Apply"
+                    }
                 }
             }
         }
-        return StudioFontOwnership(runtime).replace(font.preset.records)
+        val records = font.schemes.flatMap { it.records.entries }.associate { it.key to it.value }
+        return StudioFontOwnership(runtime).replace(records)
     }
 
     override suspend fun release(accepted: StudioDocument?) {
         delegate.release(accepted)
-        val preservedManualPreferences = prepared?.preset?.preservedManualPreferences == true
+        val preservedManualPreferences =
+            prepared?.schemes?.any(StudioFontSchemeChanges::preservedManualPreferences) == true
         prepared = null
         if (accepted != null && preservedManualPreferences) {
             FontSchemeIdentity.notifyChangedPreferencesPreserved()
         }
     }
 
-    private fun readExplicitPreferences(
-        scheme: EditorColorsScheme,
+    private suspend fun captureDisabled(owner: EffectOwner): StudioOwnerOperation? {
+        if (plan.trigger != AcceptanceTrigger.USER_APPLY) return delegate.capture(owner)
+        val release =
+            withContext(nativeDispatcher) {
+                captureStudioFontDisable(
+                    StudioFontOwnership(plan.document.runtime),
+                    UUID.fromString(plan.document.header.transactionId),
+                    nativeDispatcher,
+                    observeSchemes,
+                )
+            } ?: return delegate.capture(owner)
+        prepared = PreparedFont(null, release.schemes)
+        return release.operation
+    }
+
+    private fun capturePreset(
         settings: FontSettings,
-    ): Map<FontSurface, FontSnapshot.Explicit> =
-        buildMap {
-            val editor = FontSurface.EDITOR
-            val console = FontSurface.CONSOLE
-            val editorPreferences = editor.captureExact(scheme) as? FontSnapshot.Explicit
-            put(editor, checkNotNull(editorPreferences) { "The active Font scheme inherits editor preferences" })
-            if (settings.applyToConsole && console.isAvailable(scheme)) {
-                val consolePreferences = console.captureExact(scheme) as? FontSnapshot.Explicit
-                if (consolePreferences != null) put(console, consolePreferences)
+        origin: FontApplyOrigin,
+    ): StudioOwnerOperation? {
+        val scheme = observeActive()
+        val ownership = StudioFontOwnership(plan.document.runtime)
+        val selected = selectScheme(scheme, ownership, origin) ?: return null
+        val target = selected.target
+        val consoleOwner = StudioFontOwner(target.id, FontSurface.CONSOLE)
+        val observeConsole = settings.applyToConsole || consoleOwner in ownership
+        val currentPreferences = readPreferences(scheme, observeConsole, origin) ?: return null
+        val preset = planStudioFontPreset(target.id, settings, currentPreferences, ownership, origin)
+        ownership.replace(preset.records)
+        prepared = PreparedFont(scheme, listOf(preset.changesFor(target)))
+        val operation = UUID.fromString(plan.document.header.transactionId)
+        val fields =
+            StudioFontFieldOperation.captureObserved(
+                operation,
+                target,
+                preset.targets,
+                nativeDispatcher,
+                observeSchemes,
+            )
+        val native =
+            preset.editorOverride?.let {
+                StudioFontInheritance
+                    .capture(target, operation, it, nativeDispatcher, observeSchemes)
+                    .followedBy(fields)
+            } ?: fields
+        val enrollment = selected.enrollment ?: return native
+        return StudioFontSchemeEnrollment(enrollment, target.id, operation, native, nativeDispatcher, observeSchemes)
+    }
+
+    private fun StudioFontPresetPlan.changesFor(target: StudioFontSchemeTarget): StudioFontSchemeChanges {
+        val expected =
+            buildMap {
+                for ((owner, record) in records) {
+                    if (record?.status == FontOwnershipStatus.OWNED) put(owner.surface, record.applied)
+                }
+                restoredConsole?.let { put(FontSurface.CONSOLE, it) }
             }
+        return StudioFontSchemeChanges(target, records, expected, preservedManualPreferences)
+    }
+
+    private fun selectScheme(
+        scheme: EditorColorsScheme,
+        ownership: StudioFontOwnership,
+        origin: FontApplyOrigin,
+    ): SelectedScheme? {
+        val census = observeSchemes()
+        val metadata = scheme.metaProperties[FONT_OWNERSHIP_ID_KEY]
+        val existingId = canonicalFontSchemeId(metadata)
+        if (existingId != null && census.uniqueScheme(existingId) === scheme) {
+            return SelectedScheme(StudioFontSchemeTarget(UUID.fromString(existingId), scheme))
         }
+        if (origin == FontApplyOrigin.AUTOMATIC) return null
+        check(metadata == null) { "The active Font scheme has no unique owner" }
+        check(scheme is AbstractColorsScheme && census.observed(scheme)) { "The active Font scheme is unavailable" }
+        check(scheme.schemeState != SchemeState.NON_PERSISTENT) { "The active scheme cannot store Font ownership" }
+        val id = UUID.randomUUID()
+        check(id.toString() !in census && FontSurface.entries.none { StudioFontOwner(id, it) in ownership }) {
+            "The new Font scheme identity is already in use"
+        }
+        return SelectedScheme(StudioFontSchemeTarget(id, scheme), scheme)
+    }
+
+    private fun readPreferences(
+        scheme: EditorColorsScheme,
+        observeConsole: Boolean,
+        origin: FontApplyOrigin,
+    ): StudioFontObservations? {
+        val editor = FontSurface.EDITOR
+        val console = FontSurface.CONSOLE
+        val editorPreferences = editor.captureExact(scheme) as? FontSnapshot.Explicit
+        if (editorPreferences == null && origin == FontApplyOrigin.AUTOMATIC) return null
+        val editorBaseline =
+            editorPreferences?.let { StudioFontBaseline(it.preferences) }
+                ?: StudioFontBaseline(FontData.captureExact(editor.preferences(scheme)), inherited = true)
+        val consoleSnapshot = if (observeConsole && console.isAvailable(scheme)) console.captureExact(scheme) else null
+        return StudioFontObservations(editorBaseline, consoleSnapshot)
+    }
 }

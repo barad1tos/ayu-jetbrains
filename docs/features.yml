@@ -403,11 +403,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/settings/FontPreviewComponent.kt
             - src/main/kotlin/dev/ayuislands/settings/FontWeightControl.kt
             - src/main/kotlin/dev/ayuislands/font
-          last_verified_sha: "bd307339"
+          last_verified_sha: "60db29b5"
           last_verified_date: "2026-08-09"
           content_sha256: "2303011928e4246c32edfcc3c4caa923d536aa73f848e225708da4374ce17b41"
 
-          sources_sha256: "be7dc799c0709ac838510d08993d4733f666da8b4f2d62bfd5c03479a561f742"
+          sources_sha256: "ebd6b61078bc1e0a2b1959dc385f705aca9bcba16b83b701040e72cb90210ec8"
   workspace:
     title: "Workspace"
     features:

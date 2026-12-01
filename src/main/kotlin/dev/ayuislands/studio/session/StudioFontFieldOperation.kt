@@ -22,6 +22,11 @@ internal data class StudioFontFieldTarget(
     val values: FontData,
 )
 
+internal data class StudioFontSchemeTarget(
+    val id: UUID,
+    val scheme: EditorColorsScheme,
+)
+
 /** One Apply's prepared explicit font groups on an existing native scheme. */
 internal class StudioFontFieldOperation private constructor(
     private val schemeId: UUID,
@@ -96,16 +101,29 @@ internal class StudioFontFieldOperation private constructor(
             targets: List<StudioFontFieldTarget>,
             nativeDispatcher: CoroutineDispatcher,
             observeSchemes: () -> FontSchemeCensus = { FontSchemeCensus(EditorColorsManager.getInstance().allSchemes) },
-        ): StudioFontFieldOperation? {
-            val origin = observeStudioProcess().getOrThrow()
-            return withContext(nativeDispatcher) {
-                require(targets.distinctBy(StudioFontFieldTarget::surface).size == targets.size)
+        ): StudioFontFieldOperation? =
+            withContext(nativeDispatcher) {
                 val scheme =
                     checkNotNull(observeSchemes().uniqueScheme(schemeId.toString())) { "Font scheme is unavailable" }
-                val groups = targets.flatMap { prepareTarget(scheme, schemeId, operation, it, origin) }
-                if (groups.isEmpty()) return@withContext null
-                StudioFontFieldOperation(schemeId, scheme, groups, nativeDispatcher, observeSchemes)
+                val target = StudioFontSchemeTarget(schemeId, scheme)
+                captureObserved(operation, target, targets, nativeDispatcher, observeSchemes)
             }
+
+        /** Capture on the EDT after the active scheme has been resolved, including before first enrollment. */
+        fun captureObserved(
+            operation: UUID,
+            target: StudioFontSchemeTarget,
+            targets: List<StudioFontFieldTarget>,
+            nativeDispatcher: CoroutineDispatcher,
+            observeSchemes: () -> FontSchemeCensus,
+        ): StudioFontFieldOperation? {
+            if (targets.isEmpty()) return null
+            require(targets.distinctBy(StudioFontFieldTarget::surface).size == targets.size)
+            val origin = observeStudioProcess().getOrThrow()
+            val (schemeId, scheme) = target
+            val groups = targets.flatMap { prepareTarget(scheme, schemeId, operation, it, origin) }
+            if (groups.isEmpty()) return null
+            return StudioFontFieldOperation(schemeId, scheme, groups, nativeDispatcher, observeSchemes)
         }
 
         private fun prepareTarget(
