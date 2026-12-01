@@ -714,6 +714,73 @@ class FontFieldWritesTest {
         }
 
     @Test
+    fun optingOutRestoresAndReleasesManagedConsolePreferences() =
+        runBlocking {
+            val scheme = studioScheme()
+            val console = FontSurface.CONSOLE
+            val original = withContext(fontEdt) { console.captureExact(scheme) }
+            val applied = applyStudioPreset(scheme, catalogTestDocument(), applyToConsole = true)
+            val accepted = assertIs<ApplySettlement.Accepted>(applied.settlement).document
+            val owner = StudioFontOwner(SCHEME_ID, console)
+            assertEquals(original, StudioFontOwnership(accepted.runtime).read(owner)?.baseline)
+
+            val optedOut = applyStudioPreset(scheme, accepted, applyToConsole = false, fontSize = 20f)
+            val released = assertIs<ApplySettlement.Accepted>(optedOut.settlement).document
+            assertNull(StudioFontOwnership(released.runtime).read(owner))
+            withContext(fontEdt) {
+                assertEquals(original, console.captureExact(scheme))
+                assertEquals(listOf(FontFamily("Monospaced", 20f)), FontSurface.EDITOR.read(scheme).families)
+            }
+        }
+
+    @Test
+    fun optingOutKeepsANewerManualConsoleFont() =
+        runBlocking {
+            val scheme = studioScheme()
+            val console = FontSurface.CONSOLE
+            val initial = applyStudioPreset(scheme, catalogTestDocument(), applyToConsole = true)
+            val accepted = assertIs<ApplySettlement.Accepted>(initial.settlement).document
+            val manual =
+                withContext(fontEdt) {
+                    val observed = console.read(scheme).copy(lineSpacing = 1.9f)
+                    scheme.consoleFontPreferences = observed.toPreferences()
+                    console.captureExact(scheme)
+                }
+
+            val optedOut = applyStudioPreset(scheme, accepted, applyToConsole = false)
+            val released = assertIs<ApplySettlement.Accepted>(optedOut.settlement).document
+            val owner = StudioFontOwner(SCHEME_ID, console)
+            val record = checkNotNull(StudioFontOwnership(released.runtime).read(owner))
+            assertEquals(FontOwnershipStatus.RELEASED, record.status)
+            assertEquals(manual, withContext(fontEdt) { console.captureExact(scheme) })
+        }
+
+    @Test
+    fun failedConsoleOptOutKeepsTheAcceptedFontsAndOwnership() =
+        runBlocking {
+            val scheme = studioScheme()
+            val surfaces = listOf(FontSurface.EDITOR, FontSurface.CONSOLE)
+            val initial = applyStudioPreset(scheme, catalogTestDocument(), applyToConsole = true)
+            val accepted = assertIs<ApplySettlement.Accepted>(initial.settlement).document
+            val before =
+                withContext(fontEdt) {
+                    scheme.failAfterConsoleCopy = true
+                    surfaces.map { it.captureExact(scheme) }
+                }
+
+            val optedOut = applyStudioPreset(scheme, accepted, applyToConsole = false, fontSize = 20f)
+            val failure = assertIs<ApplyFailure.Effects>(optedOut.failure)
+            val ownerFailure = assertIs<OwnerApply.OwnerFailed>(failure.result)
+            assertEquals("Console font setter lost its acknowledgement", ownerFailure.cause.message)
+            assertEquals(ApplySettlement.NotAccepted, optedOut.settlement)
+            assertEquals(before, withContext(fontEdt) { surfaces.map { it.captureExact(scheme) } })
+            StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
+                val reopened = assertIs<StoreLoad.Ready>(store.load()).document
+                assertEquals(accepted.runtime, reopened.runtime)
+            }
+        }
+
+    @Test
     fun studioApplyReportsPreservedManualFontsOnlyAfterCommit() =
         runBlocking {
             val scheme = studioScheme()
