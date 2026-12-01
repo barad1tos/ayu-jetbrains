@@ -30,7 +30,7 @@ internal class StudioFontSchemeEnrollment private constructor(
         scheme: AbstractColorsScheme,
         schemeId: UUID,
         operation: UUID,
-        fields: StudioFontFieldOperation?,
+        fields: StudioOwnerOperation?,
         nativeDispatcher: CoroutineDispatcher,
         observeSchemes: () -> FontSchemeCensus,
     ) : this(

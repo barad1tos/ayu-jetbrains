@@ -135,10 +135,25 @@ internal class StudioFontRecovery private constructor(
             require(byId.size == receipts.size)
             val originals = receipts.filterNot { it.id.endsWith("/restore") }
             val enrollment = originals.firstOrNull { it.identity.field == StudioFontSchemeEnrollment.RECEIPT_FIELD }
-            val originalFields = originals.filterNot { it === enrollment }
+            val editorMode = originals.firstOrNull { it.identity.field == StudioFontInheritance.RECEIPT_FIELD }
+            val originalFields = originals.filterNot { it === enrollment || it === editorMode }
             val fieldIds = originalFields.flatMap { listOf(it.id, StudioFontFieldReceipts.restoreId(it)) }
-            val expected = (fieldIds + listOfNotNull(enrollment?.id)).toSet()
+            val expected = (fieldIds + listOfNotNull(enrollment?.id, editorMode?.id)).toSet()
             require(byId.keys.all { it in expected }) { "Font restoration receipt has no original write" }
+            val schemeReceipt = enrollment ?: editorMode
+            if (schemeReceipt != null) {
+                require(originals.all { it.identity.resource == schemeReceipt.identity.resource })
+            }
+            val enrollmentPending = enrollment?.status == RestoreStatus.PENDING
+            val mode =
+                editorMode?.let {
+                    StudioFontInheritance.reattach(
+                        settleUnstarted(it, enrollmentPending),
+                        operation,
+                        nativeDispatcher,
+                        observeSchemes,
+                    )
+                }
             val groups =
                 originalFields.map { receipt ->
                     val evidence = StudioFontFieldReceipts.decode(receipt, operation)
@@ -146,30 +161,32 @@ internal class StudioFontRecovery private constructor(
                         byId[StudioFontFieldReceipts.restoreId(receipt)]?.let {
                             Restoration(it, StudioFontFieldReceipts.decodeRestore(it, receipt, operation))
                         }
-                    // Font fields cannot start before the journal acknowledges the new identity.
-                    val original =
-                        if (enrollment?.status == RestoreStatus.PENDING && receipt.status == RestoreStatus.PENDING) {
-                            receipt.copy(status = RestoreStatus.RESTORED)
-                        } else {
-                            receipt
-                        }
-                    RecoveryGroup(original, evidence, restoration)
+                    RecoveryGroup(settleUnstarted(receipt, enrollmentPending), evidence, restoration)
                 }
-            val enrollmentOrigin =
-                enrollment?.let { receipt ->
-                    require(groups.all { it.evidence.schemeId.toString() == receipt.identity.resource })
-                    StudioFontSchemeEnrollment.readOrigin(receipt, operation)
-                }
+            val enrollmentOrigin = enrollment?.let { StudioFontSchemeEnrollment.readOrigin(it, operation) }
             val groupOrigins = groups.map { it.evidence.origin }
-            val origin = (groupOrigins + listOfNotNull(enrollmentOrigin)).distinct().singleOrNull() ?: return null
+            val origins = groupOrigins + listOfNotNull(enrollmentOrigin, mode?.origin)
+            val origin = origins.distinct().singleOrNull() ?: return null
             if (StudioProcessPolicy.compare(origin, currentProcess) != StudioProcessRelation.DIFFERENT) return null
             val fieldRecovery = StudioFontRecovery(groups, nativeDispatcher, observeSchemes)
+            val native = mode?.followedBy(fieldRecovery) ?: fieldRecovery
             return if (enrollment == null) {
-                fieldRecovery
+                native
             } else {
-                StudioFontSchemeEnrollment.reattach(enrollment, fieldRecovery, nativeDispatcher, observeSchemes)
+                StudioFontSchemeEnrollment.reattach(enrollment, native, nativeDispatcher, observeSchemes)
             }
         }
+
+        // Native writes cannot start before the journal acknowledges the new identity.
+        private fun settleUnstarted(
+            receipt: PortableReceipt,
+            enrollmentPending: Boolean,
+        ): PortableReceipt =
+            if (enrollmentPending && receipt.status == RestoreStatus.PENDING) {
+                receipt.copy(status = RestoreStatus.RESTORED)
+            } else {
+                receipt
+            }
 
         private fun FontFieldChange.matchesWrite(current: FontData): Boolean =
             field == FontPreferenceField.FAMILIES &&
