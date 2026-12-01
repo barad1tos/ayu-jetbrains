@@ -7,8 +7,10 @@ import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioSessionRecord
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.settleEffectFree
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -93,7 +95,15 @@ internal class StudioSubmitAdmission(
         }
     }
 
-    private suspend fun load(): StoreLoad = withContext(ioDispatcher) { store.load() }
+    private suspend fun load(): StoreLoad =
+        withContext(ioDispatcher) {
+            val loaded = store.load()
+            if (loaded is StoreLoad.Recovering && loaded.journal.recovery.purpose == RecoveryPurpose.DraftWrite) {
+                store.settleEffectFree(loaded)
+            } else {
+                loaded
+            }
+        }
 }
 
 internal fun blockedSubmission(loaded: StoreLoad): Submission<Nothing>? =

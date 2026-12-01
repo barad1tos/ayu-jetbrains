@@ -18,10 +18,12 @@ import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
 import dev.ayuislands.studio.persistence.PrepareResult
 import dev.ayuislands.studio.persistence.RecoveryPlan
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
+import dev.ayuislands.studio.persistence.StudioFiles
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.StudioSubmitAdmission
@@ -31,6 +33,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -73,6 +76,44 @@ class StudioSubmitAdmissionTest {
                 }
             assertEquals(Submission.Admitted(operation.toString()), result)
             assertFalse(queue.isLocked)
+        }
+    }
+
+    @Test
+    fun `Apply resumes after interrupted draft cleanup becomes writable again`() {
+        val initial = catalogTestDocument()
+        val draft = editedJournalRecord(initial)
+        var blockCleanup = false
+        open(initial) { files ->
+            object : StudioFiles by files {
+                override fun remove(name: String) {
+                    if (name == "pending.xml" && blockCleanup) throw IOException("Draft cleanup interrupted")
+                    files.remove(name)
+                }
+            }
+        }.use { store ->
+            val queue = Mutex()
+            val drafts = StudioDraftStore(store)
+            val admission =
+                StudioSubmitAdmission(
+                    store,
+                    queue,
+                    flush = { record -> queue.withLock { drafts.save(record, "draft") } },
+                    observe = { request, _ -> inputs(request.session) },
+                )
+
+            blockCleanup = true
+            val blocked = submit(admission, draft) { error("Draft cleanup still blocked") }
+            assertEquals(Submission.Recovery("draft"), blocked)
+            val pending = assertIs<StoreLoad.Recovering>(store.load())
+            assertEquals(RecoveryPurpose.DraftWrite, pending.journal.recovery.purpose)
+
+            blockCleanup = false
+            val result = submit(admission, draft) { it.lease.documentRevision.toString() }
+            assertEquals(Submission.Admitted("1"), result)
+            val accepted = assertIs<StoreLoad.Ready>(store.load()).document
+            assertEquals(initial.currents, accepted.currents)
+            assertEquals(listOf(draft), accepted.sessions.toList())
         }
     }
 
@@ -233,8 +274,11 @@ class StudioSubmitAdmissionTest {
         }
     }
 
-    private fun open(document: StudioDocument): StudioAppearanceStore =
-        StudioAppearanceStore(openStudioFiles(directory)).also { store ->
+    private fun open(
+        document: StudioDocument,
+        decorateFiles: (StudioFiles) -> StudioFiles = { it },
+    ): StudioAppearanceStore =
+        StudioAppearanceStore(decorateFiles(openStudioFiles(directory))).also { store ->
             assertEquals(StoreLoad.Empty, store.load())
             assertEquals(JournalResult.Acknowledged, store.preserveSource(document.header.migration))
             val token = assertIs<PrepareResult.Prepared>(store.prepare(-1, document, recovery())).token
