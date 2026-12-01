@@ -20,7 +20,6 @@ import dev.ayuislands.toolwindow.shouldTriggerAutoFitFor
 import dev.ayuislands.ui.ComponentTreeRefreshedListener
 import dev.ayuislands.ui.ComponentTreeRefreshedTopic
 import java.awt.Component
-import java.beans.PropertyChangeListener
 import java.util.MissingResourceException
 import javax.swing.JScrollPane
 import javax.swing.JTree
@@ -52,11 +51,12 @@ class ProjectViewScrollbarManager private constructor(
             canAcquire = { !disposed && !project.isDisposed },
             replay = ::postScrollbarRefresh,
         )
+    private val rootRenderer =
+        ProjectRootRendererOwner(project) {
+            if (disposed || project.isDisposed) null else findProjectTree(onlyExisting = true)
+        }
     private var hasRegistryLease = false
-    private var trackedTree: JTree? = null
     private var lastAppliedHidePath: Boolean? = null
-    private var rendererListener: PropertyChangeListener? = null
-    private var canFilterRoot = false
     private val rootPathLease: RootPathLease
         get() = rootPathLeaseProvider()
     private val autoFitter =
@@ -112,8 +112,8 @@ class ProjectViewScrollbarManager private constructor(
 
     fun apply() {
         if (disposed) return
-        canFilterRoot = LicenseChecker.isLicensedOrGrace()
-        if (!canFilterRoot) {
+        rootRenderer.eligible = LicenseChecker.isLicensedOrGrace()
+        if (!rootRenderer.eligible) {
             cleanupRuntime()
             return
         }
@@ -142,6 +142,9 @@ class ProjectViewScrollbarManager private constructor(
     internal fun prepareScrollbar(hideHorizontal: Boolean): ProjectScrollbarOwner.Checkpoint? =
         scrollbar.prepare(hideHorizontal)
 
+    internal fun prepareRootRenderer(hidePath: Boolean): ProjectRootRendererOwner.Checkpoint? =
+        rootRenderer.prepare(hidePath)
+
     private fun manageAutoFit() {
         val state = AyuIslandsSettings.getInstance().state
         when (PanelWidthMode.fromString(state.projectPanelWidthMode)) {
@@ -158,6 +161,7 @@ class ProjectViewScrollbarManager private constructor(
     }
 
     private fun applyRootDisplay() {
+        if (rootRenderer.isRetained) return
         val hidePath = AyuIslandsSettings.getInstance().state.hideProjectRootPath
         if (hidePath == lastAppliedHidePath) return
         lastAppliedHidePath = hidePath
@@ -185,68 +189,10 @@ class ProjectViewScrollbarManager private constructor(
         }
 
         val tree = findProjectTree() ?: return
-
-        if (hidePath) {
-            installRendererWrapper(tree)
-            installRendererGuard(tree)
-        } else {
-            removeRendererGuard()
-            unwrapRenderer(tree)
-        }
+        rootRenderer.applyLegacy(tree, hidePath)
 
         // Force full tree rebuild to pick up Registry change
         ProjectView.getInstance(project).currentProjectViewPane?.updateFromRoot(true)
-    }
-
-    private fun installRendererWrapper(tree: JTree) {
-        val current = tree.cellRenderer
-        if (current is RootFilteringRenderer) return
-        tree.cellRenderer = RootFilteringRenderer(current, project) { canFilterRoot }
-    }
-
-    private fun unwrapRenderer(tree: JTree) {
-        val current = tree.cellRenderer
-        if (current is RootFilteringRenderer) {
-            tree.cellRenderer = current.delegate
-        }
-    }
-
-    private fun installRendererGuard(tree: JTree) {
-        if (trackedTree === tree && rendererListener != null) return
-
-        removeRendererGuard()
-        trackedTree = tree
-        rendererListener =
-            PropertyChangeListener { event ->
-                if (event.propertyName == "cellRenderer") {
-                    val newRenderer =
-                        event.newValue as? TreeCellRenderer
-                            ?: return@PropertyChangeListener
-                    canFilterRoot = LicenseChecker.isLicensedOrGrace()
-                    if (newRenderer !is RootFilteringRenderer &&
-                        canFilterRoot &&
-                        AyuIslandsSettings.getInstance().state.hideProjectRootPath
-                    ) {
-                        tree.cellRenderer =
-                            RootFilteringRenderer(newRenderer, project) { canFilterRoot }
-                    }
-                }
-            }
-        tree.addPropertyChangeListener(
-            "cellRenderer",
-            rendererListener,
-        )
-    }
-
-    private fun removeRendererGuard() {
-        val tree = trackedTree ?: return
-        val listener = rendererListener ?: return
-        tree.removePropertyChangeListener(
-            "cellRenderer",
-            listener,
-        )
-        trackedTree = null
-        rendererListener = null
     }
 
     private fun findProjectScrollPane(onlyExisting: Boolean = false): JScrollPane? {
@@ -257,8 +203,8 @@ class ProjectViewScrollbarManager private constructor(
         ) as? JScrollPane
     }
 
-    private fun findProjectTree(): JTree? {
-        val content = findProjectContent() ?: return null
+    private fun findProjectTree(onlyExisting: Boolean = false): JTree? {
+        val content = findProjectContent(onlyExisting) ?: return null
         return AutoFitCalculator.findFirstOfType(
             content,
             JTree::class.java,
@@ -277,7 +223,11 @@ class ProjectViewScrollbarManager private constructor(
 
     override fun dispose() {
         try {
-            scrollbar.close()
+            try {
+                scrollbar.close()
+            } finally {
+                rootRenderer.close()
+            }
         } finally {
             disposed = true
             cleanupRuntime()
@@ -285,8 +235,8 @@ class ProjectViewScrollbarManager private constructor(
     }
 
     private fun cleanupRuntime() {
-        canFilterRoot = false
-        removeRendererGuard()
+        rootRenderer.eligible = false
+        rootRenderer.stopGuard()
         autoFitter.removeExpansionListener()
         applyScrollbar(hideHorizontal = false)
         try {
@@ -298,10 +248,7 @@ class ProjectViewScrollbarManager private constructor(
                     "found during dispose",
             )
         }
-        val tree = findProjectTree()
-        if (tree != null) {
-            unwrapRenderer(tree)
-        }
+        rootRenderer.clear(findProjectTree())
         lastAppliedHidePath = null
     }
 
@@ -320,12 +267,12 @@ class ProjectViewScrollbarManager private constructor(
 }
 
 /**
- * Filters root node path fragments.
- * Reads the path-display setting live; entitlement is supplied by the owning manager.
+ * Filters root node path fragments using the owning service's visibility and entitlement.
  */
 internal class RootFilteringRenderer(
     val delegate: TreeCellRenderer,
     private val project: Project,
+    private val hidePath: () -> Boolean = { AyuIslandsSettings.getInstance().state.hideProjectRootPath },
     private val canApply: () -> Boolean = { LicenseChecker.isLicensedOrGrace() },
 ) : TreeCellRenderer {
     override fun getTreeCellRendererComponent(
@@ -347,15 +294,15 @@ internal class RootFilteringRenderer(
                 row,
                 hasFocus,
             )
-        if (canApply() && row == 0 && component is SimpleColoredComponent) {
+        if (row == 0 && component is SimpleColoredComponent && shouldFilterPath()) {
             filterRootFragments(component)
         }
         return component
     }
 
-    private fun filterRootFragments(component: SimpleColoredComponent) {
-        if (!AyuIslandsSettings.getInstance().state.hideProjectRootPath) return
+    private fun shouldFilterPath(): Boolean = canApply() && hidePath()
 
+    private fun filterRootFragments(component: SimpleColoredComponent) {
         val basePath = project.basePath
         val tildeBasePath =
             basePath?.replace(System.getProperty("user.home"), "~")

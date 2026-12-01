@@ -32,6 +32,7 @@ import java.util.MissingResourceException
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTree
+import javax.swing.JViewport
 import javax.swing.ScrollPaneConstants
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
@@ -45,6 +46,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -218,6 +220,7 @@ class ProjectViewScrollbarManagerTest {
 
     @Test
     fun `stale root renderer preserves native output when unlicensed`() {
+        realState.hideProjectRootPath = true
         SwingUtilities.invokeAndWait {
             val native =
                 SimpleColoredComponent().apply {
@@ -225,7 +228,7 @@ class ProjectViewScrollbarManagerTest {
                     append("  /tmp/test", SimpleTextAttributes.GRAYED_ATTRIBUTES)
                 }
             val delegate = TreeCellRenderer { _, _, _, _, _, _, _ -> native }
-            val renderer = RootFilteringRenderer(delegate, project) { false }
+            val renderer = RootFilteringRenderer(delegate, project, canApply = { false })
 
             val rendered =
                 renderer.getTreeCellRendererComponent(
@@ -298,6 +301,269 @@ class ProjectViewScrollbarManagerTest {
             }
 
             verify(exactly = 0) { LicenseChecker.isLicensedOrGrace() }
+        } finally {
+            SwingUtilities.invokeAndWait { manager.dispose() }
+        }
+    }
+
+    @Test
+    fun `prepared root renderer uses requested visibility before the saved setting changes`() =
+        withRootRenderer { manager, tree, toolWindow ->
+            val delegate =
+                TreeCellRenderer { _, _, _, _, _, _, _ ->
+                    SimpleColoredComponent().apply {
+                        append("TestProject", SimpleTextAttributes.REGULAR_ATTRIBUTES)
+                        append("  /tmp/test", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    }
+                }
+            tree.cellRenderer = delegate
+            clearMocks(toolWindow, answers = false, recordedCalls = true)
+
+            val checkpoint = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            assertSame(delegate, tree.cellRenderer)
+            verify(exactly = 0) { toolWindow.contentManager }
+            assertTrue(checkpoint.apply())
+            val renderer = assertIs<RootFilteringRenderer>(tree.cellRenderer)
+            val rendered =
+                renderer.getTreeCellRendererComponent(
+                    tree,
+                    tree.model.root,
+                    selected = false,
+                    expanded = false,
+                    leaf = false,
+                    row = 0,
+                    hasFocus = false,
+                )
+            assertEquals(1, assertIs<SimpleColoredComponent>(rendered).fragmentCount)
+            assertFalse(realState.hideProjectRootPath)
+
+            checkpoint.restore()
+            assertSame(delegate, tree.cellRenderer)
+            assertFalse(checkpoint.hasPending)
+        }
+
+    @Test
+    fun `root renderer setter failure after write restores the exact delegate without a listener leak`() =
+        withRootRenderer { manager, tree, _ ->
+            val original = tree.cellRenderer
+            tree.addPropertyChangeListener("cellRenderer") { event ->
+                if (event.newValue is RootFilteringRenderer) error("Renderer setter failed after write")
+            }
+            val priorListeners = tree.getPropertyChangeListeners("cellRenderer").toList()
+            val checkpoint = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+
+            assertFailsWith<IllegalStateException> { checkpoint.apply() }
+            assertIs<RootFilteringRenderer>(tree.cellRenderer)
+            checkpoint.restore()
+
+            assertSame(original, tree.cellRenderer)
+            assertEquals(priorListeners, tree.getPropertyChangeListeners("cellRenderer").toList())
+            assertFalse(checkpoint.hasPending)
+        }
+
+    @Test
+    fun `root renderer rollback preserves a foreign replacement`() =
+        withRootRenderer { manager, tree, _ ->
+            val priorListeners = tree.getPropertyChangeListeners("cellRenderer").toList()
+            val checkpoint = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            assertTrue(checkpoint.apply())
+            val replacement = DefaultTreeCellRenderer()
+            tree.cellRenderer = replacement
+
+            checkpoint.restore()
+
+            assertSame(replacement, tree.cellRenderer)
+            assertEquals(priorListeners, tree.getPropertyChangeListeners("cellRenderer").toList())
+            assertFalse(checkpoint.hasPending)
+        }
+
+    @Test
+    fun `accepted root renderer keeps wrapping replacements using the accepted request`() =
+        withRootRenderer { manager, tree, _ ->
+            val listenersBefore = tree.getPropertyChangeListeners("cellRenderer").size
+            val checkpoint = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            assertTrue(checkpoint.apply())
+            checkpoint.commit()
+            checkpoint.commit()
+            checkpoint.releaseResources()
+
+            val replacement = DefaultTreeCellRenderer()
+            tree.cellRenderer = replacement
+
+            val installed = assertIs<RootFilteringRenderer>(tree.cellRenderer)
+            assertSame(replacement, installed.delegate)
+            assertEquals(listenersBefore + 1, tree.getPropertyChangeListeners("cellRenderer").size)
+            assertFalse(realState.hideProjectRootPath)
+            assertFalse(checkpoint.hasPending)
+
+            realState.hideProjectRootPath = true
+            manager.apply()
+            assertSame(installed, tree.cellRenderer)
+            assertEquals(listenersBefore + 1, tree.getPropertyChangeListeners("cellRenderer").size)
+        }
+
+    @Test
+    fun `showing the path removes an accepted filter and its listener`() =
+        withRootRenderer { manager, tree, _ ->
+            val original = tree.cellRenderer
+            val listeners = tree.getPropertyChangeListeners("cellRenderer").toList()
+            val hide = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            assertTrue(hide.apply())
+            assertFailsWith<IllegalStateException> { manager.prepareRootRenderer(hidePath = false) }
+            hide.commit()
+            hide.releaseResources()
+
+            val show = assertNotNull(manager.prepareRootRenderer(hidePath = false))
+            assertTrue(show.apply())
+            show.commit()
+            show.releaseResources()
+
+            assertSame(original, tree.cellRenderer)
+            assertEquals(listeners, tree.getPropertyChangeListeners("cellRenderer").toList())
+            assertNull(manager.prepareRootRenderer(hidePath = false))
+        }
+
+    @Test
+    fun `losing entitlement before hiding preserves the mounted renderer`() =
+        withRootRenderer { manager, tree, _ ->
+            val original = tree.cellRenderer
+            val checkpoint = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            every { LicenseChecker.isLicensedOrGrace() } returns false
+
+            assertFalse(checkpoint.apply())
+            checkpoint.restore()
+
+            assertFalse(checkpoint.hasPending)
+            assertSame(original, tree.cellRenderer)
+        }
+
+    @Test
+    fun `disposing a pending root renderer restores the original delegate`() {
+        lateinit var tree: JTree
+        lateinit var original: TreeCellRenderer
+        withRootRenderer { manager, mounted, _ ->
+            tree = mounted
+            original = mounted.cellRenderer
+            val checkpoint = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            assertTrue(checkpoint.apply())
+        }
+        SwingUtilities.invokeAndWait { assertSame(original, tree.cellRenderer) }
+    }
+
+    @Test
+    fun `root capture leaves an unmounted Project View unopened`() =
+        withRootRenderer { manager, tree, toolWindow ->
+            tree.setUI(null)
+            tree.cellRenderer = null
+            assertNull(manager.prepareRootRenderer(hidePath = true))
+            every { toolWindow.contentManagerIfCreated } returns null
+            clearMocks(toolWindow, answers = false, recordedCalls = true)
+            assertNull(manager.prepareRootRenderer(hidePath = true))
+            verify(exactly = 0) { toolWindow.contentManager }
+        }
+
+    @Test
+    fun `a legacy view can mount its first renderer after path hiding is enabled`() =
+        withRootRenderer { manager, tree, _ ->
+            tree.setUI(null)
+            tree.cellRenderer = null
+            realState.hideProjectRootPath = true
+            manager.apply()
+            val delegate = DefaultTreeCellRenderer()
+
+            tree.cellRenderer = delegate
+            assertSame(delegate, assertIs<RootFilteringRenderer>(tree.cellRenderer).delegate)
+            tree.cellRenderer = null
+            assertNull(tree.cellRenderer)
+            val replacement = DefaultTreeCellRenderer()
+            every { LicenseChecker.isLicensedOrGrace() } returns false
+            tree.cellRenderer = replacement
+            assertSame(replacement, tree.cellRenderer)
+
+            every { LicenseChecker.isLicensedOrGrace() } returns true
+            realState.hideProjectRootPath = false
+            tree.cellRenderer = delegate
+            assertSame(delegate, tree.cellRenderer)
+            manager.apply()
+            assertSame(delegate, tree.cellRenderer)
+        }
+
+    @Test
+    fun `entitlement cleanup preserves a pending renderer until its owner restores it`() =
+        withRootRenderer { manager, tree, _ ->
+            val original = tree.cellRenderer
+            val prepared = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            prepared.restore()
+            assertSame(original, tree.cellRenderer)
+            val checkpoint = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            assertTrue(checkpoint.apply())
+            val pending = tree.cellRenderer
+            every { LicenseChecker.isLicensedOrGrace() } returns false
+
+            checkpoint.retain()
+            manager.apply()
+            assertSame(pending, tree.cellRenderer)
+            checkpoint.restore()
+            assertSame(original, tree.cellRenderer)
+        }
+
+    @Test
+    fun `renderer replaced after capture is preserved before the first write`() =
+        withRootRenderer { manager, tree, _ ->
+            val checkpoint = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            val replacement = DefaultTreeCellRenderer()
+            tree.cellRenderer = replacement
+            assertFalse(checkpoint.apply())
+            checkpoint.restore()
+            assertFalse(checkpoint.hasPending)
+            assertSame(replacement, tree.cellRenderer)
+
+            val beforeThemeChange = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            val originalLookAndFeel = UIManager.getLookAndFeel()
+            try {
+                UIManager.setLookAndFeel(MetalLookAndFeel())
+                assertFalse(beforeThemeChange.apply())
+                assertSame(replacement, tree.cellRenderer)
+            } finally {
+                UIManager.setLookAndFeel(originalLookAndFeel)
+            }
+        }
+
+    @Test
+    fun `accepting after a remount releases only the obsolete renderer guard`() =
+        withRootRenderer { manager, tree, _ ->
+            val listeners = tree.getPropertyChangeListeners("cellRenderer").toList()
+            val hide = assertNotNull(manager.prepareRootRenderer(hidePath = true))
+            assertTrue(hide.apply())
+            hide.commit()
+            hide.releaseResources()
+            val show = assertNotNull(manager.prepareRootRenderer(hidePath = false))
+            assertTrue(show.apply())
+            val replacementDelegate = DefaultTreeCellRenderer()
+            tree.cellRenderer = replacementDelegate
+            assertSame(replacementDelegate, tree.cellRenderer)
+            val replacement = JTree()
+            val nextRenderer = replacement.cellRenderer
+            assertIs<JViewport>(tree.parent).view = replacement
+
+            show.commit()
+            show.releaseResources()
+
+            assertSame(nextRenderer, replacement.cellRenderer)
+            assertEquals(listeners, tree.getPropertyChangeListeners("cellRenderer").toList())
+        }
+
+    private fun withRootRenderer(block: (ProjectViewScrollbarManager, JTree, ToolWindow) -> Unit) {
+        lateinit var tree: JTree
+        lateinit var panel: JPanel
+        SwingUtilities.invokeAndWait {
+            tree = JTree()
+            panel = JPanel(FlowLayout()).apply { add(JScrollPane(tree)) }
+        }
+        val toolWindow = setupToolWindowContent(panel)
+        val manager = createAndDrain()
+        try {
+            SwingUtilities.invokeAndWait { block(manager, tree, toolWindow) }
         } finally {
             SwingUtilities.invokeAndWait { manager.dispose() }
         }
