@@ -6,155 +6,252 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.registry.RegistryValue
 import com.intellij.util.concurrency.annotations.RequiresEdt
+import dev.ayuislands.accent.AccentCheckpoint
 import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
+import javax.swing.SwingUtilities
 
 @Service(Service.Level.APP)
 internal class RootPathLease {
-    private var ownership: RegistryOwnership? = null
+    private var ownership: RootPathLeases? = null
+    private var held: Checkpoint? = null
 
     @RequiresEdt
     fun acquire(
         project: Project,
         registryValue: RegistryValue,
-    ) {
-        val current = ownership
-        if (current == null) {
-            startOwnership(project, registryValue)
-            return
-        }
-
-        detectManualDrift(current, registryValue)
-        current.projects += project
-    }
+    ) = applyLegacy(project, registryValue, hide = true)
 
     @RequiresEdt
     fun release(
         project: Project,
         registryValue: RegistryValue,
-    ) {
-        val current = ownership
-        if (current == null) {
-            releasePersistedOwnership(registryValue)
-            return
-        }
-        if (project !in current.projects) return
+    ) = applyLegacy(project, registryValue, hide = false)
 
-        detectManualDrift(current, registryValue)
-        if (current.projects.size > 1) {
-            current.projects -= project
-            return
-        }
-
-        if (!current.isDrifted) {
-            restoreSnapshot(current.snapshot, registryValue)
-        }
-        AyuIslandsSettings.getInstance().state.clearRootPathSnapshot()
-        current.projects -= project
-        ownership = null
-    }
-
-    private fun releasePersistedOwnership(registryValue: RegistryValue) {
-        val state = AyuIslandsSettings.getInstance().state
-        val snapshot = state.rootPathSnapshot() ?: return
-        if (registryValue.asBoolean()) {
-            LOG.warn("Project view Registry value changed outside Ayu; preserving the manual value")
-        } else {
-            restoreSnapshot(snapshot, registryValue)
-        }
-        state.clearRootPathSnapshot()
-    }
-
-    private fun restoreSnapshot(
-        snapshot: RegistrySnapshot,
+    @RequiresEdt
+    fun prepare(
+        projects: Set<Project>,
+        hide: Boolean,
         registryValue: RegistryValue,
-    ) {
-        if (snapshot.wasChanged) {
-            registryValue.setValue(snapshot.value)
-        } else {
-            registryValue.resetToDefault()
-        }
+    ): Checkpoint? {
+        checkEdt()
+        check(held == null) { "Root path lease recovery must settle before capture" }
+        val before = leaseState()
+        val native = registryValue.readRootPath()
+        val plan = RootPathLeasePolicy.plan(before, native.baseline, projects, hide)
+        return if (plan.after == before && plan.write == null) null else Checkpoint(registryValue, before, native, plan)
     }
 
-    private fun startOwnership(
+    private fun applyLegacy(
         project: Project,
         registryValue: RegistryValue,
+        hide: Boolean,
     ) {
-        val state = AyuIslandsSettings.getInstance().state
-        val savedSnapshot = state.rootPathSnapshot()
-        val snapshot =
-            savedSnapshot
-                ?: RegistrySnapshot(
-                    value = registryValue.asBoolean(),
-                    wasChanged = registryValue.isChangedFromDefault(),
-                )
-        val current =
-            RegistryOwnership(
-                snapshot = snapshot,
-                projects = mutableSetOf(project),
-            )
-        ownership = current
-
-        if (savedSnapshot != null) {
-            detectManualDrift(current, registryValue)
-            return
-        }
-
-        state.storeRootPathSnapshot(snapshot)
-        try {
-            registryValue.setValue(false)
-        } catch (exception: RuntimeException) {
-            ownership = null
-            state.clearRootPathSnapshot()
-            throw exception
+        val before = leaseState()
+        if (!hide && !before.canRelease(project)) return
+        val native = RootPathBaseline(registryValue.asBoolean(), registryValue.isChangedFromDefault())
+        val plan = RootPathLeasePolicy.plan(before, native, setOf(project), hide)
+        if (plan.foundDrift) logManualDrift()
+        if (plan.after == before && plan.write == null) return
+        if (hide && plan.write != null) {
+            acquireLegacy(registryValue, before, plan.after, plan.write)
+        } else {
+            plan.write?.let(registryValue::writeRootPath)
+            publish(plan.after)
         }
     }
 
-    private fun detectManualDrift(
-        current: RegistryOwnership,
+    private fun acquireLegacy(
         registryValue: RegistryValue,
+        before: RootPathLeaseState,
+        applied: RootPathLeaseState,
+        write: RootPathWrite,
     ) {
-        if (current.isDrifted || !registryValue.asBoolean()) return
-        current.isDrifted = true
-        LOG.warn("Project view Registry value changed outside Ayu; preserving the manual value")
+        val previous = registryValue.readRootPath()
+        publish(applied)
+        try {
+            registryValue.writeRootPath(write)
+        } catch (failure: RuntimeException) {
+            try {
+                restoreLegacyAcquisition(registryValue, before, applied, previous, write)
+            } catch (restoreFailure: RuntimeException) {
+                if (restoreFailure !== failure) failure.addSuppressed(restoreFailure)
+            }
+            throw failure
+        }
     }
+
+    private fun restoreLegacyAcquisition(
+        registryValue: RegistryValue,
+        before: RootPathLeaseState,
+        applied: RootPathLeaseState,
+        previous: RootPathReading,
+        write: RootPathWrite,
+    ) {
+        if (leaseState() != applied) return
+        try {
+            val current = registryValue.readRootPath()
+            if (current != previous && write.matches(current)) registryValue.writeRootPath(previous.restoreWrite())
+        } finally {
+            if (leaseState() == applied) {
+                val observed = registryValue.readRootPath()
+                when {
+                    observed == previous -> publish(before)
+                    !write.matches(observed) -> publish(before.withManualDrift())
+                    // Still owned after a failed restore; retain the existing durable baseline for recovery.
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun leaseState(): RootPathLeaseState {
+        val state = AyuIslandsSettings.getInstance().state
+        val metadata = RootPathMetadata(state.hasRootPathLease, state.wasRootPathShown, state.wasRootPathChanged)
+        return RootPathLeaseState(ownership, metadata)
+    }
+
+    private fun publish(lease: RootPathLeaseState) {
+        ownership = lease.owner
+        val state = AyuIslandsSettings.getInstance().state
+        val metadata = lease.metadata
+        if (!metadata.active) state.hasRootPathLease = false
+        state.wasRootPathShown = metadata.shown
+        state.wasRootPathChanged = metadata.changed
+        if (metadata.active) state.hasRootPathLease = true
+    }
+
+    internal inner class Checkpoint internal constructor(
+        private val registryValue: RegistryValue,
+        private val beforeLease: RootPathLeaseState,
+        private val beforeNative: RootPathReading,
+        private val plan: RootPathLeasePlan,
+    ) : AccentCheckpoint {
+        private var phase = Phase.PREPARED
+        private var expectedNative = beforeNative
+        private var nativeRelinquished = false
+
+        override val hasPending: Boolean get() = phase == Phase.OWNED
+
+        fun apply(): Boolean {
+            checkEdt()
+            check(phase == Phase.PREPARED)
+            if (held != null || leaseState() != beforeLease || registryValue.readRootPath() != beforeNative) {
+                phase = Phase.FOREIGN
+                return false
+            }
+            held = this
+            phase = Phase.OWNED
+            publish(plan.after)
+            if (plan.foundDrift) logManualDrift()
+            plan.write?.let(::write)
+            return !nativeRelinquished && ownsLease()
+        }
+
+        override fun restore(blockedBy: List<AccentCheckpoint>) {
+            checkEdt()
+            check(phase != Phase.ACCEPTED)
+            if (phase == Phase.PREPARED) phase = Phase.RESTORED
+            if (!hasPending) return
+            if (!ownsLease()) {
+                settle(Phase.FOREIGN)
+                return
+            }
+            val current = registryValue.readRootPath()
+            if (!nativeRelinquished && current == expectedNative && current != beforeNative) {
+                check(blockedBy.none { it is Checkpoint && it.registryValue === registryValue && it.hasPending }) {
+                    "Root path restoration is blocked by a newer Registry write"
+                }
+                write(beforeNative.restoreWrite())
+            }
+            val restored = registryValue.readRootPath() == beforeNative
+            if (ownsLease()) publish(if (restored) beforeLease else beforeLease.withManualDrift())
+            settle(if (restored) Phase.RESTORED else Phase.FOREIGN)
+        }
+
+        override fun commit() {
+            checkEdt()
+            check(phase != Phase.PREPARED)
+            if (!hasPending) return
+            if (!ownsLease()) {
+                phase = Phase.FOREIGN
+            } else if (nativeRelinquished || registryValue.readRootPath() != expectedNative) {
+                publish(plan.after.withManualDrift())
+                phase = Phase.FOREIGN
+            } else {
+                phase = Phase.ACCEPTED
+            }
+        }
+
+        override fun releaseResources() {
+            checkEdt()
+            if (!hasPending && held === this) held = null
+        }
+
+        override fun retain() {
+            checkEdt()
+            check(!hasPending || held === this) { "Root path lease recovery lost its hold" }
+        }
+
+        private fun ownsLease(): Boolean = held === this && leaseState() == plan.after
+
+        private fun settle(result: Phase) {
+            phase = result
+            releaseResources()
+        }
+
+        private fun write(action: RootPathWrite) {
+            try {
+                registryValue.writeRootPath(action)
+            } finally {
+                val observed = registryValue.readRootPath()
+                if (observed == expectedNative || action.matches(observed)) {
+                    expectedNative = observed
+                } else {
+                    nativeRelinquished = true
+                }
+            }
+            check(nativeRelinquished || action.matches(expectedNative)) { "Root path Registry write did not settle" }
+        }
+    }
+
+    private enum class Phase { PREPARED, OWNED, FOREIGN, RESTORED, ACCEPTED }
 
     companion object {
         fun getInstance(): RootPathLease = service()
 
         private val LOG = logger<RootPathLease>()
+
+        private fun logManualDrift() {
+            LOG.warn("Project view Registry value changed outside Ayu; preserving the manual value")
+        }
+
+        private fun checkEdt() {
+            check(SwingUtilities.isEventDispatchThread()) { "Root path lease checkpoints require EDT" }
+        }
     }
 }
 
-private data class RegistrySnapshot(
-    val value: Boolean,
-    val wasChanged: Boolean,
-)
+internal data class RootPathReading(
+    val raw: String,
+    val baseline: RootPathBaseline,
+) {
+    fun restoreWrite(): RootPathWrite = if (baseline.changed) RootPathWrite.RestoreRaw(raw) else RootPathWrite.Reset
+}
 
-private data class RegistryOwnership(
-    val snapshot: RegistrySnapshot,
-    val projects: MutableSet<Project>,
-    var isDrifted: Boolean = false,
-)
+private fun RegistryValue.readRootPath(): RootPathReading =
+    RootPathReading(asString(), RootPathBaseline(asBoolean(), isChangedFromDefault()))
 
-private fun AyuIslandsState.rootPathSnapshot(): RegistrySnapshot? =
-    if (hasRootPathLease) {
-        RegistrySnapshot(
-            value = wasRootPathShown,
-            wasChanged = wasRootPathChanged,
-        )
-    } else {
-        null
+private fun RegistryValue.writeRootPath(action: RootPathWrite) {
+    when (action) {
+        is RootPathWrite.SetVisibility -> setValue(action.shown)
+        is RootPathWrite.RestoreRaw -> setValue(action.raw)
+        RootPathWrite.Reset -> resetToDefault()
     }
-
-private fun AyuIslandsState.storeRootPathSnapshot(snapshot: RegistrySnapshot) {
-    wasRootPathShown = snapshot.value
-    wasRootPathChanged = snapshot.wasChanged
-    hasRootPathLease = true
 }
 
-private fun AyuIslandsState.clearRootPathSnapshot() {
-    hasRootPathLease = false
-    wasRootPathShown = false
-    wasRootPathChanged = false
-}
+private fun RootPathWrite.matches(reading: RootPathReading): Boolean =
+    when (this) {
+        is RootPathWrite.SetVisibility -> reading.raw == shown.toString()
+        is RootPathWrite.RestoreRaw -> reading.raw == raw
+        RootPathWrite.Reset -> !reading.baseline.changed
+    }
