@@ -53,6 +53,8 @@ import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
+import dev.ayuislands.studio.persistence.NativeFieldIdentity
+import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.PrepareResult
 import dev.ayuislands.studio.persistence.RecoveryPlan
 import dev.ayuislands.studio.persistence.RestoreStatus
@@ -65,6 +67,7 @@ import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyFailure
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.GLOW_MEMBERSHIP_FIELD
 import dev.ayuislands.studio.session.OwnerAcceptance
 import dev.ayuislands.studio.session.OwnerApply
 import dev.ayuislands.studio.session.OwnerRollback
@@ -73,7 +76,6 @@ import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
-import dev.ayuislands.studio.session.StudioFontApplyLease
 import dev.ayuislands.studio.session.StudioFontFieldOperation
 import dev.ayuislands.studio.session.StudioFontFieldReceipts
 import dev.ayuislands.studio.session.StudioFontFieldTarget
@@ -87,14 +89,18 @@ import dev.ayuislands.studio.session.StudioFontOwnership
 import dev.ayuislands.studio.session.StudioFontRecovery
 import dev.ayuislands.studio.session.StudioFontSchemeEnrollment
 import dev.ayuislands.studio.session.StudioFontSchemeTarget
+import dev.ayuislands.studio.session.StudioNativeEvidence
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.glowMembershipReceiptId
 import dev.ayuislands.studio.session.observeStudioProcess
 import dev.ayuislands.studio.session.planFocusHandoff
 import dev.ayuislands.studio.session.planProjectOpen
+import dev.ayuislands.studio.session.withFont
+import dev.ayuislands.studio.session.withGlow
 import io.mockk.every
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
@@ -472,6 +478,86 @@ class FontFieldWritesTest {
                 assertEquals(4, work.journal.receipts.size)
                 assertTrue(work.journal.receipts.all { it.status == RestoreStatus.RESTORED })
                 assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            }
+            withContext(fontEdt) {
+                assertFalse(reloaded.isUseLigatures)
+                assertEquals(1.8f, reloaded.lineSpacing)
+                assertEquals(1.2f, FontSurface.CONSOLE.read(reloaded).lineSpacing)
+            }
+        }
+
+    @Test
+    fun studioRecoversFontAndGlowInOneApplyAfterRestart() =
+        runBlocking {
+            val scheme = studioScheme()
+            val operation = captureStudioFonts(scheme)
+            val origin = observeStudioProcess().getOrThrow()
+            val glowOwner = "glow-membership/$OPERATION_ID"
+            val glowResource = "$glowOwner/0"
+            val installedPane = StudioNativeEvidence.record("id" to RawValue.Text("Terminal"))
+            val glow =
+                PortableReceipt(
+                    glowMembershipReceiptId(glowResource),
+                    EffectOwner.GLOW,
+                    NativeFieldIdentity(glowResource, GLOW_MEMBERSHIP_FIELD, glowOwner),
+                    StudioNativeEvidence.envelope(origin, RawValue.Null),
+                    StudioNativeEvidence.envelope(origin, installedPane),
+                    RestoreStatus.OWNED,
+                )
+            withFontJournal(owners = listOf(EffectOwner.FONT, EffectOwner.GLOW)) { store, journal, work ->
+                val applied =
+                    journal.apply(work, qualifies = { true }) { owner ->
+                        operation.takeIf { owner == EffectOwner.FONT }
+                    }
+                assertEquals(OwnerApply.Completed, applied)
+                assertEquals(
+                    JournalResult.Acknowledged,
+                    store.recordRecovery(work.journal.token, work.journal.receipts + glow),
+                )
+            }
+            val reloaded =
+                withContext(fontEdt) {
+                    scheme.name = "Saved Font scheme"
+                    val bytes = JDOMUtil.writeElement(scheme.writeScheme())
+                    FailingFontScheme(scheme.parentScheme).apply {
+                        readExternal(JDOMUtil.load(bytes))
+                        lineSpacing = 1.8f
+                        assertTrue(isUseLigatures)
+                    }
+                }
+            var process = origin
+            val leases =
+                StudioApplyLeases(acquire = { error("Recovery must not apply Font") }, recover = { _, _ -> null })
+                    .withFont(
+                        nativeDispatcher = fontEdt,
+                        resolveFamily = { error("Recovery must not choose a Font family") },
+                        observeActive = { error("Recovery must not select the active scheme") },
+                        observeSchemes = { FontSchemeCensus(arrayOf(reloaded)) },
+                        observeProcess = { Result.success(process) },
+                    ).withGlow(
+                        nativeDispatcher = fontEdt,
+                        observeTargets = { error("Recovery must not capture live Glow targets") },
+                        refresh = { _, _ -> error("Recovery must not refresh a lost widget") },
+                        observeProcess = { Result.success(process) },
+                    )
+            StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
+                val before = assertIs<StoreLoad.Recovering>(store.load())
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    val coordinator =
+                        StudioApplyCoordinator(
+                            store,
+                            Mutex(),
+                            io,
+                            flush = { error("Recovery must not save a new draft") },
+                            observe = { _, _ -> error("Recovery must not observe a new request") },
+                            leases = leases,
+                        )
+                    assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(OPERATION_ID)?.settlement)
+                    assertEquals(before.journal.receipts, assertIs<StoreLoad.Recovering>(store.load()).journal.receipts)
+                    process = origin.copy(pid = origin.pid + 1)
+                    assertEquals(ApplySettlement.NotAccepted, coordinator.retry(OPERATION_ID)?.settlement)
+                    assertEquals(StoreLoad.Ready(requireNotNull(before.document)), store.load())
+                }
             }
             withContext(fontEdt) {
                 assertFalse(reloaded.isUseLigatures)
@@ -1201,7 +1287,7 @@ class FontFieldWritesTest {
             assertTrue(EffectOwner.FONT in plan.route.owners)
             val schemes = arrayOf<EditorColorsScheme>(newScheme, knownScheme, inheritedScheme)
             for (scheme in schemes) {
-                val lease = fontLease(plan, { scheme }) { FontSchemeCensus(schemes) }
+                val lease = studioFontLeases({ scheme }) { FontSchemeCensus(schemes) }.acquire(plan)
                 assertNull(lease.capture(EffectOwner.FONT))
                 assertEquals(plan.document.runtime, lease.settledRuntime(plan.document))
             }
@@ -1641,11 +1727,7 @@ class FontFieldWritesTest {
                                 EffectObservation(1, font),
                             )
                         },
-                        leases =
-                            StudioApplyLeases(
-                                acquire = { plan -> fontLease(plan, observeActive, observeSchemes) },
-                                recover = { _, _ -> error("Apply must settle the live Font owner") },
-                            ),
+                        leases = studioFontLeases(observeActive, observeSchemes),
                     )
                 val submission = coordinator.submit(request, UUID.randomUUID())
                 return assertIs<Submission.Admitted<ApplyExecution>>(submission).result
@@ -1653,15 +1735,15 @@ class FontFieldWritesTest {
         }
     }
 
-    private fun fontLease(
-        plan: AcceptancePlan.Commit,
+    private fun studioFontLeases(
         observeActive: () -> EditorColorsScheme,
         observeSchemes: () -> FontSchemeCensus,
-    ): StudioFontApplyLease =
-        StudioFontApplyLease(
-            noNativeFontLease,
-            plan,
-            fontEdt,
+    ): StudioApplyLeases =
+        StudioApplyLeases(
+            acquire = { noNativeFontLease },
+            recover = { _, _ -> error("Apply must settle the live Font owner") },
+        ).withFont(
+            nativeDispatcher = fontEdt,
             resolveFamily = { settings -> settings.fontFamily.takeIf { it in FontDetector.listMonospaceFonts() } },
             observeActive = observeActive,
             observeSchemes = observeSchemes,
@@ -1742,6 +1824,7 @@ class FontFieldWritesTest {
     }
 
     private suspend fun withFontJournal(
+        owners: List<EffectOwner> = listOf(EffectOwner.FONT),
         check: suspend (StudioAppearanceStore, StudioOwnerJournal, StudioOwnerWork) -> Unit,
     ) {
         val initial = catalogTestDocument()
@@ -1749,7 +1832,7 @@ class FontFieldWritesTest {
         val candidate = initial.copy(header = nextHeader)
         StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
             initializeStudioStore(store, initial)
-            val applying = RecoveryPlan(StudioTarget.Global, StudioList(listOf(EffectOwner.FONT)))
+            val applying = RecoveryPlan(StudioTarget.Global, StudioList(owners))
             assertIs<PrepareResult.Prepared>(store.prepare(0, candidate, applying))
             val prepared = assertIs<StoreLoad.Recovering>(store.load()).journal
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->

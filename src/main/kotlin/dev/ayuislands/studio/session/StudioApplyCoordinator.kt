@@ -719,11 +719,6 @@ internal interface StudioRecoveryLease {
     suspend fun release(accepted: StudioDocument?)
 }
 
-internal class StudioApplyLeases(
-    val acquire: suspend (AcceptancePlan.Commit) -> StudioApplyLease,
-    val recover: suspend (PendingJournal, CommitResolution) -> StudioRecoveryLease?,
-)
-
 /** A returned lease is retained even if it has already lost qualification. */
 internal interface StudioApplyLease {
     suspend fun qualifies(): Boolean
