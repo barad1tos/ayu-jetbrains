@@ -4,7 +4,10 @@ import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.persistence.PortableReceipt
+import dev.ayuislands.studio.persistence.PreparedToken
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
@@ -73,5 +76,59 @@ internal class StudioGlowApplyLease(
     override suspend fun release(accepted: StudioDocument?) {
         withContext(nativeDispatcher) { holds.release { refresh(it, accepted) } }
         delegate.release(accepted)
+    }
+}
+
+/** Routes live Glow capture and restart recovery through the same owner binding. */
+internal fun StudioApplyLeases.withGlow(
+    nativeDispatcher: CoroutineDispatcher,
+    observeTargets: (AcceptancePlan.Commit) -> List<StudioGlowApplyLease.Target>,
+    refresh: (GlowOverlayManager, StudioDocument?) -> Unit,
+    observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
+): StudioApplyLeases =
+    StudioApplyLeases(
+        acquire = { plan ->
+            if (EffectOwner.GLOW !in plan.route.owners) {
+                acquire(plan)
+            } else {
+                val process = observeProcess().getOrThrow()
+                StudioGlowApplyLease(
+                    acquire(plan),
+                    plan,
+                    process,
+                    nativeDispatcher,
+                    observeTargets = { observeTargets(plan) },
+                    refresh = refresh,
+                )
+            }
+        },
+        recover = { journal, decision ->
+            val owners = journal.recovery.owners
+            val delegate = recover(journal, decision)
+            when {
+                EffectOwner.GLOW !in owners -> delegate
+                delegate == null && owners.any { it != EffectOwner.GLOW } -> null
+                else -> StudioGlowRecoveryLease(journal.token, delegate, observeProcess)
+            }
+        },
+    )
+
+private class StudioGlowRecoveryLease(
+    private val token: PreparedToken,
+    private val delegate: StudioRecoveryLease?,
+    private val observeProcess: () -> Result<StudioProcess>,
+) : StudioRecoveryLease {
+    override suspend fun recover(
+        owner: EffectOwner,
+        receipts: StudioList<PortableReceipt>,
+    ): StudioOwnerOperation? =
+        if (owner == EffectOwner.GLOW) {
+            StudioGlowRecovery.reattach(token, receipts, observeProcess().getOrNull())
+        } else {
+            delegate?.recover(owner, receipts)
+        }
+
+    override suspend fun release(accepted: StudioDocument?) {
+        delegate?.release(accepted)
     }
 }
