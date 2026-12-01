@@ -12,10 +12,15 @@ import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioFiles
 import dev.ayuislands.studio.persistence.openStudioFiles
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -29,6 +34,101 @@ class StudioBootstrapTest {
 
     private val options get() = directory.resolve("options")
     private val studio get() = directory.resolve("studio")
+    private val ioDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+
+    @AfterEach
+    fun closeDispatcher() = ioDispatcher.close()
+
+    @Test
+    fun `concurrent starts share one durable application owner until close`() =
+        runBlocking {
+            legacySettings()
+            var opened = 0
+            val application =
+                createApplication {
+                    opened++
+                    open()
+                }
+            val accepted =
+                try {
+                    val first = async { application.start() }
+                    val second = async { application.start() }
+                    val ready = assertIs<StudioApplicationState.Ready>(first.await())
+                    assertEquals(ready, second.await())
+                    assertEquals(1, opened)
+                    assertEquals(ready, application.retry())
+                    open().use { contender ->
+                        val blocked = assertIs<StoreLoad.ReadOnly>(contender.load())
+                        assertEquals(StoreIssue.LOCKED, blocked.issue)
+                    }
+                    ready.document
+                } finally {
+                    application.close()
+                }
+
+            assertEquals(StudioApplicationState.Closed, application.start())
+            assertEquals(StudioApplicationState.Closed, application.retry())
+            assertEquals(1, opened)
+            open().use { store -> assertEquals(StoreLoad.Ready(accepted), store.load()) }
+        }
+
+    @Test
+    fun `retry acquires a new handle after a competing lock is released`() =
+        runBlocking {
+            legacySettings()
+            val application = createApplication()
+            try {
+                open().use {
+                    val waiting = assertIs<StudioApplicationState.Unavailable>(application.start())
+                    val blocked = assertIs<StudioBootstrapResult.ReadOnly>(waiting.reason)
+                    assertEquals(StoreIssue.LOCKED, blocked.state.issue)
+                    assertEquals(waiting, application.start())
+                    assertFalse(Files.exists(studio.resolve("source-backup")))
+                }
+
+                val ready = assertIs<StudioApplicationState.Ready>(application.retry())
+                val stored = ready.document.currents.global.appearance.accent
+                assertEquals(RawValue.Text("#FFCD66"), stored.value("mirageAccent"))
+            } finally {
+                application.close()
+            }
+        }
+
+    @Test
+    fun `discarded commit acknowledgment gates readiness until retry confirms the stored generation`() =
+        runBlocking {
+            legacySettings()
+            val files = openStudioFiles(studio)
+            var blockReadback = false
+            val intercepted =
+                object : StudioFiles by files {
+                    override fun replace(
+                        source: String,
+                        destination: String,
+                    ) {
+                        files.replace(source, destination)
+                        if (destination == "state.xml") blockReadback = true
+                    }
+
+                    override fun read(name: String): ByteArray? {
+                        if (name == "state.xml" && blockReadback) throw IOException("Acceptance readback unavailable")
+                        return files.read(name)
+                    }
+                }
+            val application = createApplication { StudioAppearanceStore(intercepted) }
+            try {
+                val unavailable = assertIs<StudioApplicationState.Unavailable>(application.start())
+                val pending = assertIs<StudioBootstrapResult.Recovering>(unavailable.reason).state.journal
+                assertEquals(unavailable, application.start())
+                writeLegacy("ayuIslands.xml", "later legacy edit")
+
+                blockReadback = false
+                val ready = assertIs<StudioApplicationState.Ready>(application.retry())
+                assertEquals(pending.candidate, ready.document)
+            } finally {
+                application.close()
+            }
+        }
 
     @Test
     fun `imports exact legacy choices and reopens from the accepted Studio document`() {
@@ -290,6 +390,9 @@ class StudioBootstrapTest {
     }
 
     private fun open(): StudioAppearanceStore = StudioAppearanceStore(openStudioFiles(studio))
+
+    private fun createApplication(openStore: () -> StudioAppearanceStore = ::open): StudioApplication =
+        StudioApplication(openStore, options, "/home/ayu", ioDispatcher) { "application" }
 
     private fun bootstrap(store: StudioAppearanceStore): StudioBootstrap = StudioBootstrap(store, options, "/home/ayu")
 
