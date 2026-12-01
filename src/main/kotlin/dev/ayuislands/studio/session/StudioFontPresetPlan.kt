@@ -6,15 +6,17 @@ import dev.ayuislands.font.FontOwnershipDecision
 import dev.ayuislands.font.FontOwnershipPolicy
 import dev.ayuislands.font.FontOwnershipRecord
 import dev.ayuislands.font.FontPreferenceField
+import dev.ayuislands.font.FontRestorePlan
 import dev.ayuislands.font.FontSettings
 import dev.ayuislands.font.FontSnapshot
 import dev.ayuislands.font.FontSurface
 import java.util.UUID
 
 internal data class StudioFontPresetPlan(
-    val records: Map<StudioFontOwner, FontOwnershipRecord>,
+    val records: Map<StudioFontOwner, FontOwnershipRecord?>,
     val targets: List<StudioFontFieldTarget>,
     val editorOverride: StudioFontModeChange?,
+    val restoredConsole: FontSnapshot?,
     val preservedManualPreferences: Boolean,
 )
 
@@ -31,14 +33,27 @@ internal data class StudioFontModeChange(
     val target: FontSnapshot.Explicit,
 )
 
+internal data class StudioFontObservations(
+    val editor: StudioFontBaseline,
+    val console: FontSnapshot?,
+)
+
 internal fun planStudioFontPreset(
     scheme: UUID,
     settings: FontSettings,
-    current: Map<FontSurface, StudioFontBaseline>,
+    observations: StudioFontObservations,
     ownership: StudioFontOwnership,
     origin: FontApplyOrigin,
 ): StudioFontPresetPlan {
-    val records = linkedMapOf<StudioFontOwner, FontOwnershipRecord>()
+    val current =
+        buildMap {
+            put(FontSurface.EDITOR, observations.editor)
+            val console = observations.console as? FontSnapshot.Explicit
+            if (settings.applyToConsole && console != null) {
+                put(FontSurface.CONSOLE, StudioFontBaseline(console.preferences))
+            }
+        }
+    val records = linkedMapOf<StudioFontOwner, FontOwnershipRecord?>()
     val targets = mutableListOf<StudioFontFieldTarget>()
     var editorOverride: StudioFontModeChange? = null
     var preservedManualPreferences = false
@@ -61,13 +76,69 @@ internal fun planStudioFontPreset(
                     editorOverride = StudioFontModeChange(baseline.preferences, applied)
                     continue
                 }
-                val fields =
-                    FontPreferenceField.entries.filterTo(linkedSetOf()) {
-                        !it.matches(baseline.preferences, applied.preferences)
-                    }
-                if (fields.isNotEmpty()) targets.add(StudioFontFieldTarget(surface, fields, applied.preferences))
+                fontTarget(surface, baseline.preferences, applied.preferences)?.let(targets::add)
             }
         }
     }
-    return StudioFontPresetPlan(records.toMap(), targets.toList(), editorOverride, preservedManualPreferences)
+    val consoleOwner = StudioFontOwner(scheme, FontSurface.CONSOLE)
+    val release =
+        if (settings.applyToConsole) null else planConsoleRelease(ownership.read(consoleOwner), observations.console)
+    if (release != null) {
+        records[consoleOwner] = release.record
+        release.fields?.let(targets::add)
+        preservedManualPreferences = preservedManualPreferences || release.preservedManualPreferences
+    }
+    return StudioFontPresetPlan(
+        records.toMap(),
+        targets.toList(),
+        editorOverride,
+        release?.restored,
+        preservedManualPreferences,
+    )
+}
+
+private data class ConsoleRelease(
+    val record: FontOwnershipRecord?,
+    val restored: FontSnapshot? = null,
+    val fields: StudioFontFieldTarget? = null,
+    val preservedManualPreferences: Boolean = false,
+)
+
+private fun planConsoleRelease(
+    record: FontOwnershipRecord?,
+    current: FontSnapshot?,
+): ConsoleRelease? {
+    if (record == null || current == null) return null
+    val decision =
+        when (val plan = FontOwnershipPolicy.prepareRestore(record, family = null)) {
+            FontRestorePlan.Skip -> return null
+            is FontRestorePlan.Release -> plan.decision
+            is FontRestorePlan.CheckCurrent -> plan.decide(current)
+        }
+    return when (decision) {
+        FontOwnershipDecision.Unchanged -> null
+        is FontOwnershipDecision.Retain ->
+            ConsoleRelease(decision.record, preservedManualPreferences = decision.changedManagedPreferences)
+        is FontOwnershipDecision.Write -> planConsoleRestore(current, decision.target)
+    }
+}
+
+private fun planConsoleRestore(
+    current: FontSnapshot,
+    baseline: FontSnapshot,
+): ConsoleRelease? {
+    if (current == baseline) return ConsoleRelease(null, restored = baseline)
+    // Managed console presets only change explicit fields and always retain an inherited console.
+    if (current !is FontSnapshot.Explicit || baseline !is FontSnapshot.Explicit) return null
+    val fields = fontTarget(FontSurface.CONSOLE, current.preferences, baseline.preferences)
+    return ConsoleRelease(null, baseline, fields)
+}
+
+private fun fontTarget(
+    surface: FontSurface,
+    before: FontData,
+    target: FontData,
+): StudioFontFieldTarget? {
+    val fields = FontPreferenceField.entries.filterTo(linkedSetOf()) { !it.matches(before, target) }
+    return if (fields.isEmpty()) null else StudioFontFieldTarget(surface, fields, target)
 }
