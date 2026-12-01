@@ -11,9 +11,6 @@ import dev.ayuislands.projectview.ProjectRootRendererOwner
 import dev.ayuislands.projectview.ProjectScrollbarOwner
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootPathLease
-import dev.ayuislands.projectview.RootPathMetadata
-import dev.ayuislands.projectview.RootPathReading
-import dev.ayuislands.projectview.RootPathWrite
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
@@ -242,48 +239,13 @@ internal class StudioWorkspaceOperation private constructor(
         override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
             write { check(native.apply()) { "Prepared root path Registry changed before Apply" } }
 
-        override fun evidence(context: ReceiptContext): List<PortableReceipt> =
-            listOf(
-                context.receipt(
-                    ProjectViewScrollbarManager.SHOW_URL_KEY,
-                    WorkspaceNativeField.ROOT_PATH,
-                    value(observation(native.beforeNative), native.beforeMetadata),
-                    value(planned(), native.plannedMetadata),
-                ),
-            )
+        override fun evidence(context: ReceiptContext): List<PortableReceipt> = listOf(context.rootPath(native))
 
         override fun statuses(tokens: StudioNativeTokens): List<Pair<String, RestoreStatus>> =
             listOf(ProjectViewScrollbarManager.SHOW_URL_KEY to status(native.phase))
 
-        private fun planned(): RawValue =
-            when (val write = native.plannedWrite) {
-                null -> observation(native.beforeNative)
-                is RootPathWrite.SetVisibility ->
-                    StudioNativeEvidence.record("setVisibility" to RawValue.BooleanValue(write.shown))
-                is RootPathWrite.RestoreRaw -> StudioNativeEvidence.record("setRaw" to RawValue.Text(write.raw))
-                RootPathWrite.Reset -> StudioNativeEvidence.record("reset" to RawValue.BooleanValue(true))
-            }
-
         private companion object {
             val FIELDS = listOf(WorkspaceNativeField.ROOT_PATH)
-
-            fun observation(reading: RootPathReading): RawValue =
-                StudioNativeEvidence.record(
-                    "raw" to RawValue.Text(reading.raw),
-                    "shown" to RawValue.BooleanValue(reading.baseline.shown),
-                    "changed" to RawValue.BooleanValue(reading.baseline.changed),
-                )
-
-            fun value(
-                registry: RawValue,
-                metadata: RootPathMetadata,
-            ): RawValue =
-                StudioNativeEvidence.record(
-                    "registry" to registry,
-                    "leaseActive" to RawValue.BooleanValue(metadata.active),
-                    "leaseShown" to RawValue.BooleanValue(metadata.shown),
-                    "leaseChanged" to RawValue.BooleanValue(metadata.changed),
-                )
 
             fun status(phase: RootPathLease.Phase): RestoreStatus =
                 when (phase) {
@@ -342,6 +304,18 @@ internal class StudioWorkspaceOperation private constructor(
             planned: RawValue,
         ): PortableReceipt =
             StudioWorkspaceReceipts.create(NativeFieldIdentity(resource, field.name, owner), process, before, planned)
+
+        fun rootPath(checkpoint: RootPathLease.Checkpoint): PortableReceipt =
+            StudioRootPathReceipt.encode(
+                owner,
+                StudioRootPathState(
+                    process,
+                    checkpoint.beforeNative,
+                    checkpoint.beforeMetadata,
+                    checkpoint.plannedWrite,
+                    checkpoint.plannedMetadata,
+                ),
+            )
     }
 
     companion object {
