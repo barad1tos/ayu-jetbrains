@@ -1,5 +1,6 @@
 package dev.ayuislands.editor
 
+import com.intellij.ide.projectView.ProjectView
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
@@ -17,10 +18,12 @@ import com.intellij.util.messages.MessageBusConnection
 import dev.ayuislands.accent.AccentApplyPlanRunner
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
+import dev.ayuislands.projectview.RootFilteringRenderer
 import dev.ayuislands.projectview.RootPathLease
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.WorkspacePanelEvent
+import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.model.AcceptanceLease
@@ -49,8 +52,8 @@ import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
 import dev.ayuislands.studio.session.StudioWorkspaceEditing
-import dev.ayuislands.studio.session.StudioWorkspaceScrollbarOperation
-import dev.ayuislands.studio.session.withWorkspaceScrollbars
+import dev.ayuislands.studio.session.StudioWorkspaceOperation
+import dev.ayuislands.studio.session.withWorkspaceEffects
 import dev.ayuislands.ui.ComponentTreeRefreshedListener
 import dev.ayuislands.ui.ComponentTreeRefreshedTopic
 import io.mockk.every
@@ -72,6 +75,7 @@ import java.util.concurrent.Executors
 import javax.swing.JPanel
 import javax.swing.JScrollBar
 import javax.swing.JScrollPane
+import javax.swing.JTree
 import javax.swing.ScrollPaneConstants
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
@@ -1084,20 +1088,41 @@ class EditorScrollbarManagerTest {
         )
 
     @Test
-    fun `scrollbar Apply rejects a mixed Workspace selection before acquiring any native targets`() =
+    fun `Workspace Apply journals and accepts the Registry and root renderer together`() =
+        exerciseJournaledScrollbars(
+            JournalOutcome.ACCEPTED,
+            listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, WorkspaceToggle.PROJECT_ROOT_PATH),
+        )
+
+    @Test
+    fun `showing the project path restores the Registry default and the native renderer`() =
+        exerciseJournaledScrollbars(JournalOutcome.ROOT_VISIBLE, listOf(WorkspaceToggle.PROJECT_ROOT_PATH))
+
+    @Test
+    fun `a failing root renderer rolls back both native writes`() =
+        exerciseJournaledScrollbars(JournalOutcome.ROOT_WRITE_FAILED, listOf(WorkspaceToggle.PROJECT_ROOT_PATH))
+
+    @Test
+    fun `a failed renderer restore still restores Registry and can retry`() =
+        exerciseJournaledScrollbars(JournalOutcome.ROOT_RESTORE_FAILED, listOf(WorkspaceToggle.PROJECT_ROOT_PATH))
+
+    @Test
+    fun `losing the Apply lease after the Registry write leaves the root renderer untouched`() =
+        exerciseJournaledScrollbars(JournalOutcome.PROJECT_LEASE_LOST, listOf(WorkspaceToggle.PROJECT_ROOT_PATH))
+
+    @Test
+    fun `Workspace Apply rejects an unsupported width mixed with a scrollbar before acquiring targets`() =
         runBlocking {
             val candidate = catalogTestDocument()
             val fields = candidate.shared.workspace.records
-            val addresses =
-                listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, WorkspaceToggle.PROJECT_ROOT_PATH).map { toggle ->
-                    FieldAddress(fields.single { it.key.name == toggle.field }.key)
-                }
+            val names = listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR.field, WorkspaceSurface.PROJECT.modeField)
+            val addresses = names.map { name -> FieldAddress(fields.single { it.key.name == name }.key) }
             val nativeDispatcher = Executor { SwingUtilities.invokeLater(it) }.asCoroutineDispatcher()
             val leases =
                 StudioApplyLeases(
                     acquire = { error("The base lease must remain unacquired") },
                     recover = { _, _ -> null },
-                ).withWorkspaceScrollbars(
+                ).withWorkspaceEffects(
                     nativeDispatcher,
                     observeTargets = { error("The scrollbar targets must remain unobserved") },
                     isLicensed = { true },
@@ -1130,11 +1155,11 @@ class EditorScrollbarManagerTest {
         nativeDispatcher: CoroutineDispatcher,
         scenario: JournalScenario,
     ) {
-        val before = catalogTestDocument()
+        val before = scenario.initialDocument()
         val fields = before.shared.workspace
         val changes =
             scenario.toggles
-                .flatMap { StudioWorkspaceEditing.edits(fields, WorkspacePanelEvent.Toggle(it, true)) }
+                .flatMap { StudioWorkspaceEditing.edits(fields, WorkspacePanelEvent.Toggle(it, scenario.hides(it))) }
                 .associate { it.after.key to it.after }
         val edited = fields.copy(records = StudioList(fields.records.map { changes[it.key] ?: it }))
         val plan = RecoveryPlan(StudioTarget.Global, StudioList(emptyList()))
@@ -1154,23 +1179,28 @@ class EditorScrollbarManagerTest {
         val owners = StudioOwnerJournal(store, ioDispatcher)
         val horizontalSize = Dimension(53, 9)
         val projectPane = JScrollPane()
+        val root = withContext(nativeDispatcher) { scenario.createRoot() }
         val (manager, projectManager) =
             withContext(nativeDispatcher) {
+                realState.hideProjectRootPath = scenario.rootWasHidden
                 scrollPane.verticalScrollBar.preferredSize = null
                 scrollPane.horizontalScrollBar.preferredSize = horizontalSize
                 projectPane.horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS
-                createManager() to if (scenario.includesProject) createProjectViewManager(projectPane) else null
+                createManager() to createProjectViewManager(projectPane, root, scenario)
             }
         try {
-            if (scenario.failProjectWrite) withContext(nativeDispatcher) { failProjectAfterWrite(projectPane) }
+            withContext(nativeDispatcher) {
+                if (scenario.failProjectWrite) failProjectAfterWrite(projectPane)
+                root?.injectFailure(scenario.outcome)
+            }
             val applyPlan = workspaceApplyPlan(candidate, changes.keys.map(::FieldAddress))
             val lease =
                 StudioApplyLeases(acquire = { mockk<StudioApplyLease>() }, recover = { _, _ -> null })
-                    .withWorkspaceScrollbars(
+                    .withWorkspaceEffects(
                         nativeDispatcher,
                         observeTargets = {
                             assertTrue(SwingUtilities.isEventDispatchThread())
-                            StudioWorkspaceScrollbarOperation.Targets(listOf(manager), listOfNotNull(projectManager))
+                            StudioWorkspaceOperation.Targets(listOf(manager), listOfNotNull(projectManager))
                         },
                         isLicensed = { true },
                     ).acquire(applyPlan)
@@ -1194,6 +1224,10 @@ class EditorScrollbarManagerTest {
                                 applied = nativeAttempts > 0,
                                 projectApplied = false,
                             )
+                            root?.assertCaptured(
+                                scenario.rootWasHidden,
+                                registryWritten = nativeAttempts > scenario.writesBeforeRegistry,
+                            )
                             nativeAttempts++
                         }
                         nativeAttempts != scenario.outcome.refuseWrite
@@ -1201,7 +1235,7 @@ class EditorScrollbarManagerTest {
                 ) { owner -> lease.capture(owner) }
             refreshProjectWhileOwned(scenario.outcome, projectManager, nativeDispatcher)
             when {
-                scenario.failProjectWrite ->
+                scenario.failWrite ->
                     assertEquals(EffectOwner.WORKSPACE, assertIs<OwnerApply.OwnerFailed>(applied).owner)
                 scenario.outcome.refuseWrite != null -> {
                     assertEquals(OwnerApply.LeaseLost, applied)
@@ -1230,12 +1264,14 @@ class EditorScrollbarManagerTest {
                 assertEquals(edited, committed.document.shared.workspace)
                 assertEquals(StoreLoad.Ready(committed.document), store.load())
             } else {
+                root?.verifyRestoreRetry(scenario, nativeDispatcher, owners, work)
                 assertEquals(OwnerRollback.Settled, owners.rollback(work))
                 assertEquals(JournalResult.Acknowledged, store.finishRollback(journal.token))
                 assertEquals(StoreLoad.Ready(before), store.load())
             }
             withContext(nativeDispatcher) {
                 assertScrollbarTargets(scenario, projectPane, horizontalSize, applied = scenario.accept)
+                root?.assertHidden(scenario.rootIsHidden)
                 if (scenario.accept && scenario.includesEditor) {
                     assertTrue(manager.capture(hideVertical = false, hideHorizontal = null).records.isNotEmpty())
                 }
@@ -1244,6 +1280,7 @@ class EditorScrollbarManagerTest {
                 }
                 assertFalse(realState.hideEditorVScrollbar)
                 assertFalse(realState.hideProjectViewHScrollbar)
+                assertEquals(scenario.rootWasHidden, realState.hideProjectRootPath)
             }
         } finally {
             withContext(nativeDispatcher) {
@@ -1313,8 +1350,16 @@ class EditorScrollbarManagerTest {
         assertEquals(horizontalSize, scrollPane.horizontalScrollBar.preferredSize)
     }
 
-    private fun createProjectViewManager(pane: JScrollPane): ProjectViewScrollbarManager {
+    private fun createProjectViewManager(
+        pane: JScrollPane,
+        root: RootFixture?,
+        scenario: JournalScenario,
+    ): ProjectViewScrollbarManager? {
+        if (!scenario.includesProject && root == null) return null
         mockkStatic(ToolWindowManager::class)
+        val projectView = mockk<ProjectView> { every { currentProjectViewPane } returns null }
+        every { project.getService(ProjectView::class.java) } returns projectView
+        if (root != null) pane.setViewportView(root.tree)
         val wrapper = JPanel().apply { add(pane) }
         val content = mockk<Content> { every { component } returns wrapper }
         val contents = mockk<ContentManager> { every { this@mockk.contents } returns arrayOf(content) }
@@ -1325,7 +1370,65 @@ class EditorScrollbarManagerTest {
             }
         val toolWindows = mockk<ToolWindowManager> { every { getToolWindow("Project") } returns window }
         every { ToolWindowManager.getInstance(project) } returns toolWindows
-        return ProjectViewScrollbarManager(project, RootPathLease()) { mockk<RegistryValue>(relaxed = true) }
+        val registry = root?.registry ?: mockk<RegistryValue>(relaxed = true)
+        return ProjectViewScrollbarManager(project, RootPathLease()) { registry }
+    }
+
+    private class RootFixture {
+        val tree = JTree()
+        private val original = tree.cellRenderer
+        private var shown = true
+        val registry =
+            mockk<RegistryValue> {
+                every { asBoolean() } answers { shown }
+                every { asString() } answers { shown.toString() }
+                every { isChangedFromDefault() } answers { !shown }
+                every { setValue(any<Boolean>()) } answers { shown = firstArg() }
+                every { resetToDefault() } answers { shown = true }
+            }
+
+        fun injectFailure(outcome: JournalOutcome) {
+            if (outcome == JournalOutcome.ROOT_WRITE_FAILED) failAfterChange { it is RootFilteringRenderer }
+        }
+
+        private fun failAfterChange(matches: (Any?) -> Boolean) {
+            tree.addPropertyChangeListener("cellRenderer") { event ->
+                if (matches(event.newValue)) error("Root renderer failed after writing")
+            }
+        }
+
+        suspend fun verifyRestoreRetry(
+            scenario: JournalScenario,
+            nativeDispatcher: CoroutineDispatcher,
+            owners: StudioOwnerJournal,
+            work: StudioOwnerWork,
+        ) {
+            if (scenario.outcome != JournalOutcome.ROOT_RESTORE_FAILED) return
+            withContext(nativeDispatcher) { failAfterChange { it === original } }
+            assertEquals(EffectOwner.WORKSPACE, assertIs<OwnerRollback.OwnerFailed>(owners.rollback(work)).owner)
+            withContext(nativeDispatcher) { assertHidden(hidden = false) }
+        }
+
+        fun assertCaptured(
+            previouslyHidden: Boolean,
+            registryWritten: Boolean,
+        ) {
+            assertEquals(previouslyHidden == registryWritten, shown)
+            assertRenderer(previouslyHidden)
+        }
+
+        fun assertHidden(hidden: Boolean) {
+            assertEquals(!hidden, shown)
+            assertRenderer(hidden)
+        }
+
+        private fun assertRenderer(hidden: Boolean) {
+            if (hidden) {
+                assertSame(original, assertIs<RootFilteringRenderer>(tree.cellRenderer).delegate)
+            } else {
+                assertSame(original, tree.cellRenderer)
+            }
+        }
     }
 
     private enum class JournalOutcome(
@@ -1338,16 +1441,44 @@ class EditorScrollbarManagerTest {
         PROJECT_LEASE_LOST(2),
         PROJECT_WRITE_FAILED,
         PROJECT_REFRESH,
+        ROOT_WRITE_FAILED,
+        ROOT_RESTORE_FAILED,
+        ROOT_VISIBLE,
     }
 
     private data class JournalScenario(
         val outcome: JournalOutcome,
         val toggles: List<WorkspaceToggle>,
     ) {
-        val accept get() = outcome == JournalOutcome.ACCEPTED || outcome == JournalOutcome.PROJECT_REFRESH
+        val accept
+            get() =
+                when (outcome) {
+                    JournalOutcome.ACCEPTED, JournalOutcome.PROJECT_REFRESH, JournalOutcome.ROOT_VISIBLE -> true
+                    else -> false
+                }
         val failProjectWrite get() = outcome == JournalOutcome.PROJECT_WRITE_FAILED
+        val failWrite get() = failProjectWrite || outcome == JournalOutcome.ROOT_WRITE_FAILED
         val includesEditor get() = WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR in toggles
         val includesProject get() = WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR in toggles
+        val includesRoot get() = WorkspaceToggle.PROJECT_ROOT_PATH in toggles
+        val rootWasHidden get() = outcome == JournalOutcome.ROOT_VISIBLE
+        val rootIsHidden get() = if (accept) hides(WorkspaceToggle.PROJECT_ROOT_PATH) else rootWasHidden
+        val writesBeforeRegistry get() = if (includesEditor) 1 else 0
+
+        fun createRoot(): RootFixture? = if (includesRoot) RootFixture() else null
+
+        fun hides(toggle: WorkspaceToggle): Boolean = toggle != WorkspaceToggle.PROJECT_ROOT_PATH || !rootWasHidden
+
+        fun initialDocument(): StudioDocument {
+            val document = catalogTestDocument()
+            if (!rootWasHidden) return document
+            val workspace = document.shared.workspace
+            val hide = WorkspacePanelEvent.Toggle(WorkspaceToggle.PROJECT_ROOT_PATH, true)
+            val edit = StudioWorkspaceEditing.edits(workspace, hide).single().after
+            val records = workspace.records.map { if (it.key == edit.key) edit else it }
+            val fields = workspace.copy(records = StudioList(records))
+            return document.copy(shared = document.shared.copy(workspace = fields))
+        }
 
         fun expectedFields(): List<String> =
             buildList {
@@ -1356,6 +1487,7 @@ class EditorScrollbarManagerTest {
                     addAll(listOf("EDITOR_SIZE", "EDITOR_BASELINE"))
                 }
                 if (includesProject) addAll(listOf("PROJECT_SCROLLBAR_POLICY", "PROJECT_SCROLLBAR_BASELINE"))
+                if (includesRoot) addAll(listOf("ROOT_PATH", "PROJECT_RENDERER"))
             }
     }
 
