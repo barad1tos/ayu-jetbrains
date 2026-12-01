@@ -5,6 +5,7 @@ import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme
 import com.intellij.openapi.options.SchemeState
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.font.FontApplyOrigin
+import dev.ayuislands.font.FontData
 import dev.ayuislands.font.FontOwnershipStatus
 import dev.ayuislands.font.FontSchemeCensus
 import dev.ayuislands.font.FontSchemeIdentity
@@ -21,7 +22,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-/** Applies an enabled preset to the explicit preferences of the active scheme. */
+/** Applies an enabled preset to the active scheme while retaining its original preference mode. */
 internal class StudioFontApplyLease(
     private val delegate: StudioApplyLease,
     private val plan: AcceptancePlan.Commit,
@@ -69,7 +70,7 @@ internal class StudioFontApplyLease(
             val ownership = StudioFontOwnership(plan.document.runtime)
             val selected = selectScheme(scheme, ownership, origin) ?: return@withContext null
             val target = selected.target
-            val currentPreferences = readExplicitPreferences(scheme, settings, origin) ?: return@withContext null
+            val currentPreferences = readPreferences(scheme, settings, origin) ?: return@withContext null
             val resolved = settings.copy(fontFamily = family)
             val preset = planStudioFontPreset(target.id, resolved, currentPreferences, ownership, origin)
             ownership.replace(preset.records)
@@ -83,8 +84,14 @@ internal class StudioFontApplyLease(
                     nativeDispatcher,
                     observeSchemes,
                 )
-            val enrollment = selected.enrollment ?: return@withContext fields
-            StudioFontSchemeEnrollment(enrollment, target.id, operation, fields, nativeDispatcher, observeSchemes)
+            val native =
+                preset.editorOverride?.let {
+                    StudioFontInheritance
+                        .capture(target, operation, it, nativeDispatcher, observeSchemes)
+                        .followedBy(fields)
+                } ?: fields
+            val enrollment = selected.enrollment ?: return@withContext native
+            StudioFontSchemeEnrollment(enrollment, target.id, operation, native, nativeDispatcher, observeSchemes)
         }
     }
 
@@ -138,21 +145,23 @@ internal class StudioFontApplyLease(
         return SelectedScheme(StudioFontSchemeTarget(id, scheme), scheme)
     }
 
-    private fun readExplicitPreferences(
+    private fun readPreferences(
         scheme: EditorColorsScheme,
         settings: FontSettings,
         origin: FontApplyOrigin,
-    ): Map<FontSurface, FontSnapshot.Explicit>? {
+    ): Map<FontSurface, StudioFontBaseline>? {
         val editor = FontSurface.EDITOR
         val console = FontSurface.CONSOLE
         val editorPreferences = editor.captureExact(scheme) as? FontSnapshot.Explicit
         if (editorPreferences == null && origin == FontApplyOrigin.AUTOMATIC) return null
-        checkNotNull(editorPreferences) { "The active Font scheme inherits editor preferences" }
+        val editorBaseline =
+            editorPreferences?.let { StudioFontBaseline(it.preferences) }
+                ?: StudioFontBaseline(FontData.captureExact(editor.preferences(scheme)), inherited = true)
         return buildMap {
-            put(editor, editorPreferences)
+            put(editor, editorBaseline)
             if (settings.applyToConsole && console.isAvailable(scheme)) {
                 val consolePreferences = console.captureExact(scheme) as? FontSnapshot.Explicit
-                if (consolePreferences != null) put(console, consolePreferences)
+                if (consolePreferences != null) put(console, StudioFontBaseline(consolePreferences.preferences))
             }
         }
     }
