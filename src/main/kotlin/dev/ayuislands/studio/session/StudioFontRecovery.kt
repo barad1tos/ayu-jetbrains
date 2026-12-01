@@ -136,13 +136,18 @@ internal class StudioFontRecovery private constructor(
             val originals = receipts.filterNot { it.id.endsWith("/restore") }
             val enrollment = originals.firstOrNull { it.identity.field == StudioFontSchemeEnrollment.RECEIPT_FIELD }
             val editorMode = originals.firstOrNull { it.identity.field == StudioFontInheritance.RECEIPT_FIELD }
-            val originalFields = originals.filterNot { it === enrollment || it === editorMode }
-            val fieldIds = originalFields.flatMap { listOf(it.id, StudioFontFieldReceipts.restoreId(it)) }
+            val (releaseReceipts, originalFields) =
+                originals
+                    .filterNot { it === enrollment || it === editorMode }
+                    .partition { it.identity.field == StudioFontInheritanceRelease.RECEIPT_FIELD }
+            val fieldIds =
+                (originalFields + releaseReceipts).flatMap { listOf(it.id, StudioFontFieldReceipts.restoreId(it)) }
             val expected = (fieldIds + listOfNotNull(enrollment?.id, editorMode?.id)).toSet()
             require(byId.keys.all { it in expected }) { "Font restoration receipt has no original write" }
             val schemeReceipt = enrollment ?: editorMode
             if (schemeReceipt != null) {
                 require(originals.all { it.identity.resource == schemeReceipt.identity.resource })
+                require(releaseReceipts.isEmpty()) { "Font enrollment and release cannot share an Apply" }
             }
             val enrollmentPending = enrollment?.status == RestoreStatus.PENDING
             val mode =
@@ -164,10 +169,39 @@ internal class StudioFontRecovery private constructor(
                     RecoveryGroup(settleUnstarted(receipt, enrollmentPending), evidence, restoration)
                 }
             val enrollmentOrigin = enrollment?.let { StudioFontSchemeEnrollment.readOrigin(it, operation) }
-            val groupOrigins = groups.map { it.evidence.origin }
-            val origins = groupOrigins + listOfNotNull(enrollmentOrigin, mode?.origin)
+            val releases =
+                releaseReceipts.associate { receipt ->
+                    val rollback = byId[StudioFontFieldReceipts.restoreId(receipt)]
+                    val release =
+                        StudioFontInheritanceRelease.reattach(
+                            receipt,
+                            rollback,
+                            operation,
+                            nativeDispatcher,
+                            observeSchemes,
+                        )
+                    receipt.identity.resource to release
+                }
+            val origins =
+                buildList {
+                    groups.mapTo(this) { it.evidence.origin }
+                    enrollmentOrigin?.let(::add)
+                    mode?.origin?.let(::add)
+                    releases.values.mapTo(this) { it.origin }
+                }
             val origin = origins.distinct().singleOrNull() ?: return null
             if (StudioProcessPolicy.compare(origin, currentProcess) != StudioProcessRelation.DIFFERENT) return null
+            if (releases.isNotEmpty()) {
+                val resources = originals.map { it.identity.resource }.distinct()
+                val groupsByScheme = groups.groupBy { it.evidence.schemeId.toString() }
+                val operations =
+                    resources.flatMap { resource ->
+                        val fields =
+                            groupsByScheme[resource]?.let { StudioFontRecovery(it, nativeDispatcher, observeSchemes) }
+                        listOfNotNull(fields, releases[resource])
+                    }
+                return StudioFontOperations(operations)
+            }
             val fieldRecovery = StudioFontRecovery(groups, nativeDispatcher, observeSchemes)
             val native = mode?.followedBy(fieldRecovery) ?: fieldRecovery
             return if (enrollment == null) {
