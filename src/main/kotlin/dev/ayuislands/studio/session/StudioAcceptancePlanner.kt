@@ -5,6 +5,7 @@ import dev.ayuislands.rotation.RotationResumeChange
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.planRotationResume
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.AcceptedAppearance
 import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.ApplyContext
@@ -107,6 +108,7 @@ internal object StudioAcceptancePlanner {
             native = ready.native,
             lease = ready.lease,
             rotation = rotation,
+            trigger = AcceptanceTrigger.USER_APPLY,
         )
     }
 

@@ -19,19 +19,19 @@ internal data class StudioFontPresetPlan(
 internal fun planStudioFontPreset(
     scheme: UUID,
     settings: FontSettings,
-    family: String,
     current: Map<FontSurface, FontSnapshot.Explicit>,
     ownership: StudioFontOwnership,
+    origin: FontApplyOrigin,
 ): StudioFontPresetPlan {
     val records = linkedMapOf<StudioFontOwner, FontOwnershipRecord>()
     val targets = mutableListOf<StudioFontFieldTarget>()
     var preservedManualPreferences = false
     for ((surface, baseline) in current) {
         val owner = StudioFontOwner(scheme, surface)
-        val target = FontOwnershipPolicy.targetPreferences(surface, baseline.preferences, settings, family)
+        val target = FontOwnershipPolicy.targetPreferences(surface, baseline.preferences, settings, settings.fontFamily)
         val existing = ownership.read(owner)
         val decision =
-            FontOwnershipPolicy.apply(existing, baseline, FontSnapshot.Explicit(target), FontApplyOrigin.EXPLICIT)
+            FontOwnershipPolicy.apply(existing, baseline, FontSnapshot.Explicit(target), origin)
         when (decision) {
             FontOwnershipDecision.Unchanged -> Unit
             is FontOwnershipDecision.Retain -> {

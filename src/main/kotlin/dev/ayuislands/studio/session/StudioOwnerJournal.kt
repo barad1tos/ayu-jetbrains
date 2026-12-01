@@ -133,13 +133,17 @@ internal class StudioOwnerJournal(
         persist(work, previous + prepared)?.let { return OwnerApply.ReceiptFailed(owner, it) }
         val applied =
             try {
-                operation.apply { dispatcher, write ->
-                    withContext(dispatcher) {
-                        if (!isQualified(qualifies)) return@withContext false
-                        write()
-                        true
+                val writes =
+                    StudioNativeWrite { dispatcher, write ->
+                        withContext(dispatcher) {
+                            if (!isQualified(qualifies)) return@withContext false
+                            write()
+                            true
+                        }
                     }
-                }
+                if (!operation.applyPrerequisite(writes)) return OwnerApply.LeaseLost
+                persist(work, previous + operation.receipts)?.let { return OwnerApply.ReceiptFailed(owner, it) }
+                operation.apply(writes)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: RuntimeException) {
