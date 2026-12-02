@@ -6,9 +6,6 @@ import com.intellij.notification.NotificationType
 import com.intellij.notification.Notifications
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.editor.colors.ColorKey
-import com.intellij.openapi.editor.colors.TextAttributesKey
-import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.ProjectManager
@@ -114,42 +111,6 @@ object AccentApplicator {
     internal fun resetCodeGlanceProRevertHookForTests() {
         codeGlanceProRevertHook.remove()
     }
-
-    // Always-on editor ColorKeys (not per-element toggleable)
-    private val ALWAYS_ON_EDITOR_COLOR_KEYS =
-        listOf(
-            ColorKey.find("BUTTON_BACKGROUND"),
-            ColorKey.find("WARNING_FOREGROUND"),
-            ColorKey.find("TAB_UNDERLINE"),
-        )
-
-    private enum class AttributeTarget {
-        FOREGROUND,
-        EFFECT_COLOR,
-        ERROR_STRIPE,
-    }
-
-    private data class AttributeOverride(
-        val key: String,
-        val targets: Set<AttributeTarget>,
-    )
-
-    // Always-on editor TextAttributesKey overrides
-    private val ALWAYS_ON_EDITOR_ATTR_OVERRIDES =
-        listOf(
-            AttributeOverride("BOOKMARKS_ATTRIBUTES", setOf(AttributeTarget.ERROR_STRIPE)),
-            AttributeOverride("DEBUGGER_INLINED_VALUES_MODIFIED", setOf(AttributeTarget.FOREGROUND)),
-            AttributeOverride("LIVE_TEMPLATE_ATTRIBUTES", setOf(AttributeTarget.EFFECT_COLOR)),
-            AttributeOverride("LOG_INFO_OUTPUT", setOf(AttributeTarget.FOREGROUND)),
-            AttributeOverride("RUNTIME_ERROR", setOf(AttributeTarget.EFFECT_COLOR)),
-            AttributeOverride("SMART_COMPLETION_STATISTICAL_MATCHED_ITEM", setOf(AttributeTarget.FOREGROUND)),
-            AttributeOverride("TEXT_STYLE_WARNING", setOf(AttributeTarget.EFFECT_COLOR)),
-            AttributeOverride("TODO_DEFAULT_ATTRIBUTES", setOf(AttributeTarget.FOREGROUND)),
-            AttributeOverride(
-                "WARNING_ATTRIBUTES",
-                setOf(AttributeTarget.EFFECT_COLOR, AttributeTarget.ERROR_STRIPE),
-            ),
-        )
 
     /** Apply synchronously on EDT, retaining restart metadata and returning this invocation's outcome. */
     @RequiresEdt
@@ -631,20 +592,12 @@ object AccentApplicator {
     private fun applyAlwaysOnEditorKeys(accent: Color) {
         val scheme = AyuEditorSchemeScope.activeScheme() ?: return
 
-        // ColorKey entries
-        for (colorKey in ALWAYS_ON_EDITOR_COLOR_KEYS) {
+        for (colorKey in AccentEditorPalette.colorKeys) {
             AyuEditorSchemeScope.writeColor(scheme, alwaysOnOwner, colorKey, accent)
         }
 
-        // TextAttributesKey entries -- clone existing, override only accent properties
-        for ((key, targets) in ALWAYS_ON_EDITOR_ATTR_OVERRIDES) {
-            val attrKey = TextAttributesKey.find(key)
-            val existing = scheme.getAttributes(attrKey)
-            val updated = existing?.clone() ?: TextAttributes()
-            if (AttributeTarget.FOREGROUND in targets) updated.foregroundColor = accent
-            if (AttributeTarget.EFFECT_COLOR in targets) updated.effectColor = accent
-            if (AttributeTarget.ERROR_STRIPE in targets) updated.errorStripeColor = accent
-            AyuEditorSchemeScope.writeAttributes(scheme, alwaysOnOwner, attrKey, updated)
+        for ((key, value) in AccentEditorPalette.attributes(accent, scheme::getAttributes)) {
+            AyuEditorSchemeScope.writeAttributes(scheme, alwaysOnOwner, key, value)
         }
 
         EditorSchemeChange.publish()
@@ -675,7 +628,7 @@ object AccentApplicator {
                 AyuEditorSchemeScope.writeColor(
                     scheme,
                     alwaysOnOwner,
-                    ColorKey.find("TAB_UNDERLINE"),
+                    AccentEditorPalette.tabUnderline,
                     Color.decode(variant.neutralGray),
                 )
             }
