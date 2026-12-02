@@ -41,6 +41,25 @@ internal class RootPathLease {
         return if (plan.after == before && plan.write == null) null else Checkpoint(registryValue, before, native, plan)
     }
 
+    @RequiresEdt
+    fun restoreAfterRestart(
+        registryValue: RegistryValue,
+        plan: RootPathRecoveryPlan,
+    ): Boolean {
+        checkEdt()
+        val lease = leaseState()
+        if (held != null || lease.owner != null) return false
+        val observed = registryValue.readRootPath()
+        if (!plan.canRestore(observed, lease.metadata)) return false
+        if (observed != plan.before) {
+            if (registryValue.isChangedSinceAppStart) return false
+            registryValue.writeRootPath(plan.before.restoreWrite())
+            if (registryValue.readRootPath() != plan.before || held != null || leaseState() != lease) return false
+        }
+        if (lease.metadata != plan.beforeMetadata) publish(lease.copy(metadata = plan.beforeMetadata))
+        return true
+    }
+
     private fun applyLegacy(
         project: Project,
         registryValue: RegistryValue,
@@ -236,13 +255,6 @@ internal class RootPathLease {
     }
 }
 
-internal data class RootPathReading(
-    val raw: String,
-    val baseline: RootPathBaseline,
-) {
-    fun restoreWrite(): RootPathWrite = if (baseline.changed) RootPathWrite.RestoreRaw(raw) else RootPathWrite.Reset
-}
-
 private fun RegistryValue.readRootPath(): RootPathReading =
     RootPathReading(asString(), RootPathBaseline(asBoolean(), isChangedFromDefault()))
 
@@ -253,10 +265,3 @@ private fun RegistryValue.writeRootPath(action: RootPathWrite) {
         RootPathWrite.Reset -> resetToDefault()
     }
 }
-
-private fun RootPathWrite.matches(reading: RootPathReading): Boolean =
-    when (this) {
-        is RootPathWrite.SetVisibility -> reading.raw == shown.toString()
-        is RootPathWrite.RestoreRaw -> reading.raw == raw
-        RootPathWrite.Reset -> !reading.baseline.changed
-    }

@@ -259,6 +259,9 @@ class ProjectViewScrollbarManager private constructor(
 
         private fun showUrlRegistryValue(): RegistryValue = Registry.get(SHOW_URL_KEY)
 
+        internal fun restoreRootPath(plan: RootPathRecoveryPlan): Boolean =
+            RootPathLease.getInstance().restoreAfterRestart(showUrlRegistryValue(), plan)
+
         internal fun prepareRootPath(
             managers: List<ProjectViewScrollbarManager>,
             hidePath: Boolean,

@@ -34,6 +34,8 @@ internal enum class WorkspaceNativeField {
 
 /** Encodes captured evidence without resolving native objects or changing user preferences. */
 internal object StudioWorkspaceReceipts {
+    fun ownerToken(transactionId: String): String = "workspace/$transactionId/scrollbars"
+
     fun create(
         identity: NativeFieldIdentity,
         process: StudioProcess,
