@@ -57,6 +57,14 @@ internal object GitSplitterWidth {
             if (planned == before) null else Property(key, before, planned, targets, platform)
         }
 
+    fun writeProperty(
+        platform: PropertiesComponent,
+        key: Key,
+        value: String?,
+    ) {
+        if (value == null) platform.unsetValue(key.propertyName) else platform.setValue(key.propertyName, value)
+    }
+
     internal sealed class Checkpoint<T>(
         val before: T,
         val planned: T,
@@ -213,8 +221,6 @@ internal object GitSplitterWidth {
 
         override fun read(): String? = platform.getValue(key.propertyName)
 
-        override fun write(value: String?) {
-            if (value == null) platform.unsetValue(key.propertyName) else platform.setValue(key.propertyName, value)
-        }
+        override fun write(value: String?) = writeProperty(platform, key, value)
     }
 }

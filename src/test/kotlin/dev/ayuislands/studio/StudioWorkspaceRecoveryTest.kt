@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import com.intellij.ide.util.PropertiesComponent
 import com.intellij.openapi.util.registry.RegistryValue
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootPathBaseline
@@ -37,7 +38,9 @@ import dev.ayuislands.studio.session.withWorkspaceEffects
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
+import io.mockk.mockkStatic
 import io.mockk.unmockkObject
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.io.TempDir
@@ -70,12 +73,16 @@ class StudioWorkspaceRecoveryTest {
         val settings = mockk<AyuIslandsSettings>()
         every { settings.state } returns state
         mockkObject(AyuIslandsSettings.Companion)
+        mockkStatic(PropertiesComponent::class)
         every { AyuIslandsSettings.getInstance() } returns settings
         setMetadata(active)
     }
 
     @AfterTest
-    fun tearDown() = unmockkObject(AyuIslandsSettings.Companion)
+    fun tearDown() {
+        unmockkObject(AyuIslandsSettings.Companion)
+        unmockkStatic(PropertiesComponent::class)
+    }
 
     @Test
     fun `restart restores exact Registry override and retires lost native handles`() {
@@ -274,16 +281,127 @@ class StudioWorkspaceRecoveryTest {
     }
 
     @Test
-    fun `an accepted Apply has no Registry write during restart cleanup`() {
-        val native = RegistryFixture()
-        prepare(listOf(rootReceipt()), committed = true)
+    fun `restart restores the exact saved Git value even when Apply lost its readback`() {
+        val git = gitReceipt(RawValue.Text("0.6200"))
+        val divider =
+            StudioWorkspaceReceipts.create(
+                NativeFieldIdentity("$ownerToken/0", WorkspaceNativeField.GIT_PROPORTION.name, ownerToken),
+                oldProcess,
+                RawValue.FloatBits(0.62f.toBits()),
+                RawValue.FloatBits(0.78f.toBits()),
+            )
+        val property = GitPropertyFixture("0.78")
+        prepare(listOf(divider, git))
 
-        recover(native) { journal, work, store ->
+        recover(RegistryFixture(), gitProperties = property::lookup) { journal, work, store ->
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            assertEquals(listOf(divider, git).map { it.copy(status = RestoreStatus.RESTORED) }, work.journal.receipts)
+            assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            assertIs<StoreLoad.Ready>(store.load())
+        }
+        assertEquals("0.6200", property.raw)
+        assertEquals(listOf<String?>("0.6200"), property.writes)
+    }
+
+    @Test
+    fun `restart removes a Git property that was absent before Apply`() {
+        val git = gitReceipt(RawValue.Null)
+        val property = GitPropertyFixture("0.78")
+        prepare(listOf(git))
+
+        recover(RegistryFixture(), gitProperties = property::lookup) { journal, work, _ ->
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            assertEquals(
+                RestoreStatus.RESTORED,
+                work.journal.receipts
+                    .single()
+                    .status,
+            )
+        }
+        assertEquals(null, property.raw)
+        assertEquals(listOf<String?>(null), property.writes)
+    }
+
+    @Test
+    fun `restart preserves an unrelated value at a qualified Git property`() {
+        val git = gitReceipt(RawValue.Text("0.62"))
+        val property = GitPropertyFixture("0.81")
+        prepare(listOf(git))
+
+        recover(RegistryFixture(), gitProperties = property::lookup) { journal, work, _ ->
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            assertEquals(
+                RestoreStatus.FOREIGN,
+                work.journal.receipts
+                    .single()
+                    .status,
+            )
+        }
+        assertEquals("0.81", property.raw)
+        assertTrue(property.writes.isEmpty())
+    }
+
+    @Test
+    fun `restart does not rewrite a Git property already at its baseline`() {
+        val property = GitPropertyFixture("0.6200")
+        prepare(listOf(gitReceipt(RawValue.Text("0.6200"))))
+
+        recover(RegistryFixture(), gitProperties = property::lookup) { journal, work, _ ->
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            assertEquals(
+                RestoreStatus.RESTORED,
+                work.journal.receipts
+                    .single()
+                    .status,
+            )
+        }
+        assertTrue(property.writes.isEmpty())
+    }
+
+    @Test
+    fun `restart keeps recovery pending if Git storage does not restore the baseline`() {
+        val property = GitPropertyFixture("0.78", storesWrites = false)
+        prepare(listOf(gitReceipt(RawValue.Text("0.62"))))
+
+        recover(RegistryFixture(), gitProperties = property::lookup) { journal, work, _ ->
+            assertEquals(OwnerRollback.Pending, journal.rollback(work))
+            assertEquals(
+                RestoreStatus.UNAVAILABLE,
+                work.journal.receipts
+                    .single()
+                    .status,
+            )
+        }
+        assertEquals("0.78", property.raw)
+        assertEquals(listOf<String?>("0.62"), property.writes)
+    }
+
+    @Test
+    fun `a noncanonical planned Git value does not authorize recovery`() {
+        val git = gitReceipt(RawValue.Text("0.62"), planned = "0.7800")
+        val property = GitPropertyFixture("0.7800")
+        prepare(listOf(git))
+
+        recover(RegistryFixture(), gitProperties = property::lookup) { journal, work, _ ->
+            assertEquals(OwnerRollback.Pending, journal.rollback(work))
+            assertEquals(git, work.journal.receipts.single())
+        }
+        assertEquals(0, property.lookups)
+    }
+
+    @Test
+    fun `an accepted Apply has no Registry or Git write during restart cleanup`() {
+        val native = RegistryFixture()
+        val property = GitPropertyFixture("0.78")
+        prepare(listOf(rootReceipt(), gitReceipt(RawValue.Null)), committed = true)
+
+        recover(native, gitProperties = property::lookup) { journal, work, store ->
             assertEquals(OwnerAcceptance.Completed, journal.accept(work))
             assertEquals(JournalResult.Acknowledged, store.finishAccepted(work.journal.token))
             assertEquals(active, metadata())
         }
         assertEquals(0, native.lookups)
+        assertEquals(0, property.lookups)
         assertEquals(emptyList(), native.writes)
     }
 
@@ -291,15 +409,18 @@ class StudioWorkspaceRecoveryTest {
     fun `missing or same-process identity keeps the journal untouched`() {
         val native = RegistryFixture()
         val root = rootReceipt()
-        prepare(listOf(root))
+        val git = gitReceipt(RawValue.Text("0.62"))
+        val property = GitPropertyFixture("0.78")
+        prepare(listOf(root, git))
 
         for (current in listOf(null, oldProcess)) {
-            recover(native, current) { journal, work, store ->
+            recover(native, current, property::lookup) { journal, work, store ->
                 assertEquals(OwnerRollback.Pending, journal.rollback(work))
-                assertEquals(listOf(root), assertIs<StoreLoad.Recovering>(store.load()).journal.receipts)
+                assertEquals(listOf(root, git), assertIs<StoreLoad.Recovering>(store.load()).journal.receipts)
             }
         }
         assertEquals(0, native.lookups)
+        assertEquals(0, property.lookups)
     }
 
     private fun rootReceipt(
@@ -320,6 +441,17 @@ class StudioWorkspaceRecoveryTest {
             oldProcess,
             RawValue.Integer(1),
             RawValue.Integer(2),
+        )
+
+    private fun gitReceipt(
+        before: RawValue,
+        planned: String = "0.78",
+    ): PortableReceipt =
+        StudioWorkspaceReceipts.create(
+            NativeFieldIdentity(GIT_KEY, WorkspaceNativeField.GIT_PROPERTY.name, ownerToken),
+            oldProcess,
+            before,
+            RawValue.Text(planned),
         )
 
     private fun prepare(
@@ -345,8 +477,10 @@ class StudioWorkspaceRecoveryTest {
     private fun recover(
         native: RegistryFixture,
         current: StudioProcess? = restarted,
+        gitProperties: () -> PropertiesComponent = { error("Unexpected Git properties lookup") },
         block: suspend (StudioOwnerJournal, StudioOwnerWork, StudioAppearanceStore) -> Unit,
     ) {
+        every { PropertiesComponent.getInstance() } answers { gitProperties() }
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
             StudioAppearanceStore(openStudioFiles(directory)).use { store ->
                 val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
@@ -380,6 +514,37 @@ class StudioWorkspaceRecoveryTest {
         state.hasRootPathLease = metadata.active
         state.wasRootPathShown = metadata.shown
         state.wasRootPathChanged = metadata.changed
+    }
+
+    private class GitPropertyFixture(
+        var raw: String?,
+        private val storesWrites: Boolean = true,
+    ) {
+        private val platform = mockk<PropertiesComponent>()
+        val writes = mutableListOf<String?>()
+        var lookups = 0
+            private set
+
+        init {
+            every { platform.getValue(GIT_KEY) } answers { raw }
+            every { platform.setValue(GIT_KEY, any<String>()) } answers {
+                assertTrue(SwingUtilities.isEventDispatchThread())
+                val requested = secondArg<String>()
+                if (storesWrites) raw = requested
+                writes.add(requested)
+            }
+            every { platform.unsetValue(GIT_KEY) } answers {
+                assertTrue(SwingUtilities.isEventDispatchThread())
+                raw = null
+                writes.add(null)
+            }
+        }
+
+        fun lookup(): PropertiesComponent {
+            assertTrue(SwingUtilities.isEventDispatchThread())
+            lookups += 1
+            return platform
+        }
     }
 
     private class RegistryFixture(
@@ -426,5 +591,6 @@ class StudioWorkspaceRecoveryTest {
 
     companion object {
         private const val TRANSACTION_ID = "workspace-cold-apply"
+        private const val GIT_KEY = "vcs.log.changes.splitter.proportion"
     }
 }
