@@ -1,6 +1,12 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AccentUiInput
+import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.UiDefaultsOwnership
+import dev.ayuislands.accent.accentUiPolicy
+import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.glow.GlowCheckpointPhase
 import dev.ayuislands.glow.GlowFieldState
 import dev.ayuislands.glow.GlowFocusAppearance
@@ -13,6 +19,7 @@ import dev.ayuislands.glow.GlowPaneRecord
 import dev.ayuislands.glow.GlowPlacement
 import dev.ayuislands.glow.GlowShape
 import dev.ayuislands.glow.GlowStyle
+import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.glow.waveform.WaveformConfig
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
@@ -42,6 +49,7 @@ import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioGlowField
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.model.StudioSessionRecord
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -70,6 +78,8 @@ import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
+import dev.ayuislands.studio.session.StudioAccentEditing
+import dev.ayuislands.studio.session.StudioAccentUiOperation
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
@@ -85,6 +95,7 @@ import dev.ayuislands.studio.session.StudioWorkspaceReceipts
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.WorkspaceNativeField
 import dev.ayuislands.studio.session.glowFieldReceiptId
+import dev.ayuislands.studio.session.withAccentUiDefaults
 import dev.ayuislands.studio.session.withGlow
 import dev.ayuislands.studio.session.withWorkspaceEffects
 import kotlinx.coroutines.CompletableDeferred
@@ -94,6 +105,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.io.TempDir
 import java.awt.Color
 import java.io.IOException
@@ -102,12 +114,16 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executors
 import javax.swing.ScrollPaneConstants
+import javax.swing.SwingUtilities
+import javax.swing.UIManager
 import javax.swing.border.LineBorder
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class StudioApplyRestartTest {
@@ -350,6 +366,151 @@ class StudioApplyRestartTest {
                 RawValue.Integer(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER),
             ).copy(status = RestoreStatus.OWNED)
     }
+
+    @Test
+    fun `Accent defaults wait for process evidence then settle without touching current Swing defaults`() =
+        verifyAccentDefaultsRecovery(committed = false)
+
+    @Test
+    fun `restart cleans up accepted Accent defaults without replaying Swing writes`() =
+        verifyAccentDefaultsRecovery(committed = true)
+
+    @Test
+    fun `Accent restart retains receipts from inconsistent processes`() {
+        val before = capturedAccentDefaults()
+        val later = capturedAccentDefaults(GLOW_RESTART).associateBy(PortableReceipt::id)
+        assertAccentJournalRetained(listOf(later.getValue(before.first().id)) + before.drop(1))
+    }
+
+    @Test
+    fun `Accent restart cannot take receipts from another Apply transaction`() {
+        assertAccentJournalRetained(capturedAccentDefaults(transaction = OTHER))
+    }
+
+    @Test
+    fun `Accent rollback already recorded can finish without a process probe`() {
+        val receipts = capturedAccentDefaults(restored = true)
+        assertTrue(receipts.all { it.status == RestoreStatus.RESTORED })
+        val (initial, _) = prepare(receipts, applyingRecord = ::accentJournalRecord)
+        reopenAccentDefaults({ null }) { coordinator, store ->
+            assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
+            assertEquals(initial, assertIs<StoreLoad.Ready>(store.load()).document)
+        }
+    }
+
+    private fun assertAccentJournalRetained(receipts: List<PortableReceipt>) {
+        val (initial, _) = prepare(receipts, applyingRecord = ::accentJournalRecord)
+        reopenAccentDefaults({ GLOW_RESTART }) { coordinator, store ->
+            assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
+            val pending = assertIs<StoreLoad.Recovering>(store.load())
+            assertEquals(initial, pending.document)
+            assertEquals(receipts, pending.journal.receipts)
+        }
+    }
+
+    private fun verifyAccentDefaultsRecovery(committed: Boolean) {
+        val receipts = capturedAccentDefaults()
+        val (initial, candidate) = prepare(receipts, committed, applyingRecord = ::accentJournalRecord)
+        var currentProcess: StudioProcess? = null
+        reopenAccentDefaults({ currentProcess }) { coordinator, store ->
+            val key = receipts.first().identity.field
+            val currentDefault = Color(0x14708C)
+            val previous =
+                withContext(accentEdt) {
+                    val raw = readRawUiDefault(UIManager.getDefaults(), key)
+                    UIManager.put(key, currentDefault)
+                    raw
+                }
+            try {
+                if (!committed) {
+                    for (process in listOf(null, GLOW_ORIGIN)) {
+                        currentProcess = process
+                        assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
+                        assertEquals(receipts, assertIs<StoreLoad.Recovering>(store.load()).journal.receipts)
+                    }
+                }
+                currentProcess = GLOW_RESTART
+                val settlement = coordinator.retry(APPLY)?.settlement
+                if (committed) {
+                    assertEquals(candidate, assertIs<ApplySettlement.Accepted>(settlement).document)
+                } else {
+                    assertEquals(ApplySettlement.NotAccepted, settlement)
+                }
+                assertEquals(if (committed) candidate else initial, assertIs<StoreLoad.Ready>(store.load()).document)
+                withContext(accentEdt) {
+                    assertSame(currentDefault, readRawUiDefault(UIManager.getDefaults(), key))
+                }
+            } finally {
+                withContext(accentEdt) { UIManager.put(key, previous) }
+            }
+        }
+    }
+
+    private fun reopenAccentDefaults(
+        process: () -> StudioProcess?,
+        block: suspend (StudioApplyCoordinator, StudioAppearanceStore) -> Unit,
+    ) = reopen(
+        resume = { _, _ -> null },
+        decorateLeases = { leases, _ ->
+            leases.withAccentUiDefaults(
+                nativeDispatcher = accentEdt,
+                observeInput = { error("Recovery cannot observe a new Accent input") },
+                observeProcess = {
+                    process()?.let { Result.success(it) }
+                        ?: Result.failure(IllegalStateException("Process observation unavailable"))
+                },
+            )
+        },
+        block = block,
+    )
+
+    private fun accentJournalRecord(document: StudioDocument): StudioSessionRecord {
+        val record = journalRecord(document)
+        val draft =
+            StudioAccentEditing.choose(
+                record.work.drafts.single(),
+                AyuVariant.MIRAGE,
+                restartAccent,
+            )
+        return record.copy(generation = 1, work = record.work.copy(drafts = StudioList(listOf(draft))))
+    }
+
+    private fun capturedAccentDefaults(
+        process: StudioProcess = GLOW_ORIGIN,
+        transaction: UUID = APPLY,
+        restored: Boolean = false,
+    ): List<PortableReceipt> =
+        runBlocking {
+            withContext(accentEdt) {
+                val defaults = UIManager.getDefaults()
+                val previous = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+                val mode = GlowTabMode.MINIMAL
+                val policy =
+                    accentUiPolicy(external = false, overrideEnabled = false, chromeAllowed = false, tabMode = mode)
+                try {
+                    val operation =
+                        requireNotNull(
+                            StudioAccentUiOperation.capture(
+                                AccentUiInput(Color.decode(restartAccent.value), null, mode, Color.WHITE.rgb, policy),
+                                process,
+                                transaction.toString(),
+                                accentEdt,
+                                UiDefaultsOwnership(),
+                            ),
+                        )
+                    assertTrue(
+                        operation.apply { _, write ->
+                            write()
+                            true
+                        },
+                    )
+                    if (restored) assertEquals(RestoreContinuation.COMPLETE, operation.restore(emptyList()))
+                    operation.receipts
+                } finally {
+                    previous.forEach { (key, raw) -> UIManager.put(key, raw) }
+                }
+            }
+        }
 
     @Test
     fun `restart restores a written Accent field after interrupted rotation without advancing history`() {
@@ -820,9 +981,10 @@ class StudioApplyRestartTest {
         receipts: List<PortableReceipt>,
         committed: Boolean = false,
         purpose: RecoveryPurpose = RecoveryPurpose.UserAcceptance,
+        applyingRecord: (StudioDocument) -> StudioSessionRecord = ::editedJournalRecord,
     ): Pair<StudioDocument, StudioDocument> {
         val fresh = catalogTestDocument()
-        val applying = editedJournalRecord(fresh)
+        val applying = applyingRecord(fresh)
         val independent =
             requireNotNull(
                 StudioSessionRecords.current(fresh, StudioTarget.Global, "other-session", DraftId("other-draft")),
@@ -1104,6 +1266,14 @@ class StudioApplyRestartTest {
         val GLOW_RESTART = StudioProcess(17, Instant.EPOCH.plusSeconds(1))
         val APPLY: UUID = UUID.fromString("00000000-0000-4000-8000-000000000401")
         val OTHER: UUID = UUID.fromString("00000000-0000-4000-8000-000000000402")
+        val restartAccent = AccentHex.unsafeOf("#00FFFF")
+        val accentEdt =
+            object : CoroutineDispatcher() {
+                override fun dispatch(
+                    context: CoroutineContext,
+                    block: Runnable,
+                ) = SwingUtilities.invokeLater(block)
+            }
     }
 }
 

@@ -134,6 +134,7 @@ import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.StudioVcsProjection
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.withAccentUiDefaults
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -935,7 +936,7 @@ internal object StudioAccentSettingsScenarios {
                 picker.selectedIndex = picker.itemCount - 1
                 fixture.enteredProfileName = "Renamed workspace"
                 host.profileAction("Rename profile…").doClick()
-                assertEquals("Renamed workspace", picker.selectedItem.toString())
+                assertEquals("Renamed workspace", picker.selectedItem?.toString())
                 host.clickSwatch("#5CCFE6")
                 host.profileAction("Update profile").doClick()
                 assertEquals(before, fixture.stored())
@@ -1273,7 +1274,7 @@ internal object StudioAccentSettingsScenarios {
                 val project = before.currents.projects.single()
                 val detached = project.copy(current = project.current.copy(source = null))
                 assertEquals(detached, applied.currents.projects.single())
-                assertEquals("Current appearance", host.profilePicker().selectedItem.toString())
+                assertEquals("Current appearance", host.profilePicker().selectedItem?.toString())
                 assertEquals(applied, fixture.reopen())
             }
         }
@@ -3292,12 +3293,34 @@ internal object StudioAccentSettingsScenarios {
                         ),
                     )
                 },
-                leases =
-                    StudioApplyLeases(
-                        acquire = { plan -> lease(plan.document, target = plan.target) },
-                        recover = { _, _ -> error("The open fixture owns its native handles") },
-                    ),
+                leases = settingsLeases(),
             )
+
+        private fun settingsLeases(): StudioApplyLeases {
+            val bound =
+                StudioApplyLeases(
+                    acquire = { plan -> lease(plan.document, target = plan.target) },
+                    recover = { _, _ -> error("The open fixture owns its native handles") },
+                ).withAccentUiDefaults(
+                    nativeDispatcher = edt,
+                    observeInput = { plan -> accentInput(plan.document, null, plan.target) },
+                    defaultsOwner = defaultsOwner,
+                )
+            return StudioApplyLeases(
+                acquire = { plan ->
+                    val attached = bound.acquire(plan)
+                    object : StudioApplyLease by attached {
+                        override suspend fun capture(owner: EffectOwner) =
+                            withContext(edt) {
+                                attached.capture(owner).also {
+                                    if (owner == EffectOwner.ACCENT) afterCapture()
+                                }
+                            }
+                    }
+                },
+                recover = bound::recover,
+            )
+        }
 
         fun popupAccent(
             document: StudioDocument,

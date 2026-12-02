@@ -12,11 +12,15 @@ import dev.ayuislands.accent.UiOverrideValue
 import dev.ayuislands.accent.accentUiPalette
 import dev.ayuislands.accent.combineUiFailures
 import dev.ayuislands.accent.runCatchingPreservingCancellation
+import dev.ayuislands.accent.uiDefaultsOwner
+import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.model.StudioProcessRelation
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
+import dev.ayuislands.studio.persistence.PreparedToken
 import dev.ayuislands.studio.persistence.RestoreStatus
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -116,8 +120,8 @@ internal class StudioAccentUiOperation private constructor(
                         val requested = if (key in palette) UiOverrideValue(color) else null
                         owner.prepareOverride(key, requested, UiDefaultsCheckpoint(target))
                     }
-                val ownerToken = "accent/$transactionId"
-                val references = StudioNativeTokens(ownerToken)
+                val receiptOwner = ownerToken(transactionId)
+                val references = StudioNativeTokens(receiptOwner)
 
                 fun evidence(value: Any?) =
                     StudioNativeEvidence.envelope(
@@ -128,9 +132,9 @@ internal class StudioAccentUiOperation private constructor(
                     writes.map { prepared ->
                         val field = prepared.observation
                         PortableReceipt(
-                            "$ownerToken/$UI_DEFAULTS/${field.key}",
+                            receiptId(receiptOwner, field.key),
                             EffectOwner.ACCENT,
-                            NativeFieldIdentity(UI_DEFAULTS, field.key, ownerToken),
+                            identity(receiptOwner, field.key),
                             evidence(field.before),
                             evidence(prepared.planned),
                             RestoreStatus.PENDING,
@@ -138,5 +142,103 @@ internal class StudioAccentUiOperation private constructor(
                     }
                 if (writes.isEmpty()) null else StudioAccentUiOperation(writes, nativeDispatcher, receipts)
             }
+
+        fun reattach(
+            token: PreparedToken,
+            receipts: StudioList<PortableReceipt>,
+            currentProcess: StudioProcess?,
+        ): StudioOwnerOperation? {
+            if (receipts.isEmpty()) return null
+            val receiptOwner = ownerToken(token.transactionId)
+            require(receipts.all { matches(it, receiptOwner) }) {
+                "Accent defaults receipt identity does not match the transaction"
+            }
+            val origin = StudioNativeEvidence.readProcess(receipts.first().before)
+            require(
+                receipts.all {
+                    StudioNativeEvidence.readProcess(it.before) == origin &&
+                        StudioNativeEvidence.readProcess(it.lastWritten) == origin
+                },
+            ) { "Accent defaults receipts disagree on their process" }
+            if (receipts.all { StudioNativeEvidence.isTerminal(it.status) }) return RestartedDefaults(receipts)
+            if (StudioProcessPolicy.compare(origin, currentProcess) != StudioProcessRelation.DIFFERENT) return null
+            return RestartedDefaults(
+                StudioList(
+                    receipts.map { receipt ->
+                        if (StudioNativeEvidence.isTerminal(receipt.status)) {
+                            receipt
+                        } else {
+                            receipt.copy(status = RestoreStatus.RESTORED)
+                        }
+                    },
+                ),
+            )
+        }
+
+        private fun ownerToken(transactionId: String): String = "accent/$transactionId"
+
+        private fun identity(
+            owner: String,
+            field: String,
+        ): NativeFieldIdentity = NativeFieldIdentity(UI_DEFAULTS, field, owner)
+
+        private fun receiptId(
+            owner: String,
+            field: String,
+        ): String = "$owner/$UI_DEFAULTS/$field"
+
+        private fun matches(
+            receipt: PortableReceipt,
+            owner: String,
+        ): Boolean {
+            val field = receipt.identity.field
+            return receipt.owner == EffectOwner.ACCENT &&
+                field in AccentUiKeys.colors &&
+                receipt.identity == identity(owner, field) &&
+                receipt.id == receiptId(owner, field)
+        }
+    }
+
+    private class RestartedDefaults(
+        override val receipts: StudioList<PortableReceipt>,
+    ) : StudioOwnerOperation {
+        override suspend fun apply(writes: StudioNativeWrite): Boolean =
+            error("Cannot apply during Accent defaults recovery")
+
+        override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation = RestoreContinuation.COMPLETE
+
+        override suspend fun accept() = Unit
     }
 }
+
+/** Supplies resolved Accent colors to the native owner inside the shared Apply lease. */
+internal fun StudioApplyLeases.withAccentUiDefaults(
+    nativeDispatcher: CoroutineDispatcher,
+    observeInput: (AcceptancePlan.Commit) -> AccentUiInput,
+    defaultsOwner: UiDefaultsOwnership = uiDefaultsOwner,
+    observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
+): StudioApplyLeases =
+    bindNativeOwner(
+        EffectOwner.ACCENT,
+        acquireOwner = { plan, acquireDelegate ->
+            val process = observeProcess().getOrThrow()
+            val delegate = acquireDelegate()
+            object : StudioApplyLease by delegate {
+                override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
+                    if (owner != EffectOwner.ACCENT) return delegate.capture(owner)
+                    return withContext(nativeDispatcher) {
+                        StudioAccentUiOperation.capture(
+                            observeInput(plan),
+                            process,
+                            plan.document.header.transactionId,
+                            nativeDispatcher,
+                            defaultsOwner,
+                        )
+                    }
+                }
+            }
+        },
+        reattach = { journal, receipts ->
+            StudioAccentUiOperation.reattach(journal.token, receipts, observeProcess().getOrNull())
+        },
+    )
