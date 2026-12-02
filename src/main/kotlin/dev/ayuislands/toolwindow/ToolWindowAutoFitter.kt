@@ -2,10 +2,13 @@ package dev.ayuislands.toolwindow
 
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ToolWindowType
 import com.intellij.openapi.wm.ex.ToolWindowEx
+import com.intellij.ui.content.ContentManager
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspaceWidth
 import org.jetbrains.annotations.TestOnly
 import javax.swing.JTree
 import javax.swing.SwingUtilities
@@ -28,6 +31,7 @@ class ToolWindowAutoFitter(
     private var expansionTree: JTree? = null
     private var retryTimer: Timer? = null
     private var isApplying = false
+    private val dockedWidth = DockedWidthOwner(::currentWidthWindow) { !isApplying && canApply() }
 
     // Defensive idempotence: fingerprint of the last successfully-measured tree shape.
     // Composed of (rowCount, maxRowWidth) — these are the only inputs that affect
@@ -91,6 +95,30 @@ class ToolWindowAutoFitter(
         applyWidth(toolWindowEx, targetWidth)
     }
 
+    /** Capture without initializing hidden tool window content or changing persistent preferences. */
+    internal fun prepareDockedWidth(settings: WorkspaceWidth): DockedWidthOwner.Checkpoint? =
+        dockedWidth.prepare { window ->
+            when (PanelWidthMode.fromString(settings.mode)) {
+                PanelWidthMode.DEFAULT -> null
+                PanelWidthMode.FIXED -> settings.fixed
+                PanelWidthMode.AUTO_FIT ->
+                    findTree(window.contentManagerIfCreated)?.let { tree ->
+                        AutoFitCalculator.calculateDesiredWidth(
+                            AutoFitCalculator.measureTreeMaxRowWidth(tree),
+                            settings.maximum,
+                            settings.minimum,
+                        )
+                    }
+            }
+        }
+
+    private fun currentWidthWindow(): ToolWindow? {
+        if (project.isDisposed) return null
+        val manager = ToolWindowManager.getInstance(project)
+        val window = manager.getToolWindow(toolWindowId) ?: return null
+        return window.takeUnless { isSharingSidebar(manager, it) }
+    }
+
     private fun resolveToolWindowEx(context: String): ToolWindowEx? {
         val toolWindow =
             ToolWindowManager
@@ -111,7 +139,7 @@ class ToolWindowAutoFitter(
         toolWindow: ToolWindowEx,
         desiredWidth: Int,
     ) {
-        if (isApplying) return
+        if (isApplying || dockedWidth.isRetained) return
         val currentWidth = toolWindow.component.width
         if (AutoFitCalculator.isJitterOnly(currentWidth, desiredWidth)) return
         if (isSharingSidebar()) return
@@ -134,6 +162,13 @@ class ToolWindowAutoFitter(
         if (project.isDisposed) return false
         val manager = ToolWindowManager.getInstance(project)
         val ourWindow = manager.getToolWindow(toolWindowId) ?: return false
+        return isSharingSidebar(manager, ourWindow)
+    }
+
+    private fun isSharingSidebar(
+        manager: ToolWindowManager,
+        ourWindow: ToolWindow,
+    ): Boolean {
         if (!ourWindow.isVisible) return false
         val ourAnchor = ourWindow.anchor
 
@@ -269,13 +304,11 @@ class ToolWindowAutoFitter(
                 .getInstance(project)
                 .getToolWindow(toolWindowId)
                 ?: return null
-        val content =
-            toolWindow
-                .contentManager
-                .contents
-                .firstOrNull()
-                ?.component
-                ?: return null
+        return findTree(toolWindow.contentManager)
+    }
+
+    private fun findTree(contentManager: ContentManager?): JTree? {
+        val content = contentManager?.contents?.firstOrNull()?.component ?: return null
         return AutoFitCalculator.findFirstOfType(content, JTree::class.java) as? JTree
     }
 

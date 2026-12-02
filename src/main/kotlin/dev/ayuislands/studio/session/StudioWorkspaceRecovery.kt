@@ -45,13 +45,15 @@ internal class StudioWorkspaceRecovery private constructor(
     )
 
     companion object {
-        private val ephemeralFields =
+        private val processLocalFields =
             setOf(
                 WorkspaceNativeField.EDITOR_SIZE.name,
                 WorkspaceNativeField.EDITOR_BASELINE.name,
                 WorkspaceNativeField.PROJECT_SCROLLBAR_POLICY.name,
                 WorkspaceNativeField.PROJECT_SCROLLBAR_BASELINE.name,
                 WorkspaceNativeField.PROJECT_RENDERER.name,
+                WorkspaceNativeField.WIDTH_FIRST_SIZE.name,
+                WorkspaceNativeField.WIDTH_LAST_SIZE.name,
             )
 
         fun reattach(
@@ -61,12 +63,12 @@ internal class StudioWorkspaceRecovery private constructor(
             nativeDispatcher: CoroutineDispatcher,
             restoreRootPath: (RootPathRecoveryPlan) -> Boolean,
         ): StudioOwnerOperation? {
-            val (roots, ephemeral) = receipts.partition { it.identity.field == WorkspaceNativeField.ROOT_PATH.name }
-            val unsupported = ephemeral.any { it.identity.field !in ephemeralFields }
+            val (roots, local) = receipts.partition { it.identity.field == WorkspaceNativeField.ROOT_PATH.name }
+            val unsupported = local.any { it.identity.field !in processLocalFields }
             if (receipts.isEmpty() || roots.size > 1 || unsupported) return null
 
             val owner = StudioWorkspaceReceipts.ownerToken(token.transactionId)
-            require(ephemeral.all { StudioWorkspaceReceipts.matchesIndexedIdentity(it, owner) }) {
+            require(local.all { StudioWorkspaceReceipts.matchesIndexedIdentity(it, owner) }) {
                 "Workspace receipt identity does not match the transaction"
             }
             val origin = readProcess(receipts.first().before)

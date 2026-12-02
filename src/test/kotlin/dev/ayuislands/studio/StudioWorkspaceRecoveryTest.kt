@@ -82,8 +82,10 @@ class StudioWorkspaceRecoveryTest {
         val root = rootReceipt()
         val renderer = receipt(WorkspaceNativeField.PROJECT_RENDERER, 0)
         val scrollbar = receipt(WorkspaceNativeField.EDITOR_SIZE, 1)
+        val leftWidth = receipt(WorkspaceNativeField.WIDTH_FIRST_SIZE, 2)
+        val rightWidth = receipt(WorkspaceNativeField.WIDTH_LAST_SIZE, 3)
         val native = RegistryFixture()
-        prepare(listOf(root, renderer, scrollbar))
+        prepare(listOf(root, renderer, scrollbar, leftWidth, rightWidth))
 
         recover(native) { journal, work, store ->
             assertEquals(OwnerRollback.Settled, journal.rollback(work))
@@ -93,6 +95,8 @@ class StudioWorkspaceRecoveryTest {
                     root.copy(status = RestoreStatus.RESTORED),
                     renderer.copy(status = RestoreStatus.RESTORED),
                     scrollbar.copy(status = RestoreStatus.RESTORED),
+                    leftWidth.copy(status = RestoreStatus.KEPT_AFTER_RESTART),
+                    rightWidth.copy(status = RestoreStatus.KEPT_AFTER_RESTART),
                 ),
                 settled,
             )

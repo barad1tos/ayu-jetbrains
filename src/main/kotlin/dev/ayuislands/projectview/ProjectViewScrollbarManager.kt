@@ -14,7 +14,9 @@ import com.intellij.ui.SimpleTextAttributes
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspaceWidth
 import dev.ayuislands.toolwindow.AutoFitCalculator
+import dev.ayuislands.toolwindow.DockedWidthOwner
 import dev.ayuislands.toolwindow.ToolWindowAutoFitter
 import dev.ayuislands.toolwindow.shouldTriggerAutoFitFor
 import dev.ayuislands.ui.ComponentTreeRefreshedListener
@@ -144,6 +146,9 @@ class ProjectViewScrollbarManager private constructor(
 
     internal fun prepareRootRenderer(hidePath: Boolean): ProjectRootRendererOwner.Checkpoint? =
         rootRenderer.prepare(hidePath)
+
+    internal fun prepareDockedWidth(settings: WorkspaceWidth): DockedWidthOwner.Checkpoint? =
+        if (disposed) null else autoFitter.prepareDockedWidth(settings)
 
     private fun manageAutoFit() {
         val state = AyuIslandsSettings.getInstance().state

@@ -10,6 +10,9 @@ import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioList
 
+internal fun WorkspaceSurface.includesWidthField(name: String): Boolean =
+    name == modeField || name == minimumField || name == maximumField || name == fixedField
+
 /** Selected native inputs are independent of the complete, unchanged Workspace preference record. */
 internal data class StudioWorkspaceSelection(
     val settings: WorkspaceSettings,
@@ -37,12 +40,8 @@ internal object StudioWorkspaceProjection {
             StudioList(edited),
             WorkspaceToggle.entries.filter { it.field in names }.toSet(),
             WorkspaceSurface.entries
-                .filter { surface ->
-                    listOf(surface.modeField, surface.minimumField, surface.maximumField, surface.fixedField).any {
-                        it in
-                            names
-                    }
-                }.toSet(),
+                .filter { surface -> names.any(surface::includesWidthField) }
+                .toSet(),
             // The existing renderer is installed only for non-default Commit width modes.
             WorkspaceSurface.COMMIT.modeField in names ||
                 WorkspacePathField.entries.any { it.field in names },
