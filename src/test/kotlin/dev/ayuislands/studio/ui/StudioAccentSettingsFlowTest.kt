@@ -20,6 +20,7 @@ import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
+import dev.ayuislands.accent.AccentUiPolicy
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ChromeSupport
 import dev.ayuislands.accent.ExternalAccentSource
@@ -134,6 +135,7 @@ import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.StudioVcsProjection
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.observeStudioProcess
 import dev.ayuislands.studio.session.withAccentUiDefaults
 import io.mockk.every
 import io.mockk.mockk
@@ -290,6 +292,10 @@ class StudioAccentSettingsFlowTest {
     @Test
     fun `rotation Apply writes the prepared color to native Swing defaults`() =
         StudioAccentSettingsScenarios.applyRotationToSwing()
+
+    @Test
+    fun `Accent apply without Swing changes skips unavailable process observation`() =
+        StudioAccentSettingsScenarios.applyWithoutAccentWrites()
 
     @Test
     fun `focus applies the saved project accent without a rotation checkpoint`() =
@@ -2956,6 +2962,29 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(currentAccent(initial), currentAccent(stepped))
         }
 
+    fun applyWithoutAccentWrites() =
+        exercise { fixture, host ->
+            fixture.uiPolicy =
+                accentUiPolicy(
+                    external = true,
+                    overrideEnabled = false,
+                    chromeAllowed = false,
+                    tabMode = GlowTabMode.MINIMAL,
+                )
+            var observations = 0
+            fixture.observeProcess = {
+                observations++
+                Result.failure(UnsupportedOperationException("Process evidence is unavailable"))
+            }
+            val nextColor = AYU_ACCENT_PRESETS.first().hex
+            host.clickSwatch(nextColor)
+            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
+            assertEquals(nextColor, currentAccent(accepted))
+            assertEquals(accepted, fixture.stored())
+            assertEquals(0, observations)
+            assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
+        }
+
     fun applyFocusedAccentToSwing() =
         exercise { fixture, _ ->
             val chosen = AYU_ACCENT_PRESETS.first().hex
@@ -3244,6 +3273,8 @@ internal object StudioAccentSettingsScenarios {
         var appearanceLicensed = true
         var islandsUi = false
         var beforeObservation: () -> Unit = {}
+        var uiPolicy: AccentUiPolicy? = null
+        var observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() }
         var observedTarget: StudioTarget = StudioTarget.Global
         var observedTargetGeneration = GENERATION
         var fontAvailability: FontAvailability? = null
@@ -3303,8 +3334,13 @@ internal object StudioAccentSettingsScenarios {
                     recover = { _, _ -> error("The open fixture owns its native handles") },
                 ).withAccentUiDefaults(
                     nativeDispatcher = edt,
-                    observeInput = { plan -> accentInput(plan.document, null, plan.target) },
+                    observeInput = { plan ->
+                        val input = accentInput(plan.document, null, plan.target)
+                        val policy = uiPolicy
+                        if (policy == null) input else input.copy(policy = policy)
+                    },
                     defaultsOwner = defaultsOwner,
+                    observeProcess = { observeProcess() },
                 )
             return StudioApplyLeases(
                 acquire = { plan ->
@@ -3550,14 +3586,13 @@ internal object StudioAccentSettingsScenarios {
                             assertFalse(StudioGlowProjection.settings(appearance).enabled)
                         }
                         if (owner != EffectOwner.ACCENT) return@withContext null
-                        val process = ProcessHandle.current()
                         val prepared =
                             StudioAccentUiOperation.capture(
-                                accentInput(candidate, rotationHex, target),
-                                StudioProcess(process.pid(), process.info().startInstant().orElse(null)),
-                                transactionId,
-                                edt,
-                                defaultsOwner,
+                                observeInput = { accentInput(candidate, rotationHex, target) },
+                                observeProcess = { observeProcess().getOrThrow() },
+                                transactionId = transactionId,
+                                nativeDispatcher = edt,
+                                owner = defaultsOwner,
                             )
                         afterCapture()
                         prepared

@@ -105,43 +105,47 @@ internal class StudioAccentUiOperation private constructor(
         private const val UI_DEFAULTS = "accent-ui-defaults"
 
         suspend fun capture(
-            input: AccentUiInput,
-            process: StudioProcess,
+            observeInput: () -> AccentUiInput,
+            observeProcess: () -> StudioProcess,
             transactionId: String,
             nativeDispatcher: CoroutineDispatcher,
             owner: UiDefaultsOwnership,
-        ): StudioAccentUiOperation? =
-            withContext(nativeDispatcher) {
-                val target = UiDefaultsTarget()
-                val palette = accentUiPalette(input)
-                val writes =
+        ): StudioAccentUiOperation? {
+            val writes =
+                withContext(nativeDispatcher) {
+                    val target = UiDefaultsTarget()
+                    val palette = accentUiPalette(observeInput())
                     AccentUiKeys.colors.sortedBy(palette::containsKey).mapNotNull { key ->
                         val color = palette[key]?.let { JBColor(Color(it, true), Color(it, true)) }
                         val requested = if (key in palette) UiOverrideValue(color) else null
                         owner.prepareOverride(key, requested, UiDefaultsCheckpoint(target))
                     }
-                val receiptOwner = ownerToken(transactionId)
-                val references = StudioNativeTokens(receiptOwner)
+                }
+            if (writes.isEmpty()) return null
 
-                fun evidence(value: Any?) =
-                    StudioNativeEvidence.envelope(
-                        process,
-                        StudioNativeEvidence.reference(value?.let(references::token)),
+            val process = observeProcess()
+            val receiptOwner = ownerToken(transactionId)
+            val references = StudioNativeTokens(receiptOwner)
+
+            fun evidence(value: Any?) =
+                StudioNativeEvidence.envelope(
+                    process,
+                    StudioNativeEvidence.reference(value?.let(references::token)),
+                )
+            val receipts =
+                writes.map { prepared ->
+                    val field = prepared.observation
+                    PortableReceipt(
+                        receiptId(receiptOwner, field.key),
+                        EffectOwner.ACCENT,
+                        identity(receiptOwner, field.key),
+                        evidence(field.before),
+                        evidence(prepared.planned),
+                        RestoreStatus.PENDING,
                     )
-                val receipts =
-                    writes.map { prepared ->
-                        val field = prepared.observation
-                        PortableReceipt(
-                            receiptId(receiptOwner, field.key),
-                            EffectOwner.ACCENT,
-                            identity(receiptOwner, field.key),
-                            evidence(field.before),
-                            evidence(prepared.planned),
-                            RestoreStatus.PENDING,
-                        )
-                    }
-                if (writes.isEmpty()) null else StudioAccentUiOperation(writes, nativeDispatcher, receipts)
-            }
+                }
+            return StudioAccentUiOperation(writes, nativeDispatcher, receipts)
+        }
 
         fun reattach(
             token: PreparedToken,
@@ -221,20 +225,17 @@ internal fun StudioApplyLeases.withAccentUiDefaults(
     bindNativeOwner(
         EffectOwner.ACCENT,
         acquireOwner = { plan, acquireDelegate ->
-            val process = observeProcess().getOrThrow()
             val delegate = acquireDelegate()
             object : StudioApplyLease by delegate {
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.ACCENT) return delegate.capture(owner)
-                    return withContext(nativeDispatcher) {
-                        StudioAccentUiOperation.capture(
-                            observeInput(plan),
-                            process,
-                            plan.document.header.transactionId,
-                            nativeDispatcher,
-                            defaultsOwner,
-                        )
-                    }
+                    return StudioAccentUiOperation.capture(
+                        observeInput = { observeInput(plan) },
+                        observeProcess = { observeProcess().getOrThrow() },
+                        transactionId = plan.document.header.transactionId,
+                        nativeDispatcher = nativeDispatcher,
+                        owner = defaultsOwner,
+                    )
                 }
             }
         },

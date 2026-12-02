@@ -491,11 +491,19 @@ class StudioApplyRestartTest {
                     val operation =
                         requireNotNull(
                             StudioAccentUiOperation.capture(
-                                AccentUiInput(Color.decode(restartAccent.value), null, mode, Color.WHITE.rgb, policy),
-                                process,
-                                transaction.toString(),
-                                accentEdt,
-                                UiDefaultsOwnership(),
+                                observeInput = {
+                                    AccentUiInput(
+                                        Color.decode(restartAccent.value),
+                                        null,
+                                        mode,
+                                        Color.WHITE.rgb,
+                                        policy,
+                                    )
+                                },
+                                observeProcess = { process },
+                                transactionId = transaction.toString(),
+                                nativeDispatcher = accentEdt,
+                                owner = UiDefaultsOwnership(),
                             ),
                         )
                     assertTrue(
@@ -504,6 +512,7 @@ class StudioApplyRestartTest {
                             true
                         },
                     )
+                    assertTrue(operation.receipts.all { it.status == RestoreStatus.OWNED })
                     if (restored) assertEquals(RestoreContinuation.COMPLETE, operation.restore(emptyList()))
                     operation.receipts
                 } finally {

@@ -166,14 +166,16 @@ class StudioAccentUiOperationTest {
             val mode = GlowTabMode.MINIMAL
             val policy =
                 accentUiPolicy(external = !hasOverride, overrideEnabled = false, chromeAllowed = false, tabMode = mode)
-            val process = ProcessHandle.current()
             return requireNotNull(
                 StudioAccentUiOperation.capture(
-                    AccentUiInput(color, null, mode, Color.WHITE.rgb, policy),
-                    StudioProcess(process.pid(), process.info().startInstant().orElse(null)),
-                    UUID.randomUUID().toString(),
-                    edt,
-                    owner,
+                    observeInput = { AccentUiInput(color, null, mode, Color.WHITE.rgb, policy) },
+                    observeProcess = {
+                        val process = ProcessHandle.current()
+                        StudioProcess(process.pid(), process.info().startInstant().orElse(null))
+                    },
+                    transactionId = UUID.randomUUID().toString(),
+                    nativeDispatcher = edt,
+                    owner = owner,
                 ),
             )
         }
