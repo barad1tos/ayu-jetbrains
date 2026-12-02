@@ -224,14 +224,6 @@ class AccentApplicatorTest {
         method.invoke(owner, *args)
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun <T> getPrivateField(fieldName: String): T {
-        val owner = ownerForName(fieldName)
-        val field = owner.javaClass.getDeclaredField(fieldName)
-        field.isAccessible = true
-        return field.get(owner) as T
-    }
-
     @Test
     fun `apply sets always-on UI keys`() {
         applyWithoutExtensions("#FFCC66")
@@ -673,53 +665,29 @@ class AccentApplicatorTest {
     // applyAlwaysOnEditorKeys detailed checks
 
     @Test
-    fun `applyAlwaysOnEditorKeys sets foreground on attribute overrides marked with foreground`() {
-        val accent = Color.decode("#FFCC66")
-        val capturedAttrs = mutableListOf<TextAttributes>()
-        every { mockScheme.setAttributes(any(), capture(capturedAttrs)) } returns Unit
-
-        invokePrivate("applyAlwaysOnEditorKeys", accent)
-
-        // At least one attribute should have accent as foreground
-        val withForeground = capturedAttrs.filter { it.foregroundColor == accent }
-        assertTrue(withForeground.isNotEmpty(), "Expected at least one attr with accent foreground")
-    }
-
-    @Test
-    fun `applyAlwaysOnEditorKeys sets effectColor on attribute overrides marked with effectColor`() {
-        val accent = Color.decode("#FFCC66")
-        val capturedAttrs = mutableListOf<TextAttributes>()
-        every { mockScheme.setAttributes(any(), capture(capturedAttrs)) } returns Unit
-
-        invokePrivate("applyAlwaysOnEditorKeys", accent)
-
-        val withEffect = capturedAttrs.filter { it.effectColor == accent }
-        assertTrue(withEffect.isNotEmpty(), "Expected at least one attr with accent effectColor")
-    }
-
-    @Test
-    fun `applyAlwaysOnEditorKeys sets errorStripeColor on attribute overrides marked with errorStripe`() {
-        val accent = Color.decode("#FFCC66")
-        val capturedAttrs = mutableListOf<TextAttributes>()
-        every { mockScheme.setAttributes(any(), capture(capturedAttrs)) } returns Unit
-
-        invokePrivate("applyAlwaysOnEditorKeys", accent)
-
-        val withStripe = capturedAttrs.filter { it.errorStripeColor == accent }
-        assertTrue(withStripe.isNotEmpty(), "Expected at least one attr with accent errorStripeColor")
-    }
-
-    @Test
-    fun `applyAlwaysOnEditorKeys clones existing attributes instead of replacing`() {
-        val existingAttrs = TextAttributes()
-        existingAttrs.foregroundColor = Color.RED
-        every { mockScheme.getAttributes(any<TextAttributesKey>()) } returns existingAttrs
+    fun `applyAlwaysOnEditorKeys preserves unrelated attributes and leaves the input untouched`() {
+        val warning = TextAttributesKey.find("WARNING_ATTRIBUTES")
+        val existing =
+            TextAttributes().apply {
+                foregroundColor = Color.RED
+                backgroundColor = Color.GREEN
+                effectColor = Color.BLUE
+                errorStripeColor = Color.MAGENTA
+            }
+        every { mockScheme.getAttributes(warning) } returns existing
+        val written = mutableListOf<TextAttributes>()
+        every { mockScheme.setAttributes(warning, capture(written)) } returns Unit
 
         val accent = Color.decode("#FFCC66")
         invokePrivate("applyAlwaysOnEditorKeys", accent)
 
-        // Verify that setAttributes was called with cloned attributes
-        verify(atLeast = 1) { mockScheme.setAttributes(any(), any()) }
+        val attributes = written.single()
+        assertEquals(Color.RED, attributes.foregroundColor)
+        assertEquals(Color.GREEN, attributes.backgroundColor)
+        assertEquals(accent, attributes.effectColor)
+        assertEquals(accent, attributes.errorStripeColor)
+        assertEquals(Color.BLUE, existing.effectColor)
+        assertEquals(Color.MAGENTA, existing.errorStripeColor)
     }
 
     @Test
@@ -733,7 +701,7 @@ class AccentApplicatorTest {
         verify(atLeast = 9) { mockScheme.setAttributes(any(), any()) }
     }
 
-    // ALWAYS_ON_UI_KEYS and ALWAYS_ON_EDITOR_COLOR_KEYS field verification
+    // Always-on UI and editor palette scope
 
     @Test
     fun `ALWAYS_ON_UI_KEYS contains expected count of keys`() {
@@ -754,15 +722,61 @@ class AccentApplicatorTest {
     }
 
     @Test
-    fun `ALWAYS_ON_EDITOR_COLOR_KEYS contains expected keys`() {
-        val keys = getPrivateField<List<ColorKey>>("ALWAYS_ON_EDITOR_COLOR_KEYS")
-        assertEquals(3, keys.size, "Expected 3 always-on editor color keys")
+    fun `always-on Accent writes the existing editor colors in order`() {
+        val accent = Color.decode("#FFCC66")
+        val written = mutableListOf<ColorKey>()
+        every { mockScheme.setColor(capture(written), accent) } returns Unit
+
+        invokePrivate("applyAlwaysOnEditorKeys", accent)
+
+        assertEquals(
+            listOf("BUTTON_BACKGROUND", "WARNING_FOREGROUND", "TAB_UNDERLINE"),
+            written.map { it.externalName },
+        )
     }
 
     @Test
-    fun `ALWAYS_ON_EDITOR_ATTR_OVERRIDES contains expected count`() {
-        val overrides = getPrivateField<List<Any>>("ALWAYS_ON_EDITOR_ATTR_OVERRIDES")
-        assertEquals(9, overrides.size, "Expected 9 attribute overrides")
+    fun `always-on Accent writes each editor attribute to its expected property in order`() {
+        val accent = Color.decode("#FFCC66")
+        val writtenKeys = mutableListOf<TextAttributesKey>()
+        val writtenStyles = mutableListOf<TextAttributes>()
+        every { mockScheme.setAttributes(capture(writtenKeys), capture(writtenStyles)) } returns Unit
+
+        invokePrivate("applyAlwaysOnEditorKeys", accent)
+
+        val keys = writtenKeys.map { it.externalName }
+        val styles = keys.zip(writtenStyles).toMap()
+        assertEquals(
+            listOf(
+                "BOOKMARKS_ATTRIBUTES",
+                "DEBUGGER_INLINED_VALUES_MODIFIED",
+                "LIVE_TEMPLATE_ATTRIBUTES",
+                "LOG_INFO_OUTPUT",
+                "RUNTIME_ERROR",
+                "SMART_COMPLETION_STATISTICAL_MATCHED_ITEM",
+                "TEXT_STYLE_WARNING",
+                "TODO_DEFAULT_ATTRIBUTES",
+                "WARNING_ATTRIBUTES",
+            ),
+            keys,
+        )
+        assertEquals(
+            setOf(
+                "DEBUGGER_INLINED_VALUES_MODIFIED",
+                "LOG_INFO_OUTPUT",
+                "SMART_COMPLETION_STATISTICAL_MATCHED_ITEM",
+                "TODO_DEFAULT_ATTRIBUTES",
+            ),
+            styles.filterValues { it.foregroundColor == accent }.keys,
+        )
+        assertEquals(
+            setOf("LIVE_TEMPLATE_ATTRIBUTES", "RUNTIME_ERROR", "TEXT_STYLE_WARNING", "WARNING_ATTRIBUTES"),
+            styles.filterValues { it.effectColor == accent }.keys,
+        )
+        assertEquals(
+            setOf("BOOKMARKS_ATTRIBUTES", "WARNING_ATTRIBUTES"),
+            styles.filterValues { it.errorStripeColor == accent }.keys,
+        )
     }
 
     // Apply with different variants
@@ -862,20 +876,6 @@ class AccentApplicatorTest {
         invokePrivate(CODE_GLANCE_METHOD_RESOLUTION)
 
         verify(exactly = 1) { AyuPlugin.findLoadedPlugin(any()) }
-    }
-
-    // AttrOverride data class
-
-    @Test
-    fun `AttrOverride data class accessible via reflection`() {
-        val overrides = getPrivateField<List<Any>>("ALWAYS_ON_EDITOR_ATTR_OVERRIDES")
-        val first = overrides.first()
-
-        // Verify we can read properties from the data class
-        val keyField = first.javaClass.getDeclaredField("key")
-        keyField.isAccessible = true
-        val key = keyField.get(first) as String
-        assertEquals("BOOKMARKS_ATTRIBUTES", key)
     }
 
     // neutralizeOrRevert: all AyuVariant entries
@@ -2510,7 +2510,7 @@ class AccentApplicatorTest {
 
         invokeApplyTabUnderline(state, AccentContext.Ayu(AyuVariant.MIRAGE))
 
-        verify { mockScheme.setColor(any(), Color.decode(AyuVariant.MIRAGE.neutralGray)) }
+        verify { mockScheme.setColor(ColorKey.find("TAB_UNDERLINE"), Color.decode(AyuVariant.MIRAGE.neutralGray)) }
     }
 
     @Test
