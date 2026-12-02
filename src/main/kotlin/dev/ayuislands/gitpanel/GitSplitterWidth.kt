@@ -62,7 +62,7 @@ internal object GitSplitterWidth {
         val planned: T,
     ) : AccentCheckpoint {
         var phase = Phase.PREPARED
-            private set
+            protected set
         private var expected = before
         protected var writing = false
             private set
@@ -72,7 +72,7 @@ internal object GitSplitterWidth {
         fun apply(): Boolean {
             check(phase == Phase.PREPARED)
             if (!ready() || !matchesTarget() || read() != before) {
-                settle(Phase.FOREIGN)
+                phase = Phase.FOREIGN
                 return false
             }
             phase = Phase.OWNED
@@ -83,21 +83,25 @@ internal object GitSplitterWidth {
 
         override fun restore(blockedBy: List<AccentCheckpoint>) {
             check(phase != Phase.ACCEPTED)
-            if (phase == Phase.PREPARED) settle(Phase.RESTORED)
-            if (!hasPending) return
-            if (!ownsCurrent()) {
-                settle(Phase.FOREIGN)
-                return
-            }
-            if (expected != before) writeAndObserve(before)
-            if (hasPending) {
-                check(expected == before && ownsCurrent()) { "Git splitter state did not restore" }
-                settle(Phase.RESTORED)
+            try {
+                if (phase == Phase.PREPARED) phase = Phase.RESTORED
+                if (!hasPending) return
+                if (!ownsCurrent()) {
+                    phase = Phase.FOREIGN
+                    return
+                }
+                if (expected != before) writeAndObserve(before)
+                if (hasPending) {
+                    check(expected == before && ownsCurrent()) { "Git splitter state did not restore" }
+                    phase = Phase.RESTORED
+                }
+            } finally {
+                releaseResources()
             }
         }
 
         override fun commit() {
-            if (hasPending) settle(if (ownsCurrent() && expected == planned) Phase.ACCEPTED else Phase.FOREIGN)
+            if (hasPending) phase = if (ownsCurrent() && expected == planned) Phase.ACCEPTED else Phase.FOREIGN
         }
 
         override fun retain() = Unit
@@ -114,11 +118,6 @@ internal object GitSplitterWidth {
 
         protected open fun acquire() = Unit
 
-        protected fun settle(result: Phase) {
-            phase = result
-            releaseResources()
-        }
-
         private fun writeAndObserve(value: T) {
             writing = true
             try {
@@ -129,7 +128,7 @@ internal object GitSplitterWidth {
                 if (observed == value) {
                     expected = observed
                 } else if (observed != expected) {
-                    settle(Phase.FOREIGN)
+                    phase = Phase.FOREIGN
                 }
             }
         }
@@ -155,7 +154,8 @@ internal object GitSplitterWidth {
             PropertyChangeListener {
                 if (hasPending && !writing) {
                     changedOutside = true
-                    settle(Phase.FOREIGN)
+                    // Legacy refresh stays blocked until Apply settles, even after rollback loses ownership.
+                    phase = Phase.FOREIGN
                 }
             }
 

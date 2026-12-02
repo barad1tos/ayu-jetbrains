@@ -456,11 +456,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/gitpanel
             - src/main/kotlin/dev/ayuislands/projectview
             - src/main/kotlin/dev/ayuislands/editor/EditorScrollbarManager.kt
-          last_verified_sha: "a0f0bec7"
+          last_verified_sha: "d3f53b65"
           last_verified_date: "2026-08-09"
           content_sha256: ad849b17308901bc2dac85f895978be656f578c9c31f857b9e9578e5cf4289f2
 
-          sources_sha256: "a018ce8a3f475f5b67a319b44ac32b020f5598a761da0f0b46a59f990d13b024"
+          sources_sha256: "a3f4269adf49f0311b0391fd8cb24b59dc886f3eb3a8fe2d8c0318b25a5a2371"
   tabs:
     title: "Tab styling"
     features:

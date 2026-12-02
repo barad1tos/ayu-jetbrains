@@ -586,6 +586,28 @@ class GitPanelAutoFitManagerTest {
         }
     }
 
+    @Test
+    fun `manual divider movement stays protected until Apply settles`() {
+        SwingUtilities.invokeAndWait {
+            every { LicenseChecker.isLicensedOrGrace() } returns true
+            val fixture = createAutoFitFixture()
+            realState.gitPanelWidthMode = PanelWidthMode.FIXED.name
+            realState.gitPanelFixedWidth = 300
+            val draft = WorkspaceWidth(PanelWidthMode.FIXED.name, minimum = 200, maximum = 500, fixed = 430)
+            val checkpoint = fixture.manager.prepareWidths(draft).single()
+
+            assertTrue(checkpoint.apply())
+            fixture.splitter.proportion = 0.62f
+            fixture.manager.apply()
+            assertEquals(0.62f, fixture.splitter.proportion)
+
+            checkpoint.restore()
+            assertEquals(0.62f, fixture.splitter.proportion)
+            fixture.manager.apply()
+            assertEquals(1.0f - 0.30f, fixture.splitter.proportion)
+        }
+    }
+
     private fun createAutoFitFixture(): AutoFitFixture {
         realState.gitPanelWidthMode = PanelWidthMode.AUTO_FIT.name
         realState.gitPanelAutoFitMaxWidth = 500

@@ -122,6 +122,8 @@ class GitSplitterWidthTest {
             assertEquals(GitSplitterWidth.Phase.ACCEPTED, property.phase)
             assertEquals(0.79f, pane.splitter.proportion)
             assertEquals("0.79", storage.raw)
+            assertTrue(pane.splitter in pane.retained)
+            geometry.releaseResources()
             assertTrue(pane.retained.isEmpty())
             assertEquals(0.79f, pane.prepare(0.83f).before)
         }
