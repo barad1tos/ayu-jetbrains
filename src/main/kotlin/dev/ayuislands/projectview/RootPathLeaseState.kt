@@ -7,6 +7,13 @@ internal data class RootPathBaseline(
     val changed: Boolean,
 )
 
+internal data class RootPathReading(
+    val raw: String,
+    val baseline: RootPathBaseline,
+) {
+    fun restoreWrite(): RootPathWrite = if (baseline.changed) RootPathWrite.RestoreRaw(raw) else RootPathWrite.Reset
+}
+
 internal data class RootPathLeases(
     val baseline: RootPathBaseline,
     val projects: Set<Project>,
@@ -43,6 +50,35 @@ internal sealed interface RootPathWrite {
     ) : RootPathWrite
 
     data object Reset : RootPathWrite
+
+    fun matches(reading: RootPathReading): Boolean =
+        when (this) {
+            is SetVisibility -> reading.raw == shown.toString()
+            is RestoreRaw -> reading.raw == raw
+            Reset -> !reading.baseline.changed
+        }
+}
+
+internal data class RootPathRecoveryPlan(
+    val before: RootPathReading,
+    val beforeMetadata: RootPathMetadata,
+    val plannedWrite: RootPathWrite?,
+    val plannedMetadata: RootPathMetadata,
+) {
+    fun canRestore(
+        observed: RootPathReading,
+        metadata: RootPathMetadata,
+    ): Boolean {
+        if (observed == before) return metadata == beforeMetadata || metadata == plannedMetadata
+        if (metadata != plannedMetadata) return false
+        val write = plannedWrite ?: return false
+        if (!write.matches(observed)) return false
+        return when (write) {
+            is RootPathWrite.SetVisibility -> observed.baseline.shown == write.shown
+            is RootPathWrite.RestoreRaw -> true
+            RootPathWrite.Reset -> beforeMetadata.baseline == observed.baseline
+        }
+    }
 }
 
 internal data class RootPathLeasePlan(

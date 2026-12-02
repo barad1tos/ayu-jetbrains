@@ -11,6 +11,7 @@ import dev.ayuislands.projectview.ProjectRootRendererOwner
 import dev.ayuislands.projectview.ProjectScrollbarOwner
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootPathLease
+import dev.ayuislands.projectview.RootPathRecoveryPlan
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
@@ -19,21 +20,13 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
-import dev.ayuislands.studio.persistence.PreparedToken
 import dev.ayuislands.studio.persistence.RestoreStatus
-import dev.ayuislands.studio.persistence.StudioReceiptPolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
 private val editorScrollbarFields = listOf(WorkspaceNativeField.EDITOR_SIZE, WorkspaceNativeField.EDITOR_BASELINE)
 private val projectScrollbarFields =
     listOf(WorkspaceNativeField.PROJECT_SCROLLBAR_POLICY, WorkspaceNativeField.PROJECT_SCROLLBAR_BASELINE)
-private val ephemeralFields =
-    buildSet {
-        editorScrollbarFields.mapTo(this) { it.name }
-        projectScrollbarFields.mapTo(this) { it.name }
-        add(WorkspaceNativeField.PROJECT_RENDERER.name)
-    }
 private val supportedToggles =
     setOf(
         WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR,
@@ -357,47 +350,11 @@ internal class StudioWorkspaceOperation private constructor(
                         addAll(roots)
                     }
                 if (checkpoints.isEmpty()) return@withContext null
-                val context = ReceiptContext(workspaceOwner(transactionId), process)
+                val context = ReceiptContext(StudioWorkspaceReceipts.ownerToken(transactionId), process)
                 val captured = checkpoints.flatMap { it.evidence(context) }
                 StudioWorkspaceOperation(checkpoints, context.tokens, nativeDispatcher, captured)
             }
         }
-
-        fun reattach(
-            token: PreparedToken,
-            receipts: StudioList<PortableReceipt>,
-            currentProcess: StudioProcess?,
-        ): StudioOwnerOperation? {
-            if (receipts.isEmpty() || receipts.any { it.identity.field !in ephemeralFields }) return null
-            val owner = workspaceOwner(token.transactionId)
-            require(receipts.all { StudioWorkspaceReceipts.matchesIndexedIdentity(it, owner) }) {
-                "Workspace receipt identity does not match the transaction"
-            }
-            val origin = StudioNativeEvidence.readProcess(receipts.first().before)
-            require(
-                receipts.all {
-                    StudioNativeEvidence.readProcess(it.before) == origin &&
-                        StudioNativeEvidence.readProcess(it.lastWritten) == origin
-                },
-            ) {
-                "Workspace receipts disagree on their process"
-            }
-            val recovered = StudioWorkspaceReceipts.recoverLost(receipts, currentProcess)
-            if (!recovered.all(StudioReceiptPolicy::isTerminal)) return null
-            return object : StudioOwnerOperation {
-                override val receipts = recovered
-
-                override suspend fun apply(writes: StudioNativeWrite): Boolean =
-                    error("Cannot apply during Workspace recovery")
-
-                override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-                    RestoreContinuation.COMPLETE
-
-                override suspend fun accept() = Unit
-            }
-        }
-
-        private fun workspaceOwner(transactionId: String): String = "workspace/$transactionId/scrollbars"
 
         private fun captureRootDisplay(
             managers: List<ProjectViewScrollbarManager>,
@@ -421,6 +378,7 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
     observeTargets: (AcceptancePlan.Commit) -> StudioWorkspaceOperation.Targets,
     isLicensed: () -> Boolean,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
+    restoreRootPath: (RootPathRecoveryPlan) -> Boolean = ProjectViewScrollbarManager::restoreRootPath,
 ): StudioApplyLeases =
     bindNativeOwner(
         EffectOwner.WORKSPACE,
@@ -448,6 +406,12 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
             }
         },
         reattach = { journal, receipts ->
-            StudioWorkspaceOperation.reattach(journal.token, receipts, observeProcess().getOrNull())
+            StudioWorkspaceRecovery.reattach(
+                journal.token,
+                receipts,
+                observeProcess().getOrNull(),
+                nativeDispatcher,
+                restoreRootPath,
+            )
         },
     )
