@@ -1111,11 +1111,11 @@ class EditorScrollbarManagerTest {
         exerciseJournaledScrollbars(JournalOutcome.PROJECT_LEASE_LOST, listOf(WorkspaceToggle.PROJECT_ROOT_PATH))
 
     @Test
-    fun `Workspace Apply rejects an unsupported width mixed with a scrollbar before acquiring targets`() =
+    fun `Workspace Apply rejects an unresolved Commit renderer before acquiring targets`() =
         runBlocking {
             val candidate = catalogTestDocument()
             val fields = candidate.shared.workspace.records
-            val names = listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR.field, WorkspaceSurface.PROJECT.modeField)
+            val names = listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR.field, WorkspaceSurface.COMMIT.modeField)
             val addresses = names.map { name -> FieldAddress(fields.single { it.key.name == name }.key) }
             val nativeDispatcher = Executor { SwingUtilities.invokeLater(it) }.asCoroutineDispatcher()
             val leases =

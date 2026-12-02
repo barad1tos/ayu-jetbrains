@@ -8,7 +8,9 @@ import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspaceWidth
 import dev.ayuislands.toolwindow.AutoFitCalculator
+import dev.ayuislands.toolwindow.DockedWidthOwner
 import dev.ayuislands.toolwindow.ToolWindowAutoFitter
 import dev.ayuislands.toolwindow.shouldTriggerAutoFitFor
 import java.beans.PropertyChangeListener
@@ -80,6 +82,9 @@ class CommitPanelAutoFitManager(
         removePathRenderer()
         autoFitter.removeExpansionListener()
     }
+
+    internal fun prepareDockedWidth(settings: WorkspaceWidth): DockedWidthOwner.Checkpoint? =
+        autoFitter.prepareDockedWidth(settings)
 
     private fun syncPathRenderer(mode: PanelWidthMode) {
         when (mode) {

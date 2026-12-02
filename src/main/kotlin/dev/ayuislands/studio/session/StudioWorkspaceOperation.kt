@@ -3,6 +3,7 @@ package dev.ayuislands.studio.session
 import dev.ayuislands.accent.AccentCheckpoint
 import dev.ayuislands.accent.combineUiFailures
 import dev.ayuislands.accent.runCatchingPreservingCancellation
+import dev.ayuislands.commitpanel.CommitPanelAutoFitManager
 import dev.ayuislands.editor.EditorScrollbarManager
 import dev.ayuislands.editor.EditorScrollbarSnapshot
 import dev.ayuislands.editor.EditorScrollbarWrite
@@ -12,6 +13,7 @@ import dev.ayuislands.projectview.ProjectScrollbarOwner
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootPathLease
 import dev.ayuislands.projectview.RootPathRecoveryPlan
+import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
@@ -21,19 +23,21 @@ import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
+import dev.ayuislands.toolwindow.DockedWidthOwner
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
 private val editorScrollbarFields = listOf(WorkspaceNativeField.EDITOR_SIZE, WorkspaceNativeField.EDITOR_BASELINE)
 private val projectScrollbarFields =
     listOf(WorkspaceNativeField.PROJECT_SCROLLBAR_POLICY, WorkspaceNativeField.PROJECT_SCROLLBAR_BASELINE)
-private val supportedToggles =
+private val supportedToggleFields =
     setOf(
         WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR,
         WorkspaceToggle.EDITOR_HORIZONTAL_SCROLLBAR,
         WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR,
         WorkspaceToggle.PROJECT_ROOT_PATH,
-    )
+    ).map(WorkspaceToggle::field).toSet()
+private val dockedSurfaces = setOf(WorkspaceSurface.PROJECT, WorkspaceSurface.COMMIT)
 
 /** Journals selected native effects under one Workspace owner. */
 internal class StudioWorkspaceOperation private constructor(
@@ -48,6 +52,7 @@ internal class StudioWorkspaceOperation private constructor(
     internal data class Targets(
         val editors: List<EditorScrollbarManager>,
         val projects: List<ProjectViewScrollbarManager>,
+        val commits: List<CommitPanelAutoFitManager> = emptyList(),
     )
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
@@ -284,6 +289,39 @@ internal class StudioWorkspaceOperation private constructor(
         }
     }
 
+    private class DockedWidthCheckpoint(
+        override val native: DockedWidthOwner.Checkpoint,
+    ) : WorkspaceCheckpoint {
+        private val field =
+            if (native.first) WorkspaceNativeField.WIDTH_FIRST_SIZE else WorkspaceNativeField.WIDTH_LAST_SIZE
+
+        override val fields = listOf(field)
+
+        override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
+            write { check(native.apply()) { "Prepared docked width changed before Apply" } }
+
+        override fun evidence(context: ReceiptContext): List<PortableReceipt> =
+            listOf(
+                context.receipt(
+                    context.tokens.token(native.component),
+                    field,
+                    RawValue.Integer(native.before),
+                    RawValue.Integer(native.planned),
+                ),
+            )
+
+        override fun statuses(tokens: StudioNativeTokens): List<Pair<String, RestoreStatus>> {
+            val status =
+                when (native.phase) {
+                    DockedWidthOwner.Phase.PREPARED -> RestoreStatus.PENDING
+                    DockedWidthOwner.Phase.OWNED, DockedWidthOwner.Phase.ACCEPTED -> RestoreStatus.OWNED
+                    DockedWidthOwner.Phase.FOREIGN -> RestoreStatus.FOREIGN
+                    DockedWidthOwner.Phase.RESTORED -> RestoreStatus.RESTORED
+                }
+            return listOf(tokens.token(native.component) to status)
+        }
+    }
+
     private class ReceiptContext(
         private val owner: String,
         private val process: StudioProcess,
@@ -324,7 +362,6 @@ internal class StudioWorkspaceOperation private constructor(
             val projectHorizontal = selected(selection, WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR)
             val hideRoot = selected(selection, WorkspaceToggle.PROJECT_ROOT_PATH)
             val hasEditorSelection = vertical != null || horizontal != null
-            if (!hasEditorSelection && projectHorizontal == null && hideRoot == null) return null
             return withContext(nativeDispatcher) {
                 val editors =
                     if (!hasEditorSelection) {
@@ -348,6 +385,7 @@ internal class StudioWorkspaceOperation private constructor(
                         addAll(editors)
                         addAll(projects)
                         addAll(roots)
+                        addAll(captureDockedWidths(targets, selection))
                     }
                 if (checkpoints.isEmpty()) return@withContext null
                 val context = ReceiptContext(StudioWorkspaceReceipts.ownerToken(transactionId), process)
@@ -355,6 +393,23 @@ internal class StudioWorkspaceOperation private constructor(
                 StudioWorkspaceOperation(checkpoints, context.tokens, nativeDispatcher, captured)
             }
         }
+
+        private fun captureDockedWidths(
+            targets: Targets,
+            selection: StudioWorkspaceSelection,
+        ): List<WorkspaceCheckpoint> =
+            buildList {
+                if (WorkspaceSurface.PROJECT in selection.widths) {
+                    targets.projects.mapNotNullTo(this) {
+                        it.prepareDockedWidth(selection.settings.project)?.let(::DockedWidthCheckpoint)
+                    }
+                }
+                if (WorkspaceSurface.COMMIT in selection.widths) {
+                    targets.commits.mapNotNullTo(this) {
+                        it.prepareDockedWidth(selection.settings.commit)?.let(::DockedWidthCheckpoint)
+                    }
+                }
+            }
 
         private fun captureRootDisplay(
             managers: List<ProjectViewScrollbarManager>,
@@ -385,8 +440,7 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
         acquireOwner = { plan, acquireDelegate ->
             val selection =
                 StudioWorkspaceProjection.resolve(plan.document.shared.workspace, plan.route.workspace, isLicensed())
-            val selectedToggles = selection.toggles
-            check(selectedToggles.size == selection.addresses.size && supportedToggles.containsAll(selectedToggles)) {
+            check(!selection.isCommitRendererSelected && selection.addresses.all { isSupportedField(it.field.name) }) {
                 "Workspace Apply requires another native effect"
             }
             val process = observeProcess().getOrThrow()
@@ -415,3 +469,6 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
             )
         },
     )
+
+private fun isSupportedField(name: String): Boolean =
+    name in supportedToggleFields || dockedSurfaces.any { it.includesWidthField(name) }
