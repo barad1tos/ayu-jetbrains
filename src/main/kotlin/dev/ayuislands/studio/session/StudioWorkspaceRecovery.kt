@@ -1,14 +1,19 @@
 package dev.ayuislands.studio.session
 
+import com.intellij.ide.util.PropertiesComponent
+import dev.ayuislands.gitpanel.GitSplitterWidth
 import dev.ayuislands.projectview.RootPathRecoveryPlan
+import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProcessRelation
+import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.PreparedToken
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy.isTerminal
 import dev.ayuislands.studio.session.StudioNativeEvidence.readProcess
+import dev.ayuislands.studio.session.StudioNativeEvidence.readValue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
@@ -16,6 +21,7 @@ import kotlinx.coroutines.withContext
 internal class StudioWorkspaceRecovery private constructor(
     initial: StudioList<PortableReceipt>,
     private val root: RootRestore?,
+    private val git: List<GitRestore>,
     private val nativeDispatcher: CoroutineDispatcher,
     private val restoreRootPath: (RootPathRecoveryPlan) -> Boolean,
 ) : StudioOwnerOperation {
@@ -25,23 +31,65 @@ internal class StudioWorkspaceRecovery private constructor(
     override suspend fun apply(writes: StudioNativeWrite): Boolean = error("Cannot apply during Workspace recovery")
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation {
-        val target = root ?: return RestoreContinuation.COMPLETE
-        val id = target.receipt.id
-        if (receipts.any { it.id == id && isTerminal(it) }) return RestoreContinuation.COMPLETE
-        val identity = target.receipt.identity
-        val blockedByNewerWrite = StudioWorkspaceReceipts.isBlocked(identity.resource, identity.field, blocked)
-        if (blockedByNewerWrite) return RestoreContinuation.COMPLETE
-        if (withContext(nativeDispatcher) { restoreRootPath(target.plan) }) {
-            receipts = StudioList(receipts.map { if (it.id == id) it.copy(status = RestoreStatus.RESTORED) else it })
+        for (property in git.asReversed()) {
+            if (canRestore(property.receipt, blocked)) {
+                val status = withContext(nativeDispatcher) { restoreGit(property) }
+                record(property.receipt.id, status)
+            }
+        }
+        if (root != null && canRestore(root.receipt, blocked)) {
+            if (withContext(nativeDispatcher) { restoreRootPath(root.plan) }) {
+                record(root.receipt.id, RestoreStatus.RESTORED)
+            }
         }
         return RestoreContinuation.COMPLETE
     }
 
     override suspend fun accept() = Unit
 
+    private fun canRestore(
+        receipt: PortableReceipt,
+        blocked: List<PortableReceipt>,
+    ): Boolean =
+        receipts.none { it.id == receipt.id && isTerminal(it) } &&
+            !StudioWorkspaceReceipts.isBlocked(receipt.identity.resource, receipt.identity.field, blocked)
+
+    private fun record(
+        id: String,
+        status: RestoreStatus,
+    ) {
+        receipts = StudioList(receipts.map { if (it.id == id) it.copy(status = status) else it })
+    }
+
+    private fun restoreGit(property: GitRestore): RestoreStatus {
+        val platform = PropertiesComponent.getInstance()
+        val key = property.key
+        return when (platform.getValue(key.propertyName)) {
+            property.before -> RestoreStatus.RESTORED
+
+            property.planned -> {
+                GitSplitterWidth.writeProperty(platform, key, property.before)
+                if (platform.getValue(key.propertyName) == property.before) {
+                    RestoreStatus.RESTORED
+                } else {
+                    RestoreStatus.UNAVAILABLE
+                }
+            }
+
+            else -> RestoreStatus.FOREIGN
+        }
+    }
+
     private data class RootRestore(
         val receipt: PortableReceipt,
         val plan: RootPathRecoveryPlan,
+    )
+
+    private data class GitRestore(
+        val receipt: PortableReceipt,
+        val key: GitSplitterWidth.Key,
+        val before: String?,
+        val planned: String,
     )
 
     companion object {
@@ -54,6 +102,7 @@ internal class StudioWorkspaceRecovery private constructor(
                 WorkspaceNativeField.PROJECT_RENDERER.name,
                 WorkspaceNativeField.WIDTH_FIRST_SIZE.name,
                 WorkspaceNativeField.WIDTH_LAST_SIZE.name,
+                WorkspaceNativeField.GIT_PROPORTION.name,
             )
 
         fun reattach(
@@ -63,7 +112,8 @@ internal class StudioWorkspaceRecovery private constructor(
             nativeDispatcher: CoroutineDispatcher,
             restoreRootPath: (RootPathRecoveryPlan) -> Boolean,
         ): StudioOwnerOperation? {
-            val (roots, local) = receipts.partition { it.identity.field == WorkspaceNativeField.ROOT_PATH.name }
+            val (roots, others) = receipts.partition { it.identity.field == WorkspaceNativeField.ROOT_PATH.name }
+            val (properties, local) = others.partition { it.identity.field == WorkspaceNativeField.GIT_PROPERTY.name }
             val unsupported = local.any { it.identity.field !in processLocalFields }
             if (receipts.isEmpty() || roots.size > 1 || unsupported) return null
 
@@ -77,10 +127,33 @@ internal class StudioWorkspaceRecovery private constructor(
             }
 
             val root = roots.singleOrNull()?.let { rootRestore(it, owner) }
+            val git = properties.map { gitRestore(it, owner) ?: return null }
             val recovered = StudioWorkspaceReceipts.recoverLost(receipts, currentProcess)
             val earlierProcess = StudioProcessPolicy.compare(origin, currentProcess) == StudioProcessRelation.DIFFERENT
-            if (!recovered.all(::isTerminal) && (root == null || !earlierProcess)) return null
-            return StudioWorkspaceRecovery(recovered, root, nativeDispatcher, restoreRootPath)
+            val canRecoverDurable = earlierProcess && (root != null || git.isNotEmpty())
+            if (!canRecoverDurable && !recovered.all(::isTerminal)) return null
+            return StudioWorkspaceRecovery(recovered, root, git, nativeDispatcher, restoreRootPath)
+        }
+
+        private fun gitRestore(
+            receipt: PortableReceipt,
+            owner: String,
+        ): GitRestore? {
+            val key = GitSplitterWidth.Key.observed(receipt.identity.resource) ?: return null
+            val expected = NativeFieldIdentity(key.propertyName, WorkspaceNativeField.GIT_PROPERTY.name, owner)
+            require(StudioWorkspaceReceipts.matchesIdentity(receipt, expected)) {
+                "Git property receipt identity does not match the transaction"
+            }
+            val before =
+                when (val raw = readValue(receipt.before)) {
+                    RawValue.Null -> null
+                    is RawValue.Text -> raw.value
+                    else -> return null
+                }
+            val planned = (readValue(receipt.lastWritten) as? RawValue.Text)?.value ?: return null
+            val share = planned.toFloatOrNull() ?: return null
+            if (share !in 0.0f..1.0f || planned != share.toString()) return null
+            return GitRestore(receipt, key, before, planned)
         }
 
         private fun rootRestore(

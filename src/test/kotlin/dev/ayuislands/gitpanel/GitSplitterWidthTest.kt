@@ -1,21 +1,80 @@
 package dev.ayuislands.gitpanel
 
 import com.intellij.ide.util.PropertiesComponent
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Splitter
+import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.JBSplitter
 import com.intellij.ui.OnePixelSplitter
+import com.intellij.ui.content.Content
+import com.intellij.ui.content.ContentManager
+import com.intellij.util.messages.MessageBus
+import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspacePanelEvent
+import dev.ayuislands.settings.WorkspaceSurface
+import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.model.AcceptanceLease
+import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
+import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioEffectRoute
+import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.CommitResult
+import dev.ayuislands.studio.persistence.JournalResult
+import dev.ayuislands.studio.persistence.PortableReceipt
+import dev.ayuislands.studio.persistence.PrepareResult
+import dev.ayuislands.studio.persistence.RecoveryPlan
+import dev.ayuislands.studio.persistence.RestoreStatus
+import dev.ayuislands.studio.persistence.StoreLoad
+import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.session.OwnerApply
+import dev.ayuislands.studio.session.OwnerRollback
+import dev.ayuislands.studio.session.StudioApplyLease
+import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioNativeEvidence
+import dev.ayuislands.studio.session.StudioOwnerJournal
+import dev.ayuislands.studio.session.StudioOwnerWork
+import dev.ayuislands.studio.session.StudioWorkspaceEditing
+import dev.ayuislands.studio.session.StudioWorkspaceOperation
+import dev.ayuislands.studio.session.withWorkspaceEffects
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.mockkStatic
+import io.mockk.unmockkObject
+import io.mockk.unmockkStatic
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import java.time.Instant
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import javax.swing.JPanel
+import javax.swing.JTable
+import javax.swing.JTree
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class GitSplitterWidthTest {
+    @TempDir
+    lateinit var directory: Path
+
     @Test
     fun `two projects keep independent widths and roll back one shared property`() =
         onEdt {
@@ -228,6 +287,148 @@ class GitSplitterWidthTest {
         splitter.setSize(1000, 400)
     }
 
+    @Test
+    fun `Apply journals both Git values and rolls both back`() = checkJournal(allowProperty = true)
+
+    @Test
+    fun `lease loss between Git setters rolls back the divider only`() = checkJournal(allowProperty = false)
+
+    private fun checkJournal(allowProperty: Boolean) {
+        val storage = PropertyFixture("0.6100")
+        mockkStatic(PropertiesComponent::class, ToolWindowManager::class)
+        mockkObject(LicenseChecker)
+        try {
+            every { PropertiesComponent.getInstance() } returns storage.platform
+            every { LicenseChecker.isLicensedOrGrace() } returns true
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                    runBlocking { applyGitWidth(store, io, storage, allowProperty) }
+                }
+            }
+        } finally {
+            unmockkObject(LicenseChecker)
+            unmockkStatic(PropertiesComponent::class, ToolWindowManager::class)
+        }
+    }
+
+    private suspend fun applyGitWidth(
+        store: StudioAppearanceStore,
+        io: CoroutineDispatcher,
+        storage: PropertyFixture,
+        allowProperty: Boolean,
+    ) {
+        val before = catalogTestDocument()
+        val fields = before.shared.workspace
+        val surface = WorkspaceSurface.GIT
+        val edits =
+            listOf(WorkspacePanelEvent.Mode(surface, PanelWidthMode.FIXED), WorkspacePanelEvent.Fixed(surface, 330))
+                .flatMap { StudioWorkspaceEditing.edits(fields, it) }
+                .associate { it.after.key to it.after }
+        val edited = fields.copy(records = StudioList(fields.records.map { edits[it.key] ?: it }))
+        val candidate =
+            before.copy(
+                header = before.header.copy(revision = 1, transactionId = "git-width"),
+                shared = before.shared.copy(workspace = edited),
+            )
+        val startup = RecoveryPlan(StudioTarget.Global, StudioList(emptyList()))
+        assertEquals(StoreLoad.Empty, store.load())
+        assertEquals(JournalResult.Acknowledged, store.preserveSource(before.header.migration))
+        val initial = assertIs<PrepareResult.Prepared>(store.prepare(-1, before, startup)).token
+        assertIs<CommitResult.Committed>(store.commit(initial, before.runtime))
+        assertEquals(JournalResult.Acknowledged, store.finishAccepted(initial))
+        val plan = startup.copy(owners = StudioList(listOf(EffectOwner.WORKSPACE)))
+        val pending = assertIs<PrepareResult.Prepared>(store.prepare(0, candidate, plan)).journal
+        val work = StudioOwnerWork(pending)
+        val journal = StudioOwnerJournal(store, io)
+        val edt = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher()
+        val pane =
+            withContext(edt) {
+                NativeFixture(0.61f).also {
+                    it.splitter.firstComponent = JTable()
+                    it.splitter.secondComponent = JTree()
+                }
+            }
+        val manager = withContext(edt) { managerFor(pane.splitter) }
+        try {
+            val targets = StudioWorkspaceOperation.Targets(emptyList(), emptyList(), git = listOf(manager))
+            val route = StudioEffectRoute(owners = plan.owners, workspace = StudioList(edits.keys.map(::FieldAddress)))
+            val lease =
+                StudioApplyLeases(acquire = { mockk<StudioApplyLease>() }, recover = { _, _ -> null })
+                    .withWorkspaceEffects(
+                        nativeDispatcher = edt,
+                        observeTargets = { targets },
+                        isLicensed = { true },
+                        observeProcess = { Result.success(StudioProcess(521, Instant.EPOCH)) },
+                    ).acquire(
+                        AcceptancePlan.Commit(
+                            StudioTarget.Global,
+                            candidate,
+                            route,
+                            StudioList(emptyList()),
+                            StudioList(emptyList()),
+                            AcceptanceLease(0, 1, 1),
+                            rotation = null,
+                            trigger = AcceptanceTrigger.USER_APPLY,
+                        ),
+                    )
+            var observedBefore = false
+            val result =
+                journal.apply(
+                    work,
+                    qualifies = {
+                        val receipts = withContext(io) { assertIs<StoreLoad.Recovering>(store.load()).journal.receipts }
+                        if (receipts.isNotEmpty()) {
+                            assertTrue(SwingUtilities.isEventDispatchThread())
+                            assertEquals("0.6100", storage.raw)
+                            assertPendingGitReceipts(receipts)
+                            observedBefore = true
+                        }
+                        allowProperty || receipts.isEmpty() || pane.splitter.proportion == 0.61f
+                    },
+                    capture = lease::capture,
+                )
+            assertEquals(if (allowProperty) OwnerApply.Completed else OwnerApply.LeaseLost, result)
+            assertTrue(observedBefore)
+            withContext(edt) { assertEquals(PLANNED_SHARE, pane.splitter.proportion) }
+            assertEquals(if (allowProperty) PLANNED_SHARE.toString() else "0.6100", storage.raw)
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            withContext(edt) { assertEquals(0.61f, pane.splitter.proportion) }
+            assertEquals("0.6100", storage.raw)
+            assertEquals(JournalResult.Acknowledged, store.finishRollback(pending.token))
+            assertEquals(StoreLoad.Ready(before), store.load())
+        } finally {
+            withContext(edt) { manager.dispose() }
+        }
+    }
+
+    private fun assertPendingGitReceipts(receipts: List<PortableReceipt>) {
+        assertEquals(2, receipts.size)
+        assertTrue(receipts.all { it.status == RestoreStatus.PENDING })
+        val geometry = receipts.single { it.identity.field == "GIT_PROPORTION" }
+        val property = receipts.single { it.identity.field == "GIT_PROPERTY" }
+        assertEquals(RawValue.FloatBits(0.61f.toBits()), StudioNativeEvidence.readValue(geometry.before))
+        assertEquals(RawValue.FloatBits(PLANNED_SHARE.toBits()), StudioNativeEvidence.readValue(geometry.lastWritten))
+        assertEquals(KEY, property.identity.resource)
+        assertEquals(RawValue.Text("0.6100"), StudioNativeEvidence.readValue(property.before))
+        assertEquals(RawValue.Text(PLANNED_SHARE.toString()), StudioNativeEvidence.readValue(property.lastWritten))
+    }
+
+    private fun managerFor(splitter: Splitter): GitPanelAutoFitManager {
+        val project = mockk<Project>(relaxed = true)
+        val bus = mockk<MessageBus>(relaxed = true)
+        val content =
+            mockk<Content> {
+                every { tabName } returns "Log"
+                every { component } returns splitter
+            }
+        val contents = mockk<ContentManager> { every { this@mockk.contents } returns arrayOf(content) }
+        val window = mockk<ToolWindow> { every { contentManagerIfCreated } returns contents }
+        val windows = mockk<ToolWindowManager> { every { getToolWindow("Version Control") } returns window }
+        every { project.messageBus } returns bus
+        every { ToolWindowManager.getInstance(project) } returns windows
+        return GitPanelAutoFitManager(project)
+    }
+
     private class NativeFixture(
         initial: Float,
     ) {
@@ -273,5 +474,6 @@ class GitSplitterWidthTest {
 
     companion object {
         private const val KEY = "vcs.log.changes.splitter.proportion"
+        private const val PLANNED_SHARE = 1.0f - 0.33f
     }
 }

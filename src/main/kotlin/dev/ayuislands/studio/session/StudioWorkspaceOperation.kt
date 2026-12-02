@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.session
 
+import com.intellij.ide.util.PropertiesComponent
 import dev.ayuislands.accent.AccentCheckpoint
 import dev.ayuislands.accent.combineUiFailures
 import dev.ayuislands.accent.runCatchingPreservingCancellation
@@ -8,6 +9,8 @@ import dev.ayuislands.editor.EditorScrollbarManager
 import dev.ayuislands.editor.EditorScrollbarSnapshot
 import dev.ayuislands.editor.EditorScrollbarWrite
 import dev.ayuislands.editor.ScrollbarSize
+import dev.ayuislands.gitpanel.GitPanelAutoFitManager
+import dev.ayuislands.gitpanel.GitSplitterWidth
 import dev.ayuislands.projectview.ProjectRootRendererOwner
 import dev.ayuislands.projectview.ProjectScrollbarOwner
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
@@ -37,7 +40,6 @@ private val supportedToggleFields =
         WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR,
         WorkspaceToggle.PROJECT_ROOT_PATH,
     ).map(WorkspaceToggle::field).toSet()
-private val dockedSurfaces = setOf(WorkspaceSurface.PROJECT, WorkspaceSurface.COMMIT)
 
 /** Journals selected native effects under one Workspace owner. */
 internal class StudioWorkspaceOperation private constructor(
@@ -53,6 +55,7 @@ internal class StudioWorkspaceOperation private constructor(
         val editors: List<EditorScrollbarManager>,
         val projects: List<ProjectViewScrollbarManager>,
         val commits: List<CommitPanelAutoFitManager> = emptyList(),
+        val git: List<GitPanelAutoFitManager> = emptyList(),
     )
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
@@ -322,6 +325,53 @@ internal class StudioWorkspaceOperation private constructor(
         }
     }
 
+    private class GitWidthCheckpoint(
+        override val native: GitSplitterWidth.Checkpoint<*>,
+    ) : WorkspaceCheckpoint {
+        private val field =
+            when (native) {
+                is GitSplitterWidth.Geometry -> WorkspaceNativeField.GIT_PROPORTION
+                is GitSplitterWidth.Property -> WorkspaceNativeField.GIT_PROPERTY
+            }
+        override val fields = listOf(field)
+
+        override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
+            write { check(native.apply()) { "Prepared Git splitter changed before Apply" } }
+
+        override fun evidence(context: ReceiptContext): List<PortableReceipt> {
+            val (before, planned) =
+                when (native) {
+                    is GitSplitterWidth.Geometry -> {
+                        RawValue.FloatBits(native.before.toBits()) to RawValue.FloatBits(native.planned.toBits())
+                    }
+
+                    is GitSplitterWidth.Property -> {
+                        rawProperty(native.before) to rawProperty(native.planned)
+                    }
+                }
+            return listOf(context.receipt(resource(context.tokens), field, before, planned))
+        }
+
+        override fun statuses(tokens: StudioNativeTokens): List<Pair<String, RestoreStatus>> {
+            val status =
+                when (native.phase) {
+                    GitSplitterWidth.Phase.PREPARED -> RestoreStatus.PENDING
+                    GitSplitterWidth.Phase.OWNED, GitSplitterWidth.Phase.ACCEPTED -> RestoreStatus.OWNED
+                    GitSplitterWidth.Phase.FOREIGN -> RestoreStatus.FOREIGN
+                    GitSplitterWidth.Phase.RESTORED -> RestoreStatus.RESTORED
+                }
+            return listOf(resource(tokens) to status)
+        }
+
+        private fun resource(tokens: StudioNativeTokens): String =
+            when (native) {
+                is GitSplitterWidth.Geometry -> tokens.token(native.splitter)
+                is GitSplitterWidth.Property -> native.key.propertyName
+            }
+
+        private fun rawProperty(value: String?): RawValue = value?.let(RawValue::Text) ?: RawValue.Null
+    }
+
     private class ReceiptContext(
         private val owner: String,
         private val process: StudioProcess,
@@ -385,7 +435,7 @@ internal class StudioWorkspaceOperation private constructor(
                         addAll(editors)
                         addAll(projects)
                         addAll(roots)
-                        addAll(captureDockedWidths(targets, selection))
+                        addAll(captureWidths(targets, selection))
                     }
                 if (checkpoints.isEmpty()) return@withContext null
                 val context = ReceiptContext(StudioWorkspaceReceipts.ownerToken(transactionId), process)
@@ -394,7 +444,7 @@ internal class StudioWorkspaceOperation private constructor(
             }
         }
 
-        private fun captureDockedWidths(
+        private fun captureWidths(
             targets: Targets,
             selection: StudioWorkspaceSelection,
         ): List<WorkspaceCheckpoint> =
@@ -407,6 +457,16 @@ internal class StudioWorkspaceOperation private constructor(
                 if (WorkspaceSurface.COMMIT in selection.widths) {
                     targets.commits.mapNotNullTo(this) {
                         it.prepareDockedWidth(selection.settings.commit)?.let(::DockedWidthCheckpoint)
+                    }
+                }
+                if (WorkspaceSurface.GIT in selection.widths) {
+                    val geometry =
+                        targets.git.flatMap { it.prepareWidths(selection.settings.git) }.distinctBy { it.splitter }
+                    geometry.mapTo(this, ::GitWidthCheckpoint)
+                    if (geometry.any { it.key != null }) {
+                        GitSplitterWidth
+                            .properties(geometry, PropertiesComponent.getInstance())
+                            .mapTo(this, ::GitWidthCheckpoint)
                     }
                 }
             }
@@ -471,4 +531,4 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
     )
 
 private fun isSupportedField(name: String): Boolean =
-    name in supportedToggleFields || dockedSurfaces.any { it.includesWidthField(name) }
+    name in supportedToggleFields || WorkspaceSurface.entries.any { it.includesWidthField(name) }
