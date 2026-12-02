@@ -9,9 +9,11 @@ import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspaceWidth
 import dev.ayuislands.toolwindow.AutoFitCalculator
 import dev.ayuislands.toolwindow.shouldTriggerAutoFitFor
 import org.jetbrains.annotations.TestOnly
+import java.awt.Component
 import javax.swing.JTable
 import javax.swing.JTree
 import javax.swing.Timer
@@ -29,6 +31,8 @@ class GitPanelAutoFitManager(
 
     private val expansionListeners =
         mutableListOf<Pair<JTree, TreeExpansionListener>>()
+    private val retainedWidths = mutableSetOf<Splitter>()
+    private var disposed = false
 
     init {
         project.messageBus.connect(this).subscribe(
@@ -74,11 +78,15 @@ class GitPanelAutoFitManager(
                 AyuIslandsSettings.getInstance().state.gitPanelWidthMode,
             )
         when (mode) {
-            PanelWidthMode.DEFAULT -> removeExpansionListeners()
+            PanelWidthMode.DEFAULT -> {
+                removeExpansionListeners()
+            }
+
             PanelWidthMode.AUTO_FIT -> {
                 installExpansionListeners()
                 fitSplitters()
             }
+
             PanelWidthMode.FIXED -> {
                 removeExpansionListeners()
                 setFixedProportions()
@@ -89,89 +97,84 @@ class GitPanelAutoFitManager(
     private fun fitSplitters() {
         if (!LicenseChecker.isLicensedOrGrace()) return
         val logContent = findLogTabContent() ?: return
-        val splitters =
-            AutoFitCalculator
-                .findAllOfType(logContent, Splitter::class.java)
-                .filterIsInstance<Splitter>()
-
         val state = AyuIslandsSettings.getInstance().state
-        val maxWidth = state.gitPanelAutoFitMaxWidth
-        val minWidth = state.gitPanelAutoFitMinWidth
-
-        for (splitter in splitters) {
-            if (splitter.width <= 0) continue
-            fitSplitter(splitter, maxWidth, minWidth)
+        for (splitter in widthSplitters(logContent)) {
+            val proportion = fitProportion(splitter, state.gitPanelAutoFitMaxWidth, state.gitPanelAutoFitMinWidth)
+            if (proportion != null && LicenseChecker.isLicensedOrGrace()) splitter.proportion = proportion
         }
     }
 
-    private fun fitSplitter(
+    private fun fitProportion(
         splitter: Splitter,
         maxWidth: Int,
         minWidth: Int,
-    ) {
-        val first = splitter.firstComponent
-        val second = splitter.secondComponent
-        if (first == null || second == null) return
-
-        val firstHasTable = AutoFitCalculator.findFirstOfType(first, JTable::class.java) != null
-
-        if (firstHasTable) {
-            // Inner splitter: left=JTable (log), right=JTree (file changes)
-            val tree =
-                AutoFitCalculator.findFirstOfType(second, JTree::class.java) as? JTree ?: return
-            val maxRowWidth = measureTreeMaxRowWidth(tree)
-            val desiredWidth =
-                AutoFitCalculator.calculateDesiredWidth(maxRowWidth, maxWidth, minWidth)
-            val currentWidth = ((1.0f - splitter.proportion) * splitter.width).toInt()
-            if (AutoFitCalculator.isJitterOnly(currentWidth, desiredWidth)) return
-            if (!LicenseChecker.isLicensedOrGrace()) return
-            splitter.proportion =
-                (1.0f - desiredWidth.toFloat() / splitter.width.toFloat())
-                    .coerceIn(MIN_INNER_PROPORTION, MAX_INNER_PROPORTION)
-        } else {
-            // Outer splitter: left=JTree (branches), right=inner splitter or log
-            val tree =
-                AutoFitCalculator.findFirstOfType(first, JTree::class.java) as? JTree ?: return
-            val maxRowWidth = measureTreeMaxRowWidth(tree)
-            val desiredWidth =
-                AutoFitCalculator.calculateDesiredWidth(maxRowWidth, maxWidth, minWidth)
-            val currentWidth = (splitter.proportion * splitter.width).toInt()
-            if (AutoFitCalculator.isJitterOnly(currentWidth, desiredWidth)) return
-            if (!LicenseChecker.isLicensedOrGrace()) return
-            splitter.proportion =
-                (desiredWidth.toFloat() / splitter.width.toFloat())
-                    .coerceIn(MIN_OUTER_PROPORTION, MAX_OUTER_PROPORTION)
-        }
+    ): Float? {
+        val changesOnRight = hasLogTable(splitter)
+        val measuredPane = if (changesOnRight) splitter.secondComponent else splitter.firstComponent
+        val tree = AutoFitCalculator.findFirstOfType(measuredPane, JTree::class.java) as? JTree ?: return null
+        val desiredWidth =
+            AutoFitCalculator.calculateDesiredWidth(
+                AutoFitCalculator.measureTreeMaxRowWidth(tree),
+                maxWidth,
+                minWidth,
+            )
+        val currentShare = if (changesOnRight) 1.0f - splitter.proportion else splitter.proportion
+        if (AutoFitCalculator.isJitterOnly((currentShare * splitter.width).toInt(), desiredWidth)) return null
+        return proportionForWidth(splitter, desiredWidth, changesOnRight)
     }
 
     private fun setFixedProportions() {
         if (!LicenseChecker.isLicensedOrGrace()) return
         val logContent = findLogTabContent() ?: return
-        val splitters =
-            AutoFitCalculator
-                .findAllOfType(logContent, Splitter::class.java)
-                .filterIsInstance<Splitter>()
         val fixedWidth = AyuIslandsSettings.getInstance().state.gitPanelFixedWidth
-
-        for (splitter in splitters) {
-            if (splitter.width <= 0) continue
-            if (splitter.firstComponent == null || splitter.secondComponent == null) continue
-            val firstHasTable =
-                AutoFitCalculator.findFirstOfType(
-                    splitter.firstComponent,
-                    JTable::class.java,
-                ) != null
-
-            val proportion =
-                if (firstHasTable) {
-                    (1.0f - fixedWidth.toFloat() / splitter.width.toFloat())
-                        .coerceIn(MIN_INNER_PROPORTION, MAX_INNER_PROPORTION)
-                } else {
-                    (fixedWidth.toFloat() / splitter.width.toFloat())
-                        .coerceIn(MIN_OUTER_PROPORTION, MAX_OUTER_PROPORTION)
-                }
+        for (splitter in widthSplitters(logContent)) {
+            val proportion = proportionForWidth(splitter, fixedWidth, hasLogTable(splitter))
             if (!LicenseChecker.isLicensedOrGrace()) return
             splitter.proportion = proportion
+        }
+    }
+
+    internal fun prepareWidths(settings: WorkspaceWidth): List<GitSplitterWidth.Geometry> {
+        if (!canPrepareWidths()) return emptyList()
+        val mode = PanelWidthMode.fromString(settings.mode)
+        if (mode == PanelWidthMode.DEFAULT) return emptyList()
+        val currentRoot = { if (isClosed()) null else findLogTabContent(onlyExisting = true) }
+        val root = currentRoot() ?: return emptyList()
+        return widthSplitters(root).mapNotNull { splitter ->
+            if (splitter.isVertical) return@mapNotNull null
+            val proportion =
+                if (mode == PanelWidthMode.FIXED) {
+                    proportionForWidth(splitter, settings.fixed, hasLogTable(splitter))
+                } else {
+                    fitProportion(splitter, settings.maximum, settings.minimum) ?: return@mapNotNull null
+                }
+            GitSplitterWidth.prepare(splitter, proportion, ::canPrepareWidths, currentRoot, retainedWidths)
+        }
+    }
+
+    private fun canPrepareWidths(): Boolean = !isClosed() && LicenseChecker.isLicensedOrGrace()
+
+    private fun isClosed(): Boolean = disposed || project.isDisposed
+
+    private fun widthSplitters(root: Component): List<Splitter> =
+        AutoFitCalculator
+            .findAllOfType(root, Splitter::class.java)
+            .filterIsInstance<Splitter>()
+            .filter { it.width > 0 && it.firstComponent != null && it.secondComponent != null && it !in retainedWidths }
+
+    private fun hasLogTable(splitter: Splitter): Boolean =
+        AutoFitCalculator.findFirstOfType(splitter.firstComponent, JTable::class.java) != null
+
+    private fun proportionForWidth(
+        splitter: Splitter,
+        width: Int,
+        changesOnRight: Boolean,
+    ): Float {
+        val fraction = width.toFloat() / splitter.width.toFloat()
+        return if (changesOnRight) {
+            (1.0f - fraction).coerceIn(MIN_INNER_PROPORTION, MAX_INNER_PROPORTION)
+        } else {
+            fraction.coerceIn(MIN_OUTER_PROPORTION, MAX_OUTER_PROPORTION)
         }
     }
 
@@ -208,22 +211,21 @@ class GitPanelAutoFitManager(
         debounceTimer.stop()
     }
 
-    private fun findLogTabContent(): java.awt.Component? {
+    private fun findLogTabContent(onlyExisting: Boolean = false): Component? {
         val toolWindow =
             ToolWindowManager
                 .getInstance(project)
                 .getToolWindow(TOOL_WINDOW_ID)
                 ?: return null
-        return toolWindow
-            .contentManager
+        val manager = if (onlyExisting) toolWindow.contentManagerIfCreated ?: return null else toolWindow.contentManager
+        return manager
             .contents
             .firstOrNull { it.tabName == "Log" }
             ?.component
     }
 
-    private fun measureTreeMaxRowWidth(tree: JTree): Int = AutoFitCalculator.measureTreeMaxRowWidth(tree)
-
     override fun dispose() {
+        disposed = true
         removeExpansionListeners()
     }
 
