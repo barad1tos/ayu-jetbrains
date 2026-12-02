@@ -15,6 +15,7 @@ import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspaceWidth
 import dev.ayuislands.toolwindow.AutoFitCalculator
 import io.mockk.every
 import io.mockk.mockk
@@ -562,6 +563,29 @@ class GitPanelAutoFitManagerTest {
         }
     }
 
+    @Test
+    fun `legacy refresh waits for the prepared Git width to settle`() {
+        SwingUtilities.invokeAndWait {
+            every { LicenseChecker.isLicensedOrGrace() } returns true
+            val fixture = createAutoFitFixture()
+            realState.gitPanelWidthMode = PanelWidthMode.FIXED.name
+            realState.gitPanelFixedWidth = 300
+            val initial = fixture.splitter.proportion
+            val draft = WorkspaceWidth(PanelWidthMode.FIXED.name, minimum = 200, maximum = 500, fixed = 430)
+            val checkpoint = fixture.manager.prepareWidths(draft).single()
+
+            assertTrue(checkpoint.apply())
+            fixture.manager.apply()
+            assertEquals(1.0f - 0.43f, fixture.splitter.proportion)
+            assertEquals(300, realState.gitPanelFixedWidth)
+
+            checkpoint.restore()
+            assertEquals(initial, fixture.splitter.proportion)
+            fixture.manager.apply()
+            assertEquals(1.0f - 0.30f, fixture.splitter.proportion)
+        }
+    }
+
     private fun createAutoFitFixture(): AutoFitFixture {
         realState.gitPanelWidthMode = PanelWidthMode.AUTO_FIT.name
         realState.gitPanelAutoFitMaxWidth = 500
@@ -590,6 +614,7 @@ class GitPanelAutoFitManagerTest {
         val toolWindow =
             mockk<ToolWindow>(relaxed = true) {
                 every { this@mockk.contentManager } returns contentManager
+                every { this@mockk.contentManagerIfCreated } returns contentManager
             }
         every { toolWindowManager.getToolWindow("Version Control") } returns toolWindow
 
