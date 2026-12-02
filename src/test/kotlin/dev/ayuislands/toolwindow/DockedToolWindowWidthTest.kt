@@ -2,6 +2,7 @@ package dev.ayuislands.toolwindow
 
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ThreeComponentsSplitter
+import com.intellij.openapi.util.registry.RegistryValue
 import com.intellij.openapi.wm.ToolWindowAnchor
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ToolWindowType
@@ -11,6 +12,10 @@ import com.intellij.ui.content.ContentManager
 import com.intellij.util.messages.MessageBus
 import dev.ayuislands.commitpanel.CommitPanelAutoFitManager
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.projectview.ProjectViewScrollbarManager
+import dev.ayuislands.projectview.RootPathLease
+import dev.ayuislands.settings.AyuIslandsSettings
+import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceSurface
@@ -100,6 +105,7 @@ class DockedToolWindowWidthTest {
         SwingUtilities.invokeAndWait {
             val dock = Dock()
             val checkpoint = assertNotNull(dock.fitter.prepareDockedWidth(fixed(420)))
+            val competing = assertNotNull(dock.fitter.prepareDockedWidth(fixed(480)))
             val slot = assertNotNull(dock.splitter.firstComponent)
             val priorListeners = slot.componentListeners.size
 
@@ -107,6 +113,8 @@ class DockedToolWindowWidthTest {
             assertTrue(checkpoint.apply())
             assertEquals(420, dock.splitter.firstSize)
             assertEquals(310, dock.splitter.lastSize)
+            assertFailsWith<IllegalStateException> { dock.fitter.prepareDockedWidth(fixed(480)) }
+            assertFalse(competing.apply())
 
             dock.fitter.applyFixedWidth(480)
             verify(exactly = 0) { dock.window.stretchWidth(any()) }
@@ -181,6 +189,38 @@ class DockedToolWindowWidthTest {
     }
 
     @Test
+    fun `rollback can retry when the panel minimum temporarily excludes the old width`() {
+        SwingUtilities.invokeAndWait {
+            val dock = Dock()
+            val checkpoint = assertNotNull(dock.fitter.prepareDockedWidth(fixed(420)))
+            val minimum = dock.splitter.minSize
+            assertTrue(checkpoint.apply())
+            dock.splitter.minSize = 360
+            assertFailsWith<IllegalStateException> { checkpoint.restore() }
+            assertTrue(checkpoint.hasPending)
+            assertEquals(420, dock.width)
+
+            dock.splitter.minSize = minimum
+            checkpoint.restore()
+            assertEquals(300, dock.width)
+        }
+    }
+
+    @Test
+    fun `prepared width is rejected if the license is lost before writing`() {
+        SwingUtilities.invokeAndWait {
+            val dock = Dock()
+            var licensed = true
+            val owner = DockedWidthOwner({ dock.window }) { licensed }
+            val checkpoint = assertNotNull(owner.prepare { 420 })
+            licensed = false
+            assertNull(owner.prepare { 450 })
+            assertFalse(checkpoint.apply())
+            assertEquals(300, dock.width)
+        }
+    }
+
+    @Test
     fun `prepare never opens content and a shared sidebar has no writable slot`() {
         SwingUtilities.invokeAndWait {
             val dock = Dock()
@@ -201,7 +241,7 @@ class DockedToolWindowWidthTest {
     }
 
     @Test
-    fun `hidden floating and top panels have no horizontal docked slot`() {
+    fun `unsupported window layouts have no horizontal docked slot`() {
         SwingUtilities.invokeAndWait {
             val dock = Dock()
             every { dock.window.isVisible } returns false
@@ -212,7 +252,21 @@ class DockedToolWindowWidthTest {
             every { dock.window.type } returns ToolWindowType.DOCKED
             every { dock.window.anchor } returns ToolWindowAnchor.TOP
             assertNull(dock.fitter.prepareDockedWidth(fixed(450)))
+            every { dock.window.anchor } returns ToolWindowAnchor.LEFT
+            dock.splitter.orientation = true
+            assertNull(dock.fitter.prepareDockedWidth(fixed(450)))
             assertEquals(300, dock.splitter.firstSize)
+        }
+    }
+
+    @Test
+    fun `current width and panels without bounds need no prepared change`() {
+        SwingUtilities.invokeAndWait {
+            val dock = Dock()
+            assertNull(dock.fitter.prepareDockedWidth(fixed(300)))
+            assertNotNull(dock.splitter.firstComponent).setSize(0, 500)
+            assertNull(dock.fitter.prepareDockedWidth(fixed(450)))
+            assertEquals(300, dock.width)
         }
     }
 
@@ -221,6 +275,7 @@ class DockedToolWindowWidthTest {
         SwingUtilities.invokeAndWait {
             val dock = Dock()
             val checkpoint = assertNotNull(dock.fitter.prepareDockedWidth(fixed(420)))
+            assertFailsWith<IllegalStateException> { checkpoint.commit() }
             checkpoint.restore()
             assertEquals(300, dock.splitter.firstSize)
             assertFailsWith<IllegalStateException> { checkpoint.apply() }
@@ -238,6 +293,17 @@ class DockedToolWindowWidthTest {
 
             assertFalse(checkpoint.apply())
             assertEquals(300, dock.splitter.firstSize)
+        }
+    }
+
+    @Test
+    fun `a user resize before the prepared write disqualifies the old size`() {
+        SwingUtilities.invokeAndWait {
+            val dock = Dock()
+            val checkpoint = assertNotNull(dock.fitter.prepareDockedWidth(fixed(420)))
+            dock.width = 355
+            assertFalse(checkpoint.apply())
+            assertEquals(355, dock.width)
         }
     }
 
@@ -278,33 +344,41 @@ class DockedToolWindowWidthTest {
 
             assertEquals(460, dock.splitter.firstSize)
             assertEquals(DockedWidthOwner.Phase.ACCEPTED, checkpoint.phase)
+            assertFailsWith<IllegalStateException> { checkpoint.restore() }
             assertNotNull(dock.fitter.prepareDockedWidth(fixed(500)))
         }
     }
 
     @Test
-    fun `Workspace journals the docked change before resizing the Commit panel`() {
+    fun `Workspace journals the Commit width and restores it on abort`() = verifyJournaledWidth(WorkspaceSurface.COMMIT)
+
+    @Test
+    fun `Workspace journals the Project width and preserves a later manual resize`() =
+        verifyJournaledWidth(WorkspaceSurface.PROJECT)
+
+    private fun verifyJournaledWidth(surface: WorkspaceSurface) {
         val bus = mockk<MessageBus>(relaxed = true)
         every { project.messageBus } returns bus
-        mockkObject(LicenseChecker)
+        mockkObject(LicenseChecker, AyuIslandsSettings.Companion)
         try {
             every { LicenseChecker.isLicensedOrGrace() } returns true
+            every { AyuIslandsSettings.getInstance() } returns mockk { every { state } returns AyuIslandsState() }
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
                 StudioAppearanceStore(openStudioFiles(directory)).use { store ->
-                    runBlocking { journalCommitWidth(store, io) }
+                    runBlocking { journalWidth(surface, store, io) }
                 }
             }
         } finally {
-            unmockkObject(LicenseChecker)
+            unmockkObject(LicenseChecker, AyuIslandsSettings.Companion)
         }
     }
 
-    private suspend fun journalCommitWidth(
+    private suspend fun journalWidth(
+        surface: WorkspaceSurface,
         store: StudioAppearanceStore,
         io: CoroutineDispatcher,
     ) {
         val base = catalogTestDocument()
-        val surface = WorkspaceSurface.COMMIT
         val workspace = base.shared.workspace
         val initialMode =
             StudioWorkspaceEditing.edits(workspace, WorkspacePanelEvent.Mode(surface, PanelWidthMode.FIXED)).single()
@@ -320,7 +394,7 @@ class DockedToolWindowWidthTest {
         assertEquals(JournalResult.Acknowledged, store.finishAccepted(initial))
         val candidate =
             before.copy(
-                header = before.header.copy(revision = 1, transactionId = "docked-commit-width"),
+                header = before.header.copy(revision = 1, transactionId = "docked-width"),
                 shared = before.shared.copy(workspace = edited),
             )
         val plan = startup.copy(owners = StudioList(listOf(EffectOwner.WORKSPACE)))
@@ -328,13 +402,16 @@ class DockedToolWindowWidthTest {
         val work = StudioOwnerWork(pending)
         val journal = StudioOwnerJournal(store, io)
         val edt = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher()
-        val (dock, commit) = withContext(edt) { Dock(windowId = "Commit") to CommitPanelAutoFitManager(project) }
+        val isProject = surface == WorkspaceSurface.PROJECT
+        val (dock, targets) = withContext(edt) { dockedTargets(isProject) }
+        val previousWidth = withContext(edt) { dock.width }
+        val nativeField = if (isProject) "WIDTH_LAST_SIZE" else "WIDTH_FIRST_SIZE"
         try {
             val baseLease = mockk<StudioApplyLease>()
             val leases =
                 StudioApplyLeases(acquire = { baseLease }, recover = { _, _ -> null }).withWorkspaceEffects(
                     nativeDispatcher = edt,
-                    observeTargets = { StudioWorkspaceOperation.Targets(emptyList(), emptyList(), listOf(commit)) },
+                    observeTargets = { targets },
                     isLicensed = { true },
                     observeProcess = { Result.success(StudioProcess(521, Instant.EPOCH)) },
                 )
@@ -362,10 +439,11 @@ class DockedToolWindowWidthTest {
                         val receipts = withContext(io) { assertIs<StoreLoad.Recovering>(store.load()).journal.receipts }
                         receipts.singleOrNull()?.let { receipt ->
                             assertTrue(SwingUtilities.isEventDispatchThread())
-                            assertEquals(300, dock.splitter.firstSize)
-                            assertEquals("WIDTH_FIRST_SIZE", receipt.identity.field)
+                            assertEquals(previousWidth, dock.width)
+                            assertEquals(nativeField, receipt.identity.field)
                             assertEquals(RestoreStatus.PENDING, receipt.status)
-                            assertEquals(RawValue.Integer(300), StudioNativeEvidence.readValue(receipt.before))
+                            val recordedWidth = StudioNativeEvidence.readValue(receipt.before)
+                            assertEquals(RawValue.Integer(previousWidth), recordedWidth)
                             assertEquals(RawValue.Integer(430), StudioNativeEvidence.readValue(receipt.lastWritten))
                             checkedBeforeWrite = true
                         }
@@ -377,21 +455,39 @@ class DockedToolWindowWidthTest {
             assertTrue(checkedBeforeWrite)
             val observed = work.journal.receipts.single()
             assertEquals(RestoreStatus.OWNED, observed.status)
-            withContext(edt) { assertEquals(430, dock.splitter.firstSize) }
+            withContext(edt) {
+                assertEquals(430, dock.width)
+                if (isProject) dock.width = 355
+            }
             assertEquals(OwnerRollback.Settled, journal.rollback(work))
-            withContext(edt) { assertEquals(300, dock.splitter.firstSize) }
+            withContext(edt) { assertEquals(if (isProject) 355 else previousWidth, dock.width) }
             assertEquals(JournalResult.Acknowledged, store.finishRollback(pending.token))
             assertEquals(StoreLoad.Ready(before), store.load())
         } finally {
-            withContext(edt) { commit.dispose() }
+            withContext(edt) {
+                targets.projects.forEach(ProjectViewScrollbarManager::dispose)
+                targets.commits.forEach(CommitPanelAutoFitManager::dispose)
+            }
         }
     }
+
+    private fun dockedTargets(projectView: Boolean): Pair<Dock, StudioWorkspaceOperation.Targets> =
+        if (projectView) {
+            val registry = mockk<RegistryValue>(relaxed = true)
+            val dock = Dock(ToolWindowAnchor.RIGHT)
+            val projectViewManager = ProjectViewScrollbarManager(project, RootPathLease()) { registry }
+            dock to StudioWorkspaceOperation.Targets(emptyList(), listOf(projectViewManager))
+        } else {
+            val dock = Dock(windowId = "Commit")
+            val commitManager = CommitPanelAutoFitManager(project)
+            dock to StudioWorkspaceOperation.Targets(emptyList(), emptyList(), listOf(commitManager))
+        }
 
     private fun StudioFields.replacing(field: StudioField): StudioFields =
         copy(records = StudioList(records.map { if (it.key == field.key) field else it }))
 
     private inner class Dock(
-        dockSide: ToolWindowAnchor = ToolWindowAnchor.LEFT,
+        private val dockSide: ToolWindowAnchor = ToolWindowAnchor.LEFT,
         windowId: String = "Project",
     ) {
         private val left = JPanel()
@@ -413,6 +509,12 @@ class DockedToolWindowWidthTest {
                 every { component } returns if (dockSide == ToolWindowAnchor.LEFT) left else right
             }
         val fitter = ToolWindowAutoFitter(project, windowId, 253)
+
+        var width: Int
+            get() = if (dockSide == ToolWindowAnchor.LEFT) splitter.firstSize else splitter.lastSize
+            set(value) {
+                if (dockSide == ToolWindowAnchor.LEFT) splitter.firstSize = value else splitter.lastSize = value
+            }
 
         init {
             every { manager.toolWindowIdSet } returns setOf(windowId)
