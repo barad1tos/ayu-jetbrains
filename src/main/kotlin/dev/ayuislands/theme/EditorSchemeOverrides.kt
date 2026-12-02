@@ -58,6 +58,10 @@ internal object EditorSchemeOverrides {
         val metadataValue: String?,
     )
 
+    internal fun interface PreparedOverride {
+        fun apply(): OverrideWriteResult
+    }
+
     internal class PreviewCheckpoint(
         val original: SchemeCheckpoint,
         val expected: MutableMap<SchemeEntry, CheckpointEntry>,
@@ -77,7 +81,7 @@ internal object EditorSchemeOverrides {
         key: ColorKey,
         value: Color?,
     ) {
-        write(scheme, owner, SchemeEntry.ColorEntry(key), SchemeValue.ColorValue(value))
+        OverrideWrites.write(scheme, owner, SchemeEntry.ColorEntry(key), SchemeValue.ColorValue(value))
     }
 
     fun writeAttributes(
@@ -86,12 +90,30 @@ internal object EditorSchemeOverrides {
         key: TextAttributesKey,
         value: TextAttributes?,
     ): OverrideWriteResult =
-        write(
+        OverrideWrites.write(
             scheme,
             owner,
             SchemeEntry.AttributesEntry(key),
             SchemeValue.AttributesValue(value?.clone()),
         )
+
+    /** Capture a color override without writing the scheme or claiming the key. */
+    fun prepareColorOverride(
+        scheme: EditorColorsScheme,
+        owner: EditorSchemeOwner,
+        key: ColorKey,
+        value: Color?,
+    ): PreparedOverride =
+        OverrideWrites.prepare(scheme, owner, SchemeEntry.ColorEntry(key), SchemeValue.ColorValue(value))
+
+    /** Capture an attribute override without writing the scheme or claiming the key. */
+    fun prepareAttributeOverride(
+        scheme: EditorColorsScheme,
+        owner: EditorSchemeOwner,
+        key: TextAttributesKey,
+        value: TextAttributes?,
+    ): PreparedOverride =
+        OverrideWrites.prepare(scheme, owner, SchemeEntry.AttributesEntry(key), SchemeValue.AttributesValue(value))
 
     fun restore(
         scheme: EditorColorsScheme,
@@ -701,66 +723,130 @@ internal object EditorSchemeOverrides {
         }
     }
 
-    private fun write(
-        scheme: EditorColorsScheme,
-        owner: EditorSchemeOwner,
-        entry: SchemeEntry,
-        value: SchemeValue,
-    ): OverrideWriteResult {
-        synchronized(lock) {
-            checkpoints.prepare()
-            hydrate(scheme, entry)
-            return when (val state = states[scheme]?.get(entry)) {
-                null -> {
-                    val original = read(scheme, entry, isBaseline = true)
-                    val owned = OverrideState.Owned(owner, original, value.snapshot())
-                    val desired = CheckpointEntry(value.snapshot(), owned, OverrideCodec.encode(owned))
-                    if (checkpoints.mutate(
-                            scheme,
-                            entry,
-                            desired,
-                        )
-                    ) {
-                        OverrideWriteResult.APPLIED
-                    } else {
-                        OverrideWriteResult.RELINQUISHED
+    private object OverrideWrites {
+        fun prepare(
+            scheme: EditorColorsScheme,
+            owner: EditorSchemeOwner,
+            entry: SchemeEntry,
+            value: SchemeValue,
+        ): PreparedOverride =
+            synchronized(lock) {
+                val before = observeOverride(scheme, owner, entry, qualifyInherited = true)
+                val plan = planOverride(owner, value, before)
+                PreparedOverride {
+                    synchronized(lock) {
+                        checkpoints.prepare()
+                        val metadata = scheme.metaProperties.getProperty(entry.metadataKey)
+                        val unchanged =
+                            metadata == before.metadata &&
+                                observeOverride(
+                                    scheme,
+                                    owner,
+                                    entry,
+                                    qualifyInherited = true,
+                                    metadata = metadata,
+                                ) == before
+                        if (unchanged) {
+                            applyOverride(scheme, entry, before.state, plan)
+                        } else {
+                            OverrideWriteResult.SKIPPED
+                        }
                     }
                 }
-
-                is OverrideState.Relinquished -> OverrideWriteResult.RELINQUISHED
-                is OverrideState.Owned -> updateOwned(scheme, owner, entry, value, state)
             }
-        }
-    }
 
-    private fun updateOwned(
-        scheme: EditorColorsScheme,
-        owner: EditorSchemeOwner,
-        entry: SchemeEntry,
-        value: SchemeValue,
-        state: OverrideState.Owned,
-    ): OverrideWriteResult {
-        if (state.owner != owner) {
-            log.warn("Skipping editor scheme override because $entry is already owned by ${state.owner}")
-            return OverrideWriteResult.SKIPPED
-        }
-        val current = snapshotEntry(scheme, entry)
-        val updated =
-            if (read(scheme, entry) != state.lastWritten) {
-                OverrideState.Relinquished(owner)
-            } else {
-                state.copy(lastWritten = value.snapshot())
+        fun write(
+            scheme: EditorColorsScheme,
+            owner: EditorSchemeOwner,
+            entry: SchemeEntry,
+            value: SchemeValue,
+        ): OverrideWriteResult =
+            synchronized(lock) {
+                checkpoints.prepare()
+                val before = observeOverride(scheme, owner, entry)
+                applyOverride(scheme, entry, before.state, planOverride(owner, value, before))
             }
-        val desired =
-            CheckpointEntry(
-                if (updated is OverrideState.Owned) value.snapshot() else current.directValue,
-                updated,
-                OverrideCodec.encode(updated),
+
+        private data class OverrideObservation(
+            val state: OverrideState?,
+            val metadata: String?,
+            val directValue: SchemeValue?,
+            val effectiveValue: SchemeValue?,
+        )
+
+        private data class OverridePlan(
+            val desired: CheckpointEntry?,
+            val result: OverrideWriteResult,
+        )
+
+        private fun observeOverride(
+            scheme: EditorColorsScheme,
+            owner: EditorSchemeOwner,
+            entry: SchemeEntry,
+            qualifyInherited: Boolean = false,
+            metadata: String? = scheme.metaProperties.getProperty(entry.metadataKey),
+        ): OverrideObservation {
+            val state = states[scheme]?.get(entry)?.snapshot() ?: OverrideMetadata.decode(metadata)
+            val ownedByCaller = state is OverrideState.Owned && state.owner == owner
+            val directValue =
+                if (state == null || ownedByCaller) {
+                    read(scheme, entry, isBaseline = true).snapshot()
+                } else {
+                    null
+                }
+            val inherited = directValue == SchemeValue.InheritedColor || directValue == SchemeValue.InheritedAttributes
+            return OverrideObservation(
+                state,
+                metadata,
+                directValue,
+                effectiveValue = if (ownedByCaller || (qualifyInherited && inherited)) read(scheme, entry) else null,
             )
-        return if (checkpoints.mutate(scheme, entry, desired) && updated is OverrideState.Owned) {
-            OverrideWriteResult.APPLIED
-        } else {
-            OverrideWriteResult.RELINQUISHED
+        }
+
+        private fun planOverride(
+            owner: EditorSchemeOwner,
+            value: SchemeValue,
+            before: OverrideObservation,
+        ): OverridePlan {
+            val next =
+                when (val state = before.state) {
+                    null -> OverrideState.Owned(owner, checkNotNull(before.directValue), value.snapshot())
+                    is OverrideState.Relinquished -> return OverridePlan(null, OverrideWriteResult.RELINQUISHED)
+                    is OverrideState.Owned -> {
+                        if (state.owner != owner) return OverridePlan(null, OverrideWriteResult.SKIPPED)
+                        if (before.effectiveValue == state.lastWritten) {
+                            state.copy(lastWritten = value.snapshot())
+                        } else {
+                            OverrideState.Relinquished(owner)
+                        }
+                    }
+                }
+            val directValue = (next as? OverrideState.Owned)?.lastWritten ?: checkNotNull(before.directValue)
+            val desired = CheckpointEntry(directValue, next, OverrideCodec.encode(next))
+            val result =
+                if (next is OverrideState.Owned) OverrideWriteResult.APPLIED else OverrideWriteResult.RELINQUISHED
+            return OverridePlan(desired, result)
+        }
+
+        private fun applyOverride(
+            scheme: EditorColorsScheme,
+            entry: SchemeEntry,
+            previousState: OverrideState?,
+            plan: OverridePlan,
+        ): OverrideWriteResult {
+            if (previousState != null) {
+                states.getOrPut(scheme) { mutableMapOf() }.putIfAbsent(entry, previousState)
+            }
+            if (plan.result == OverrideWriteResult.SKIPPED) {
+                val existingOwner = previousState?.owner
+                log.warn("Skipping editor scheme override because $entry is already owned by $existingOwner")
+            }
+            val desired = plan.desired ?: return plan.result
+            return if (checkpoints.mutate(scheme, entry, desired)) {
+                plan.result
+            } else {
+                OverrideWriteResult.RELINQUISHED
+            }
         }
     }
 
@@ -948,11 +1034,9 @@ internal object EditorSchemeOverrides {
         fun read(
             scheme: EditorColorsScheme,
             entry: SchemeEntry,
-        ): OverrideState? =
-            scheme.metaProperties
-                .getProperty(entry.metadataKey)
-                .takeIf { it?.contains(';') == true }
-                ?.let(OverrideCodec::decode)
+        ): OverrideState? = decode(scheme.metaProperties.getProperty(entry.metadataKey))
+
+        fun decode(value: String?): OverrideState? = value?.takeIf { it.contains(';') }?.let(OverrideCodec::decode)
     }
 
     internal sealed interface SchemeEntry {

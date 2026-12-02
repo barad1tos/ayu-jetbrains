@@ -73,6 +73,126 @@ class EditorSchemeOverridesTest {
     }
 
     @Test
+    fun `prepared color override waits for apply and preserves its previous owner baseline`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        EditorSchemeOverrides.writeColor(target, elementOwner, colorKey, Color.ORANGE)
+        val before = Properties().apply { putAll(target.metaProperties) }
+        EditorSchemeOverrides.reset()
+
+        val prepared =
+            EditorSchemeOverrides.prepareColorOverride(
+                target,
+                elementOwner,
+                colorKey,
+                Color.YELLOW,
+            )
+
+        assertEquals(Color.ORANGE, colors[colorKey])
+        assertEquals(before, target.metaProperties)
+        assertEquals(OverrideWriteResult.APPLIED, prepared.apply())
+        assertEquals(Color.YELLOW, colors[colorKey])
+
+        EditorSchemeOverrides.reset()
+        EditorSchemeOverrides.restore(target, elementOwner)
+
+        assertEquals(Color.RED, colors[colorKey])
+        assertTrue(target.metaProperties.isEmpty)
+    }
+
+    @Test
+    fun `prepared override leaves a color changed after preparation untouched`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        val prepared =
+            EditorSchemeOverrides.prepareColorOverride(
+                target,
+                elementOwner,
+                colorKey,
+                Color.ORANGE,
+            )
+        assertEquals(Color.RED, colors[colorKey])
+        assertTrue(target.metaProperties.isEmpty)
+
+        colors[colorKey] = Color.GREEN
+        assertEquals(OverrideWriteResult.SKIPPED, prepared.apply())
+
+        assertEquals(Color.GREEN, colors[colorKey])
+        assertTrue(target.metaProperties.isEmpty)
+        assertFalse(EditorSchemeOverrides.hasState(target, elementOwner))
+    }
+
+    @Test
+    fun `prepared attributes retain the value selected at preparation`() {
+        val original = TextAttributes().apply { foregroundColor = Color.RED }
+        val attributes = mutableMapOf<TextAttributesKey, TextAttributes?>(attributesKey to original)
+        val target = scheme(attributes = attributes)
+        val requested = TextAttributes().apply { foregroundColor = Color.ORANGE }
+        val prepared = EditorSchemeOverrides.prepareAttributeOverride(target, elementOwner, attributesKey, requested)
+
+        requested.foregroundColor = Color.GREEN
+        assertEquals(Color.RED, attributes[attributesKey]?.foregroundColor)
+        assertTrue(target.metaProperties.isEmpty)
+        assertEquals(OverrideWriteResult.APPLIED, prepared.apply())
+
+        assertEquals(Color.ORANGE, attributes[attributesKey]?.foregroundColor)
+        EditorSchemeOverrides.restore(target, elementOwner)
+        assertEquals(Color.RED, attributes[attributesKey]?.foregroundColor)
+    }
+
+    @Test
+    fun `prepared attributes leave a later inherited style visible`() {
+        val parentStyle = TextAttributes().apply { backgroundColor = Color.RED }
+        val inherited = mutableMapOf(attributesKey to parentStyle)
+        val attributes = mutableMapOf<TextAttributesKey, TextAttributes?>()
+        val target = scheme(attributes = attributes, inheritedAttributes = inherited)
+        val requested =
+            requireNotNull(target.getAttributes(attributesKey)).clone().apply {
+                foregroundColor = Color.ORANGE
+            }
+        val prepared = EditorSchemeOverrides.prepareAttributeOverride(target, elementOwner, attributesKey, requested)
+
+        parentStyle.backgroundColor = Color.GREEN
+
+        assertEquals(OverrideWriteResult.SKIPPED, prepared.apply())
+        assertTrue(attributes.isEmpty())
+        assertTrue(target.metaProperties.isEmpty)
+        assertEquals(Color.GREEN, target.getAttributes(attributesKey)?.backgroundColor)
+    }
+
+    @Test
+    fun `prepared override preserves a later opaque metadata value`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        val prepared = EditorSchemeOverrides.prepareColorOverride(target, elementOwner, colorKey, Color.ORANGE)
+        val metadataKey = EditorSchemeOverrides.SchemeEntry.ColorEntry(colorKey).metadataKey
+        val foreign = "foreign|opaque;future"
+        target.metaProperties.setProperty(metadataKey, foreign)
+
+        assertEquals(OverrideWriteResult.SKIPPED, prepared.apply())
+
+        assertEquals(Color.RED, colors[colorKey])
+        assertEquals(foreign, target.metaProperties.getProperty(metadataKey))
+    }
+
+    @Test
+    fun `prepared color does not replace another feature's override`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        EditorSchemeOverrides.writeColor(target, EditorSchemeOwner.AlwaysOn, colorKey, Color.ORANGE)
+        val before = Properties().apply { putAll(target.metaProperties) }
+
+        val prepared = EditorSchemeOverrides.prepareColorOverride(target, elementOwner, colorKey, Color.YELLOW)
+        assertEquals(OverrideWriteResult.SKIPPED, prepared.apply())
+
+        assertEquals(Color.ORANGE, colors[colorKey])
+        assertEquals(before, target.metaProperties)
+        assertFalse(EditorSchemeOverrides.hasState(target, elementOwner))
+        EditorSchemeOverrides.restore(target, EditorSchemeOwner.AlwaysOn)
+        assertEquals(Color.RED, colors[colorKey])
+    }
+
+    @Test
     fun `abort restores the previous owned color and its reload metadata`() {
         val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
         val target = scheme(colors = colors)
