@@ -110,6 +110,38 @@ class EditorSchemeOverridesTest {
     }
 
     @Test
+    fun `a prepared write leaves the previous owner usable when publishing metadata fails`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        var shouldFail = false
+        val properties =
+            object : Properties() {
+                override fun setProperty(
+                    key: String,
+                    value: String,
+                ): Any? {
+                    check(!shouldFail) { "Interrupted before publishing editor metadata" }
+                    return super.setProperty(key, value)
+                }
+            }
+        every { target.metaProperties } returns properties
+        EditorSchemeOverrides.writeColor(target, elementOwner, colorKey, Color.ORANGE)
+        val prepared = EditorSchemeOverrides.prepareColorOverride(target, elementOwner, colorKey, Color.YELLOW)
+        val recovery = assertIs<Recovery.Record>(prepared.recovery)
+
+        shouldFail = true
+        assertFailsWith<IllegalStateException> { prepared.apply() }
+        shouldFail = false
+        assertEquals(Color.ORANGE, colors[colorKey])
+        assertEquals(recovery.before.metadata, properties.getProperty(recovery.metadataKey))
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(target, recovery))
+
+        EditorSchemeOverrides.restore(target, elementOwner)
+        assertEquals(Color.RED, colors[colorKey])
+        assertTrue(properties.isEmpty)
+    }
+
+    @Test
     fun `recovery leaves the previous owner usable after a metadata setter fails`() {
         for (afterWrite in listOf(false, true)) {
             verifyMetadataRecovery(afterWrite)

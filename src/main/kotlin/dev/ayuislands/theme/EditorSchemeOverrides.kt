@@ -370,16 +370,18 @@ internal object EditorSchemeOverrides {
             return true
         }
 
-        // Journaled and scoped writes publish ownership before a value can outlive its cleanup baseline.
+        // An interrupted journaled metadata write must leave the previous live owner usable.
         private fun writeOrder(
             persistMetadataFirst: Boolean,
             scoped: Boolean,
             state: OverrideState?,
         ): List<RestoreComponent> =
-            if (persistMetadataFirst || (scoped && state is OverrideState.Owned)) {
-                listOf(RestoreComponent.OWNERSHIP, RestoreComponent.METADATA, RestoreComponent.VALUE)
-            } else {
-                RestoreComponent.entries
+            when {
+                persistMetadataFirst ->
+                    listOf(RestoreComponent.METADATA, RestoreComponent.OWNERSHIP, RestoreComponent.VALUE)
+                scoped && state is OverrideState.Owned ->
+                    listOf(RestoreComponent.OWNERSHIP, RestoreComponent.METADATA, RestoreComponent.VALUE)
+                else -> RestoreComponent.entries
             }
 
         private inner class RefreshCheckpoint(
