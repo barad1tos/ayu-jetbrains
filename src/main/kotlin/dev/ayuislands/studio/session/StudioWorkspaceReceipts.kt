@@ -58,12 +58,19 @@ internal object StudioWorkspaceReceipts {
     ): Boolean {
         val identity = receipt.identity
         val ordinal = identity.resource.substringAfterLast('/').toIntOrNull() ?: return false
-        return receipt.owner == EffectOwner.WORKSPACE &&
-            identity.ownerToken == ownerToken &&
-            ordinal >= 0 &&
+        return ordinal >= 0 &&
             identity.resource == "$ownerToken/$ordinal" &&
-            receipt.id == receiptId(identity)
+            matchesIdentity(receipt, identity.copy(ownerToken = ownerToken))
     }
+
+    fun matchesIdentity(
+        receipt: PortableReceipt,
+        expected: NativeFieldIdentity,
+    ): Boolean =
+        expected.ownerToken.isNotBlank() &&
+            receipt.owner == EffectOwner.WORKSPACE &&
+            receipt.identity == expected &&
+            receipt.id == receiptId(expected)
 
     private fun receiptId(identity: NativeFieldIdentity): String =
         "${identity.ownerToken}/${identity.resource}/${identity.field}"
