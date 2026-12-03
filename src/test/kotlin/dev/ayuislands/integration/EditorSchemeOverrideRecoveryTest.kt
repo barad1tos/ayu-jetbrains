@@ -28,6 +28,8 @@ import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.studio.StudioApplication
+import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.catalogTestWork
 import dev.ayuislands.studio.model.AcceptanceLease
@@ -52,11 +54,13 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.OwnerAcceptance
 import dev.ayuislands.studio.session.OwnerApply
 import dev.ayuislands.studio.session.OwnerRollback
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioApplySettlement
 import dev.ayuislands.studio.session.StudioEditorSchemeDomain
 import dev.ayuislands.studio.session.StudioEditorSchemeFiles
 import dev.ayuislands.studio.session.StudioEditorSchemeOperation
@@ -73,6 +77,9 @@ import dev.ayuislands.studio.session.prepareAccentEditorPalette
 import dev.ayuislands.studio.session.withAccent
 import dev.ayuislands.studio.session.withSyntax
 import dev.ayuislands.studio.session.withVcs
+import dev.ayuislands.syntax.FontStyleOverride
+import dev.ayuislands.syntax.PrimitiveCategory
+import dev.ayuislands.syntax.SyntaxIntensityService
 import dev.ayuislands.syntax.SyntaxPreparedChanges
 import dev.ayuislands.syntax.SyntaxPreset
 import dev.ayuislands.syntax.SyntaxSchemeChange
@@ -530,6 +537,111 @@ class EditorSchemeOverrideRecoveryTest {
         val candidate = document.copy(shared = document.shared.copy(plugins = patched))
         return StudioTargets.replace(candidate, StudioTarget.Global, accepted)
     }
+
+    @Test
+    fun studioSyntaxPublishesAcceptedFonts(): Unit =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val service = SyntaxIntensityService()
+            val directory = temporaryFolder.newFolder("syntax-fonts").toPath()
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                    seed(store, initial)
+                    val candidate = withSyntaxFont(nextDocument(initial), FontStyleOverride.BOLD)
+                    val leases = syntaxFontLeases(service, io)
+                    val work = prepare(store, initial, candidate, EffectOwner.SYNTAX)
+                    val lease = leases.acquire(effectPlan(initial, candidate, EffectOwner.SYNTAX))
+                    val journal = StudioOwnerJournal(store, io)
+                    assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                    assertNull(service.replacementFontType("Swift", PrimitiveCategory.OPERATOR))
+                    assertIs<CommitResult.Committed>(store.commit(work.journal.token, candidate.runtime))
+                    assertNull(service.replacementFontType("Swift", PrimitiveCategory.OPERATOR))
+                    val acceptance = StudioApplySettlement(store, journal, io, work, release = lease::release)
+                    assertIs<ApplySettlement.Accepted>(acceptance.settle())
+                    assertEquals(Font.BOLD, service.replacementFontType("Swift", PrimitiveCategory.OPERATOR))
+
+                    val abandoned = withSyntaxFont(nextDocument(candidate), FontStyleOverride.ITALIC)
+                    val next = prepare(store, candidate, abandoned, EffectOwner.SYNTAX)
+                    val nextLease = leases.acquire(effectPlan(candidate, abandoned, EffectOwner.SYNTAX))
+                    assertEquals(OwnerApply.Completed, journal.apply(next, nextLease::qualifies, nextLease::capture))
+                    val cancellation = StudioApplySettlement(store, journal, io, next, release = nextLease::release)
+                    assertEquals(ApplySettlement.NotAccepted, cancellation.settle())
+                    assertEquals(Font.BOLD, service.replacementFontType("Swift", PrimitiveCategory.OPERATOR))
+                }
+            }
+        }
+
+    @Test
+    fun studioSyntaxRestoresAcceptedFonts(): Unit =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val service = SyntaxIntensityService()
+            val directory = temporaryFolder.newFolder("syntax-fonts-restart").toPath()
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                    seed(store, initial)
+                    val candidate = withSyntaxFont(nextDocument(initial), FontStyleOverride.BOLD)
+                    val work = prepare(store, initial, candidate, EffectOwner.SYNTAX)
+                    val plan = effectPlan(initial, candidate, EffectOwner.SYNTAX)
+                    val lease = syntaxFontLeases(service, io).acquire(plan)
+                    val journal = StudioOwnerJournal(store, io)
+                    assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                    assertIs<CommitResult.Committed>(store.commit(work.journal.token, candidate.runtime))
+                    assertNull(service.replacementFontType("Swift", PrimitiveCategory.OPERATOR))
+                }
+
+                val recovered = startSyntaxApplication(directory, io, service)
+                assertEquals(Font.BOLD, service.replacementFontType("Swift", PrimitiveCategory.OPERATOR))
+                recovered.close()
+
+                val restartedService = SyntaxIntensityService()
+                val restarted = startSyntaxApplication(directory, io, restartedService)
+                assertEquals(Font.BOLD, restartedService.replacementFontType("Swift", PrimitiveCategory.OPERATOR))
+                restarted.close()
+            }
+        }
+
+    private suspend fun startSyntaxApplication(
+        directory: Path,
+        io: CoroutineDispatcher,
+        service: SyntaxIntensityService,
+    ): StudioApplication {
+        val application =
+            StudioApplication(
+                openStore = { StudioAppearanceStore(openStudioFiles(directory)) },
+                optionsDirectory = configDirectory,
+                userHome = configDirectory.toString(),
+                ioDispatcher = io,
+                observeApply = { _, _ -> error("Startup must use the accepted document") },
+                applyLeases = syntaxFontLeases(service, io),
+                transactionId = { UUID.randomUUID().toString() },
+            )
+        assertIs<StudioApplicationState.Ready>(application.start())
+        return application
+    }
+
+    private fun withSyntaxFont(
+        document: StudioDocument,
+        style: FontStyleOverride,
+    ): StudioDocument {
+        val draft = catalogTestWork(document).drafts.single()
+        val custom = StudioSyntaxEditing.edit(draft, StudioSyntaxEdit.Preset(SyntaxPreset.CUSTOM))
+        val edit = StudioSyntaxEdit.Style("Swift", PrimitiveCategory.OPERATOR, style)
+        val appearance = StudioSyntaxEditing.edit(custom, edit).appearance
+        val accepted = document.currents.global.copy(appearance = appearance)
+        return StudioTargets.replace(document, StudioTarget.Global, accepted)
+    }
+
+    private fun syntaxFontLeases(
+        service: SyntaxIntensityService,
+        io: CoroutineDispatcher,
+    ): StudioApplyLeases =
+        testLeases().withSyntax(
+            editorEdt,
+            editorSchemes(scheme, io),
+            observeEntitlement = { LicenseEntitlement.LICENSED },
+            publishStyles = service::publishAcceptedFontStyles,
+        ) { _, _, _ -> SyntaxPreparedChanges(emptyList(), emptyMap()) }
 
     @Test
     fun studioVcsApplyWritesOnlyTheSelectedAyuSchemeAndRollsBack() = verifyVcsApply(alreadyOwned = false)
