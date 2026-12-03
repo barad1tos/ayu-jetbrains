@@ -58,8 +58,96 @@ internal object EditorSchemeOverrides {
         val metadataValue: String?,
     )
 
-    internal fun interface PreparedOverride {
-        fun apply(): OverrideWriteResult
+    internal class PreparedOverride(
+        val recovery: Recovery.Record?,
+        private val write: () -> OverrideWriteResult,
+    ) {
+        fun apply(): OverrideWriteResult = write()
+    }
+
+    internal object Recovery {
+        data class Cell(
+            val directValue: String,
+            val metadata: String?,
+        )
+
+        data class Record(
+            val metadataKey: String,
+            val before: Cell,
+            val written: Cell,
+        )
+
+        enum class Status { RESTORED, OWNED, FOREIGN }
+
+        fun classify(
+            record: Record,
+            current: Cell,
+        ): Status =
+            when (current) {
+                record.before -> Status.RESTORED
+                record.written -> Status.OWNED
+                // A metadata-first apply or a value-first rollback can stop between writes.
+                record.before.copy(metadata = record.written.metadata) -> Status.OWNED
+                else -> Status.FOREIGN
+            }
+
+        /** Restore the entry on a scheme whose identity has already been qualified by the caller. */
+        fun restore(
+            scheme: AbstractColorsScheme,
+            record: Record,
+        ): Status =
+            synchronized(lock) {
+                val entry =
+                    requireNotNull(
+                        record.metadataKey.takeIf { it.startsWith(METADATA_PREFIX) }?.let(SchemeEntry::fromMetadataKey),
+                    ) { "Invalid editor override recovery key" }
+                val current = observe(scheme, entry)
+                val status = classify(record, current)
+                if (status != Status.OWNED) return status
+
+                val baseline = OverrideMetadata.decode(record.before.metadata)
+                val cached = states[scheme]?.get(entry)
+                if (
+                    cached != null &&
+                    cached != baseline &&
+                    cached != OverrideMetadata.decode(record.written.metadata)
+                ) {
+                    return Status.FOREIGN
+                }
+                val desired =
+                    CheckpointEntry(
+                        OverrideCodec.decodeValue(record.before.directValue),
+                        baseline,
+                        record.before.metadata,
+                    )
+                scheme.setSaveNeeded(true)
+                if (current.directValue != record.before.directValue) {
+                    writeComponent(scheme, entry, desired, RestoreComponent.VALUE)
+                }
+                val afterValue = observe(scheme, entry)
+                if (classify(record, afterValue) == Status.FOREIGN) return Status.FOREIGN
+                check(afterValue.directValue == record.before.directValue) {
+                    "Could not restore editor value for ${entry.metadataKey}"
+                }
+                // Keep the live owner aligned even if the metadata setter writes and then fails.
+                writeComponent(scheme, entry, desired, RestoreComponent.OWNERSHIP)
+                if (afterValue.metadata != record.before.metadata) {
+                    writeComponent(scheme, entry, desired, RestoreComponent.METADATA)
+                }
+                check(observe(scheme, entry) == record.before) {
+                    "Could not restore editor metadata for ${entry.metadataKey}"
+                }
+                Status.RESTORED
+            }
+
+        private fun observe(
+            scheme: AbstractColorsScheme,
+            entry: SchemeEntry,
+        ): Cell =
+            Cell(
+                OverrideCodec.encodeValue(read(scheme, entry, isBaseline = true)),
+                scheme.metaProperties.getProperty(entry.metadataKey),
+            )
     }
 
     internal class PreviewCheckpoint(
@@ -258,6 +346,7 @@ internal object EditorSchemeOverrides {
             scheme: EditorColorsScheme,
             entry: SchemeEntry,
             desired: CheckpointEntry,
+            persistMetadataFirst: Boolean = false,
         ): Boolean {
             val scope = activeScope()
             scope?.checkWritable()
@@ -268,13 +357,7 @@ internal object EditorSchemeOverrides {
                 scope.record(checkpoint)
                 receipts += checkpoint
             }
-            // Scoped forward writes persist the cleanup baseline before a setter can replace the scheme.
-            val components =
-                if (scope != null && desired.overrideState is OverrideState.Owned) {
-                    listOf(RestoreComponent.OWNERSHIP, RestoreComponent.METADATA, RestoreComponent.VALUE)
-                } else {
-                    RestoreComponent.entries
-                }
+            val components = writeOrder(persistMetadataFirst, scope != null, desired.overrideState)
             for (component in components) {
                 if (scope != null) prepare()
                 if (checkpoint == null) {
@@ -286,6 +369,20 @@ internal object EditorSchemeOverrides {
             if (scope != null) prepare()
             return true
         }
+
+        // An interrupted journaled metadata write must leave the previous live owner usable.
+        private fun writeOrder(
+            persistMetadataFirst: Boolean,
+            scoped: Boolean,
+            state: OverrideState?,
+        ): List<RestoreComponent> =
+            when {
+                persistMetadataFirst ->
+                    listOf(RestoreComponent.METADATA, RestoreComponent.OWNERSHIP, RestoreComponent.VALUE)
+                scoped && state is OverrideState.Owned ->
+                    listOf(RestoreComponent.OWNERSHIP, RestoreComponent.METADATA, RestoreComponent.VALUE)
+                else -> RestoreComponent.entries
+            }
 
         private inner class RefreshCheckpoint(
             private val capturedTarget: EditorColorsScheme?,
@@ -732,8 +829,13 @@ internal object EditorSchemeOverrides {
         ): PreparedOverride =
             synchronized(lock) {
                 val before = observeOverride(scheme, owner, entry, qualifyInherited = true)
+                val persistence = scheme as? AbstractColorsScheme
+                if (persistence != null && before.metadata != before.state?.let(OverrideCodec::encode)) {
+                    return PreparedOverride(null) { OverrideWriteResult.SKIPPED }
+                }
                 val plan = planOverride(owner, value, before)
-                PreparedOverride {
+                val recovery = if (persistence != null) captureRecovery(entry, before, plan) else null
+                PreparedOverride(recovery) {
                     synchronized(lock) {
                         checkpoints.prepare()
                         val metadata = scheme.metaProperties.getProperty(entry.metadataKey)
@@ -747,13 +849,29 @@ internal object EditorSchemeOverrides {
                                     metadata = metadata,
                                 ) == before
                         if (unchanged) {
-                            applyOverride(scheme, entry, before.state, plan)
+                            if (recovery != null && recovery.before != recovery.written) {
+                                persistence?.setSaveNeeded(true)
+                            }
+                            applyOverride(scheme, entry, before.state, plan, persistMetadataFirst = recovery != null)
                         } else {
                             OverrideWriteResult.SKIPPED
                         }
                     }
                 }
             }
+
+        private fun captureRecovery(
+            entry: SchemeEntry,
+            before: OverrideObservation,
+            plan: OverridePlan,
+        ): Recovery.Record? {
+            val desired = plan.desired ?: return null
+            return Recovery.Record(
+                entry.metadataKey,
+                Recovery.Cell(OverrideCodec.encodeValue(checkNotNull(before.directValue)), before.metadata),
+                Recovery.Cell(OverrideCodec.encodeValue(desired.directValue), desired.metadataValue),
+            )
+        }
 
         fun write(
             scheme: EditorColorsScheme,
@@ -833,6 +951,7 @@ internal object EditorSchemeOverrides {
             entry: SchemeEntry,
             previousState: OverrideState?,
             plan: OverridePlan,
+            persistMetadataFirst: Boolean = false,
         ): OverrideWriteResult {
             if (previousState != null) {
                 states.getOrPut(scheme) { mutableMapOf() }.putIfAbsent(entry, previousState)
@@ -842,7 +961,7 @@ internal object EditorSchemeOverrides {
                 log.warn("Skipping editor scheme override because $entry is already owned by $existingOwner")
             }
             val desired = plan.desired ?: return plan.result
-            return if (checkpoints.mutate(scheme, entry, desired)) {
+            return if (checkpoints.mutate(scheme, entry, desired, persistMetadataFirst)) {
                 plan.result
             } else {
                 OverrideWriteResult.RELINQUISHED
@@ -1154,7 +1273,7 @@ internal object EditorSchemeOverrides {
             }
         }
 
-        private fun encodeValue(value: SchemeValue): String =
+        fun encodeValue(value: SchemeValue): String =
             when (value) {
                 is SchemeValue.ColorValue -> "C,${value.value?.rgb?.toString().orEmpty()}"
                 is SchemeValue.AttributesValue ->
@@ -1167,7 +1286,7 @@ internal object EditorSchemeOverrides {
                 SchemeValue.InheritedAttributes -> "IA"
             }
 
-        private fun decodeValue(encoded: String): SchemeValue =
+        fun decodeValue(encoded: String): SchemeValue =
             when (encoded) {
                 "IC" -> SchemeValue.InheritedColor
                 "IA" -> SchemeValue.InheritedAttributes

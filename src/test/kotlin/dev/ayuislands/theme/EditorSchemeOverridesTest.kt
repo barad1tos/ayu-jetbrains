@@ -17,7 +17,9 @@ import dev.ayuislands.syntax.SyntaxRecoveryLedger
 import dev.ayuislands.syntax.SyntaxSchemeChange
 import dev.ayuislands.syntax.SyntaxSchemeTransaction
 import dev.ayuislands.syntax.SyntaxTransactionResult
+import dev.ayuislands.theme.EditorSchemeOverrides.Recovery
 import io.mockk.every
+import io.mockk.justRun
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
@@ -70,6 +72,136 @@ class EditorSchemeOverridesTest {
         AyuEditorSchemeScope.restore(elementOwner)
 
         assertEquals(Color.RED, colors[colorKey])
+    }
+
+    @Test
+    fun `recovery requires the written metadata before restoring a changed direct value`() {
+        val before = Recovery.Cell("IC", "original owner")
+        val written = Recovery.Cell("C,-256", "written owner")
+        val record = Recovery.Record("color", before, written)
+        val observations =
+            listOf(
+                before to Recovery.Status.RESTORED,
+                written to Recovery.Status.OWNED,
+                before.copy(metadata = written.metadata) to Recovery.Status.OWNED,
+                written.copy(metadata = before.metadata) to Recovery.Status.FOREIGN,
+                written.copy(metadata = "newer owner") to Recovery.Status.FOREIGN,
+            )
+        observations.forEach { (current, expected) ->
+            assertEquals(expected, Recovery.classify(record, current))
+        }
+    }
+
+    @Test
+    fun `prepared override leaves opaque metadata in place even with a cached owner`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        EditorSchemeOverrides.writeColor(target, elementOwner, colorKey, Color.ORANGE)
+        val metadataKey = EditorSchemeOverrides.SchemeEntry.ColorEntry(colorKey).metadataKey
+        val foreignMetadata = "foreign|opaque;future"
+        target.metaProperties.setProperty(metadataKey, foreignMetadata)
+
+        val prepared = EditorSchemeOverrides.prepareColorOverride(target, elementOwner, colorKey, Color.YELLOW)
+
+        assertNull(prepared.recovery)
+        assertEquals(OverrideWriteResult.SKIPPED, prepared.apply())
+        assertEquals(Color.ORANGE, colors[colorKey])
+        assertEquals(foreignMetadata, target.metaProperties.getProperty(metadataKey))
+    }
+
+    @Test
+    fun `a prepared write leaves the previous owner usable when publishing metadata fails`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        var shouldFail = false
+        val properties =
+            object : Properties() {
+                override fun setProperty(
+                    key: String,
+                    value: String,
+                ): Any? {
+                    check(!shouldFail) { "Interrupted before publishing editor metadata" }
+                    return super.setProperty(key, value)
+                }
+            }
+        every { target.metaProperties } returns properties
+        EditorSchemeOverrides.writeColor(target, elementOwner, colorKey, Color.ORANGE)
+        val prepared = EditorSchemeOverrides.prepareColorOverride(target, elementOwner, colorKey, Color.YELLOW)
+        val recovery = assertIs<Recovery.Record>(prepared.recovery)
+
+        shouldFail = true
+        assertFailsWith<IllegalStateException> { prepared.apply() }
+        shouldFail = false
+        assertEquals(Color.ORANGE, colors[colorKey])
+        assertEquals(recovery.before.metadata, properties.getProperty(recovery.metadataKey))
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(target, recovery))
+
+        EditorSchemeOverrides.restore(target, elementOwner)
+        assertEquals(Color.RED, colors[colorKey])
+        assertTrue(properties.isEmpty)
+    }
+
+    @Test
+    fun `recovery leaves the previous owner usable after a metadata setter fails`() {
+        for (afterWrite in listOf(false, true)) {
+            verifyMetadataRecovery(afterWrite)
+        }
+    }
+
+    private fun verifyMetadataRecovery(afterWrite: Boolean) {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        var shouldFail = false
+        val properties =
+            object : Properties() {
+                override fun setProperty(
+                    key: String,
+                    value: String,
+                ): Any? {
+                    check(!shouldFail || afterWrite) { "Interrupted before restoring editor metadata" }
+                    val replaced = super.setProperty(key, value)
+                    check(!shouldFail) { "Interrupted after restoring editor metadata" }
+                    return replaced
+                }
+            }
+        every { target.metaProperties } returns properties
+        EditorSchemeOverrides.writeColor(target, elementOwner, colorKey, Color.ORANGE)
+        val prepared = EditorSchemeOverrides.prepareColorOverride(target, elementOwner, colorKey, Color.YELLOW)
+        val recovery = assertIs<Recovery.Record>(prepared.recovery)
+        assertEquals(OverrideWriteResult.APPLIED, prepared.apply())
+
+        shouldFail = true
+        assertFailsWith<IllegalStateException> { Recovery.restore(target, recovery) }
+        assertEquals(Color.ORANGE, colors[colorKey])
+        val persisted = if (afterWrite) recovery.before else recovery.written
+        assertEquals(persisted.metadata, properties.getProperty(recovery.metadataKey))
+        shouldFail = false
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(target, recovery))
+        assertEquals(Color.ORANGE, colors[colorKey])
+        assertEquals(recovery.before.metadata, properties.getProperty(recovery.metadataKey))
+
+        EditorSchemeOverrides.restore(target, elementOwner)
+        assertEquals(Color.RED, colors[colorKey])
+        assertTrue(properties.isEmpty)
+    }
+
+    @Test
+    fun `recovery preserves ownership metadata until the native value is restored`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        val prepared = EditorSchemeOverrides.prepareColorOverride(target, elementOwner, colorKey, Color.ORANGE)
+        val recovery = assertIs<Recovery.Record>(prepared.recovery)
+        assertEquals(OverrideWriteResult.APPLIED, prepared.apply())
+
+        justRun { target.setColor(colorKey, Color.RED) }
+        assertFailsWith<IllegalStateException> { Recovery.restore(target, recovery) }
+        assertEquals(Color.ORANGE, colors[colorKey])
+        assertEquals(recovery.written.metadata, target.metaProperties.getProperty(recovery.metadataKey))
+
+        every { target.setColor(colorKey, Color.RED) } answers { colors[colorKey] = Color.GREEN }
+        assertEquals(Recovery.Status.FOREIGN, Recovery.restore(target, recovery))
+        assertEquals(Color.GREEN, colors[colorKey])
+        assertEquals(recovery.written.metadata, target.metaProperties.getProperty(recovery.metadataKey))
     }
 
     @Test
