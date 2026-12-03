@@ -28,6 +28,8 @@ internal object StudioAccentSchemeReceipts {
         val enrolledByApply: Boolean get() = identity.before == NativeValue.Absent
     }
 
+    fun includes(receipt: PortableReceipt): Boolean = receipt.identity.resource.startsWith(RESOURCE)
+
     fun capture(
         transactionId: String,
         schemeId: String,

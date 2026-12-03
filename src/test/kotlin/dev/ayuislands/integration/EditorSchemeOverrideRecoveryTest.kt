@@ -17,14 +17,23 @@ import com.intellij.openapi.util.JDOMUtil
 import com.intellij.testFramework.ApplicationRule
 import dev.ayuislands.accent.AccentEditorPalette
 import dev.ayuislands.accent.AccentUiInput
+import dev.ayuislands.accent.AccentUiKeys
+import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
+import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.model.AcceptanceLease
+import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
 import dev.ayuislands.studio.persistence.PrepareResult
@@ -41,8 +50,11 @@ import dev.ayuislands.studio.session.StudioAccentEditor
 import dev.ayuislands.studio.session.StudioAccentSchemeFiles
 import dev.ayuislands.studio.session.StudioAccentSchemeOperation
 import dev.ayuislands.studio.session.StudioAccentSchemeTargets
+import dev.ayuislands.studio.session.StudioApplyLease
+import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
+import dev.ayuislands.studio.session.withAccent
 import dev.ayuislands.theme.EditorSchemeOverrides
 import dev.ayuislands.theme.EditorSchemeOverrides.Recovery
 import dev.ayuislands.theme.EditorSchemeOwner
@@ -59,10 +71,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.awt.Color
 import java.nio.file.Path
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import javax.swing.SwingUtilities
+import javax.swing.UIManager
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
@@ -142,12 +156,178 @@ class EditorSchemeOverrideRecoveryTest {
         document: StudioDocument,
         schemes: StudioAccentEditor,
         neutral: Color? = null,
-    ): StudioAccentSchemeOperation? {
+    ): StudioAccentSchemeOperation? =
+        StudioAccentSchemeOperation.capture(
+            accentInput(color, neutral),
+            document.header.transactionId,
+            editorEdt,
+            schemes,
+        )
+
+    private fun accentInput(
+        color: Color,
+        neutral: Color? = null,
+    ): AccentUiInput {
         val mode = GlowTabMode.OFF
         val policy = accentUiPolicy(external = false, overrideEnabled = false, chromeAllowed = false, tabMode = mode)
-        val input = AccentUiInput(color, neutral, mode, Color.WHITE.rgb, policy)
-        return StudioAccentSchemeOperation.capture(input, document.header.transactionId, editorEdt, schemes)
+        return AccentUiInput(color, neutral, mode, Color.WHITE.rgb, policy)
     }
+
+    @Test
+    fun studioRestoresSwingAndEditorAccentTogether() = verifyCombinedAccent(CombinedAccent.LIVE)
+
+    @Test
+    fun studioRecoversSavedEditorAccentAndKeepsStartupSwingDefaults() = verifyCombinedAccent(CombinedAccent.RESTART)
+
+    @Test
+    fun studioWaitsForEditorSchemeBeforeRestoringSwingAccent() = verifyCombinedAccent(CombinedAccent.SCHEME_UNAVAILABLE)
+
+    @Test
+    fun studioRollsBothSurfacesBackAfterEditorWriteFails() = verifyCombinedAccent(CombinedAccent.EDITOR_WRITE_FAILURE)
+
+    private enum class CombinedAccent { LIVE, RESTART, SCHEME_UNAVAILABLE, EDITOR_WRITE_FAILURE }
+
+    private fun verifyCombinedAccent(scenario: CombinedAccent): Unit =
+        runBlocking {
+            val editorKey = AccentEditorPalette.colorKeys.first()
+            val swingKey = "Button.default.startBackground"
+            val original =
+                withContext(editorEdt) {
+                    val defaults = UIManager.getDefaults()
+                    val snapshot = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+                    UIManager.put(swingKey, Color.BLUE)
+                    scheme.setColor(editorKey, Color.CYAN)
+                    snapshot
+                }
+            try {
+                val initial = catalogTestDocument()
+                val next = nextDocument(initial)
+                val directory = temporaryFolder.newFolder("appearance").toPath()
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, initial)
+                        val work = prepare(store, initial, next)
+                        var schemeAvailable = true
+                        val editor =
+                            editorSchemes(scheme, io) {
+                                if (schemeAvailable) schemeManager.allSchemes else emptyList()
+                            }
+                        val lease =
+                            accentLeases(editor, StudioProcess(41, Instant.EPOCH))
+                                .acquire(accentPlan(initial, next))
+                        val journal = StudioOwnerJournal(store, io)
+                        applyCombinedAccent(journal, work, lease, scenario)
+                        withContext(editorEdt) {
+                            assertEquals(Color.ORANGE.rgb, UIManager.getColor(swingKey).rgb)
+                            assertEquals(Color.ORANGE, scheme.getColor(editorKey))
+                        }
+                        if (scenario == CombinedAccent.SCHEME_UNAVAILABLE) {
+                            schemeAvailable = false
+                            assertEquals(OwnerRollback.Pending, journal.rollback(work))
+                            withContext(editorEdt) { assertEquals(Color.ORANGE.rgb, UIManager.getColor(swingKey).rgb) }
+                            schemeAvailable = true
+                        }
+                        if (scenario != CombinedAccent.RESTART) {
+                            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                        }
+                    }
+                    if (scenario == CombinedAccent.RESTART) recoverCombinedAccent(directory, io, original, swingKey)
+                    val expectedSwing = if (scenario == CombinedAccent.RESTART) Color.GREEN else Color.BLUE
+                    withContext(editorEdt) { assertEquals(expectedSwing.rgb, UIManager.getColor(swingKey).rgb) }
+                    assertEquals(Color.CYAN, readSavedScheme().getColor(editorKey))
+                }
+            } finally {
+                withContext(editorEdt) { original.forEach { (key, value) -> UIManager.put(key, value) } }
+            }
+        }
+
+    private suspend fun applyCombinedAccent(
+        journal: StudioOwnerJournal,
+        work: StudioOwnerWork,
+        lease: StudioApplyLease,
+        scenario: CombinedAccent,
+    ) {
+        val fails = scenario == CombinedAccent.EDITOR_WRITE_FAILURE
+        if (fails) withContext(editorEdt) { scheme.failOnColor = AccentEditorPalette.colorKeys[1] }
+        val applied =
+            try {
+                journal.apply(work, lease::qualifies, lease::capture)
+            } finally {
+                if (fails) withContext(editorEdt) { scheme.failOnColor = null }
+            }
+        if (fails) assertIs<OwnerApply.OwnerFailed>(applied) else assertEquals(OwnerApply.Completed, applied)
+        val expected = if (fails) Color.CYAN else Color.ORANGE
+        assertEquals(expected, readSavedScheme().getColor(AccentEditorPalette.colorKeys.first()))
+    }
+
+    private suspend fun recoverCombinedAccent(
+        directory: Path,
+        io: CoroutineDispatcher,
+        originalDefaults: Map<String, Any?>,
+        swingKey: String,
+    ) {
+        val reopened =
+            withContext(editorEdt) {
+                originalDefaults.forEach { (key, value) -> UIManager.put(key, value) }
+                UIManager.put(swingKey, Color.GREEN)
+                val saved = readSavedScheme()
+                schemeManager.addScheme(saved)
+                EditorSchemeOverrides.reset()
+                saved
+            }
+        StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+            val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
+            val leases = accentLeases(editorSchemes(reopened, io), StudioProcess(42, Instant.EPOCH))
+            val recovery = assertNotNull(leases.recover(pending, CommitResolution.NotCommitted))
+            val work = StudioOwnerWork(pending, recovery::recover)
+            val journal = StudioOwnerJournal(store, io)
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            assertEquals(JournalResult.Acknowledged, store.finishRollback(pending.token))
+        }
+    }
+
+    private fun accentPlan(
+        initial: StudioDocument,
+        next: StudioDocument,
+    ): AcceptancePlan.Commit =
+        AcceptancePlan.Commit(
+            target = StudioTarget.Global,
+            document = next,
+            route = StudioEffectRoute(owners = StudioList(listOf(EffectOwner.ACCENT))),
+            limitations = StudioList(emptyList()),
+            native = StudioList(emptyList()),
+            lease = AcceptanceLease(initial.header.revision, targetGeneration = 1, capabilityRevision = 1),
+            rotation = null,
+            trigger = AcceptanceTrigger.USER_APPLY,
+        )
+
+    private fun accentLeases(
+        editor: StudioAccentEditor,
+        process: StudioProcess,
+    ): StudioApplyLeases =
+        StudioApplyLeases(
+            acquire = {
+                object : StudioApplyLease {
+                    override suspend fun qualifies() = true
+
+                    override suspend fun capture(owner: EffectOwner) = null
+
+                    override suspend fun settledRuntime(candidate: StudioDocument) = candidate.runtime
+
+                    override suspend fun release(accepted: StudioDocument?) = Unit
+                }
+            },
+            recover = { _, _ -> null },
+        ).withAccent(
+            editorEdt,
+            { accentInput(Color.ORANGE) },
+            UiDefaultsOwnership(),
+            observeProcess = {
+                check(!SwingUtilities.isEventDispatchThread())
+                Result.success(process)
+            },
+            editorSchemes = editor,
+        )
 
     @Test
     fun studioRestoresReopenedEditorAccentAndKeepsTheUsersLaterColor() = verifyStudioRestart(Restart.INTERRUPTED)

@@ -136,7 +136,7 @@ import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.StudioVcsProjection
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.observeStudioProcess
-import dev.ayuislands.studio.session.withAccentUiDefaults
+import dev.ayuislands.studio.session.withAccent
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -3332,7 +3332,7 @@ internal object StudioAccentSettingsScenarios {
                 StudioApplyLeases(
                     acquire = { plan -> lease(plan.document, target = plan.target) },
                     recover = { _, _ -> error("The open fixture owns its native handles") },
-                ).withAccentUiDefaults(
+                ).withAccent(
                     nativeDispatcher = edt,
                     observeInput = { plan ->
                         val input = accentInput(plan.document, null, plan.target)

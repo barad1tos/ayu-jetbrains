@@ -205,7 +205,11 @@ internal class StudioOwnerJournal(
                     return persistRestore(work, owner, operation) ?: OwnerRollback.OwnerFailed(owner, failure)
                 }
             persistRestore(work, owner, operation)?.let { return it }
-            if (continuation == RestoreContinuation.COMPLETE) return null
+            when (continuation) {
+                RestoreContinuation.COMPLETE -> return null
+                RestoreContinuation.REQUIRED -> Unit
+                RestoreContinuation.PENDING -> return OwnerRollback.Pending
+            }
         }
         return OwnerRollback.Pending
     }

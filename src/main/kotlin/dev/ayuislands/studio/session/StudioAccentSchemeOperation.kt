@@ -110,7 +110,11 @@ internal class StudioAccentSchemeOperation private constructor(
             val target = resolve(editor.observe())
             if (fields.all { StudioReceiptPolicy.isTerminal(it.receipt) }) {
                 restoreIdentity(target)
-                return@withContext RestoreContinuation.COMPLETE
+                return@withContext if (StudioReceiptPolicy.isTerminal(identityReceipt)) {
+                    RestoreContinuation.COMPLETE
+                } else {
+                    RestoreContinuation.PENDING
+                }
             }
             when {
                 identityReceipt.status == RestoreStatus.PENDING -> {
@@ -121,7 +125,7 @@ internal class StudioAccentSchemeOperation private constructor(
             if (fields.all { StudioReceiptPolicy.isTerminal(it.receipt) }) {
                 RestoreContinuation.REQUIRED
             } else {
-                RestoreContinuation.COMPLETE
+                RestoreContinuation.PENDING
             }
         }
 

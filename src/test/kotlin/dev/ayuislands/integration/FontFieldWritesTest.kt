@@ -83,7 +83,6 @@ import dev.ayuislands.studio.session.StudioFontFields
 import dev.ayuislands.studio.session.StudioFontInheritance
 import dev.ayuislands.studio.session.StudioFontInheritanceRelease
 import dev.ayuislands.studio.session.StudioFontModeChange
-import dev.ayuislands.studio.session.StudioFontOperations
 import dev.ayuislands.studio.session.StudioFontOwner
 import dev.ayuislands.studio.session.StudioFontOwnership
 import dev.ayuislands.studio.session.StudioFontRecovery
@@ -91,6 +90,7 @@ import dev.ayuislands.studio.session.StudioFontSchemeEnrollment
 import dev.ayuislands.studio.session.StudioFontSchemeTarget
 import dev.ayuislands.studio.session.StudioNativeEvidence
 import dev.ayuislands.studio.session.StudioOwnerJournal
+import dev.ayuislands.studio.session.StudioOwnerOperations
 import dev.ayuislands.studio.session.StudioOwnerWork
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
@@ -1570,7 +1570,7 @@ class FontFieldWritesTest {
                 }
             val releases = schemes.map { captureInheritanceRelease(it, census) }
             withFontJournal { _, journal, work ->
-                val applied = journal.apply(work, qualifies = { true }) { StudioFontOperations(releases) }
+                val applied = journal.apply(work, qualifies = { true }) { StudioOwnerOperations(releases) }
                 assertEquals(OwnerApply.Completed, applied)
                 withContext(fontEdt) { schemes.last().failBeforeSpacing = true }
                 val failed = assertIs<OwnerRollback.OwnerFailed>(journal.rollback(work))
