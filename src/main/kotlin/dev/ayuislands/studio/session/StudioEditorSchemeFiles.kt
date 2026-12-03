@@ -12,21 +12,22 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 
-internal const val ACCENT_SCHEME_ID = "dev.ayuislands.studio.accentSchemeId"
-
 /** Observes detached copies of the IDE's saved color schemes. */
-internal class StudioAccentSchemeFiles(
+internal class StudioEditorSchemeFiles(
     private val directory: Path,
     private val extension: String,
     private val ioDispatcher: CoroutineDispatcher,
     private val saveSettings: () -> Unit,
 ) {
-    suspend fun find(id: String): List<EditorColorsSchemeImpl> =
+    suspend fun find(
+        domain: StudioEditorSchemeDomain,
+        id: String,
+    ): List<EditorColorsSchemeImpl> =
         withContext(ioDispatcher) {
             if (Files.notExists(directory)) return@withContext emptyList()
             try {
                 Files.newDirectoryStream(directory, "*$extension").use { files ->
-                    files.map(::readScheme).filter { it.metaProperties[ACCENT_SCHEME_ID] == id }
+                    files.map(::readScheme).filter { it.metaProperties[domain.metadataKey] == id }
                 }
             } catch (failure: IOException) {
                 throw IllegalStateException("Could not verify saved editor schemes", failure)
@@ -47,8 +48,8 @@ internal class StudioAccentSchemeFiles(
             ioDispatcher: CoroutineDispatcher,
             configDirectory: Path = PathManager.getConfigDir(),
             saveSettings: () -> Unit = { ApplicationManager.getApplication().saveSettings() },
-        ): StudioAccentSchemeFiles =
-            StudioAccentSchemeFiles(
+        ): StudioEditorSchemeFiles =
+            StudioEditorSchemeFiles(
                 configDirectory.resolve("colors"),
                 EditorColorsManager.getColorSchemeFileExtension(),
                 ioDispatcher,

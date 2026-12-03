@@ -10,9 +10,20 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.theme.EditorSchemeOverrides.Recovery
 import java.util.UUID
 
+internal enum class StudioEditorSchemeDomain(
+    val owner: EffectOwner,
+    val ownerPrefix: String,
+    val metadataKey: String,
+) {
+    ACCENT(EffectOwner.ACCENT, "accent", "dev.ayuislands.studio.accentSchemeId"),
+    VCS(EffectOwner.VCS, "vcs", "dev.ayuislands.studio.vcsSchemeId"),
+    ;
+
+    val resourcePrefix: String get() = "$ownerPrefix-editor/"
+}
+
 /** The editor scheme and its cells share one native identity and transaction. */
-internal object StudioAccentSchemeReceipts {
-    private const val RESOURCE = "accent-editor/"
+internal object StudioEditorSchemeReceipts {
     private const val IDENTITY = "scheme-identity"
 
     data class Field(
@@ -21,6 +32,7 @@ internal object StudioAccentSchemeReceipts {
     )
 
     data class Group(
+        val domain: StudioEditorSchemeDomain,
         val schemeId: String,
         val identity: PortableReceipt,
         val fields: StudioList<Field>,
@@ -28,65 +40,84 @@ internal object StudioAccentSchemeReceipts {
         val enrolledByApply: Boolean get() = identity.before == NativeValue.Absent
     }
 
-    fun includes(receipt: PortableReceipt): Boolean = receipt.identity.resource.startsWith(RESOURCE)
+    fun includes(
+        domain: StudioEditorSchemeDomain,
+        receipt: PortableReceipt,
+    ): Boolean = receipt.owner == domain.owner && receipt.identity.resource.startsWith(domain.resourcePrefix)
 
     fun capture(
+        domain: StudioEditorSchemeDomain,
         transactionId: String,
         schemeId: String,
         enroll: Boolean,
         records: List<Recovery.Record>,
     ): Group {
         val id = NativeValue.Present(RawValue.Text(schemeId))
-        val identity = createReceipt(transactionId, schemeId, IDENTITY, if (enroll) NativeValue.Absent else id, id)
+        val previousId = if (enroll) NativeValue.Absent else id
+        val schemeIdentity = createSchemeIdentity(domain, transactionId, schemeId)
+        val identity = createReceipt(domain.owner, schemeIdentity, previousId, id)
         val fields =
             records.map { record ->
                 val before = encode(record.before)
                 val written = encode(record.written)
-                Field(createReceipt(transactionId, schemeId, record.metadataKey, before, written), record)
+                val entryIdentity = schemeIdentity.copy(field = record.metadataKey)
+                Field(createReceipt(domain.owner, entryIdentity, before, written), record)
             }
-        return Group(schemeId, identity, StudioList(fields))
+        return Group(domain, schemeId, identity, StudioList(fields))
     }
 
     fun decode(
+        domain: StudioEditorSchemeDomain,
         transactionId: String,
         receipts: List<PortableReceipt>,
     ): Group {
         val identity = receipts.single { it.identity.field == IDENTITY }
-        val schemeId = identity.identity.resource.removePrefix(RESOURCE)
-        require(UUID.fromString(schemeId).toString() == schemeId) { "Invalid Accent scheme ID" }
+        val schemeId = identity.identity.resource.removePrefix(domain.resourcePrefix)
+        require(UUID.fromString(schemeId).toString() == schemeId) { "Invalid editor scheme ID" }
         require(identity.before == NativeValue.Absent || identity.before == identity.lastWritten)
         require(identity.lastWritten == NativeValue.Present(RawValue.Text(schemeId)))
         require(receipts.size > 1 && receipts.map { it.id }.distinct().size == receipts.size)
+        val schemeIdentity = createSchemeIdentity(domain, transactionId, schemeId)
         val fields =
             receipts.mapNotNull { receipt ->
                 val field = receipt.identity.field
-                val expected = createReceipt(transactionId, schemeId, field, receipt.before, receipt.lastWritten)
-                require(expected == receipt.copy(status = RestoreStatus.PENDING)) { "Invalid Accent editor receipt" }
+                val entryIdentity = schemeIdentity.copy(field = field)
+                val expected = createReceipt(domain.owner, entryIdentity, receipt.before, receipt.lastWritten)
+                require(expected == receipt.copy(status = RestoreStatus.PENDING)) {
+                    "Invalid ${domain.owner} editor receipt"
+                }
                 if (field == IDENTITY) return@mapNotNull null
                 val record = Recovery.Record(field, decode(receipt.before), decode(receipt.lastWritten))
                 Field(receipt, record)
             }
-        return Group(schemeId, identity, StudioList(fields))
+        return Group(domain, schemeId, identity, StudioList(fields))
     }
 
-    private fun createReceipt(
+    private fun createSchemeIdentity(
+        domain: StudioEditorSchemeDomain,
         transactionId: String,
         schemeId: String,
-        field: String,
+    ): NativeFieldIdentity =
+        NativeFieldIdentity(
+            resource = "${domain.resourcePrefix}$schemeId",
+            field = IDENTITY,
+            ownerToken = "${domain.ownerPrefix}/$transactionId",
+        )
+
+    private fun createReceipt(
+        owner: EffectOwner,
+        identity: NativeFieldIdentity,
         before: NativeValue,
         written: NativeValue,
-    ): PortableReceipt {
-        val resource = "$RESOURCE$schemeId"
-        val owner = "accent/$transactionId"
-        return PortableReceipt(
-            "$owner/$resource/$field",
-            EffectOwner.ACCENT,
-            NativeFieldIdentity(resource, field, owner),
+    ): PortableReceipt =
+        PortableReceipt(
+            "${identity.ownerToken}/${identity.resource}/${identity.field}",
+            owner,
+            identity,
             before,
             written,
             RestoreStatus.PENDING,
         )
-    }
 
     private fun encode(cell: Recovery.Cell): NativeValue =
         NativeValue.Present(
