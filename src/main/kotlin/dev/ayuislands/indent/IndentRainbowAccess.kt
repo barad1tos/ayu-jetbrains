@@ -16,34 +16,25 @@ internal data class CurrentIrPalette(
     val typeValue: Any,
 )
 
+internal interface IrPaletteAccess {
+    val identity: Any
+
+    fun readPalette(): CurrentIrPalette
+
+    fun writePart(
+        part: IrPart,
+        target: CurrentIrPalette,
+    )
+
+    fun updateCache()
+}
+
 internal class ResolvedIrState(
-    private val config: Any,
-    private val paletteTypeField: Field,
-    private val customPaletteField: Field,
-    private val colorCountField: Field,
-    private val updateMethod: Method,
-    private val companion: Any,
+    private val native: IrPaletteAccess,
 ) {
     var checkpoint: IrCheckpoint? = null
 
-    fun readPalette(): CurrentIrPalette {
-        val typeValue = paletteTypeField[config] ?: error("paletteType field returned null")
-        val palette =
-            when (val paletteValue = customPaletteField[config]) {
-                null -> null
-                is String -> paletteValue
-                else -> error("customPalette field returned non-string")
-            }
-        return CurrentIrPalette(
-            palette =
-                IrPalette(
-                    type = enumName(typeValue),
-                    palette = palette,
-                    colorCount = colorCountField.getInt(config),
-                ),
-            typeValue = typeValue,
-        )
-    }
+    fun readPalette(): CurrentIrPalette = native.readPalette()
 
     fun writePalette(
         palette: IrPalette,
@@ -57,25 +48,57 @@ internal class ResolvedIrState(
         refresh()
     }
 
-    fun isTarget(candidate: Any?): Boolean = config === candidate
+    fun isTarget(candidate: Any?): Boolean = native.identity === candidate
 
     fun writePart(
         part: IrPart,
         target: CurrentIrPalette,
-    ) {
-        when (part) {
-            IrPart.TYPE -> paletteTypeField[config] = target.typeValue
-            IrPart.PALETTE -> customPaletteField[config] = target.palette.palette
-            IrPart.COUNT -> colorCountField.setInt(config, target.palette.colorCount)
-        }
-    }
+    ) = native.writePart(part, target)
 
     fun refresh() {
-        updateMethod.invoke(companion, config)
+        native.updateCache()
         // IR's refresh helper invalidates PSI through an internal IDE API.
         // Notify editor listeners through the same public path as our scheme overrides.
         EditorSchemeChange.publish()
         checkpoint?.refreshed()
+    }
+}
+
+internal class ReflectiveIrPaletteAccess(
+    override val identity: Any,
+    private val paletteTypeField: Field,
+    private val customPaletteField: Field,
+    private val colorCountField: Field,
+    private val updateMethod: Method,
+    private val companion: Any,
+) : IrPaletteAccess {
+    override fun readPalette(): CurrentIrPalette {
+        val typeValue = paletteTypeField[identity] ?: error("paletteType field returned null")
+        val palette =
+            when (val paletteValue = customPaletteField[identity]) {
+                null -> null
+                is String -> paletteValue
+                else -> error("customPalette field returned non-string")
+            }
+        return CurrentIrPalette(
+            palette = IrPalette(enumName(typeValue), palette, colorCountField.getInt(identity)),
+            typeValue = typeValue,
+        )
+    }
+
+    override fun writePart(
+        part: IrPart,
+        target: CurrentIrPalette,
+    ) {
+        when (part) {
+            IrPart.TYPE -> paletteTypeField[identity] = target.typeValue
+            IrPart.PALETTE -> customPaletteField[identity] = target.palette.palette
+            IrPart.COUNT -> colorCountField.setInt(identity, target.palette.colorCount)
+        }
+    }
+
+    override fun updateCache() {
+        updateMethod.invoke(companion, identity)
     }
 }
 

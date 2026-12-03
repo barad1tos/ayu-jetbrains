@@ -284,12 +284,14 @@ object IndentRainbowSync {
         resolveReflection()
         defaultEnumValue ?: return null
         return ResolvedIrState(
-            config = irConfig ?: return null,
-            paletteTypeField = paletteTypeField ?: return null,
-            customPaletteField = customPaletteField ?: return null,
-            colorCountField = customPaletteNumberColorsField ?: return null,
-            updateMethod = cachedDataUpdateMethod ?: return null,
-            companion = cachedDataCompanion ?: return null,
+            ReflectiveIrPaletteAccess(
+                identity = irConfig ?: return null,
+                paletteTypeField = paletteTypeField ?: return null,
+                customPaletteField = customPaletteField ?: return null,
+                colorCountField = customPaletteNumberColorsField ?: return null,
+                updateMethod = cachedDataUpdateMethod ?: return null,
+                companion = cachedDataCompanion ?: return null,
+            ),
         ).also { it.checkpoint = receipts.current }
     }
 
