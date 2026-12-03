@@ -437,7 +437,13 @@ class EditorSchemeOverrideRecoveryTest {
         assertEquals(tint, child.getAttributes(key))
 
         if (mode == VcsInheritedReturn.DISABLE_AFTER_EDIT) {
-            val manual = vcsSampleAttributes(boxColor = Color.ORANGE).apply { backgroundColor = tint.backgroundColor }
+            val manual =
+                if (tint.effectType == EffectType.BOXED) {
+                    vcsSampleAttributes(underlineColor = Color.ORANGE)
+                } else {
+                    vcsSampleAttributes(boxColor = Color.ORANGE)
+                }
+            manual.backgroundColor = tint.backgroundColor
             assertNotEquals(tint, manual)
             assertEquals(tint.backgroundColor, manual.backgroundColor)
             assertEquals(tint.effectType, manual.effectType)
@@ -465,12 +471,15 @@ class EditorSchemeOverrideRecoveryTest {
         assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
     }
 
-    private fun vcsSampleAttributes(boxColor: Color = Color.MAGENTA): TextAttributes {
+    private fun vcsSampleAttributes(
+        boxColor: Color = Color.MAGENTA,
+        underlineColor: Color = Color.GREEN,
+    ): TextAttributes {
         val underline =
             TextAttributes(
                 Color.WHITE,
                 Color.BLACK,
-                Color.GREEN,
+                underlineColor,
                 EffectType.LINE_UNDERSCORE,
                 Font.PLAIN,
             )
