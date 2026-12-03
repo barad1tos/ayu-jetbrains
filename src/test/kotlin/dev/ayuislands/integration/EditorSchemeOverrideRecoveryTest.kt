@@ -354,6 +354,57 @@ class EditorSchemeOverrideRecoveryTest {
         )
 
     @Test
+    fun preparedSyntaxRecovery(): Unit =
+        runBlocking {
+            withContext(editorEdt) {
+                val baseline = TextAttributesKey.createTextAttributesKey("AYU_TEST_SYNTAX_BASELINE")
+                val active = TextAttributesKey.createTextAttributesKey("AYU_TEST_SYNTAX_ACTIVE", baseline)
+                val retired = TextAttributesKey.createTextAttributesKey("AYU_TEST_SYNTAX_RETIRED", baseline)
+                val added = TextAttributesKey.createTextAttributesKey("AYU_TEST_SYNTAX_ADDED", retired)
+                val manual = TextAttributesKey.createTextAttributesKey("AYU_TEST_SYNTAX_MANUAL", baseline)
+                val before = TextAttributes().apply { foregroundColor = Color.WHITE }
+                val previous = TextAttributes().apply { foregroundColor = Color.GREEN }
+                val selected = TextAttributes().apply { foregroundColor = Color.CYAN }
+                val edited = TextAttributes().apply { foregroundColor = Color.PINK }
+                val original = EditorColorsSchemeImpl(scheme.parentScheme).apply { setAttributes(baseline, before) }
+                val target = EditorColorsSchemeImpl(original).apply { setAttributes(baseline, before) }
+                listOf(active, retired, manual).forEach { key ->
+                    target.setAttributes(key, AbstractColorsScheme.INHERITED_ATTRS_MARKER)
+                    EditorSchemeOverrides.writeAttributes(target, EditorSchemeOwner.Syntax, key, previous)
+                }
+                target.setAttributes(added, AbstractColorsScheme.INHERITED_ATTRS_MARKER)
+                target.setAttributes(manual, edited)
+
+                val writes =
+                    Recovery.prepareSyntaxAttributes(
+                        target,
+                        mapOf(baseline to selected, active to selected, added to selected),
+                        setOf(active.externalName, added.externalName),
+                    )
+                val records = writes.map { assertNotNull(it.recovery) }
+                assertEquals(5, records.size)
+                records.forEach { assertEquals(it.before, Recovery.observe(target, it)) }
+                writes.forEach { assertEquals(OverrideWriteResult.APPLIED, it.apply()) }
+                assertEquals(selected, target.getAttributes(baseline))
+                assertEquals(selected, target.getAttributes(active))
+                assertEquals(selected, target.getAttributes(added))
+                assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, target.getDirectlyDefinedAttributes(retired))
+                assertEquals(edited, target.getAttributes(manual))
+                assertNull(target.metaProperties.getProperty(SchemeEntry.AttributesEntry(manual).metadataKey))
+
+                records.asReversed().forEach {
+                    assertEquals(Recovery.Status.RESTORED, Recovery.restore(target, it))
+                    assertEquals(it.before, Recovery.observe(target, it))
+                }
+                assertEquals(before, target.getAttributes(baseline))
+                assertEquals(previous, target.getAttributes(active))
+                assertEquals(previous, target.getAttributes(retired))
+                assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, target.getDirectlyDefinedAttributes(added))
+                assertEquals(edited, target.getAttributes(manual))
+            }
+        }
+
+    @Test
     fun studioVcsApplyWritesOnlyTheSelectedAyuSchemeAndRollsBack() = verifyVcsApply(alreadyOwned = false)
 
     @Test

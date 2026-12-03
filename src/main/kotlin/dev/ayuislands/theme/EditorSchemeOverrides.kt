@@ -86,6 +86,12 @@ internal object EditorSchemeOverrides {
             rearm: Boolean = false,
         ): List<PreparedOverride> = OverrideWrites.prepareRestore(scheme, owner, rearm)
 
+        fun prepareSyntaxAttributes(
+            scheme: AbstractColorsScheme,
+            attributes: Map<TextAttributesKey, TextAttributes>,
+            materializedKeys: Set<String>,
+        ): List<PreparedOverride> = OverrideWrites.prepareSyntaxAttributes(scheme, attributes, materializedKeys)
+
         fun observe(
             scheme: AbstractColorsScheme,
             record: Record,
@@ -935,16 +941,62 @@ internal object EditorSchemeOverrides {
             rearm: Boolean,
         ): List<PreparedOverride> =
             synchronized(lock) {
-                val entries = states[scheme].orEmpty().keys.asSequence() + OverrideMetadata.entries(scheme)
                 val observationMode = if (rearm) ObservationMode.REARM else ObservationMode.PREPARED
-                entries
-                    .distinct()
+                knownEntries(scheme)
                     .mapNotNull { entry ->
                         prepareChange(scheme, owner, entry, observationMode) { before ->
                             planRestore(owner, before, rearm)
                         }
                     }.toList()
             }
+
+        fun prepareSyntaxAttributes(
+            scheme: AbstractColorsScheme,
+            attributes: Map<TextAttributesKey, TextAttributes>,
+            materializedKeys: Set<String>,
+        ): List<PreparedOverride> =
+            synchronized(lock) {
+                val owner = EditorSchemeOwner.Syntax
+                val retired =
+                    knownEntries(scheme)
+                        .filterIsInstance<SchemeEntry.AttributesEntry>()
+                        .filter { it.key !in attributes }
+                        .mapNotNull { entry ->
+                            prepareChange(scheme, owner, entry, ObservationMode.SYNTAX) { before ->
+                                planRestore(owner, before, rearm = true)
+                            }
+                        }
+                val selected =
+                    attributes.asSequence().mapNotNull { (key, selectedAttributes) ->
+                        val entry = SchemeEntry.AttributesEntry(key)
+                        val value = SchemeValue.AttributesValue(selectedAttributes)
+                        prepareChange(scheme, owner, entry, ObservationMode.SYNTAX) { before ->
+                            if (key.externalName in materializedKeys) {
+                                planOverride(owner, value, before).takeIf { it.desired != null }
+                            } else {
+                                planSyntaxBaseline(value, before)
+                            }
+                        }
+                    }
+                (retired + selected).toList()
+            }
+
+        private fun knownEntries(scheme: AbstractColorsScheme): Sequence<SchemeEntry> =
+            (states[scheme].orEmpty().keys.asSequence() + OverrideMetadata.entries(scheme)).distinct()
+
+        private fun planSyntaxBaseline(
+            value: SchemeValue.AttributesValue,
+            before: OverrideObservation,
+        ): OverridePlan? {
+            val state = before.state
+            val replacesBaseline =
+                state == null || (state is OverrideState.Owned && state.lastWritten == before.directValue)
+            return if (replacesBaseline) {
+                OverridePlan(CheckpointEntry(value.snapshot(), null, null), OverrideWriteResult.APPLIED)
+            } else {
+                planRestore(EditorSchemeOwner.Syntax, before, rearm = true)
+            }
+        }
 
         private fun prepareChange(
             scheme: EditorColorsScheme,
@@ -1111,7 +1163,7 @@ internal object EditorSchemeOverrides {
             val result: OverrideWriteResult,
         )
 
-        private enum class ObservationMode { IMMEDIATE, PREPARED, REARM }
+        private enum class ObservationMode { IMMEDIATE, PREPARED, REARM, SYNTAX }
 
         private fun observeOverride(
             scheme: EditorColorsScheme,
@@ -1122,7 +1174,7 @@ internal object EditorSchemeOverrides {
         ): OverrideObservation {
             val state = states[scheme]?.get(entry)?.snapshot() ?: OverrideMetadata.decode(metadata)
             val ownedByCaller = state is OverrideState.Owned && state.owner == owner
-            val rearmMarker = mode == ObservationMode.REARM && state?.owner == owner
+            val rearmMarker = (mode == ObservationMode.REARM || mode == ObservationMode.SYNTAX) && state?.owner == owner
             val directValue =
                 if (state == null || ownedByCaller || rearmMarker) {
                     read(scheme, entry, isBaseline = true).snapshot()
@@ -1135,7 +1187,13 @@ internal object EditorSchemeOverrides {
                 state,
                 metadata,
                 directValue,
-                effectiveValue = if (observeEffective) read(scheme, entry) else null,
+                effectiveValue =
+                    when {
+                        // Another Syntax write can change a fallback without changing this entry's direct value.
+                        mode == ObservationMode.SYNTAX -> directValue
+                        observeEffective -> read(scheme, entry)
+                        else -> null
+                    },
             )
         }
 
