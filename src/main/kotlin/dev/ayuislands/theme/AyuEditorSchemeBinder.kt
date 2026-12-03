@@ -87,7 +87,7 @@ internal object AyuEditorSchemeBinder {
             log.debug("Editor scheme '$current' is our editable copy for $variant; leaving in place")
             return false
         }
-        if (current !in NEUTRAL_SCHEMES && !isAyuScheme(current)) {
+        if (!canBindFrom(current)) {
             log.info("Skipping editor-scheme bind for $variant — current scheme '$current' is user-custom")
             return false
         }
@@ -100,7 +100,7 @@ internal object AyuEditorSchemeBinder {
                     )
                     return false
                 }
-        ecm.setGlobalScheme(targetScheme)
+        EditorColorsManager::setGlobalScheme.invoke(ecm, targetScheme)
         log.info("Editor scheme bound for $variant: '$current' -> '$target'")
         return true
     }
@@ -123,4 +123,6 @@ internal object AyuEditorSchemeBinder {
     ): Boolean = schemeName.removePrefix(EDITABLE_COPY_PREFIX) == targetSchemeName(variant)
 
     internal fun isAyuScheme(schemeName: String): Boolean = AyuVariant.entries.any { matchesVariant(schemeName, it) }
+
+    internal fun canBindFrom(schemeName: String): Boolean = schemeName in NEUTRAL_SCHEMES || isAyuScheme(schemeName)
 }
