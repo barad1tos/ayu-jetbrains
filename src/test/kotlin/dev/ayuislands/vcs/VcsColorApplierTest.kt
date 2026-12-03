@@ -98,6 +98,67 @@ class VcsColorApplierTest {
     }
 
     @Test
+    fun `prepare uses explicit palette choices and matches a legacy Apply`() {
+        val variant = AyuVariant.DARK
+        val intensities = VcsColorCategory.entries.associateWith { 25 + it.ordinal * 5 }
+        val snapshot = VcsColorSnapshot(enabled = true, perCategoryIntensities = intensities)
+        val (colorEntries, attributeEntries) = partitionPaletteByMode()
+        val underlined =
+            TextAttributes(Color.BLUE, Color.BLACK, Color.GREEN, EffectType.LINE_UNDERSCORE, Font.BOLD).apply {
+                errorStripeColor = Color.YELLOW
+            }
+        val boxed = TextAttributes(null, null, Color.MAGENTA, EffectType.BOXED, Font.PLAIN)
+        val original = TextAttributes.merge(underlined, boxed)
+        attributeEntries.forEach { attributes[TextAttributesKey.find(it.keyName)] = original.clone() }
+        state.vcsColorEnabled = false
+        every { LicenseChecker.isLicensedOrGrace() } returns false
+
+        val prepared = VcsColorApplier.prepare(mockScheme, snapshot, variant, isLicensed = true)
+
+        val preparedColors = prepared.filterIsInstance<VcsPaletteChange.ColorValue>().associate { it.key to it.value }
+        val preparedAttributes =
+            prepared.filterIsInstance<VcsPaletteChange.AttributeValue>().associate { it.key to it.value }
+        assertEquals(colorEntries.map { ColorKey.find(it.keyName) }.toSet(), preparedColors.keys)
+        assertEquals(attributeEntries.map { TextAttributesKey.find(it.keyName) }.toSet(), preparedAttributes.keys)
+        val category = VcsColorCategory.EDITOR_GUTTER
+        val gutter = VcsColorPalette.entriesFor(category).first { it.mode == VcsWriteMode.COLOR_KEY }
+        val (base, target) = VcsColorPalette.endpoints(gutter, variant)
+        assertEquals(
+            VcsColorBlender.blend(base, target, VcsIntensity.of(intensities.getValue(category))),
+            preparedColors[ColorKey.find(gutter.keyName)],
+        )
+        preparedAttributes.values.forEach { preparedStyle ->
+            assertEquals(original, preparedStyle.clone().apply { backgroundColor = original.backgroundColor })
+        }
+        assertTrue(colors.isEmpty())
+        assertTrue(attributes.values.all { it == original })
+        assertTrue(metadata.isEmpty)
+        verify(exactly = 0) { mockApplication.invokeLater(any()) }
+        verify(exactly = 0) { mockColorsManager.globalScheme }
+
+        every { LicenseChecker.isLicensedOrGrace() } returns true
+        every { AyuVariant.detect() } returns variant
+        every { mockScheme.name } returns "Ayu Islands Dark"
+        VcsColorContext.withSnapshot(snapshot) { VcsColorApplier.applyCurrentScheme() }
+
+        assertEquals(preparedColors, colors)
+        assertEquals(preparedAttributes, attributes)
+    }
+
+    @Test
+    fun `prepare leaves the scheme alone for disabled or unavailable customization`() {
+        val enabled = VcsColorSnapshot(enabled = true, perCategoryIntensities = emptyMap())
+
+        assertTrue(VcsColorApplier.prepare(mockScheme, enabled, AyuVariant.MIRAGE, isLicensed = false).isEmpty())
+        val disabled = enabled.copy(enabled = false)
+        assertTrue(VcsColorApplier.prepare(mockScheme, disabled, AyuVariant.MIRAGE, isLicensed = true).isEmpty())
+
+        verify(exactly = 0) { mockScheme.getAttributes(any<TextAttributesKey>()) }
+        verify(exactly = 0) { mockScheme.setColor(any<ColorKey>(), any()) }
+        verify(exactly = 0) { mockScheme.setAttributes(any<TextAttributesKey>(), any()) }
+    }
+
+    @Test
     fun `applyAll - variant null is a no-op (no scheme writes)`() {
         every { AyuVariant.detect() } returns null
 
