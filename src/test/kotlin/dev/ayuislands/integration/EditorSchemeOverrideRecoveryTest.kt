@@ -94,6 +94,7 @@ import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -358,6 +359,33 @@ class EditorSchemeOverrideRecoveryTest {
     @Test
     fun studioVcsRepeatedApplyRollsBackToAnOwnerThatCanStillRestoreTheOriginalBackground() =
         verifyVcsApply(alreadyOwned = true)
+
+    @Test
+    fun studioVcsApplyTracksTheMatchingEditorScheme(): Unit =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val plan = effectPlan(initial, withVcsEnabled(nextDocument(initial), true), EffectOwner.VCS)
+            var variant: AyuVariant? = null
+            val editor = editorSchemes(scheme, editorEdt)
+            val leases = testLeases().withVcs(editorEdt, editor, { variant }) { LicenseEntitlement.LICENSED }
+            assertNull(leases.acquire(plan).capture(EffectOwner.VCS))
+            variant = AyuVariant.MIRAGE
+            assertNull(leases.acquire(plan).capture(EffectOwner.VCS))
+
+            withContext(editorEdt) {
+                scheme.name = AyuEditorSchemeBinder.targetSchemeName(AyuVariant.MIRAGE)
+                scheme.setColor(ColorKey.find("DIFF_MODIFIED"), Color.YELLOW)
+            }
+            val lease = leases.acquire(plan)
+            assertTrue(lease.qualifies())
+            assertNotNull(lease.capture(EffectOwner.VCS))
+            assertTrue(lease.qualifies())
+            withContext(editorEdt) { scheme.name = "Personal Accent" }
+            assertFalse(lease.qualifies())
+            withContext(editorEdt) { scheme.name = AyuEditorSchemeBinder.targetSchemeName(AyuVariant.MIRAGE) }
+            variant = null
+            assertFalse(lease.qualifies())
+        }
 
     private fun verifyVcsApply(alreadyOwned: Boolean): Unit =
         runBlocking {
