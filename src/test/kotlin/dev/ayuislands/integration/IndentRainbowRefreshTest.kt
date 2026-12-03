@@ -5,8 +5,17 @@ import com.intellij.openapi.editor.colors.EditorColorsListener
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.indent.CurrentIrPalette
+import dev.ayuislands.indent.IndentPalette
 import dev.ayuislands.indent.IrPalette
+import dev.ayuislands.indent.IrPaletteAccess
+import dev.ayuislands.indent.IrPart
 import dev.ayuislands.indent.ResolvedIrState
+import indent.rainbow.IrColorsPaletteNew
+import indent.rainbow.settings.IrCachedData
+import indent.rainbow.settings.IrColorsPaletteType
+import indent.rainbow.settings.IrConfig
 import javax.swing.SwingUtilities
 
 class IndentRainbowRefreshTest : BasePlatformTestCase() {
@@ -14,71 +23,76 @@ class IndentRainbowRefreshTest : BasePlatformTestCase() {
 
     fun testSwingRefreshPublishesSynchronously() {
         val application = ApplicationManager.getApplication()
-        val config = PaletteConfig()
-        val cache = PaletteCache()
-        val original = IrPalette(config.type.name, config.palette, config.colorCount)
-        val resolved =
-            ResolvedIrState(
-                config = config,
-                paletteTypeField = PaletteConfig::class.java.getField("type"),
-                customPaletteField = PaletteConfig::class.java.getField("palette"),
-                colorCountField = PaletteConfig::class.java.getField("colorCount"),
-                updateMethod = PaletteCache::class.java.getMethod("update", PaletteConfig::class.java),
-                companion = cache,
-            )
-        val target = IrPalette("CUSTOM", "updated palette", 5)
+        val config = IrConfig.INSTANCE
+        val access = VendorPaletteAccess(config)
+        val resolved = ResolvedIrState(access)
+        val original = resolved.readPalette()
+        val initialEnabled = config.enabled
+        val colors = IndentPalette.forAccent("#73D0FF", AyuVariant.MIRAGE).toColorStrings(45, highlightErrors = true)
+        val target = IrPalette(IrColorsPaletteType.CUSTOM.name, colors.joinToString(", "), colors.size)
         val observed = mutableListOf<IrPalette>()
         val lifetime = Disposer.newDisposable("IndentRainbowRefreshTest.listener")
-        var hasWriteAccess = true
 
         try {
             application.messageBus.connect(lifetime).subscribe(
                 EditorColorsManager.TOPIC,
                 EditorColorsListener {
                     assertTrue("Editor listeners must run inside the write action", application.isWriteAccessAllowed)
+                    val expected = IrColorsPaletteNew.parse(config.customPalette)
+                    val cached = IrCachedData.get(config).customColorPalette
                     assertEquals(
                         "The cache must update before editor listeners run",
-                        IrPalette(config.type.name, config.palette, config.colorCount),
-                        cache.palette,
+                        expected?.indentColors?.toList(),
+                        cached?.indentColors?.toList(),
                     )
-                    observed += cache.palette ?: error("Palette cache is absent")
+                    assertEquals(expected?.errorColor, cached?.errorColor)
+                    observed += access.readPalette().palette
                 },
             )
 
             SwingUtilities.invokeAndWait {
-                hasWriteAccess = application.isWriteAccessAllowed
-                resolved.writePalette(target, PaletteType.CUSTOM)
-                assertEquals("Listeners must complete before the palette write returns", listOf(target), observed)
-                resolved.writePalette(original, PaletteType.DEFAULT)
-                assertEquals("Restoration must also publish before returning", listOf(target, original), observed)
+                assertFalse("Swing callback must start outside a write action", application.isWriteAccessAllowed)
+                IrCachedData.get(config)
+                try {
+                    resolved.writePalette(target, IrColorsPaletteType.CUSTOM)
+                    assertEquals("Listeners must complete before the palette write returns", listOf(target), observed)
+                } finally {
+                    resolved.writePalette(original.palette, original.typeValue)
+                }
+                assertEquals("Restoration must publish before returning", listOf(target, original.palette), observed)
             }
 
-            assertFalse("A plain Swing callback must start outside a write action", hasWriteAccess)
-            assertEquals(original, cache.palette)
-            assertEquals(PaletteType.DEFAULT, config.type)
-            assertEquals(original.palette, config.palette)
-            assertEquals(original.colorCount, config.colorCount)
+            assertEquals(original, resolved.readPalette())
+            assertEquals(initialEnabled, config.enabled)
         } finally {
             Disposer.dispose(lifetime)
         }
     }
 
-    enum class PaletteType { DEFAULT, CUSTOM }
+    private class VendorPaletteAccess(
+        private val config: IrConfig,
+    ) : IrPaletteAccess {
+        override val identity: Any get() = config
 
-    class PaletteConfig {
-        @JvmField var type = PaletteType.DEFAULT
+        override fun readPalette(): CurrentIrPalette =
+            CurrentIrPalette(
+                IrPalette(config.paletteType.name, config.customPalette, config.customPaletteNumberColors),
+                typeValue = config.paletteType,
+            )
 
-        @JvmField var palette: String? = "native palette"
+        override fun writePart(
+            part: IrPart,
+            target: CurrentIrPalette,
+        ) {
+            when (part) {
+                IrPart.TYPE -> config.paletteType = target.typeValue as IrColorsPaletteType
+                IrPart.PALETTE -> config.customPalette = checkNotNull(target.palette.palette)
+                IrPart.COUNT -> config.customPaletteNumberColors = target.palette.colorCount
+            }
+        }
 
-        @JvmField var colorCount = 3
-    }
-
-    class PaletteCache {
-        internal var palette: IrPalette? = null
-            private set
-
-        fun update(config: PaletteConfig) {
-            palette = IrPalette(config.type.name, config.palette, config.colorCount)
+        override fun updateCache() {
+            IrCachedData.update(config)
         }
     }
 }
