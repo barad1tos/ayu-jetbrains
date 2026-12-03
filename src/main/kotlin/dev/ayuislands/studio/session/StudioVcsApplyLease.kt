@@ -26,18 +26,12 @@ internal fun StudioApplyLeases.withVcs(
             StudioVcsApplyLease(acquireDelegate(), plan, nativeDispatcher, editor, observeVariant, observeEntitlement)
         },
         reattach = { journal, receipts ->
-            val domain = StudioEditorSchemeDomain.VCS
-            require(receipts.all { StudioEditorSchemeReceipts.includes(domain, it) }) { "Invalid VCS scheme receipts" }
-            composeVcsOperations(
-                receipts.groupBy { it.identity.resource }.values.map { fields ->
-                    StudioEditorSchemeOperation.reattach(
-                        domain,
-                        journal.token.transactionId,
-                        fields,
-                        nativeDispatcher,
-                        editor,
-                    )
-                },
+            StudioEditorSchemeOperation.reattachRegistered(
+                StudioEditorSchemeDomain.VCS,
+                journal.token.transactionId,
+                receipts,
+                nativeDispatcher,
+                editor,
             )
         },
     )
@@ -81,7 +75,7 @@ private class StudioVcsApplyLease(
             val rearm = !requested.enabled && plan.trigger == AcceptanceTrigger.USER_APPLY
             operations = captureRestore(transactionId, rearm)
         }
-        return composeVcsOperations(operations)
+        return StudioEditorSchemeOperation.compose(operations)
     }
 
     private suspend fun observeEligibility(): Eligibility =
@@ -128,10 +122,3 @@ private class StudioVcsApplyLease(
             EditorSchemeOverrides.Recovery.prepareRestore(scheme, EditorSchemeOwner.Vcs, rearm)
         }
 }
-
-private fun composeVcsOperations(operations: List<StudioEditorSchemeOperation>): StudioOwnerOperation? =
-    if (operations.size <= 1) {
-        operations.singleOrNull()
-    } else {
-        StudioOwnerOperations(operations, restoreIndependently = true)
-    }
