@@ -1,6 +1,8 @@
 package dev.ayuislands.studio.session
 
+import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.ui.JBColor
+import dev.ayuislands.accent.AccentEditorPalette
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AccentWriteState
@@ -13,6 +15,7 @@ import dev.ayuislands.accent.accentUiPalette
 import dev.ayuislands.accent.combineUiFailures
 import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.accent.uiDefaultsOwner
+import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioList
@@ -22,6 +25,8 @@ import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.PreparedToken
 import dev.ayuislands.studio.persistence.RestoreStatus
+import dev.ayuislands.theme.EditorSchemeOverrides
+import dev.ayuislands.theme.EditorSchemeOwner
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.awt.Color
@@ -221,14 +226,14 @@ internal fun StudioApplyLeases.withAccent(
     observeInput: (AcceptancePlan.Commit) -> AccentUiInput,
     defaultsOwner: UiDefaultsOwnership = uiDefaultsOwner,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
-    editorSchemes: StudioAccentEditor? = null,
+    editorSchemes: StudioEditorSchemes? = null,
 ): StudioApplyLeases =
     bindNativeOwner(
         EffectOwner.ACCENT,
         acquireOwner = { plan, acquireDelegate ->
             val delegate = acquireDelegate()
             object : StudioApplyLease by delegate {
-                private var editor: StudioAccentSchemeOperation? = null
+                private var editor: StudioEditorSchemeOperation? = null
 
                 override suspend fun qualifies(): Boolean = delegate.qualifies() && editor?.qualifies() != false
 
@@ -246,14 +251,20 @@ internal fun StudioApplyLeases.withAccent(
                         )
                     editor =
                         editorSchemes?.let {
-                            StudioAccentSchemeOperation.capture(input, transactionId, nativeDispatcher, it)
+                            StudioEditorSchemeOperation.capture(
+                                StudioEditorSchemeDomain.ACCENT,
+                                transactionId,
+                                nativeDispatcher,
+                                it,
+                            ) { scheme -> prepareAccentEditorPalette(scheme, input) }
                         }
                     return composeAccent(defaults, editor)
                 }
             }
         },
         reattach = reattach@{ journal, receipts ->
-            val (editorReceipts, defaultsReceipts) = receipts.partition(StudioAccentSchemeReceipts::includes)
+            val (editorReceipts, defaultsReceipts) =
+                receipts.partition { StudioEditorSchemeReceipts.includes(StudioEditorSchemeDomain.ACCENT, it) }
             val defaults =
                 if (defaultsReceipts.isEmpty()) {
                     null
@@ -269,7 +280,8 @@ internal fun StudioApplyLeases.withAccent(
                     null
                 } else {
                     val schemes = editorSchemes ?: return@reattach null
-                    StudioAccentSchemeOperation.reattach(
+                    StudioEditorSchemeOperation.reattach(
+                        StudioEditorSchemeDomain.ACCENT,
                         journal.token.transactionId,
                         editorReceipts,
                         nativeDispatcher,
@@ -279,6 +291,26 @@ internal fun StudioApplyLeases.withAccent(
             composeAccent(defaults, editor)
         },
     )
+
+internal fun prepareAccentEditorPalette(
+    scheme: EditorColorsScheme,
+    input: AccentUiInput,
+): List<EditorSchemeOverrides.PreparedOverride> =
+    buildList {
+        val owner = EditorSchemeOwner.AlwaysOn
+        for (key in AccentEditorPalette.colorKeys) {
+            val color =
+                if (key == AccentEditorPalette.tabUnderline && input.tabMode == GlowTabMode.OFF) {
+                    input.neutral ?: input.accent
+                } else {
+                    input.accent
+                }
+            add(EditorSchemeOverrides.prepareColorOverride(scheme, owner, key, color))
+        }
+        for ((key, value) in AccentEditorPalette.attributes(input.accent, scheme::getAttributes)) {
+            add(EditorSchemeOverrides.prepareAttributeOverride(scheme, owner, key, value))
+        }
+    }
 
 private fun composeAccent(
     defaults: StudioOwnerOperation?,

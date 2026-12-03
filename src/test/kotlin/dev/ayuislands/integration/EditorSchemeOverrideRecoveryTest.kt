@@ -42,21 +42,23 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.openStudioFiles
-import dev.ayuislands.studio.session.ACCENT_SCHEME_ID
 import dev.ayuislands.studio.session.OwnerAcceptance
 import dev.ayuislands.studio.session.OwnerApply
 import dev.ayuislands.studio.session.OwnerRollback
-import dev.ayuislands.studio.session.StudioAccentEditor
-import dev.ayuislands.studio.session.StudioAccentSchemeFiles
-import dev.ayuislands.studio.session.StudioAccentSchemeOperation
-import dev.ayuislands.studio.session.StudioAccentSchemeTargets
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioEditorSchemeDomain
+import dev.ayuislands.studio.session.StudioEditorSchemeFiles
+import dev.ayuislands.studio.session.StudioEditorSchemeOperation
+import dev.ayuislands.studio.session.StudioEditorSchemeTargets
+import dev.ayuislands.studio.session.StudioEditorSchemes
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
+import dev.ayuislands.studio.session.prepareAccentEditorPalette
 import dev.ayuislands.studio.session.withAccent
 import dev.ayuislands.theme.EditorSchemeOverrides
 import dev.ayuislands.theme.EditorSchemeOverrides.Recovery
+import dev.ayuislands.theme.EditorSchemeOverrides.SchemeEntry
 import dev.ayuislands.theme.EditorSchemeOwner
 import dev.ayuislands.theme.OverrideWriteResult
 import kotlinx.coroutines.CoroutineDispatcher
@@ -84,6 +86,8 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+
+private const val ACCENT_SCHEME_ID = "dev.ayuislands.studio.accentSchemeId"
 
 class EditorSchemeOverrideRecoveryTest {
     @get:Rule
@@ -145,25 +149,25 @@ class EditorSchemeOverrideRecoveryTest {
         save: () -> Unit = ::saveApplicationSettings,
         active: () -> EditorColorsScheme? = { target },
         registered: () -> List<EditorColorsScheme> = { schemeManager.allSchemes },
-    ): StudioAccentEditor =
-        StudioAccentEditor(
-            { StudioAccentSchemeTargets(active(), StudioList(registered())) },
+    ): StudioEditorSchemes =
+        StudioEditorSchemes(
+            { StudioEditorSchemeTargets(active(), StudioList(registered())) },
             io,
-            StudioAccentSchemeFiles.ide(io, configDirectory, save),
+            StudioEditorSchemeFiles.ide(io, configDirectory, save),
         )
 
     private suspend fun capture(
         color: Color,
         document: StudioDocument,
-        schemes: StudioAccentEditor,
+        schemes: StudioEditorSchemes,
         neutral: Color? = null,
-    ): StudioAccentSchemeOperation? =
-        StudioAccentSchemeOperation.capture(
-            accentInput(color, neutral),
+    ): StudioEditorSchemeOperation? =
+        StudioEditorSchemeOperation.capture(
+            StudioEditorSchemeDomain.ACCENT,
             document.header.transactionId,
             editorEdt,
             schemes,
-        )
+        ) { target -> prepareAccentEditorPalette(target, accentInput(color, neutral)) }
 
     private fun accentInput(
         color: Color,
@@ -303,7 +307,7 @@ class EditorSchemeOverrideRecoveryTest {
         )
 
     private fun accentLeases(
-        editor: StudioAccentEditor,
+        editor: StudioEditorSchemes,
         process: StudioProcess,
     ): StudioApplyLeases =
         StudioApplyLeases(
@@ -329,6 +333,95 @@ class EditorSchemeOverrideRecoveryTest {
             },
             editorSchemes = editor,
         )
+
+    @Test
+    fun sharedEditorJournalRecoversVcsWithoutChangingAcceptedAccent() =
+        runBlocking {
+            val directory = temporaryFolder.newFolder("vcs-appearance").toPath()
+            val original = catalogTestDocument()
+            val accentDocument = nextDocument(original)
+            val vcsDocument = nextDocument(accentDocument)
+            val accentKey = AccentEditorPalette.colorKeys.first()
+            val accentMetadataKey = SchemeEntry.ColorEntry(accentKey).metadataKey
+            val vcsKey = ColorKey.createColorKey("AYU_TEST_STUDIO_VCS_COLOR")
+            val vcsSchemeIdKey = StudioEditorSchemeDomain.VCS.metadataKey
+            withContext(editorEdt) { scheme.setColor(vcsKey, Color.BLUE) }
+
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                val accentOwnership =
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, original)
+                        val editor = editorSchemes(scheme, io)
+                        val journal = StudioOwnerJournal(store, io)
+                        val accent = assertNotNull(capture(Color.ORANGE, accentDocument, editor))
+                        val accentWork = prepare(store, original, accentDocument)
+                        assertEquals(OwnerApply.Completed, journal.apply(accentWork, accent::qualifies) { accent })
+                        assertIs<CommitResult.Committed>(store.commit(accentWork.journal.token, accentDocument.runtime))
+                        val accepted = assertIs<StoreLoad.Recovering>(store.load()).journal
+                        val acceptedWork = StudioOwnerWork(accepted) { _, _ -> accent }
+                        assertEquals(OwnerAcceptance.Completed, journal.accept(acceptedWork))
+                        assertEquals(JournalResult.Acknowledged, store.finishAccepted(accepted.token))
+                        val acceptedOwnership =
+                            assertNotNull(readSavedScheme().metaProperties.getProperty(accentMetadataKey))
+
+                        val operation =
+                            assertNotNull(
+                                StudioEditorSchemeOperation.capture(
+                                    StudioEditorSchemeDomain.VCS,
+                                    vcsDocument.header.transactionId,
+                                    editorEdt,
+                                    editor,
+                                ) { target ->
+                                    listOf(
+                                        EditorSchemeOverrides.prepareColorOverride(
+                                            target,
+                                            EditorSchemeOwner.Vcs,
+                                            vcsKey,
+                                            Color.CYAN,
+                                        ),
+                                    )
+                                },
+                            )
+                        val work = prepare(store, accentDocument, vcsDocument, EffectOwner.VCS)
+                        assertEquals(OwnerApply.Completed, journal.apply(work, operation::qualifies) { operation })
+                        val saved = readSavedScheme()
+                        assertEquals(Color.CYAN, saved.getColor(vcsKey))
+                        assertEquals(vcsDocument.header.transactionId, saved.metaProperties.getProperty(vcsSchemeIdKey))
+                        acceptedOwnership
+                    }
+
+                val reopened =
+                    withContext(editorEdt) {
+                        val target = readSavedScheme()
+                        schemeManager.addScheme(target)
+                        EditorSchemeOverrides.reset()
+                        target
+                    }
+                StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                    val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
+                    val editor = editorSchemes(reopened, io)
+                    val work =
+                        StudioOwnerWork(pending) { owner, receipts ->
+                            assertEquals(EffectOwner.VCS, owner)
+                            StudioEditorSchemeOperation.reattach(
+                                StudioEditorSchemeDomain.VCS,
+                                pending.token.transactionId,
+                                receipts,
+                                editorEdt,
+                                editor,
+                            )
+                        }
+                    assertEquals(OwnerRollback.Settled, StudioOwnerJournal(store, io).rollback(work))
+                    assertEquals(JournalResult.Acknowledged, store.finishRollback(pending.token))
+                }
+                val saved = readSavedScheme()
+                assertEquals(Color.BLUE, saved.getColor(vcsKey))
+                assertEquals(Color.ORANGE, saved.getColor(accentKey))
+                assertEquals(accentDocument.header.transactionId, saved.metaProperties[ACCENT_SCHEME_ID])
+                assertEquals(accentOwnership, saved.metaProperties.getProperty(accentMetadataKey))
+                assertNull(saved.metaProperties[vcsSchemeIdKey])
+            }
+        }
 
     @Test
     fun studioRestoresReopenedEditorAccentAndKeepsTheUsersLaterColor() = verifyStudioRestart(Restart.INTERRUPTED)
@@ -436,7 +529,13 @@ class EditorSchemeOverrideRecoveryTest {
         val transactionId = pending.token.transactionId
         val work =
             StudioOwnerWork(pending) { _, receipts ->
-                StudioAccentSchemeOperation.reattach(transactionId, receipts, editorEdt, editor)
+                StudioEditorSchemeOperation.reattach(
+                    StudioEditorSchemeDomain.ACCENT,
+                    transactionId,
+                    receipts,
+                    editorEdt,
+                    editor,
+                )
             }
         val journal = StudioOwnerJournal(store, io)
         if (scenario == Restart.COMMITTED) {
@@ -470,8 +569,9 @@ class EditorSchemeOverrideRecoveryTest {
         store: StudioAppearanceStore,
         initial: StudioDocument,
         candidate: StudioDocument,
+        owner: EffectOwner = EffectOwner.ACCENT,
     ): StudioOwnerWork {
-        val pending = RecoveryPlan(StudioTarget.Global, StudioList(listOf(EffectOwner.ACCENT)))
+        val pending = RecoveryPlan(StudioTarget.Global, StudioList(listOf(owner)))
         assertIs<PrepareResult.Prepared>(store.prepare(initial.header.revision, candidate, pending))
         return StudioOwnerWork(assertIs<StoreLoad.Recovering>(store.load()).journal)
     }
@@ -532,7 +632,7 @@ class EditorSchemeOverrideRecoveryTest {
                         }
                     }
                     val editor = editorSchemes(scheme, io, active = active)
-                    assertTrue(editor.files.find(next.header.transactionId).isEmpty())
+                    assertTrue(editor.files.find(StudioEditorSchemeDomain.ACCENT, next.header.transactionId).isEmpty())
                     assertNull(capture(Color.ORANGE, next, editorSchemes(scheme, io, active = { null })))
                     assertNull(capture(Color.ORANGE, next, editorSchemes(scheme, io) { emptyList() }))
                     val work = prepare(store, initial, next)
@@ -560,7 +660,7 @@ class EditorSchemeOverrideRecoveryTest {
         val owner = EditorSchemeOwner.AlwaysOn
         scheme.setColor(key, Color.BLUE)
         EditorSchemeOverrides.writeColor(scheme, owner, key, Color.CYAN)
-        val metadataKey = EditorSchemeOverrides.SchemeEntry.ColorEntry(key).metadataKey
+        val metadataKey = SchemeEntry.ColorEntry(key).metadataKey
         val previousMetadata = scheme.metaProperties.getProperty(metadataKey)
         schemeManager.save()
 
@@ -608,7 +708,7 @@ class EditorSchemeOverrideRecoveryTest {
         val original = assertNotNull(scheme.getAttributes(key)).clone()
         val owned = original.clone().apply { foregroundColor = Color.ORANGE }
         EditorSchemeOverrides.writeAttributes(scheme, owner, key, owned)
-        val metadataKey = EditorSchemeOverrides.SchemeEntry.AttributesEntry(key).metadataKey
+        val metadataKey = SchemeEntry.AttributesEntry(key).metadataKey
         val metadata = assertNotNull(scheme.metaProperties.getProperty(metadataKey))
 
         val otherKey = ColorKey.createColorKey("AYU_TEST_OTHER_EDITOR_OWNER")
