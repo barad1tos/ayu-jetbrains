@@ -409,16 +409,20 @@ class EditorSchemeOverrideRecoveryTest {
         }
 
     @Test
-    fun preparedVcsBackgroundReturnRestoresInheritedComposedStyle() {
-        verifyVcsInheritedReturn(editedAfterApply = false)
-    }
+    fun preparedVcsBackgroundReturnRestoresInheritedComposedStyle() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_APPLY)
 
     @Test
-    fun preparedVcsDisablePreservesAnEffectAddedToTheInheritedStyleAfterApply() {
-        verifyVcsInheritedReturn(editedAfterApply = true)
-    }
+    fun preparedVcsDisablePreservesAnEffectAddedToTheInheritedStyleAfterApply() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.DISABLE_AFTER_EDIT)
 
-    private fun verifyVcsInheritedReturn(editedAfterApply: Boolean) {
+    @Test
+    fun preparedVcsAbortDisableRestoresTintAndKeepsInheritedEffects() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_DISABLE)
+
+    private enum class VcsInheritedReturn { ABORT_APPLY, DISABLE_AFTER_EDIT, ABORT_DISABLE }
+
+    private fun verifyVcsInheritedReturn(mode: VcsInheritedReturn) {
         val key = TextAttributesKey.createTextAttributesKey("AYU_TEST_VCS_COMPOSED_PARENT")
         val inherited = vcsSampleAttributes()
         val parent = EditorColorsSchemeImpl(scheme.parentScheme).apply { setAttributes(key, inherited) }
@@ -432,7 +436,7 @@ class EditorSchemeOverrideRecoveryTest {
         assertEquals(OverrideWriteResult.APPLIED, prepared.apply())
         assertEquals(tint, child.getAttributes(key))
 
-        if (editedAfterApply) {
+        if (mode == VcsInheritedReturn.DISABLE_AFTER_EDIT) {
             val manual = vcsSampleAttributes(boxColor = Color.ORANGE).apply { backgroundColor = tint.backgroundColor }
             assertNotEquals(tint, manual)
             assertEquals(tint.backgroundColor, manual.backgroundColor)
@@ -442,6 +446,17 @@ class EditorSchemeOverrideRecoveryTest {
             val disable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
             assertEquals(OverrideWriteResult.APPLIED, disable.apply())
             assertEquals(manual, child.getAttributes(key))
+            return
+        }
+
+        if (mode == VcsInheritedReturn.ABORT_DISABLE) {
+            val disable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
+            val disableRecord = assertNotNull(disable.recovery)
+            assertEquals(OverrideWriteResult.APPLIED, disable.apply())
+            assertEquals(inherited, child.getAttributes(key))
+            assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
+            assertEquals(Recovery.Status.RESTORED, Recovery.restore(child, disableRecord))
+            assertEquals(tint, child.getAttributes(key))
             return
         }
 

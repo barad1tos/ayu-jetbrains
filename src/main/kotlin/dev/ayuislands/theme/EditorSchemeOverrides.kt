@@ -167,7 +167,8 @@ internal object EditorSchemeOverrides {
         ): SchemeValue? {
             val live = read(scheme, entry, isBaseline = true)
             if ((original as? SchemeValue.AttributesValue)?.value != null) {
-                return OverrideWrites.restoreVcsBackground(original, live)
+                val attributes = if (live == SchemeValue.InheritedAttributes) read(scheme, entry) else live
+                return OverrideWrites.restoreVcsBackground(original, attributes)
             }
             if (OverrideCodec.encodeValue(live) == record.before.directValue) return original
 
