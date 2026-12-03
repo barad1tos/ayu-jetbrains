@@ -17,7 +17,20 @@ import dev.ayuislands.theme.EditorSchemeOverrides
 import dev.ayuislands.theme.EditorSchemeOwner
 import org.jetbrains.annotations.TestOnly
 import java.awt.Color
+import java.awt.Font
 import java.awt.Window
+
+internal sealed interface VcsPaletteChange {
+    data class ColorValue(
+        val key: ColorKey,
+        val value: Color,
+    ) : VcsPaletteChange
+
+    data class AttributeValue(
+        val key: TextAttributesKey,
+        val value: TextAttributes,
+    ) : VcsPaletteChange
+}
 
 /**
  * Applier — writes blended VCS colors into the live [EditorColorsScheme]
@@ -36,6 +49,24 @@ import java.awt.Window
  */
 internal object VcsColorApplier {
     private val LOG = logger<VcsColorApplier>()
+
+    /** Computes the palette for an explicitly selected scheme before claiming or writing its entries. */
+    fun prepare(
+        scheme: EditorColorsScheme,
+        snapshot: VcsColorSnapshot,
+        variant: AyuVariant,
+        isLicensed: Boolean,
+    ): List<VcsPaletteChange> {
+        if (!snapshot.enabled || !isLicensed) return emptyList()
+        return buildList {
+            for ((category, entries) in VcsColorPalette.allCategoriesAndEntries()) {
+                val intensity = snapshot.intensityFor(category)
+                for (entry in entries) {
+                    add(prepareEntry(scheme, entry, blendFor(entry, variant, intensity)))
+                }
+            }
+        }
+    }
 
     /**
      * Apply VCS colors for the currently active variant.
@@ -181,37 +212,36 @@ internal object VcsColorApplier {
         entry: VcsPaletteEntry,
         tinted: Color,
     ) {
-        when (entry.mode) {
-            VcsWriteMode.COLOR_KEY ->
-                AyuEditorSchemeScope.writeColor(scheme, EditorSchemeOwner.Vcs, ColorKey.find(entry.keyName), tinted)
-            VcsWriteMode.TEXT_ATTR_BG -> writeTextAttrBackground(scheme, entry.keyName, tinted)
+        when (val change = prepareEntry(scheme, entry, tinted)) {
+            is VcsPaletteChange.ColorValue ->
+                AyuEditorSchemeScope.writeColor(scheme, EditorSchemeOwner.Vcs, change.key, change.value)
+            is VcsPaletteChange.AttributeValue ->
+                AyuEditorSchemeScope.writeAttributes(scheme, EditorSchemeOwner.Vcs, change.key, change.value)
         }
     }
 
+    private fun prepareEntry(
+        scheme: EditorColorsScheme,
+        entry: VcsPaletteEntry,
+        tinted: Color,
+    ): VcsPaletteChange =
+        when (entry.mode) {
+            VcsWriteMode.COLOR_KEY -> VcsPaletteChange.ColorValue(ColorKey.find(entry.keyName), tinted)
+            VcsWriteMode.TEXT_ATTR_BG -> prepareBackground(scheme, entry.keyName, tinted)
+        }
+
     /**
-     * Writes [background] into the BACKGROUND slot of [TextAttributesKey] named
-     * [keyName], preserving every other TextAttributes field (foreground, effect
-     * color/type, error stripe color, font type). Without the clone-preserve
-     * dance, our background write would clobber the existing error stripe color
-     * and any future foreground accent.
+     * Prepares the [background] change while preserving foreground, effects, error stripe and font style.
      */
-    private fun writeTextAttrBackground(
+    private fun prepareBackground(
         scheme: EditorColorsScheme,
         keyName: String,
         background: Color,
-    ) {
+    ): VcsPaletteChange.AttributeValue {
         val key = TextAttributesKey.find(keyName)
-        val existing = scheme.getAttributes(key)
-        val updated =
-            TextAttributes(
-                existing?.foregroundColor,
-                background,
-                existing?.effectColor,
-                existing?.effectType,
-                existing?.fontType ?: 0,
-            )
-        updated.errorStripeColor = existing?.errorStripeColor
-        AyuEditorSchemeScope.writeAttributes(scheme, EditorSchemeOwner.Vcs, key, updated)
+        val updated = scheme.getAttributes(key)?.clone() ?: TextAttributes(null, null, null, null, Font.PLAIN)
+        updated.backgroundColor = background
+        return VcsPaletteChange.AttributeValue(key, updated)
     }
 
     /**
