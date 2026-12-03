@@ -169,7 +169,10 @@ internal object EditorSchemeOverrides {
             ) {
                 return cached
             }
-            val ownedLiveValue = cached is OverrideState.Owned && cached.lastWritten == live
+            val ownedLiveValue =
+                (cached as? OverrideState.Owned)?.lastWritten?.let { expected ->
+                    OverrideWrites.matchesVcsStyle(expected, live)
+                } == true
             return if ((live == SchemeValue.InheritedAttributes || ownedLiveValue) &&
                 OverrideCodec.encodeValue(restored) == OverrideCodec.encodeValue(baseline.lastWritten)
             ) {
@@ -199,6 +202,14 @@ internal object EditorSchemeOverrides {
             live: SchemeValue,
             readEffective: () -> SchemeValue,
         ): SchemeValue? {
+            val inheritedOwner =
+                (cached as? OverrideState.Owned)?.takeIf { it.original == SchemeValue.InheritedAttributes }
+            if (inheritedOwner != null &&
+                live is SchemeValue.AttributesValue &&
+                !OverrideWrites.matchesVcsStyle(inheritedOwner.lastWritten, live)
+            ) {
+                return null
+            }
             if ((original as? SchemeValue.AttributesValue)?.value != null) {
                 val attributes = if (live == SchemeValue.InheritedAttributes) readEffective() else live
                 return OverrideWrites.restoreVcsBackground(original, attributes)
@@ -1031,11 +1042,23 @@ internal object EditorSchemeOverrides {
             original: SchemeValue,
             current: SchemeValue,
         ): SchemeValue {
-            val before = (original as? SchemeValue.AttributesValue)?.value ?: return original
-            val live = (current as? SchemeValue.AttributesValue)?.value ?: return original
-            val restored = SchemeValue.AttributesValue(live.clone().apply { backgroundColor = before.backgroundColor })
+            val restored = copyVcsBackground(original, current) ?: return original
             val serialized = OverrideCodec.encodeValue(restored)
             return if (serialized == OverrideCodec.encodeValue(original)) restored else original
+        }
+
+        fun matchesVcsStyle(
+            expected: SchemeValue,
+            live: SchemeValue,
+        ): Boolean = expected == live || copyVcsBackground(expected, live) == expected
+
+        private fun copyVcsBackground(
+            original: SchemeValue,
+            current: SchemeValue,
+        ): SchemeValue.AttributesValue? {
+            val source = (original as? SchemeValue.AttributesValue)?.value ?: return null
+            val live = (current as? SchemeValue.AttributesValue)?.value ?: return null
+            return SchemeValue.AttributesValue(live.clone().apply { backgroundColor = source.backgroundColor })
         }
 
         private fun matchesOwnedValue(

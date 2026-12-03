@@ -429,11 +429,26 @@ class EditorSchemeOverrideRecoveryTest {
     fun preparedVcsAbortRepeatedApplyRetainsInheritedOwnership() =
         verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_REAPPLY)
 
-    private enum class VcsInheritedReturn { ABORT_APPLY, DISABLE_AFTER_EDIT, ABORT_DISABLE, ABORT_REAPPLY }
+    @Test
+    fun preparedVcsInterruptedRepeatedApplyRetainsInheritedOwnership() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_PARTIAL_REAPPLY)
+
+    @Test
+    fun preparedVcsInterruptedRepeatedApplyPreservesEffectRemoval() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_PARTIAL_REAPPLY, removeSecondaryEffect = true)
+
+    private enum class VcsInheritedReturn {
+        ABORT_APPLY,
+        DISABLE_AFTER_EDIT,
+        ABORT_DISABLE,
+        ABORT_REAPPLY,
+        ABORT_PARTIAL_REAPPLY,
+    }
 
     private fun verifyVcsInheritedReturn(
         mode: VcsInheritedReturn,
         interruptMetadata: Boolean = false,
+        removeSecondaryEffect: Boolean = false,
     ) {
         val key = TextAttributesKey.createTextAttributesKey("AYU_TEST_VCS_COMPOSED_PARENT")
         val inherited = vcsSampleAttributes()
@@ -452,7 +467,17 @@ class EditorSchemeOverrideRecoveryTest {
             }
         val child =
             object : EditorColorsSchemeImpl(parent) {
+                var failOnAttributes = false
+
                 override fun getMetaProperties(): Properties = properties
+
+                override fun setAttributes(
+                    attributesKey: TextAttributesKey,
+                    attributes: TextAttributes,
+                ) {
+                    check(!failOnAttributes) { "Interrupted before writing editor attributes" }
+                    super.setAttributes(attributesKey, attributes)
+                }
             }.apply {
                 setAttributes(key, AbstractColorsScheme.INHERITED_ATTRS_MARKER)
             }
@@ -489,12 +514,21 @@ class EditorSchemeOverrideRecoveryTest {
         }
 
         val rollback =
-            if (mode == VcsInheritedReturn.ABORT_REAPPLY) {
+            if (mode == VcsInheritedReturn.ABORT_REAPPLY || mode == VcsInheritedReturn.ABORT_PARTIAL_REAPPLY) {
                 val newTint = tint.clone().apply { backgroundColor = Color.PINK }
                 val reapply = EditorSchemeOverrides.prepareAttributeOverride(child, EditorSchemeOwner.Vcs, key, newTint)
-                assertEquals(OverrideWriteResult.APPLIED, reapply.apply())
-                assertEquals(newTint, child.getAttributes(key))
-                assertNotNull(reapply.recovery)
+                val reapplyRecord = assertNotNull(reapply.recovery)
+                if (mode == VcsInheritedReturn.ABORT_PARTIAL_REAPPLY) {
+                    child.failOnAttributes = true
+                    assertFailsWith<IllegalStateException> { reapply.apply() }
+                    assertEquals(tint, child.getAttributes(key))
+                    assertEquals(reapplyRecord.written.metadata, properties.getProperty(reapplyRecord.metadataKey))
+                    child.failOnAttributes = false
+                } else {
+                    assertEquals(OverrideWriteResult.APPLIED, reapply.apply())
+                    assertEquals(newTint, child.getAttributes(key))
+                }
+                reapplyRecord
             } else {
                 val disable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
                 assertEquals(OverrideWriteResult.APPLIED, disable.apply())
@@ -502,6 +536,24 @@ class EditorSchemeOverrideRecoveryTest {
                 assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
                 assertNotNull(disable.recovery)
             }
+        if (removeSecondaryEffect) {
+            val manual =
+                TextAttributes(
+                    tint.foregroundColor,
+                    tint.backgroundColor,
+                    tint.effectColor,
+                    tint.effectType,
+                    tint.fontType,
+                )
+            assertNotEquals(tint, manual)
+            child.setAttributes(key, manual)
+            val result = Recovery.restore(child, rollback)
+            val disable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
+            assertEquals(OverrideWriteResult.APPLIED, disable.apply())
+            assertEquals(manual, child.getAttributes(key))
+            assertEquals(Recovery.Status.FOREIGN, result)
+            return
+        }
         if (interruptMetadata) {
             properties.failOnWrite = true
             assertFailsWith<IllegalStateException> { Recovery.restore(child, rollback) }
