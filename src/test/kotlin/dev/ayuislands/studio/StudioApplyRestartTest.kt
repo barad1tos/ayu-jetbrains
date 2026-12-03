@@ -234,8 +234,9 @@ class StudioApplyRestartTest {
             },
         ) { application ->
             val ready = assertIs<StudioApplicationState.Ready>(application.start())
-            assertEquals(initial.currents, ready.document.currents)
-            assertEquals(draft, ready.document.sessions.single())
+            val document = checkNotNull(ready.document)
+            assertEquals(initial.currents, document.currents)
+            assertEquals(draft, document.sessions.single())
         }
         assertFalse(requestedApplyRecovery)
         StudioAppearanceStore(openStudioFiles(directory)).use { store ->

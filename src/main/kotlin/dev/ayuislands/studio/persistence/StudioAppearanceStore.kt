@@ -17,6 +17,11 @@ internal class StudioAppearanceStore(
     private var phase: StorePhase = StorePhase.Unloaded
     private var finished: FinishedTransaction? = null
 
+    /** Latest verified durable document. Readers never take the store lock or access its files. */
+    @Volatile
+    var confirmedDocument: StudioDocument? = null
+        private set
+
     @Synchronized
     fun load(): StoreLoad {
         if (phase == StorePhase.Closed) return StoreLoad.ReadOnly(StoreIssue.CLOSED)
@@ -29,6 +34,7 @@ internal class StudioAppearanceStore(
                 StoreLoad.ReadOnly(storeIssue(failure), accepted?.document)
             }
         phase = StorePhase.Loaded(loaded, accepted)
+        loaded.confirmedDocument(accepted)?.let { confirmedDocument = it }
         return loaded
     }
 
@@ -158,7 +164,9 @@ internal class StudioAppearanceStore(
     fun resolveOutcome(token: PreparedToken): CommitResolution {
         if (phase == StorePhase.Closed) return CommitResolution.Unknown
         return try {
-            observeDecision(requireJournal(token)).resolution
+            val observed = observeDecision(requireJournal(token))
+            observed.resolution.confirmedDocument(observed.current)?.let { confirmedDocument = it }
+            observed.resolution
         } catch (_: IOException) {
             CommitResolution.Unknown
         }
@@ -174,6 +182,7 @@ internal class StudioAppearanceStore(
     override fun close() {
         if (phase == StorePhase.Closed) return
         phase = StorePhase.Closed
+        confirmedDocument = null
         files.close()
     }
 
@@ -213,6 +222,7 @@ internal class StudioAppearanceStore(
     private fun refreshAfterCleanup(accepted: StoredDocument?) {
         val loaded = observed(accepted)
         phase = StorePhase.Loaded(loaded, accepted)
+        loaded.confirmedDocument(accepted)?.let { confirmedDocument = it }
         val problem =
             when (loaded) {
                 is StoreLoad.ReadOnly -> loaded.issue
@@ -282,6 +292,7 @@ internal class StudioAppearanceStore(
     ): CommitResult {
         val accepted = checkNotNull(observed.current)
         phase = StorePhase.Loaded(StoreLoad.Recovering(accepted.document, journal), accepted)
+        confirmedDocument = accepted.document
         return CommitResult.Committed(accepted.document)
     }
 
@@ -364,6 +375,17 @@ private fun decision(
     check(decoded is DecodeResult.Ready)
     return resolveCommit(journal.token, decoded.digest, evidence)
 }
+
+private fun CommitResolution.confirmedDocument(current: StoredDocument?): StudioDocument? =
+    if (this == CommitResolution.Unknown) null else current?.document
+
+private fun StoreLoad.confirmedDocument(current: StoredDocument?): StudioDocument? =
+    when (this) {
+        is StoreLoad.Ready -> document
+        is StoreLoad.Recovering ->
+            current?.let { stored -> decision(journal, stored.evidence()).confirmedDocument(stored) }
+        StoreLoad.Empty, is StoreLoad.ReadOnly -> null
+    }
 
 private fun storeIssue(failure: IOException): StoreIssue =
     when (failure) {

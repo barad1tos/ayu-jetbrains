@@ -2,17 +2,24 @@ package dev.ayuislands.studio
 
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.PrepareResult
 import dev.ayuislands.studio.persistence.RecoveryPlan
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioFiles
+import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioProjectOpen
+import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -21,12 +28,15 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StudioBootstrapTest {
@@ -62,7 +72,7 @@ class StudioBootstrapTest {
                         val blocked = assertIs<StoreLoad.ReadOnly>(contender.load())
                         assertEquals(StoreIssue.LOCKED, blocked.issue)
                     }
-                    ready.document
+                    assertNotNull(ready.document)
                 } finally {
                     application.close()
                 }
@@ -71,6 +81,41 @@ class StudioBootstrapTest {
             assertEquals(StudioApplicationState.Closed, application.retry())
             assertEquals(1, opened)
             open().use { store -> assertEquals(StoreLoad.Ready(accepted), store.load()) }
+        }
+
+    @Test
+    fun `a retained Ready reader sees the next accepted project without reading the store files`() =
+        runBlocking {
+            legacySettings()
+            val files = openStudioFiles(studio)
+            var reads = 0
+            val counted =
+                object : StudioFiles by files {
+                    override fun read(name: String): ByteArray? {
+                        reads++
+                        return files.read(name)
+                    }
+                }
+            val application = createApplication { StudioAppearanceStore(counted) }
+            try {
+                val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                val before = assertNotNull(ready.document)
+                val project = StudioTarget.Project(StudioProjectKey("/home/ayu/work/notes"))
+                val target = TargetObservation(project, 1, TargetPresence.ACTIVE)
+                val request = StudioProjectOpen(target, "Notes", StudioTarget.Global)
+                val opened = ready.coordinator.projects.open(request, UUID.randomUUID(), StudioTargetLifetime(target))
+                val accepted = assertIs<Submission.Admitted<StudioDocument>>(opened).result
+                assertEquals(before.header.revision + 1, accepted.header.revision)
+
+                val readsAfterPublication = reads
+                assertEquals(accepted, ready.document)
+                assertEquals(readsAfterPublication, reads)
+
+                application.close()
+                assertNull(ready.document)
+            } finally {
+                application.close()
+            }
         }
 
     @Test
@@ -88,8 +133,9 @@ class StudioBootstrapTest {
                 }
 
                 val ready = assertIs<StudioApplicationState.Ready>(application.retry())
-                val stored = ready.document.currents.global.appearance.accent
-                assertEquals(RawValue.Text("#FFCD66"), stored.value("mirageAccent"))
+                val document = assertNotNull(ready.document)
+                val accent = document.currents.global.appearance.accent
+                assertEquals(RawValue.Text("#FFCD66"), accent.value("mirageAccent"))
             } finally {
                 application.close()
             }
