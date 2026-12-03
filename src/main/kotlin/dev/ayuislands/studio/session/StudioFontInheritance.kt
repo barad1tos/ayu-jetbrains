@@ -54,7 +54,7 @@ internal class StudioFontInheritance private constructor(
     override suspend fun accept() = Unit
 
     fun followedBy(fields: StudioOwnerOperation?): StudioOwnerOperation =
-        if (fields == null) this else StudioFontOperations(listOf(this, fields))
+        if (fields == null) this else StudioOwnerOperations(listOf(this, fields))
 
     private fun restoreMode(blocked: List<PortableReceipt>): RestoreStatus {
         if (!attempted) return RestoreStatus.RESTORED

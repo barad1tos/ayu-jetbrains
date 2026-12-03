@@ -95,7 +95,7 @@ import dev.ayuislands.studio.session.StudioWorkspaceReceipts
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.WorkspaceNativeField
 import dev.ayuislands.studio.session.glowFieldReceiptId
-import dev.ayuislands.studio.session.withAccentUiDefaults
+import dev.ayuislands.studio.session.withAccent
 import dev.ayuislands.studio.session.withGlow
 import dev.ayuislands.studio.session.withWorkspaceEffects
 import kotlinx.coroutines.CompletableDeferred
@@ -452,7 +452,7 @@ class StudioApplyRestartTest {
     ) = reopen(
         resume = { _, _ -> null },
         decorateLeases = { leases, _ ->
-            leases.withAccentUiDefaults(
+            leases.withAccent(
                 nativeDispatcher = accentEdt,
                 observeInput = { error("Recovery cannot observe a new Accent input") },
                 observeProcess = {

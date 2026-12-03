@@ -215,31 +215,77 @@ internal class StudioAccentUiOperation private constructor(
     }
 }
 
-/** Supplies resolved Accent colors to the native owner inside the shared Apply lease. */
-internal fun StudioApplyLeases.withAccentUiDefaults(
+/** Captures one Accent input for the Swing and editor effects owned by Apply. */
+internal fun StudioApplyLeases.withAccent(
     nativeDispatcher: CoroutineDispatcher,
     observeInput: (AcceptancePlan.Commit) -> AccentUiInput,
     defaultsOwner: UiDefaultsOwnership = uiDefaultsOwner,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
+    editorSchemes: StudioAccentEditor? = null,
 ): StudioApplyLeases =
     bindNativeOwner(
         EffectOwner.ACCENT,
         acquireOwner = { plan, acquireDelegate ->
             val delegate = acquireDelegate()
             object : StudioApplyLease by delegate {
+                private var editor: StudioAccentSchemeOperation? = null
+
+                override suspend fun qualifies(): Boolean = delegate.qualifies() && editor?.qualifies() != false
+
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.ACCENT) return delegate.capture(owner)
-                    return StudioAccentUiOperation.capture(
-                        observeInput = { observeInput(plan) },
-                        observeProcess = { observeProcess().getOrThrow() },
-                        transactionId = plan.document.header.transactionId,
-                        nativeDispatcher = nativeDispatcher,
-                        owner = defaultsOwner,
-                    )
+                    val input = withContext(nativeDispatcher) { observeInput(plan) }
+                    val transactionId = plan.document.header.transactionId
+                    val defaults =
+                        StudioAccentUiOperation.capture(
+                            { input },
+                            { observeProcess().getOrThrow() },
+                            transactionId,
+                            nativeDispatcher,
+                            defaultsOwner,
+                        )
+                    editor =
+                        editorSchemes?.let {
+                            StudioAccentSchemeOperation.capture(input, transactionId, nativeDispatcher, it)
+                        }
+                    return composeAccent(defaults, editor)
                 }
             }
         },
-        reattach = { journal, receipts ->
-            StudioAccentUiOperation.reattach(journal.token, receipts, observeProcess().getOrNull())
+        reattach = reattach@{ journal, receipts ->
+            val (editorReceipts, defaultsReceipts) = receipts.partition(StudioAccentSchemeReceipts::includes)
+            val defaults =
+                if (defaultsReceipts.isEmpty()) {
+                    null
+                } else {
+                    StudioAccentUiOperation.reattach(
+                        journal.token,
+                        StudioList(defaultsReceipts),
+                        observeProcess().getOrNull(),
+                    ) ?: return@reattach null
+                }
+            val editor =
+                if (editorReceipts.isEmpty()) {
+                    null
+                } else {
+                    val schemes = editorSchemes ?: return@reattach null
+                    StudioAccentSchemeOperation.reattach(
+                        journal.token.transactionId,
+                        editorReceipts,
+                        nativeDispatcher,
+                        schemes,
+                    )
+                }
+            composeAccent(defaults, editor)
         },
     )
+
+private fun composeAccent(
+    defaults: StudioOwnerOperation?,
+    editor: StudioOwnerOperation?,
+): StudioOwnerOperation? =
+    when {
+        defaults == null -> editor
+        editor == null -> defaults
+        else -> StudioOwnerOperations(listOf(defaults, editor))
+    }

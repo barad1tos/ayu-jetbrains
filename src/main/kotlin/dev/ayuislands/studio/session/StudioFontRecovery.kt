@@ -200,7 +200,7 @@ internal class StudioFontRecovery private constructor(
                             groupsByScheme[resource]?.let { StudioFontRecovery(it, nativeDispatcher, observeSchemes) }
                         listOfNotNull(fields, releases[resource])
                     }
-                return StudioFontOperations(operations)
+                return StudioOwnerOperations(operations)
             }
             val fieldRecovery = StudioFontRecovery(groups, nativeDispatcher, observeSchemes)
             val native = mode?.followedBy(fieldRecovery) ?: fieldRecovery

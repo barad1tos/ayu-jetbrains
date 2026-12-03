@@ -63,7 +63,7 @@ internal fun captureStudioFontDisable(
         )
     }
     if (captured.isEmpty()) return null
-    val operation = operations.takeIf { it.isNotEmpty() }?.let(::StudioFontOperations)
+    val operation = operations.takeIf { it.isNotEmpty() }?.let(::StudioOwnerOperations)
     return StudioFontDisable(captured.toList(), operation)
 }
 

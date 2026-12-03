@@ -36,7 +36,12 @@ internal interface StudioOwnerOperation {
     suspend fun accept()
 }
 
-internal enum class RestoreContinuation { COMPLETE, REQUIRED }
+/** Distinguishes an immediate journal step from a retry that needs new observations. */
+internal enum class RestoreContinuation {
+    COMPLETE,
+    REQUIRED,
+    PENDING,
+}
 
 /** Retains prepared native handles even when a setter only partially applies. */
 internal class StudioOwnerWork(
