@@ -68,7 +68,7 @@ class StudioSystemAppearanceTest {
             val host = ThemeHost()
             val originalScheme = host.observe().scheme
             val requested = if (appearance == Appearance.LIGHT) host.light else host.dark
-            val plan = plan(host.light.name, host.dark.name)
+            val plan = plan(host.light.name, host.dark.name, listOf(EffectOwner.SYSTEM, EffectOwner.ACCENT))
             store().use { store ->
                 val work = prepare(store, plan)
                 val journal = StudioOwnerJournal(store, dispatcher)
@@ -77,22 +77,13 @@ class StudioSystemAppearanceTest {
                 assertSame(host.mirage, host.observe().theme)
                 host.beforeSwitch = {
                     val stored = assertIs<StoreLoad.Recovering>(store.load())
-                    assertEquals(
-                        RestoreStatus.PENDING,
-                        stored.journal.receipts
-                            .single()
-                            .status,
-                    )
+                    val theme = stored.journal.receipts.single()
+                    assertEquals(RestoreStatus.PENDING, theme.status)
                 }
                 assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
                 assertSame(requested, host.observe().theme)
                 assertSame(originalScheme, host.observe().scheme)
-                assertEquals(
-                    RestoreStatus.OWNED,
-                    work.journal.receipts
-                        .single()
-                        .status,
-                )
+                assertEquals(RestoreStatus.OWNED, work.themeStatus())
 
                 assertIs<CommitResult.Committed>(store.commit(work.journal.token, plan.document.runtime))
                 assertEquals(OwnerAcceptance.Completed, journal.accept(work))
@@ -105,23 +96,20 @@ class StudioSystemAppearanceTest {
     fun `abort restores the prior theme and preserves a newer editor scheme`() =
         runBlocking {
             val host = ThemeHost()
-            val plan = plan(host.light.name)
-            store().use { store ->
-                val work = prepare(store, plan)
-                val journal = StudioOwnerJournal(store, dispatcher)
-                val lease = leases(host).acquire(plan)
+            withApply(host) { work, journal, lease ->
                 assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
                 assertSame(host.light, host.observe().theme)
 
                 val personalScheme = mockk<EditorColorsScheme>()
                 host.selectScheme(personalScheme)
+                host.acceptsSwitch = false
+                assertEquals(OwnerRollback.Pending, journal.rollback(work))
+                host.acceptsSwitch = true
+                host.afterSwitch = { error("Platform refresh failed after restoring theme") }
+                assertIs<OwnerRollback.OwnerFailed>(journal.rollback(work))
+                host.afterSwitch = {}
                 assertEquals(OwnerRollback.Settled, journal.rollback(work))
-                assertEquals(
-                    RestoreStatus.RESTORED,
-                    work.journal.receipts
-                        .single()
-                        .status,
-                )
+                assertEquals(RestoreStatus.RESTORED, work.themeStatus())
                 assertSame(host.mirage, host.observe().theme)
                 assertSame(personalScheme, host.observe().scheme)
             }
@@ -131,23 +119,36 @@ class StudioSystemAppearanceTest {
     fun `a manual theme change takes precedence before settlement`() =
         runBlocking {
             val host = ThemeHost()
-            val plan = plan(host.light.name)
-            store().use { store ->
-                val work = prepare(store, plan)
-                val journal = StudioOwnerJournal(store, dispatcher)
-                val lease = leases(host).acquire(plan)
+            withApply(host) { work, journal, lease ->
                 assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
 
                 host.switchTo(host.dark)
                 assertFalse(lease.qualifies())
                 assertEquals(OwnerRollback.Settled, journal.rollback(work))
-                assertEquals(
-                    RestoreStatus.FOREIGN,
-                    work.journal.receipts
-                        .single()
-                        .status,
-                )
+                assertEquals(RestoreStatus.FOREIGN, work.themeStatus())
                 assertSame(host.dark, host.observe().theme)
+            }
+        }
+
+    @Test
+    fun `a switch declined by the platform leaves the previous theme recoverable`() =
+        expectFailedSwitch(ThemeHost().apply { acceptsSwitch = false })
+
+    @Test
+    fun `an editor scheme replaced during the switch is preserved during rollback`() =
+        expectFailedSwitch(ThemeHost().apply { beforeSwitch = { selectScheme(mockk()) } })
+
+    private fun expectFailedSwitch(host: ThemeHost) =
+        runBlocking {
+            withApply(host) { work, journal, lease ->
+                assertIs<OwnerApply.OwnerFailed>(journal.apply(work, lease::qualifies, lease::capture))
+                val scheme = host.observe().scheme
+                host.beforeSwitch = {}
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                assertEquals(RestoreStatus.RESTORED, work.themeStatus())
+                assertSame(host.mirage, host.observe().theme)
+                assertSame(scheme, host.observe().scheme)
             }
         }
 
@@ -156,54 +157,70 @@ class StudioSystemAppearanceTest {
         runBlocking {
             val host = ThemeHost()
             val missing = plan("Unavailable theme")
-            val activeFollow = plan(host.light.name).let { it.copy(route = it.route.copy(syncAppearance = false)) }
+            val available = plan(host.light.name)
+            val activeFollow = available.copy(route = available.route.copy(syncAppearance = false))
 
             assertNull(leases(host).acquire(missing).capture(EffectOwner.SYSTEM))
             assertNull(leases(host).acquire(activeFollow).capture(EffectOwner.SYSTEM))
-            assertNull(leases(host, appearance = null).acquire(plan(host.light.name)).capture(EffectOwner.SYSTEM))
-            assertNull(
-                leases(host, appearance = Appearance.DARK).acquire(plan(host.light.name)).capture(EffectOwner.SYSTEM),
-            )
+            assertNull(leases(host, appearance = null).acquire(available).capture(EffectOwner.SYSTEM))
+            assertNull(leases(host, appearance = Appearance.DARK).acquire(available).capture(EffectOwner.SYSTEM))
             assertSame(host.mirage, host.observe().theme)
+            host.switchTo(host.light)
+            assertNull(leases(host).acquire(available).capture(EffectOwner.SYSTEM))
             host.switchTo(host.external)
-            assertNull(leases(host).acquire(plan(host.light.name)).capture(EffectOwner.SYSTEM))
+            assertNull(leases(host).acquire(available).capture(EffectOwner.SYSTEM))
             assertSame(host.external, host.observe().theme)
+            host.clearTheme()
+            assertNull(leases(host).acquire(available).capture(EffectOwner.SYSTEM))
         }
 
     @Test
-    fun `restart restores a journaled theme selected by an interrupted apply`() = recoverTheme(foreign = false)
+    fun `restart restores a journaled theme selected by an interrupted apply`() = recoverTheme { light }
 
     @Test
-    fun `restart preserves a later native selection`() = recoverTheme(foreign = true)
+    fun `restart preserves a later native selection`() = recoverTheme(RestoreStatus.FOREIGN) { dark }
 
-    private fun recoverTheme(foreign: Boolean) =
-        runBlocking {
-            val host = ThemeHost()
-            val plan = plan(host.light.name)
-            store().use { store ->
-                val work = prepare(store, plan)
-                val lease = leases(host).acquire(plan)
-                val journal = StudioOwnerJournal(store, dispatcher)
-                assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
-                assertSame(host.light, host.observe().theme)
-            }
+    @Test
+    fun `restart acknowledges a theme already restored before exiting`() = recoverTheme { mirage }
 
-            val restarted = ThemeHost().also { it.switchTo(if (foreign) it.dark else it.light) }
-            store().use { store ->
-                val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
-                val recovered =
-                    assertNotNull(leases(restarted, pid = 2).recover(pending, CommitResolution.NotCommitted))
-                val work = StudioOwnerWork(pending, recovered::recover)
-                assertEquals(OwnerRollback.Settled, StudioOwnerJournal(store, dispatcher).rollback(work))
-                assertEquals(
-                    if (foreign) RestoreStatus.FOREIGN else RestoreStatus.RESTORED,
-                    work.journal.receipts
-                        .single()
-                        .status,
-                )
-                assertSame(if (foreign) restarted.dark else restarted.mirage, restarted.observe().theme)
-            }
+    private fun recoverTheme(
+        expected: RestoreStatus = RestoreStatus.RESTORED,
+        selection: ThemeHost.() -> AyuTheme,
+    ) = runBlocking {
+        val host = ThemeHost()
+        withApply(host) { work, journal, lease ->
+            assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+            assertSame(host.light, host.observe().theme)
         }
+
+        val restarted = ThemeHost()
+        val selected = restarted.selection()
+        val expectedTheme = if (expected == RestoreStatus.FOREIGN) selected else restarted.mirage
+        restarted.switchTo(selected)
+        store().use { store ->
+            val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
+            val sameProcess = assertNotNull(leases(restarted).recover(pending, CommitResolution.NotCommitted))
+            assertNull(sameProcess.recover(EffectOwner.SYSTEM, pending.receipts))
+            val recovered =
+                assertNotNull(leases(restarted, pid = 2).recover(pending, CommitResolution.NotCommitted))
+            val work = StudioOwnerWork(pending, recovered::recover)
+            val journal = StudioOwnerJournal(store, dispatcher)
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            assertEquals(expected, work.themeStatus())
+            assertSame(expectedTheme, restarted.observe().theme)
+        }
+    }
+
+    private suspend fun withApply(
+        host: ThemeHost,
+        action: suspend (StudioOwnerWork, StudioOwnerJournal, StudioApplyLease) -> Unit,
+    ) {
+        val plan = plan(host.light.name)
+        store().use { store ->
+            action(prepare(store, plan), StudioOwnerJournal(store, dispatcher), leases(host).acquire(plan))
+        }
+    }
 
     private fun leases(
         host: ThemeHost,
@@ -228,6 +245,7 @@ class StudioSystemAppearanceTest {
     private fun plan(
         themeName: String,
         darkName: String? = null,
+        owners: List<EffectOwner> = listOf(EffectOwner.SYSTEM),
     ): AcceptancePlan.Commit {
         val initial = catalogTestDocument()
         val system = initial.shared.system
@@ -237,18 +255,8 @@ class StudioSystemAppearanceTest {
                 "lastLightAppearanceTheme" to RawValue.Text(themeName),
                 "lastDarkAppearanceTheme" to (darkName?.let { RawValue.Text(it) } ?: RawValue.Null),
             )
-        val systemAfter =
-            system.copy(
-                records =
-                    StudioList(
-                        system.records.map {
-                            it.copy(
-                                value =
-                                    values[it.key.name] ?: it.value,
-                            )
-                        },
-                    ),
-            )
+        val fields = system.records.map { record -> values[record.key.name]?.let { record.copy(value = it) } ?: record }
+        val systemAfter = system.copy(records = StudioList(fields))
         val proposed =
             initial.copy(
                 header = initial.header.copy(revision = 1, transactionId = "system-apply"),
@@ -257,7 +265,7 @@ class StudioSystemAppearanceTest {
         return AcceptancePlan.Commit(
             target = StudioTarget.Global,
             document = proposed,
-            route = StudioEffectRoute(StudioList(listOf(EffectOwner.SYSTEM)), syncAppearance = true),
+            route = StudioEffectRoute(StudioList(owners), syncAppearance = true),
             limitations = StudioList(emptyList()),
             native = StudioList(emptyList()),
             lease = AcceptanceLease(0, targetGeneration = 1, capabilityRevision = 1),
@@ -284,6 +292,8 @@ class StudioSystemAppearanceTest {
         return StudioOwnerWork(assertIs<StoreLoad.Recovering>(store.load()).journal)
     }
 
+    private fun StudioOwnerWork.themeStatus() = journal.receipts.single().status
+
     private class ThemeHost : StudioThemeHost {
         val mirage: AyuTheme = TestTheme("mirage", "Ayu Mirage (Islands UI)")
         val light: AyuTheme = TestTheme("light", "Ayu Light (Islands UI)")
@@ -291,6 +301,8 @@ class StudioSystemAppearanceTest {
         val external: AyuTheme = TestTheme("external", "External theme")
         private var state = StudioThemeState(mirage, MetalLookAndFeel(), mockk())
         var beforeSwitch: () -> Unit = {}
+        var afterSwitch: () -> Unit = {}
+        var acceptsSwitch = true
 
         override fun observe() = state
 
@@ -298,7 +310,12 @@ class StudioSystemAppearanceTest {
 
         override fun switchTo(theme: AyuTheme) {
             beforeSwitch()
-            state = state.copy(theme = theme, lookAndFeel = MetalLookAndFeel())
+            if (acceptsSwitch) state = state.copy(theme = theme, lookAndFeel = MetalLookAndFeel())
+            afterSwitch()
+        }
+
+        fun clearTheme() {
+            state = state.copy(theme = null)
         }
 
         fun selectScheme(scheme: EditorColorsScheme) {

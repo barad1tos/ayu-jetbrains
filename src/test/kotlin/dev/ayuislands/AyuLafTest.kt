@@ -2,24 +2,39 @@ package dev.ayuislands
 
 import com.intellij.ide.ui.LafManager
 import com.intellij.ide.ui.laf.UIThemeLookAndFeelInfo
+import com.intellij.openapi.editor.colors.EditorColorsManager
+import com.intellij.openapi.editor.colors.EditorColorsScheme
+import dev.ayuislands.studio.session.StudioIdeThemeHost
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class AyuLafTest {
     @Test
     fun `owned native refresh locks the editor scheme and ignores a foreign selection`() {
         val manager = managerWithThemes()
-        val requested = AyuLaf.installedThemes(manager).single { it.id == "light" }
-        SwingUtilities.invokeAndWait {
-            AyuLaf.switchOwnedTheme(manager, requested)
-            assertFalse(AyuLaf.ownsThemeChange(manager))
+        val schemes = mockk<EditorColorsManager>()
+        val scheme = mockk<EditorColorsScheme>()
+        mockkStatic(LafManager::class, EditorColorsManager::class) {
+            every { LafManager.getInstance() } returns manager
+            every { EditorColorsManager.getInstance() } returns schemes
+            every { schemes.globalScheme } returns scheme
+            val host = StudioIdeThemeHost()
+            val requested = host.installed().single { it.name == "Ayu Light" }
+            SwingUtilities.invokeAndWait {
+                host.switchTo(requested)
+                val observed = host.observe()
+                assertSame(scheme, observed.scheme)
+                assertEquals("external", observed.theme?.id)
+                assertFalse(AyuLaf.ownsThemeChange(manager))
+            }
         }
-        assertEquals("external", AyuLaf.currentTheme(manager)?.id)
     }
 
     @Suppress("UnstableApiUsage") // The fixture exercises the public SDK adapter with its native argument types.
@@ -28,10 +43,11 @@ class AyuLafTest {
         val dark = mockk<UIThemeLookAndFeelInfo>()
         val light = mockk<UIThemeLookAndFeelInfo>()
         val external = mockk<UIThemeLookAndFeelInfo>()
-        every { dark.id } returns "dark"
-        every { light.id } returns "light"
+        every { dark.name } returns "Ayu Dark"
+        every { light.name } returns "Ayu Light"
+        every { external.name } returns "IDE Default"
         every { external.id } returns "external"
-        var selected = dark
+        var selected: UIThemeLookAndFeelInfo? = dark
         every { manager.installedThemes } returns sequenceOf(dark, light, external)
         every { manager.currentUIThemeLookAndFeel } answers { selected }
         every { manager.setCurrentLookAndFeel(any(), any()) } answers {
@@ -41,6 +57,8 @@ class AyuLafTest {
         every { manager.updateUI() } answers {
             assertTrue(AyuLaf.ownsThemeChange(manager))
             AyuIslandsLafListener().lookAndFeelChanged(manager)
+            selected = null
+            assertFalse(AyuLaf.ownsThemeChange(manager))
             selected = external
             assertFalse(AyuLaf.ownsThemeChange(manager))
         }

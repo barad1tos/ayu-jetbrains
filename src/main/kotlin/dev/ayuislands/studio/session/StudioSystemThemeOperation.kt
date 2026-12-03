@@ -33,9 +33,6 @@ internal class StudioSystemThemeOperation(
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
         writes.execute(nativeDispatcher) {
             val current = host.observe()
-            check(
-                current.matchesTheme(before) && current.scheme === before.scheme,
-            ) { "Native appearance changed before Apply" }
             check(requested in host.installed()) { "Requested native theme is no longer installed" }
             try {
                 host.switchTo(requested)
@@ -47,13 +44,12 @@ internal class StudioSystemThemeOperation(
                 }
             }
             val applied = checkNotNull(written) { "Platform did not select the requested theme" }
-            check(applied.scheme === before.scheme) { "Platform replaced the editor scheme during Follow System" }
+            applied.requireSameScheme(current)
         }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
         withContext(nativeDispatcher) {
             if (StudioReceiptPolicy.isTerminal(receipt)) return@withContext RestoreContinuation.COMPLETE
-            if (receipt.isBlockedBy(blocked)) return@withContext RestoreContinuation.PENDING
             val current = host.observe()
             val owned = restored ?: written
             val status =
@@ -77,7 +73,7 @@ internal class StudioSystemThemeOperation(
             restored = host.observe().takeIf { it.theme == original }
         }
         val observed = restored ?: return RestoreStatus.UNAVAILABLE
-        check(observed.scheme === current.scheme) { "Platform replaced the editor scheme during theme rollback" }
+        observed.requireSameScheme(current)
         return RestoreStatus.RESTORED
     }
 
@@ -103,7 +99,6 @@ internal class StudioSystemThemeRecovery private constructor(
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
         withContext(nativeDispatcher) {
             if (StudioReceiptPolicy.isTerminal(receipt)) return@withContext RestoreContinuation.COMPLETE
-            if (receipt.isBlockedBy(blocked)) return@withContext RestoreContinuation.PENDING
             receipt = receipt.copy(status = restoreSelection())
             RestoreContinuation.COMPLETE
         }
@@ -121,7 +116,7 @@ internal class StudioSystemThemeRecovery private constructor(
         if (original == selected) return RestoreStatus.RESTORED
         host.switchTo(original)
         val observed = host.observe()
-        check(observed.scheme === current.scheme) { "Platform replaced the editor scheme during theme recovery" }
+        observed.requireSameScheme(current)
         return if (observed.theme == original) RestoreStatus.RESTORED else RestoreStatus.UNAVAILABLE
     }
 
@@ -133,7 +128,7 @@ internal class StudioSystemThemeRecovery private constructor(
             host: StudioThemeHost,
             currentProcess: StudioProcess?,
         ): StudioOwnerOperation? {
-            val receipt = receipts.singleOrNull() ?: return null
+            val receipt = receipts.single()
             val evidence = StudioSystemThemeReceipt.decode(token.transactionId, receipt)
             if (!StudioReceiptPolicy.isTerminal(receipt) &&
                 StudioProcessPolicy.compare(evidence.process, currentProcess) != StudioProcessRelation.DIFFERENT
@@ -175,10 +170,7 @@ internal data class StudioSystemThemeReceipt(
             transaction: String,
             receipt: PortableReceipt,
         ): StudioSystemThemeReceipt {
-            require(
-                receipt.owner == EffectOwner.SYSTEM &&
-                    receipt.identity == NativeFieldIdentity(RESOURCE, FIELD, transaction),
-            )
+            require(receipt.identity == NativeFieldIdentity(RESOURCE, FIELD, transaction))
             require(receipt.id == "$transaction/$RESOURCE/$FIELD")
             val process = StudioNativeEvidence.readProcess(receipt.before)
             require(process == StudioNativeEvidence.readProcess(receipt.lastWritten))
@@ -198,9 +190,5 @@ internal data class StudioSystemThemeReceipt(
 private fun StudioThemeState.matchesTheme(other: StudioThemeState): Boolean =
     theme == other.theme && lookAndFeel === other.lookAndFeel
 
-private fun PortableReceipt.isBlockedBy(receipts: List<PortableReceipt>): Boolean =
-    receipts.any {
-        it.identity.resource == identity.resource &&
-            it.identity.field == identity.field &&
-            !StudioReceiptPolicy.isTerminal(it)
-    }
+private fun StudioThemeState.requireSameScheme(before: StudioThemeState) =
+    check(scheme === before.scheme) { "Platform replaced the editor scheme during theme transition" }

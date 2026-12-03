@@ -10,7 +10,7 @@ import javax.swing.UIManager
 
 internal data class StudioThemeState(
     val theme: AyuTheme?,
-    val lookAndFeel: LookAndFeel,
+    val lookAndFeel: LookAndFeel?,
     val scheme: EditorColorsScheme,
 )
 
@@ -27,7 +27,7 @@ internal class StudioIdeThemeHost : StudioThemeHost {
     override fun observe(): StudioThemeState =
         StudioThemeState(
             AyuLaf.currentTheme(),
-            checkNotNull(UIManager.getLookAndFeel()),
+            UIManager.getLookAndFeel(),
             EditorColorsManager.getInstance().globalScheme,
         )
 
