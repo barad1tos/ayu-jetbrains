@@ -124,7 +124,8 @@ internal object EditorSchemeOverrides {
                 val restoreValue =
                     if (vcsBackground) restoreVcsValue(scheme, entry, original, record, cached) else original
                 if (restoreValue == null) return Status.FOREIGN
-                val desired = CheckpointEntry(restoreValue, baseline, record.before.metadata)
+                val restoredOwner = restoreOwnerState(baseline, cached, current, restoreValue)
+                val desired = CheckpointEntry(restoreValue, restoredOwner, record.before.metadata)
                 scheme.setSaveNeeded(true)
                 if (current.directValue != record.before.directValue) {
                     writeComponent(scheme, entry, desired, RestoreComponent.VALUE)
@@ -144,6 +145,33 @@ internal object EditorSchemeOverrides {
                 }
                 Status.RESTORED
             }
+
+        private fun restoreOwnerState(
+            baseline: OverrideState?,
+            cached: OverrideState?,
+            current: Cell,
+            restored: SchemeValue,
+        ): OverrideState? {
+            if (baseline !is OverrideState.Owned ||
+                baseline.owner != EditorSchemeOwner.Vcs ||
+                baseline.original != SchemeValue.InheritedAttributes
+            ) {
+                return baseline
+            }
+            if (cached is OverrideState.Owned &&
+                cached.lastWritten == restored &&
+                OverrideCodec.encode(cached) == OverrideCodec.encode(baseline)
+            ) {
+                return cached
+            }
+            return if (current.directValue == OverrideCodec.encodeValue(SchemeValue.InheritedAttributes) &&
+                OverrideCodec.encodeValue(restored) == OverrideCodec.encodeValue(baseline.lastWritten)
+            ) {
+                baseline.copy(lastWritten = restored)
+            } else {
+                baseline
+            }
+        }
 
         private fun matchesRecordedOwner(
             cached: OverrideState?,

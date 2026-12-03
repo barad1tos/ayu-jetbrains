@@ -86,6 +86,7 @@ import java.awt.Color
 import java.awt.Font
 import java.nio.file.Path
 import java.time.Instant
+import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -420,14 +421,35 @@ class EditorSchemeOverrideRecoveryTest {
     fun preparedVcsAbortDisableRestoresTintAndKeepsInheritedEffects() =
         verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_DISABLE)
 
+    @Test
+    fun preparedVcsAbortDisableRetainsOwnershipAfterMetadataRetry() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_DISABLE, interruptMetadata = true)
+
     private enum class VcsInheritedReturn { ABORT_APPLY, DISABLE_AFTER_EDIT, ABORT_DISABLE }
 
-    private fun verifyVcsInheritedReturn(mode: VcsInheritedReturn) {
+    private fun verifyVcsInheritedReturn(
+        mode: VcsInheritedReturn,
+        interruptMetadata: Boolean = false,
+    ) {
         val key = TextAttributesKey.createTextAttributesKey("AYU_TEST_VCS_COMPOSED_PARENT")
         val inherited = vcsSampleAttributes()
         val parent = EditorColorsSchemeImpl(scheme.parentScheme).apply { setAttributes(key, inherited) }
+        val properties =
+            object : Properties() {
+                var failOnWrite = false
+
+                override fun setProperty(
+                    propertyName: String,
+                    value: String,
+                ): Any? {
+                    check(!failOnWrite) { "Interrupted before restoring editor metadata" }
+                    return super.setProperty(propertyName, value)
+                }
+            }
         val child =
-            EditorColorsSchemeImpl(parent).apply {
+            object : EditorColorsSchemeImpl(parent) {
+                override fun getMetaProperties(): Properties = properties
+            }.apply {
                 setAttributes(key, AbstractColorsScheme.INHERITED_ATTRS_MARKER)
             }
         val tint = inherited.clone().apply { backgroundColor = Color.CYAN }
@@ -461,8 +483,20 @@ class EditorSchemeOverrideRecoveryTest {
             assertEquals(OverrideWriteResult.APPLIED, disable.apply())
             assertEquals(inherited, child.getAttributes(key))
             assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
+            if (interruptMetadata) {
+                properties.failOnWrite = true
+                assertFailsWith<IllegalStateException> { Recovery.restore(child, disableRecord) }
+                assertEquals(tint, child.getAttributes(key))
+                assertNull(properties.getProperty(disableRecord.metadataKey))
+                properties.failOnWrite = false
+            }
             assertEquals(Recovery.Status.RESTORED, Recovery.restore(child, disableRecord))
             assertEquals(tint, child.getAttributes(key))
+
+            val secondDisable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
+            assertEquals(OverrideWriteResult.APPLIED, secondDisable.apply())
+            assertEquals(inherited, child.getAttributes(key))
+            assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
             return
         }
 
