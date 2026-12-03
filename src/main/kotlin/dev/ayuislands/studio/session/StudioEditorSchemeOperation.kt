@@ -297,6 +297,30 @@ internal class StudioEditorSchemeOperation private constructor(
                 }
             }
 
+        fun compose(operations: List<StudioEditorSchemeOperation>): StudioOwnerOperation? =
+            if (operations.size <= 1) {
+                operations.singleOrNull()
+            } else {
+                StudioOwnerOperations(operations, restoreIndependently = true)
+            }
+
+        fun reattachRegistered(
+            domain: StudioEditorSchemeDomain,
+            transactionId: String,
+            receipts: List<PortableReceipt>,
+            nativeDispatcher: CoroutineDispatcher,
+            editor: StudioEditorSchemes,
+        ): StudioOwnerOperation? {
+            require(receipts.all { StudioEditorSchemeReceipts.includes(domain, it) }) {
+                "Invalid ${domain.owner} scheme receipts"
+            }
+            val operations =
+                receipts.groupBy { it.identity.resource }.values.map { fields ->
+                    reattach(domain, transactionId, fields, nativeDispatcher, editor)
+                }
+            return compose(operations)
+        }
+
         fun reattach(
             domain: StudioEditorSchemeDomain,
             transactionId: String,

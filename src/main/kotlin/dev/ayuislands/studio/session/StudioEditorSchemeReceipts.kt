@@ -17,6 +17,7 @@ internal enum class StudioEditorSchemeDomain(
 ) {
     ACCENT(EffectOwner.ACCENT, "accent", "dev.ayuislands.studio.accentSchemeId"),
     VCS(EffectOwner.VCS, "vcs", "dev.ayuislands.studio.vcsSchemeId"),
+    SYNTAX(EffectOwner.SYNTAX, "syntax", "dev.ayuislands.studio.syntaxSchemeId"),
     ;
 
     val resourcePrefix: String get() = "$ownerPrefix-editor/"

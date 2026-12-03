@@ -1,0 +1,97 @@
+package dev.ayuislands.studio.session
+
+import com.intellij.openapi.editor.colors.EditorColorsScheme
+import com.intellij.openapi.options.SchemeState
+import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.StudioPluginsToggle
+import dev.ayuislands.syntax.SyntaxIntensityService
+import dev.ayuislands.syntax.SyntaxPreparedChanges
+import dev.ayuislands.syntax.SyntaxPresetConfig
+import dev.ayuislands.syntax.SyntaxSchemeChange
+import dev.ayuislands.theme.EditorSchemeOverrides
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+import java.util.IdentityHashMap
+
+internal fun StudioApplyLeases.withSyntax(
+    nativeDispatcher: CoroutineDispatcher,
+    editor: StudioEditorSchemes,
+    observeEntitlement: () -> LicenseEntitlement,
+    prepare: (SyntaxPresetConfig, Boolean, Boolean) -> SyntaxPreparedChanges = { config, licensed, ignoreColors ->
+        SyntaxIntensityService.getInstance().prepare(config, licensed, ignoreColors)
+    },
+): StudioApplyLeases =
+    bindNativeOwner(
+        EffectOwner.SYNTAX,
+        acquireOwner = { plan, acquireDelegate ->
+            val delegate = acquireDelegate()
+            val entitlement = withContext(nativeDispatcher) { observeEntitlement() }
+            StudioSyntaxApplyLease(delegate, plan, nativeDispatcher, editor, entitlement, observeEntitlement, prepare)
+        },
+        reattach = { journal, receipts ->
+            StudioEditorSchemeOperation.reattachRegistered(
+                StudioEditorSchemeDomain.SYNTAX,
+                journal.token.transactionId,
+                receipts,
+                nativeDispatcher,
+                editor,
+            )
+        },
+    )
+
+private class StudioSyntaxApplyLease(
+    private val delegate: StudioApplyLease,
+    private val plan: AcceptancePlan.Commit,
+    private val nativeDispatcher: CoroutineDispatcher,
+    private val editor: StudioEditorSchemes,
+    private val entitlement: LicenseEntitlement,
+    private val observeEntitlement: () -> LicenseEntitlement,
+    private val prepare: (SyntaxPresetConfig, Boolean, Boolean) -> SyntaxPreparedChanges,
+) : StudioApplyLease by delegate {
+    private var operations = emptyList<StudioEditorSchemeOperation>()
+
+    override suspend fun qualifies(): Boolean =
+        entitlement != LicenseEntitlement.UNKNOWN &&
+            delegate.qualifies() &&
+            withContext(nativeDispatcher) { observeEntitlement() == entitlement } &&
+            operations.all { it.qualifies() }
+
+    override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
+        if (owner != EffectOwner.SYNTAX) return delegate.capture(owner)
+        if (entitlement == LicenseEntitlement.UNKNOWN) return null
+        return withContext(nativeDispatcher) {
+            val document = plan.document
+            val accepted = checkNotNull(StudioTargets.current(document, plan.target))
+            val config = StudioSyntaxProjection.config(accepted.appearance)
+            val plugins = StudioPluginsEditing.settings(document.shared.plugins)
+            val ignoreColors = plugins.isEnabled(StudioPluginsToggle.IGNORE_SYNTAX_COLORS)
+            val changes = prepare(config, entitlement == LicenseEntitlement.LICENSED, ignoreColors).changes
+            val byScheme: IdentityHashMap<EditorColorsScheme, SyntaxSchemeChange> =
+                changes.associateByTo(
+                    IdentityHashMap(),
+                    SyntaxSchemeChange::scheme,
+                )
+            operations =
+                StudioEditorSchemeOperation.captureRegistered(
+                    StudioEditorSchemeDomain.SYNTAX,
+                    document.header.transactionId,
+                    nativeDispatcher,
+                    editor,
+                ) { scheme ->
+                    val change = byScheme[scheme]
+                    if (change == null || scheme.schemeState == SchemeState.NON_PERSISTENT) {
+                        emptyList()
+                    } else {
+                        EditorSchemeOverrides.Recovery.prepareSyntaxAttributes(
+                            scheme,
+                            change.attributes,
+                            change.materializedKeys,
+                        )
+                    }
+                }
+            StudioEditorSchemeOperation.compose(operations)
+        }
+    }
+}

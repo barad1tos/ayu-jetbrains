@@ -37,7 +37,10 @@ import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioPluginsEdit
+import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.model.StudioSyntaxEdit
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioVcsEdit
 import dev.ayuislands.studio.persistence.CommitResolution
@@ -61,11 +64,18 @@ import dev.ayuislands.studio.session.StudioEditorSchemeTargets
 import dev.ayuislands.studio.session.StudioEditorSchemes
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
+import dev.ayuislands.studio.session.StudioPluginsEditing
+import dev.ayuislands.studio.session.StudioSharedDraft
+import dev.ayuislands.studio.session.StudioSyntaxEditing
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.StudioVcsEditing
 import dev.ayuislands.studio.session.prepareAccentEditorPalette
 import dev.ayuislands.studio.session.withAccent
+import dev.ayuislands.studio.session.withSyntax
 import dev.ayuislands.studio.session.withVcs
+import dev.ayuislands.syntax.SyntaxPreparedChanges
+import dev.ayuislands.syntax.SyntaxPreset
+import dev.ayuislands.syntax.SyntaxSchemeChange
 import dev.ayuislands.theme.AyuEditorSchemeBinder
 import dev.ayuislands.theme.EditorSchemeOverrides
 import dev.ayuislands.theme.EditorSchemeOverrides.Recovery
@@ -403,6 +413,123 @@ class EditorSchemeOverrideRecoveryTest {
                 assertEquals(edited, target.getAttributes(manual))
             }
         }
+
+    @Test
+    fun studioSyntaxRestartRecovery(): Unit =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val candidate = withSyntaxSelection(nextDocument(initial))
+            val key = DefaultLanguageHighlighterColors.KEYWORD
+            val previous = TextAttributes().apply { foregroundColor = Color.WHITE }
+            val selected = TextAttributes().apply { foregroundColor = Color.CYAN }
+            val foreign =
+                EditorColorsSchemeImpl(scheme.parentScheme).apply {
+                    name = "Unregistered Syntax"
+                    setAttributes(key, previous)
+                }
+            withContext(editorEdt) { scheme.setAttributes(key, previous) }
+            val directory = temporaryFolder.newFolder("syntax-apply").toPath()
+
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                    seed(store, initial)
+                    val work = prepare(store, initial, candidate, EffectOwner.SYNTAX)
+                    var entitlement = LicenseEntitlement.LICENSED
+                    val leases =
+                        testLeases().withSyntax(
+                            editorEdt,
+                            editorSchemes(scheme, io),
+                            observeEntitlement = { entitlement },
+                        ) { config, licensed, ignoreColors ->
+                            assertEquals(SyntaxPreset.NEON.name, config.selectedPreset)
+                            assertTrue(licensed)
+                            assertTrue(ignoreColors)
+                            SyntaxPreparedChanges(
+                                listOf(scheme, foreign).map { target ->
+                                    SyntaxSchemeChange(target, target.name, mapOf(key to selected), emptySet())
+                                },
+                                emptyMap(),
+                            )
+                        }
+                    val plan = effectPlan(initial, candidate, EffectOwner.SYNTAX)
+                    val lease = leases.acquire(plan)
+                    val journal = StudioOwnerJournal(store, io)
+                    assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                    assertEquals(selected, scheme.getAttributes(key))
+                    assertEquals(previous, foreign.getAttributes(key))
+                    assertEquals(selected, readSavedScheme().getAttributes(key))
+                    entitlement = LicenseEntitlement.UNLICENSED
+                    assertFalse(lease.qualifies())
+                }
+
+                val reopened =
+                    withContext(editorEdt) {
+                        val saved = readSavedScheme()
+                        schemeManager.addScheme(saved)
+                        EditorSchemeOverrides.reset()
+                        saved
+                    }
+                StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                    val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
+                    assertEquals(setOf(EffectOwner.SYNTAX), pending.receipts.map { it.owner }.toSet())
+                    val leases =
+                        testLeases().withSyntax(
+                            editorEdt,
+                            editorSchemes(reopened, io),
+                            observeEntitlement = { LicenseEntitlement.LICENSED },
+                        ) { _, _, _ ->
+                            error("Recovery must use the saved receipts")
+                        }
+                    val recovery = assertNotNull(leases.recover(pending, CommitResolution.NotCommitted))
+                    val work = StudioOwnerWork(pending, recovery::recover)
+                    assertEquals(OwnerRollback.Settled, StudioOwnerJournal(store, io).rollback(work))
+                    assertEquals(JournalResult.Acknowledged, store.finishRollback(pending.token))
+                }
+                val saved = readSavedScheme()
+                assertEquals(previous, saved.getAttributes(key))
+                assertNull(saved.metaProperties[StudioEditorSchemeDomain.SYNTAX.metadataKey])
+                assertEquals(previous, foreign.getAttributes(key))
+            }
+        }
+
+    @Test
+    fun studioSyntaxWaitsForEntitlement(): Unit =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val candidate = withSyntaxSelection(nextDocument(initial))
+            val directory = temporaryFolder.newFolder("syntax-entitlement").toPath()
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                    seed(store, initial)
+                    val work = prepare(store, initial, candidate, EffectOwner.SYNTAX)
+                    val leases =
+                        testLeases().withSyntax(
+                            editorEdt,
+                            editorSchemes(scheme, io),
+                            observeEntitlement = { LicenseEntitlement.UNKNOWN },
+                        ) { _, _, _ ->
+                            error("Syntax must wait for the license result")
+                        }
+                    val lease = leases.acquire(effectPlan(initial, candidate, EffectOwner.SYNTAX))
+                    val journal = StudioOwnerJournal(store, io)
+                    assertEquals(OwnerApply.LeaseLost, journal.apply(work, lease::qualifies, lease::capture))
+                    assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                    assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+                    assertEquals(initial, assertIs<StoreLoad.Ready>(store.load()).document)
+                }
+            }
+        }
+
+    private fun withSyntaxSelection(document: StudioDocument): StudioDocument {
+        val draft = catalogTestWork(document).drafts.single()
+        val appearance = StudioSyntaxEditing.edit(draft, StudioSyntaxEdit.Preset(SyntaxPreset.NEON)).appearance
+        val accepted = document.currents.global.copy(appearance = appearance)
+        val plugins = document.shared.plugins
+        val intent = StudioPluginsEdit.Toggle(StudioPluginsToggle.IGNORE_SYNTAX_COLORS, true)
+        val patched = StudioSharedDraft.project(plugins, StudioPluginsEditing.edits(plugins, intent))
+        val candidate = document.copy(shared = document.shared.copy(plugins = patched))
+        return StudioTargets.replace(candidate, StudioTarget.Global, accepted)
+    }
 
     @Test
     fun studioVcsApplyWritesOnlyTheSelectedAyuSchemeAndRollsBack() = verifyVcsApply(alreadyOwned = false)
