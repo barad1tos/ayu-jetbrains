@@ -30,7 +30,7 @@ internal class StudioSystemThemeOperation(
 
     suspend fun qualifies(): Boolean = withContext(nativeDispatcher) { host.observe().matchesTheme(written ?: before) }
 
-    override suspend fun apply(writes: StudioNativeWrite): Boolean =
+    override suspend fun applyPrerequisite(writes: StudioNativeWrite): Boolean =
         writes.execute(nativeDispatcher) {
             val current = host.observe()
             check(requested in host.installed()) { "Requested native theme is no longer installed" }
@@ -46,6 +46,8 @@ internal class StudioSystemThemeOperation(
             val applied = checkNotNull(written) { "Platform did not select the requested theme" }
             applied.requireSameScheme(current)
         }
+
+    override suspend fun apply(writes: StudioNativeWrite): Boolean = true
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
         withContext(nativeDispatcher) {
@@ -123,12 +125,11 @@ internal class StudioSystemThemeRecovery private constructor(
     companion object {
         fun reattach(
             token: PreparedToken,
-            receipts: List<PortableReceipt>,
+            receipt: PortableReceipt,
             nativeDispatcher: CoroutineDispatcher,
             host: StudioThemeHost,
             currentProcess: StudioProcess?,
         ): StudioOwnerOperation? {
-            val receipt = receipts.single()
             val evidence = StudioSystemThemeReceipt.decode(token.transactionId, receipt)
             if (!StudioReceiptPolicy.isTerminal(receipt) &&
                 StudioProcessPolicy.compare(evidence.process, currentProcess) != StudioProcessRelation.DIFFERENT
@@ -148,6 +149,8 @@ internal data class StudioSystemThemeReceipt(
     companion object {
         private const val RESOURCE = "ide/theme"
         private const val FIELD = "selection"
+
+        fun owns(receipt: PortableReceipt): Boolean = receipt.identity.resource == RESOURCE
 
         fun capture(
             transaction: String,

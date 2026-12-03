@@ -44,6 +44,7 @@ import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioSyntaxEdit
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.StudioVcsEdit
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
@@ -911,13 +912,17 @@ class EditorSchemeOverrideRecoveryTest {
     fun studioVcsLicenseLossPreservesManualColorProtection() = verifyVcsRelease(VcsRelease.ENTITLEMENT_LOSS)
 
     @Test
+    fun studioThemeSwitchPreservesManualVcsColorProtection() = verifyVcsRelease(VcsRelease.THEME_SWITCH)
+
+    @Test
     fun studioVcsAbortedDisableRecoversAllRegisteredSchemesFromTheJournal() = verifyVcsRelease(VcsRelease.ABORT)
 
-    private enum class VcsRelease { DISABLE, ENTITLEMENT_LOSS, ABORT }
+    private enum class VcsRelease { DISABLE, ENTITLEMENT_LOSS, ABORT, THEME_SWITCH }
 
     private fun verifyVcsRelease(release: VcsRelease): Unit =
         runBlocking {
-            val initial = withVcsEnabled(catalogTestDocument(), true)
+            val themeSwitch = release == VcsRelease.THEME_SWITCH
+            val initial = withVcsEnabled(catalogTestDocument(), !themeSwitch)
             val lostEntitlement = release == VcsRelease.ENTITLEMENT_LOSS
             val candidate = withVcsEnabled(nextDocument(initial), lostEntitlement)
             val key = ColorKey.find("DIFF_MODIFIED")
@@ -940,7 +945,9 @@ class EditorSchemeOverrideRecoveryTest {
                     val leases =
                         testLeases()
                             .withVcs(editorEdt, editorSchemes(scheme, io), { AyuVariant.MIRAGE }, { entitlement })
-                    val lease = leases.acquire(effectPlan(initial, candidate, EffectOwner.VCS))
+                    val plan = effectPlan(initial, candidate, EffectOwner.VCS)
+                    val choice = StudioThemeChoice("Ayu Mirage", "Ayu Dark").takeIf { themeSwitch }
+                    val lease = leases.acquire(plan.copy(route = plan.route.copy(themeChoice = choice)))
                     assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
                     assertEquals(Color.YELLOW, scheme.getColor(key))
                     assertEquals(Color.GREEN, inactive.getColor(key))
@@ -961,7 +968,7 @@ class EditorSchemeOverrideRecoveryTest {
                     assertEquals(JournalResult.Acknowledged, store.finishAccepted(work.journal.token))
                     withContext(editorEdt) {
                         EditorSchemeOverrides.writeColor(inactive, EditorSchemeOwner.Vcs, key, Color.ORANGE)
-                        val expected = if (lostEntitlement) Color.GREEN else Color.ORANGE
+                        val expected = if (lostEntitlement || themeSwitch) Color.GREEN else Color.ORANGE
                         assertEquals(expected, inactive.getColor(key))
                         EditorSchemeOverrides.restore(inactive, EditorSchemeOwner.Vcs)
                         assertEquals(Color.GREEN, inactive.getColor(key))

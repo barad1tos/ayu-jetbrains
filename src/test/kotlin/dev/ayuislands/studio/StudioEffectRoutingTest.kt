@@ -1,11 +1,14 @@
 package dev.ayuislands.studio
 
 import dev.ayuislands.studio.model.AcceptanceObservation
+import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.ApplyContext
+import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FactoryRecipe
 import dev.ayuislands.studio.model.FieldAddress
@@ -23,14 +26,18 @@ import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioSessionRecord
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioEffectPolicy
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -86,6 +93,61 @@ class StudioEffectRoutingTest {
         assertTrue(route.syncAppearance)
         assertEquals(listOf(EffectOwner.SYSTEM, EffectOwner.ACCENT, EffectOwner.GLOW), route.owners.toList())
         assertEquals(listOf(GlowDependency.ACCENT, GlowDependency.AVAILABILITY), route.glow.dependencies.toList())
+    }
+
+    @Test
+    fun `changing the theme reapplies the accepted appearance without submitting appearance edits`() {
+        val sample = catalogTestDocument()
+        val current = sample.currents.global
+        val appearance = current.appearance
+        val fontEnabled = enabled(appearance.font, "fontPresetEnabled").after
+        val fontRecords = appearance.font.records.map { if (it.key == fontEnabled.key) fontEnabled else it }
+        val font = appearance.font.copy(records = StudioList(fontRecords))
+        val choice = StudioThemeChoice("Ayu Mirage", "Ayu Dark")
+        val system = sample.shared.system
+        val previous = system.records.single { it.key.name == "lastDarkAppearanceTheme" }
+        val saved = previous.copy(value = RawValue.Text(choice.selected), origin = FieldOrigin(SourcePresence.VALUE))
+        val systemRecords = system.records.map { if (it.key == saved.key) saved else it }
+        val remembered = system.copy(records = StudioList(systemRecords))
+        val document =
+            sample.copy(
+                currents = sample.currents.copy(global = current.copy(appearance = appearance.copy(font = font))),
+                shared = sample.shared.copy(system = remembered),
+            )
+        val session = withShared(document, listOf(SharedIntent.Field(saved, saved)))
+        val target = TargetObservation(session.target, 1, TargetPresence.ACTIVE)
+        val request = ApplyRequest(session, 1, ApplyOrigin.QUICK_SWITCHER, themeChoice = choice)
+        val context = ApplyContext(AcceptanceObservation(AuthorityStatus.READY, target), StudioList(emptyList()))
+        val applied =
+            assertIs<AcceptancePlan.Commit>(
+                StudioAcceptancePlanner.plan(request, document, context, EffectObservation(1), UUID.randomUUID()),
+            )
+
+        assertEquals(
+            listOf(
+                EffectOwner.SYSTEM,
+                EffectOwner.ACCENT,
+                EffectOwner.FONT,
+                EffectOwner.SYNTAX,
+                EffectOwner.VCS,
+                EffectOwner.GLOW,
+            ),
+            applied.route.owners.toList(),
+        )
+        assertEquals(choice, applied.route.themeChoice)
+        assertFalse(applied.route.syncAppearance)
+        assertEquals(
+            listOf(GlowDependency.ACCENT, GlowDependency.AVAILABILITY),
+            applied.route.glow.dependencies
+                .toList(),
+        )
+        assertTrue(
+            applied.route.glow.fields
+                .isEmpty(),
+        )
+        assertEquals(StudioIntegrationSelection(), applied.route.integrations)
+        assertEquals(document.currents, applied.document.currents)
+        assertEquals(document.shared, applied.document.shared)
     }
 
     @Test

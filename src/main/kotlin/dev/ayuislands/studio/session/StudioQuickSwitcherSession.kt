@@ -23,6 +23,7 @@ import dev.ayuislands.studio.model.StudioGlowField
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -103,10 +104,11 @@ internal class StudioQuickSwitcherSession(
             StudioDraftPolicy.select(work, profile, DraftId("profile"), work.drafts.single().base)
         }
 
-    suspend fun rememberTheme(themeName: String): Submission<ApplyExecution> =
-        submit { work, baseline ->
+    suspend fun chooseTheme(choice: StudioThemeChoice): Submission<ApplyExecution> =
+        submit(choice) { work, baseline ->
+            if (choice.source == choice.selected) return@submit null
             val slot =
-                when (AyuVariant.fromThemeName(themeName)) {
+                when (AyuVariant.fromThemeName(choice.selected)) {
                     AyuVariant.MIRAGE, AyuVariant.DARK -> "lastDarkAppearanceTheme"
                     AyuVariant.LIGHT -> "lastLightAppearanceTheme"
                     null -> return@submit null
@@ -114,7 +116,12 @@ internal class StudioQuickSwitcherSession(
             val before =
                 baseline.shared.system.records
                     .single { it.key.name == slot }
-            val after = StudioFieldEdits.edit(before, FieldPart.Value, FieldValue.Present(RawValue.Text(themeName)))
+            val after =
+                StudioFieldEdits.edit(
+                    before,
+                    FieldPart.Value,
+                    FieldValue.Present(RawValue.Text(choice.selected)),
+                )
             // A retry still asks Apply to check the captured value against newer System preferences.
             work.copy(shared = StudioList(listOf(SharedIntent.Field(before, after))))
         }
@@ -155,7 +162,10 @@ internal class StudioQuickSwitcherSession(
         }
     }
 
-    private suspend fun submit(edit: (SessionWork, StudioDocument) -> SessionWork?): Submission<ApplyExecution> {
+    private suspend fun submit(
+        themeChoice: StudioThemeChoice? = null,
+        edit: (SessionWork, StudioDocument) -> SessionWork?,
+    ): Submission<ApplyExecution> {
         if (!hasTarget) return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
         val baseline = accepted
         val operation = UUID.randomUUID()
@@ -169,6 +179,7 @@ internal class StudioQuickSwitcherSession(
                 session.copy(generation = 1, work = work),
                 target.generation,
                 ApplyOrigin.QUICK_SWITCHER,
+                themeChoice = themeChoice,
             )
         val result =
             try {

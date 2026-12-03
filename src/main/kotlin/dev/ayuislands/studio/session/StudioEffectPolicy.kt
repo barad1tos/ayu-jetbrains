@@ -14,6 +14,7 @@ import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioGlowSelection
 import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 
@@ -33,17 +34,33 @@ internal object StudioEffectPolicy {
         before: StudioDocument,
         candidate: ApplyCandidate.Ready,
         observed: TargetObservation,
+        themeChoice: StudioThemeChoice? = null,
     ): StudioEffectRoute {
         if (observed.presence != TargetPresence.ACTIVE) return StudioEffectRoute()
         val after = candidate.document
-        val owners = appearanceOwners(before, candidate, observed)
-        val glow = StudioGlowSelectionPolicy.select(before, after, candidate.draft, observed.target)
+        val owners =
+            if (themeChoice == null) {
+                appearanceOwners(before, candidate, observed)
+            } else {
+                StudioDomain.entries.mapTo(mutableSetOf(), ::owner)
+            }
+        val syncAppearance = StudioGlowSelectionPolicy.shouldSyncAppearance(before, after)
+        val glow =
+            StudioGlowSelectionPolicy.select(
+                before,
+                after,
+                candidate.draft,
+                observed.target,
+                themeChoice != null || syncAppearance,
+            )
         if (glow.fields.isNotEmpty() || glow.dependencies.isNotEmpty()) owners.add(EffectOwner.GLOW)
         if (GlowDependency.ACCENT in glow.dependencies) owners.add(EffectOwner.ACCENT)
 
         val workspace = changedFields(before.shared.workspace, after.shared.workspace)
         if (workspace.isNotEmpty()) owners.add(EffectOwner.WORKSPACE)
-        if (StudioAcceptanceMerge.changed(before.shared.system, after.shared.system)) owners.add(EffectOwner.SYSTEM)
+        if (themeChoice != null || StudioAcceptanceMerge.changed(before.shared.system, after.shared.system)) {
+            owners.add(EffectOwner.SYSTEM)
+        }
         if (StudioAcceptanceMerge.changed(before.shared.mappings, after.shared.mappings) ||
             before.shared.systemAccentPolicy != after.shared.systemAccentPolicy
         ) {
@@ -56,7 +73,8 @@ internal object StudioEffectPolicy {
             workspace = workspace,
             integrations = integrations(before.shared.plugins, after.shared.plugins),
             glow = glow,
-            syncAppearance = StudioGlowSelectionPolicy.shouldSyncAppearance(before, after),
+            syncAppearance = syncAppearance,
+            themeChoice = themeChoice,
         )
     }
 

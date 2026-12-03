@@ -18,6 +18,8 @@ internal data class StudioSchemeSelectionReceipt(
         private const val RESOURCE = "ide/editor-scheme"
         private const val FIELD = "selection"
 
+        fun owns(receipt: PortableReceipt): Boolean = receipt.identity.resource == RESOURCE
+
         fun capture(
             transaction: String,
             process: StudioProcess,

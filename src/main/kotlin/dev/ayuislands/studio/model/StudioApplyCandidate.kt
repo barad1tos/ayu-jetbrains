@@ -7,6 +7,12 @@ internal data class ApplyRequest(
     val targetGeneration: Long,
     val origin: ApplyOrigin = ApplyOrigin.SETTINGS,
     val choices: AcceptanceChoices = AcceptanceChoices(),
+    val themeChoice: StudioThemeChoice? = null,
+)
+
+internal data class StudioThemeChoice(
+    val source: String,
+    val selected: String,
 )
 
 internal data class ApplyContext(

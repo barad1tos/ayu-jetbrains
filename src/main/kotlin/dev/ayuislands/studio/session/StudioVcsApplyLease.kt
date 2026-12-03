@@ -72,7 +72,8 @@ private class StudioVcsApplyLease(
             operations = listOfNotNull(capturePalette(transactionId, requested, variant))
             if (operations.isNotEmpty()) paletteVariant = variant
         } else {
-            val rearm = !requested.enabled && plan.trigger == AcceptanceTrigger.USER_APPLY
+            val rearm =
+                !requested.enabled && plan.trigger == AcceptanceTrigger.USER_APPLY && plan.route.themeChoice == null
             operations = captureRestore(transactionId, rearm)
         }
         return StudioEditorSchemeOperation.compose(operations)
