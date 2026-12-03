@@ -110,7 +110,8 @@ internal object EditorSchemeOverrides {
         ): Status =
             synchronized(lock) {
                 val entry = entry(record.metadataKey)
-                val current = observe(scheme, entry)
+                val live = read(scheme, entry, isBaseline = true)
+                val current = observe(scheme, entry, live)
                 val status = classify(record, current)
                 if (status != Status.OWNED) return status
 
@@ -122,9 +123,13 @@ internal object EditorSchemeOverrides {
                 if (!matchesRecordedOwner(cached, baseline, applied, record, vcsBackground)) return Status.FOREIGN
                 val original = OverrideCodec.decodeValue(record.before.directValue)
                 val restoreValue =
-                    if (vcsBackground) restoreVcsValue(scheme, entry, original, record, cached) else original
+                    if (vcsBackground) {
+                        restoreVcsValue(original, record, cached, live) { read(scheme, entry) }
+                    } else {
+                        original
+                    }
                 if (restoreValue == null) return Status.FOREIGN
-                val restoredOwner = restoreOwnerState(baseline, cached, current, restoreValue)
+                val restoredOwner = restoreOwnerState(baseline, cached, live, restoreValue)
                 val desired = CheckpointEntry(restoreValue, restoredOwner, record.before.metadata)
                 scheme.setSaveNeeded(true)
                 if (current.directValue != record.before.directValue) {
@@ -149,7 +154,7 @@ internal object EditorSchemeOverrides {
         private fun restoreOwnerState(
             baseline: OverrideState?,
             cached: OverrideState?,
-            current: Cell,
+            live: SchemeValue,
             restored: SchemeValue,
         ): OverrideState? {
             if (baseline !is OverrideState.Owned ||
@@ -164,7 +169,8 @@ internal object EditorSchemeOverrides {
             ) {
                 return cached
             }
-            return if (current.directValue == OverrideCodec.encodeValue(SchemeValue.InheritedAttributes) &&
+            val ownedLiveValue = cached is OverrideState.Owned && cached.lastWritten == live
+            return if ((live == SchemeValue.InheritedAttributes || ownedLiveValue) &&
                 OverrideCodec.encodeValue(restored) == OverrideCodec.encodeValue(baseline.lastWritten)
             ) {
                 baseline.copy(lastWritten = restored)
@@ -186,16 +192,15 @@ internal object EditorSchemeOverrides {
             return encoded == record.before.metadata || encoded == record.written.metadata
         }
 
-        private fun restoreVcsValue(
-            scheme: AbstractColorsScheme,
-            entry: SchemeEntry,
+        private inline fun restoreVcsValue(
             original: SchemeValue,
             record: Record,
             cached: OverrideState?,
+            live: SchemeValue,
+            readEffective: () -> SchemeValue,
         ): SchemeValue? {
-            val live = read(scheme, entry, isBaseline = true)
             if ((original as? SchemeValue.AttributesValue)?.value != null) {
-                val attributes = if (live == SchemeValue.InheritedAttributes) read(scheme, entry) else live
+                val attributes = if (live == SchemeValue.InheritedAttributes) readEffective() else live
                 return OverrideWrites.restoreVcsBackground(original, attributes)
             }
             if (OverrideCodec.encodeValue(live) == record.before.directValue) return original
@@ -216,9 +221,10 @@ internal object EditorSchemeOverrides {
         private fun observe(
             scheme: AbstractColorsScheme,
             entry: SchemeEntry,
+            direct: SchemeValue = read(scheme, entry, isBaseline = true),
         ): Cell =
             Cell(
-                OverrideCodec.encodeValue(read(scheme, entry, isBaseline = true)),
+                OverrideCodec.encodeValue(direct),
                 scheme.metaProperties.getProperty(entry.metadataKey),
             )
     }

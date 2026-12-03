@@ -425,7 +425,11 @@ class EditorSchemeOverrideRecoveryTest {
     fun preparedVcsAbortDisableRetainsOwnershipAfterMetadataRetry() =
         verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_DISABLE, interruptMetadata = true)
 
-    private enum class VcsInheritedReturn { ABORT_APPLY, DISABLE_AFTER_EDIT, ABORT_DISABLE }
+    @Test
+    fun preparedVcsAbortRepeatedApplyRetainsInheritedOwnership() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_REAPPLY)
+
+    private enum class VcsInheritedReturn { ABORT_APPLY, DISABLE_AFTER_EDIT, ABORT_DISABLE, ABORT_REAPPLY }
 
     private fun verifyVcsInheritedReturn(
         mode: VcsInheritedReturn,
@@ -477,30 +481,39 @@ class EditorSchemeOverrideRecoveryTest {
             return
         }
 
-        if (mode == VcsInheritedReturn.ABORT_DISABLE) {
-            val disable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
-            val disableRecord = assertNotNull(disable.recovery)
-            assertEquals(OverrideWriteResult.APPLIED, disable.apply())
-            assertEquals(inherited, child.getAttributes(key))
-            assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
-            if (interruptMetadata) {
-                properties.failOnWrite = true
-                assertFailsWith<IllegalStateException> { Recovery.restore(child, disableRecord) }
-                assertEquals(tint, child.getAttributes(key))
-                assertNull(properties.getProperty(disableRecord.metadataKey))
-                properties.failOnWrite = false
-            }
-            assertEquals(Recovery.Status.RESTORED, Recovery.restore(child, disableRecord))
-            assertEquals(tint, child.getAttributes(key))
-
-            val secondDisable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
-            assertEquals(OverrideWriteResult.APPLIED, secondDisable.apply())
+        if (mode == VcsInheritedReturn.ABORT_APPLY) {
+            assertEquals(Recovery.Status.RESTORED, Recovery.restore(child, record))
             assertEquals(inherited, child.getAttributes(key))
             assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
             return
         }
 
-        assertEquals(Recovery.Status.RESTORED, Recovery.restore(child, record))
+        val rollback =
+            if (mode == VcsInheritedReturn.ABORT_REAPPLY) {
+                val newTint = tint.clone().apply { backgroundColor = Color.PINK }
+                val reapply = EditorSchemeOverrides.prepareAttributeOverride(child, EditorSchemeOwner.Vcs, key, newTint)
+                assertEquals(OverrideWriteResult.APPLIED, reapply.apply())
+                assertEquals(newTint, child.getAttributes(key))
+                assertNotNull(reapply.recovery)
+            } else {
+                val disable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
+                assertEquals(OverrideWriteResult.APPLIED, disable.apply())
+                assertEquals(inherited, child.getAttributes(key))
+                assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
+                assertNotNull(disable.recovery)
+            }
+        if (interruptMetadata) {
+            properties.failOnWrite = true
+            assertFailsWith<IllegalStateException> { Recovery.restore(child, rollback) }
+            assertEquals(tint, child.getAttributes(key))
+            assertNull(properties.getProperty(rollback.metadataKey))
+            properties.failOnWrite = false
+        }
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(child, rollback))
+        assertEquals(tint, child.getAttributes(key))
+
+        val finalDisable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
+        assertEquals(OverrideWriteResult.APPLIED, finalDisable.apply())
         assertEquals(inherited, child.getAttributes(key))
         assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
     }
