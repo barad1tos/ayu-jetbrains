@@ -987,6 +987,71 @@ class SyntaxIntensityServiceTest {
     }
 
     @Test
+    fun `preparing a licensed candidate keeps changes separate from the live editor`() {
+        every { LicenseChecker.isLicensedOrGrace() } returns false
+        ayuState.ignorePluginSyntaxColorsEnabled = true
+        val service = SyntaxIntensityService()
+        val config =
+            SyntaxPresetConfig(
+                selectedPreset = "CUSTOM",
+                customOverrides = emptyMap(),
+                customStyles = mapOf("Kotlin" to mapOf("KEYWORD" to Font.BOLD)),
+                customEmphasis = mapOf("Kotlin" to mapOf("KEYWORD" to Font.ITALIC)),
+                readabilityOptions = SyntaxReadabilityOptions(dimComments = true),
+            )
+
+        val prepared = service.prepare(config, isLicensed = true, ignorePluginSyntaxColorsEnabled = false)
+
+        assertEquals(listOf(mockMirage, mockDark, mockLight), prepared.changes.map { it.scheme })
+        val commentKey = keyCache.getValue("IGNORE.COMMENT")
+        val comment = assertNotNull(prepared.changes.first().attributes[commentKey])
+        assertEquals(Color(0x808080), comment.foregroundColor)
+        assertEquals(Font.BOLD.or(Font.ITALIC), prepared.replacementFonts["Kotlin"]?.get("KEYWORD"))
+        assertNull(service.replacementFontType("Kotlin", PrimitiveCategory.KEYWORD))
+        assertNull(service.tunableCategories(AyuVariant.MIRAGE))
+        verify(exactly = 3) {
+            SyntaxIntensityApplicator.compute(
+                match { it.preset == SyntaxPreset.CUSTOM && it.readabilityOptions.dimComments },
+            )
+        }
+        verify(exactly = 0) {
+            mockMirage.setAttributes(any(), any())
+            mockDark.setAttributes(any(), any())
+            mockLight.setAttributes(any(), any())
+            EditorSchemeOverrides.restore(any(), EditorSchemeOwner.Syntax)
+            EditorSchemeOverrides.rearm(EditorSchemeOwner.Syntax, any(), any())
+            EditorSchemeOverrides.writeAttributes(any(), EditorSchemeOwner.Syntax, any(), any())
+            props.setList(RETIREMENT_FLAG_KEY, any())
+            EditorSchemeChange.publish()
+        }
+    }
+
+    @Test
+    fun `preparing a free candidate resolves its explicit entitlement`() {
+        val config =
+            SyntaxPresetConfig(
+                selectedPreset = "CUSTOM",
+                customOverrides = emptyMap(),
+                customStyles = mapOf("Kotlin" to mapOf("KEYWORD" to Font.BOLD)),
+                readabilityOptions = SyntaxReadabilityOptions(dimComments = true),
+            )
+
+        val prepared =
+            SyntaxIntensityService().prepare(config, isLicensed = false, ignorePluginSyntaxColorsEnabled = true)
+
+        assertTrue(prepared.replacementFonts.isEmpty())
+        val commentKey = TextAttributesKey.find("IGNORE.COMMENT")
+        assertTrue(prepared.changes.none { commentKey in it.attributes })
+        verify(exactly = 3) {
+            SyntaxIntensityApplicator.compute(
+                match {
+                    it.preset == SyntaxPreset.AMBIENT && it.readabilityOptions == SyntaxReadabilityOptions.DEFAULT
+                },
+            )
+        }
+    }
+
+    @Test
     fun `disabled ignore plugin colors restore default attributes on Ayu schemes`() {
         ayuState.ignorePluginSyntaxColorsEnabled = false
 

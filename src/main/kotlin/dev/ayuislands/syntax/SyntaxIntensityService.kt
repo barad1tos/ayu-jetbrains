@@ -8,7 +8,6 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme
-import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.progress.ProcessCanceledException
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.licensing.LicenseChecker
@@ -18,6 +17,11 @@ import java.awt.Color
 import java.awt.Font
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal data class SyntaxPreparedChanges(
+    val changes: List<SyntaxSchemeChange>,
+    val replacementFonts: Map<String, Map<String, Int>>,
+)
 
 /**
  * Orchestrator for the syntax-intensity apply pipeline.
@@ -59,10 +63,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    names is intentionally avoided here: a future scheme name like
  *    "Ayu Islands Darkroom" would otherwise silently capture the "Dark"
  *    branch.
- *  - Service-layer premium gates: [enforceCustomGate] normalises an unlicensed
- *    `CUSTOM` request down to `AMBIENT`, and [enforceReadabilityGate] drops
- *    premium readability modifiers for unlicensed callers. The Settings panel
- *    performs UI-level gating, but that gate is bypass-able from future
+ *  - Service-layer premium gates: [ApplyContext.resolve] normalises an unlicensed
+ *    `CUSTOM` request down to `AMBIENT` and drops premium readability modifiers.
+ *    The Settings panel performs UI-level gating, but that gate is bypass-able from future
  *    actions, tests, or settings imports that call this service directly.
  *    Service-layer normalisation is the defense-in-depth so the applicator
  *    never sees premium syntax inputs from an unlicensed call path.
@@ -140,10 +143,9 @@ class SyntaxIntensityService {
                 }
                 is SyntaxTransactionResult.RolledBack -> recovery.rethrow()
             }
-            val context = applyContext(config)
-            val changes = schemeChanges(context)
-            retireLegacyKeys(changes)
-            when (val result = applyChanges(context, changes, directWriter, directRecovery)) {
+            val prepared = prepareAll(legacyContext(config), ::recordCapabilities)
+            retireLegacyKeys(prepared.changes)
+            when (val result = applyChanges(prepared, directWriter, directRecovery)) {
                 is SyntaxTransactionResult.Applied -> directRecovery.advance(directWriter)
                 is SyntaxTransactionResult.RecoveryRequired -> {
                     result.rollbackFailures.forEach { failure ->
@@ -175,40 +177,58 @@ class SyntaxIntensityService {
         writer: SyntaxSchemeWriter,
         ledger: SyntaxRecoveryLedger,
     ): SyntaxTransactionResult {
-        val context = applyContext(config)
-        val change =
-            activeSchemeChange(context, emptySet())
+        val context = legacyContext(config)
+        val observation =
+            activeSchemeObservation(context, emptySet())
                 ?: return SyntaxTransactionResult.Applied(emptySet(), emptySet())
-        return applyChanges(context, listOf(change), writer, ledger)
+        val change = recordCapabilities(observation)
+        return applyChanges(context.withChanges(listOf(change)), writer, ledger)
     }
 
     internal fun materialize(
         config: SyntaxPresetConfig,
         writer: SyntaxSchemeWriter,
         ledger: SyntaxRecoveryLedger?,
-    ): SyntaxTransactionResult {
-        val context = applyContext(config)
-        return applyChanges(context, schemeChanges(context), writer, ledger)
-    }
+    ): SyntaxTransactionResult = applyChanges(prepareAll(legacyContext(config), ::recordCapabilities), writer, ledger)
 
-    private fun schemeChanges(context: ApplyContext): List<SyntaxSchemeChange> {
-        val manager = EditorColorsManager.getInstance()
-        val touched = mutableSetOf<EditorColorsScheme>()
-        val changes = mutableListOf<SyntaxSchemeChange>()
-        for ((schemeName, overlayVariant) in AYU_SCHEMES) {
-            val scheme = manager.getScheme(schemeName)
-            if (scheme == null) {
-                if (missingSchemeLogged.add(schemeName)) {
-                    log.warn("Ayu scheme '$schemeName' not registered — skipping syntax intensity overlay")
+    /** Computes a candidate overlay and semantic font styles before any editor write or publication. */
+    internal fun prepare(
+        config: SyntaxPresetConfig,
+        isLicensed: Boolean,
+        ignorePluginSyntaxColorsEnabled: Boolean,
+    ): SyntaxPreparedChanges =
+        prepareAll(
+            ApplyContext.resolve(
+                config,
+                SyntaxPreset.fromName(config.selectedPreset),
+                isLicensed,
+                ignorePluginSyntaxColorsEnabled,
+            ),
+            SchemeObservation::change,
+        )
+
+    private fun prepareAll(
+        context: ApplyContext,
+        resolveChange: (SchemeObservation) -> SyntaxSchemeChange,
+    ): SyntaxPreparedChanges = context.withChanges(schemeObservations(context).map(resolveChange).toList())
+
+    private fun schemeObservations(context: ApplyContext): Sequence<SchemeObservation> =
+        sequence {
+            val manager = EditorColorsManager.getInstance()
+            val touched = mutableSetOf<EditorColorsScheme>()
+            for ((schemeName, overlayVariant) in AYU_SCHEMES) {
+                val scheme = manager.getScheme(schemeName)
+                if (scheme == null) {
+                    if (missingSchemeLogged.add(schemeName)) {
+                        log.warn("Ayu scheme '$schemeName' not registered — skipping syntax intensity overlay")
+                    }
+                    continue
                 }
-                continue
+                yield(schemeObservation(scheme, schemeName, overlayVariant, context))
+                touched.add(scheme)
             }
-            changes += schemeChange(scheme, schemeName, overlayVariant, context)
-            touched.add(scheme)
+            activeSchemeObservation(context, touched)?.let { yield(it) }
         }
-        activeSchemeChange(context, touched)?.let(changes::add)
-        return changes
-    }
 
     private fun retireLegacyKeys(changes: List<SyntaxSchemeChange>) {
         val retiredSchemeNames =
@@ -222,33 +242,36 @@ class SyntaxIntensityService {
         retirement.commitRepaired()
     }
 
-    private fun applyContext(config: SyntaxPresetConfig): ApplyContext {
+    private fun legacyContext(config: SyntaxPresetConfig): ApplyContext {
         val preset = SyntaxPreset.fromName(config.selectedPreset)
-        val subordinatePreset = SyntaxPreset.fromName(config.subordinatePreset)
-        val effectivePreset = enforceCustomGate(preset)
-        val effectiveReadabilityOptions = enforceReadabilityGate(config.readabilityOptions)
-        return ApplyContext(
-            preset = effectivePreset,
-            customOverrides = config.customOverrides,
-            subordinatePreset = subordinatePreset,
-            customStyles = config.customStyles,
-            readabilityOptions = effectiveReadabilityOptions,
-            customEmphasis = config.customEmphasis,
+        val requiresLicense =
+            preset == SyntaxPreset.CUSTOM || config.readabilityOptions != SyntaxReadabilityOptions.DEFAULT
+        val isLicensed = requiresLicense && LicenseChecker.isLicensedOrGrace()
+        if (preset == SyntaxPreset.CUSTOM && !isLicensed && unlicensedCustomLogged.compareAndSet(false, true)) {
+            log.warn(
+                "Syntax intensity CUSTOM preset requested without license — normalizing to AMBIENT. " +
+                    "If this is reproducible from a normal UI flow, the panel-level gate has a leak.",
+            )
+        }
+        return ApplyContext.resolve(
+            config = config,
+            preset = preset,
+            isLicensed = isLicensed,
             ignorePluginSyntaxColorsEnabled =
                 AyuIslandsSettings.getInstance().state.ignorePluginSyntaxColorsEnabled,
         )
     }
 
     private fun applyChanges(
-        context: ApplyContext,
-        changes: List<SyntaxSchemeChange>,
+        prepared: SyntaxPreparedChanges,
         writer: SyntaxSchemeWriter,
         ledger: SyntaxRecoveryLedger?,
     ): SyntaxTransactionResult {
         val previousFonts = replacementFonts
-        replacementFonts = context.replacementFonts()
+        replacementFonts = prepared.replacementFonts
         return try {
-            when (val result = SyntaxSchemeTransaction(writer, EditorSchemeChange::publish).apply(changes, ledger)) {
+            val result = SyntaxSchemeTransaction(writer, EditorSchemeChange::publish).apply(prepared.changes, ledger)
+            when (result) {
                 is SyntaxTransactionResult.Applied -> result
                 is SyntaxTransactionResult.Failure -> {
                     replacementFonts = previousFonts
@@ -262,26 +285,6 @@ class SyntaxIntensityService {
             replacementFonts = previousFonts
             throw cancellation
         }
-    }
-
-    private fun schemeChange(
-        scheme: EditorColorsScheme,
-        label: String,
-        variantTag: String,
-        context: ApplyContext,
-    ): SyntaxSchemeChange {
-        val computed = computeSchemeAttributes(scheme, variantTag, context)
-        return SyntaxSchemeChange(
-            scheme = scheme,
-            label = label,
-            attributes =
-                IgnoreSyntaxColors.resolve(
-                    computed.attributes,
-                    variantTag,
-                    context.ignorePluginSyntaxColorsEnabled,
-                ),
-            materializedKeys = computed.materializedKeys,
-        )
     }
 
     fun reapplyForActiveLaf() {
@@ -323,7 +326,10 @@ class SyntaxIntensityService {
         val customEmphasis: Map<String, Map<String, Int>>,
         val ignorePluginSyntaxColorsEnabled: Boolean,
     ) {
-        fun replacementFonts(): Map<String, Map<String, Int>> {
+        fun withChanges(changes: List<SyntaxSchemeChange>): SyntaxPreparedChanges =
+            SyntaxPreparedChanges(changes, replacementFonts())
+
+        private fun replacementFonts(): Map<String, Map<String, Int>> {
             if (preset != SyntaxPreset.CUSTOM) return emptyMap()
             return customStyles.mapValues { (language, styles) ->
                 styles.mapValues { (category, style) ->
@@ -331,40 +337,30 @@ class SyntaxIntensityService {
                 }
             }
         }
-    }
 
-    private data class SchemeComputation(
-        val attributes: Map<TextAttributesKey, TextAttributes>,
-        val materializedKeys: Set<String>,
-    )
-
-    /**
-     * Service-layer `CUSTOM` premium gate.
-     *
-     * The Settings panel hides the `CUSTOM` pill from free users, but a call
-     * path that bypasses the panel (future actions, programmatic apply,
-     * settings imports, tests) would otherwise reach the applicator with
-     * `CUSTOM` and a populated overrides map. Normalising to `AMBIENT` here
-     * keeps the premium-only surface unreachable from any unlicensed call
-     * site. The WARN log is latched (Pattern A) so a leaky call site is
-     * discoverable in `idea.log` without spamming.
-     */
-    private fun enforceCustomGate(preset: SyntaxPreset): SyntaxPreset {
-        if (preset != SyntaxPreset.CUSTOM) return preset
-        val effectivePreset = preset.effective(LicenseChecker.isLicensedOrGrace())
-        if (effectivePreset != preset && unlicensedCustomLogged.compareAndSet(false, true)) {
-            log.warn(
-                "Syntax intensity CUSTOM preset requested without license — normalizing to AMBIENT. " +
-                    "If this is reproducible from a normal UI flow, the panel-level gate has a leak.",
-            )
+        companion object {
+            fun resolve(
+                config: SyntaxPresetConfig,
+                preset: SyntaxPreset,
+                isLicensed: Boolean,
+                ignorePluginSyntaxColorsEnabled: Boolean,
+            ): ApplyContext =
+                ApplyContext(
+                    preset = preset.effective(isLicensed),
+                    customOverrides = config.customOverrides,
+                    subordinatePreset = SyntaxPreset.fromName(config.subordinatePreset),
+                    customStyles = config.customStyles,
+                    readabilityOptions = config.readabilityOptions.effective(isLicensed),
+                    customEmphasis = config.customEmphasis,
+                    ignorePluginSyntaxColorsEnabled = ignorePluginSyntaxColorsEnabled,
+                )
         }
-        return effectivePreset
     }
 
-    private fun enforceReadabilityGate(readabilityOptions: SyntaxReadabilityOptions): SyntaxReadabilityOptions {
-        if (readabilityOptions == SyntaxReadabilityOptions.DEFAULT) return readabilityOptions
-        return readabilityOptions.effective(LicenseChecker.isLicensedOrGrace())
-    }
+    private data class SchemeObservation(
+        val change: SyntaxSchemeChange,
+        val request: SyntaxIntensityApplicator.Request,
+    )
 
     /**
      * Resolve the editor background passed to [SyntaxIntensityApplicator.compute].
@@ -424,10 +420,10 @@ class SyntaxIntensityService {
      * identity dedup comparison stays sound without threading the manager
      * instance through.
      */
-    private fun activeSchemeChange(
+    private fun activeSchemeObservation(
         context: ApplyContext,
         touched: Set<EditorColorsScheme>,
-    ): SyntaxSchemeChange? {
+    ): SchemeObservation? {
         val active = EditorColorsManager.getInstance().globalScheme
         if (active in touched) return null
         val variant =
@@ -441,30 +437,15 @@ class SyntaxIntensityService {
                     }
                     return null
                 }
-        val computed =
-            computeSchemeAttributes(
-                scheme = active,
-                variantTag = variant,
-                context = context,
-            )
-        return SyntaxSchemeChange(
-            scheme = active,
-            label = active.name,
-            attributes =
-                IgnoreSyntaxColors.resolve(
-                    computed.attributes,
-                    variant,
-                    context.ignorePluginSyntaxColorsEnabled,
-                ),
-            materializedKeys = computed.materializedKeys,
-        )
+        return schemeObservation(active, active.name, variant, context)
     }
 
-    private fun computeSchemeAttributes(
+    private fun schemeObservation(
         scheme: EditorColorsScheme,
+        label: String,
         variantTag: String,
         context: ApplyContext,
-    ): SchemeComputation {
+    ): SchemeObservation {
         val loader = SyntaxOverlayLoader.getInstance()
         val baseline = loader.loadBaselineForVariant(variantTag)
         val overlay = loader.loadOverlayForVariant(variantTag)
@@ -484,14 +465,26 @@ class SyntaxIntensityService {
                 fallbacks = fallbacks,
             )
         val computed = SyntaxIntensityApplicator.compute(request)
-        capabilitiesByVariant[variantTag] =
-            SyntaxIntensityApplicator.tunableCategories(
-                baseline = baseline,
-                overlay = overlay,
-                fallbacks = fallbacks,
+        val change =
+            SyntaxSchemeChange(
+                scheme = scheme,
+                label = label,
+                attributes = IgnoreSyntaxColors.resolve(computed, variantTag, context.ignorePluginSyntaxColorsEnabled),
+                materializedKeys = request.materializedKeys(computed.keys),
             )
-        loggedCapabilityMisses.remove(variantTag)
-        return SchemeComputation(computed, request.materializedKeys(computed.keys))
+        return SchemeObservation(change, request)
+    }
+
+    private fun recordCapabilities(observation: SchemeObservation): SyntaxSchemeChange {
+        val request = observation.request
+        capabilitiesByVariant[request.variantName] =
+            SyntaxIntensityApplicator.tunableCategories(
+                baseline = request.baseline,
+                overlay = request.overlay,
+                fallbacks = request.fallbacks,
+            )
+        loggedCapabilityMisses.remove(request.variantName)
+        return observation.change
     }
 
     /**
