@@ -93,6 +93,46 @@ class EditorSchemeOverridesTest {
     }
 
     @Test
+    fun `prepared restore returns only entries still owned by the requested owner`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val otherKey = ColorKey.find("TEST_OTHER_OWNER_COLOR")
+        val target = scheme(colors = colors)
+        EditorSchemeOverrides.writeColor(target, elementOwner, colorKey, Color.ORANGE)
+        EditorSchemeOverrides.writeColor(target, EditorSchemeOwner.Vcs, otherKey, Color.CYAN)
+
+        val prepared = Recovery.prepareRestore(target, elementOwner).single()
+        val record = assertIs<Recovery.Record>(prepared.recovery)
+        assertEquals(Color.ORANGE, target.getColor(colorKey))
+        assertEquals(record.before.metadata, target.metaProperties.getProperty(record.metadataKey))
+
+        assertEquals(OverrideWriteResult.APPLIED, prepared.apply())
+
+        assertEquals(Color.RED, target.getColor(colorKey))
+        assertEquals(Color.CYAN, target.getColor(otherKey))
+        assertNull(target.metaProperties.getProperty(record.metadataKey))
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(target, record))
+        assertEquals(Color.ORANGE, target.getColor(colorKey))
+    }
+
+    @Test
+    fun `prepared restore relinquishes ownership without setting a newer color`() {
+        val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
+        val target = scheme(colors = colors)
+        EditorSchemeOverrides.writeColor(target, elementOwner, colorKey, Color.ORANGE)
+        colors[colorKey] = Color.GREEN
+        every { target.setColor(colorKey, any()) } throws IllegalStateException("Unexpected native value write")
+
+        val prepared = Recovery.prepareRestore(target, elementOwner).single()
+        val record = assertIs<Recovery.Record>(prepared.recovery)
+
+        assertEquals(OverrideWriteResult.RELINQUISHED, prepared.apply())
+
+        assertEquals(Color.GREEN, target.getColor(colorKey))
+        assertEquals(record.written.metadata, target.metaProperties.getProperty(record.metadataKey))
+        assertTrue(Recovery.prepareRestore(target, elementOwner).isEmpty())
+    }
+
+    @Test
     fun `prepared override leaves opaque metadata in place even with a cached owner`() {
         val colors = mutableMapOf<ColorKey, Color?>(colorKey to Color.RED)
         val target = scheme(colors = colors)

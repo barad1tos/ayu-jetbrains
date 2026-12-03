@@ -82,6 +82,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class EditorSchemeOverrideRecoveryTest {
@@ -598,6 +599,119 @@ class EditorSchemeOverrideRecoveryTest {
         assertNull(reloaded.metaProperties.getProperty(recovery.metadataKey))
         val direct = reloaded.directlyDefinedAttributes[key.externalName]
         assertTrue(direct == null || direct === AbstractColorsScheme.INHERITED_ATTRS_MARKER)
+    }
+
+    @Test
+    fun interruptedReturnRestoresPreviouslyOwnedAttributesOnReopenedScheme() {
+        val owner = EditorSchemeOwner.Syntax
+        val key = DefaultLanguageHighlighterColors.KEYWORD
+        val original = assertNotNull(scheme.getAttributes(key)).clone()
+        val owned = original.clone().apply { foregroundColor = Color.ORANGE }
+        EditorSchemeOverrides.writeAttributes(scheme, owner, key, owned)
+        val metadataKey = EditorSchemeOverrides.SchemeEntry.AttributesEntry(key).metadataKey
+        val metadata = assertNotNull(scheme.metaProperties.getProperty(metadataKey))
+
+        val otherKey = ColorKey.createColorKey("AYU_TEST_OTHER_EDITOR_OWNER")
+        EditorSchemeOverrides.writeColor(scheme, EditorSchemeOwner.Vcs, otherKey, Color.CYAN)
+        val previous = saveAndReload()
+        schemeManager.addScheme(previous)
+        EditorSchemeOverrides.reset()
+
+        val prepared = Recovery.prepareRestore(previous, owner).single()
+        val record = assertNotNull(prepared.recovery)
+        assertEquals(metadataKey, record.metadataKey)
+        assertEquals(owned, previous.getAttributes(key))
+        assertEquals(metadata, previous.metaProperties.getProperty(metadataKey))
+        assertEquals(OverrideWriteResult.APPLIED, prepared.apply())
+        val reloaded = saveAndReload()
+        assertEquals(original, reloaded.getAttributes(key))
+        assertNull(reloaded.metaProperties.getProperty(metadataKey))
+        val direct = reloaded.directlyDefinedAttributes[key.externalName]
+        assertTrue(direct == null || direct === AbstractColorsScheme.INHERITED_ATTRS_MARKER)
+        assertEquals(Color.CYAN, reloaded.getColor(otherKey))
+        EditorSchemeOverrides.reset()
+
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(reloaded, record))
+
+        assertEquals(owned, reloaded.getAttributes(key))
+        assertEquals(metadata, reloaded.metaProperties.getProperty(metadataKey))
+        EditorSchemeOverrides.restore(reloaded, owner)
+        assertEquals(original, reloaded.getAttributes(key))
+    }
+
+    @Test
+    fun preparedReturnRelinquishesTheUsersChangedValue() {
+        val owner = EditorSchemeOwner.Vcs
+        val key = ColorKey.createColorKey("AYU_TEST_RELINQUISH_VCS_COLOR")
+        scheme.setColor(key, Color.BLUE)
+        EditorSchemeOverrides.writeColor(scheme, owner, key, Color.CYAN)
+        scheme.setColor(key, Color.GREEN)
+
+        val prepared = Recovery.prepareRestore(scheme, owner).single()
+        val record = assertNotNull(prepared.recovery)
+        assertEquals(OverrideWriteResult.RELINQUISHED, prepared.apply())
+        val reloaded = saveAndReload()
+        assertEquals(Color.GREEN, reloaded.getColor(key))
+        assertEquals(record.written.metadata, reloaded.metaProperties.getProperty(record.metadataKey))
+        assertTrue(Recovery.prepareRestore(reloaded, owner).isEmpty())
+        EditorSchemeOverrides.reset()
+
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(reloaded, record))
+
+        assertEquals(Color.GREEN, reloaded.getColor(key))
+        assertEquals(record.before.metadata, reloaded.metaProperties.getProperty(record.metadataKey))
+    }
+
+    @Test
+    fun preparedReturnSkipsTheUsersLaterWrite() {
+        val owner = EditorSchemeOwner.Vcs
+        val key = ColorKey.createColorKey("AYU_TEST_NEWER_VCS_COLOR")
+        scheme.setColor(key, Color.BLUE)
+        EditorSchemeOverrides.writeColor(scheme, owner, key, Color.CYAN)
+        val prepared = Recovery.prepareRestore(scheme, owner).single()
+        val record = assertNotNull(prepared.recovery)
+
+        scheme.setColor(key, Color.GREEN)
+
+        assertEquals(OverrideWriteResult.SKIPPED, prepared.apply())
+        assertEquals(Color.GREEN, scheme.getColor(key))
+        assertEquals(record.before.metadata, scheme.metaProperties.getProperty(record.metadataKey))
+    }
+
+    @Test
+    fun preparedReturnPreservesExplicitInheritanceWithTheSameEffectiveValue() {
+        val owner = EditorSchemeOwner.Syntax
+        val key = DefaultLanguageHighlighterColors.KEYWORD
+        val inherited = assertNotNull(scheme.getAttributes(key)).clone()
+        scheme.setAttributes(key, inherited.clone().apply { foregroundColor = Color.BLUE })
+        EditorSchemeOverrides.writeAttributes(scheme, owner, key, inherited)
+        assertEquals(inherited, scheme.directlyDefinedAttributes[key.externalName])
+
+        scheme.setAttributes(key, AbstractColorsScheme.INHERITED_ATTRS_MARKER)
+        val prepared = Recovery.prepareRestore(scheme, owner).single()
+
+        assertEquals(OverrideWriteResult.RELINQUISHED, prepared.apply())
+        assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, scheme.directlyDefinedAttributes[key.externalName])
+        assertEquals(inherited, scheme.getAttributes(key))
+    }
+
+    @Test
+    fun preparedReturnKeepsAnAbsentLocalValueAbsent() {
+        val owner = EditorSchemeOwner.Syntax
+        val key = DefaultLanguageHighlighterColors.KEYWORD
+        val inherited = assertNotNull(scheme.getAttributes(key)).clone()
+        val owned = inherited.clone().apply { foregroundColor = Color.ORANGE }
+        EditorSchemeOverrides.writeAttributes(scheme, owner, key, owned)
+
+        scheme.setAttributes(key, inherited)
+        val reloaded = saveAndReload()
+        assertNull(reloaded.directlyDefinedAttributes[key.externalName])
+        EditorSchemeOverrides.reset()
+        val prepared = Recovery.prepareRestore(reloaded, owner).single()
+
+        assertEquals(OverrideWriteResult.RELINQUISHED, prepared.apply())
+        assertNull(reloaded.directlyDefinedAttributes[key.externalName])
+        assertEquals(inherited, reloaded.getAttributes(key))
     }
 
     @Test

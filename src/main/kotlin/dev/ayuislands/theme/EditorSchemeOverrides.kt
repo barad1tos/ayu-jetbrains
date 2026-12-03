@@ -79,6 +79,12 @@ internal object EditorSchemeOverrides {
 
         enum class Status { RESTORED, OWNED, FOREIGN }
 
+        /** Capture the return of this owner's entries before applying any changes to the scheme. */
+        fun prepareRestore(
+            scheme: AbstractColorsScheme,
+            owner: EditorSchemeOwner,
+        ): List<PreparedOverride> = OverrideWrites.prepareRestore(scheme, owner)
+
         fun observe(
             scheme: AbstractColorsScheme,
             record: Record,
@@ -353,7 +359,7 @@ internal object EditorSchemeOverrides {
             scheme: EditorColorsScheme,
             entry: SchemeEntry,
             desired: CheckpointEntry,
-            persistMetadataFirst: Boolean = false,
+            mode: MutationMode = MutationMode.IMMEDIATE,
         ): Boolean {
             val scope = activeScope()
             scope?.checkWritable()
@@ -364,7 +370,7 @@ internal object EditorSchemeOverrides {
                 scope.record(checkpoint)
                 receipts += checkpoint
             }
-            val components = writeOrder(persistMetadataFirst, scope != null, desired.overrideState)
+            val components = writeOrder(mode, scope != null, desired.overrideState)
             for (component in components) {
                 if (scope != null) prepare()
                 if (checkpoint == null) {
@@ -379,17 +385,24 @@ internal object EditorSchemeOverrides {
 
         // An interrupted journaled metadata write must leave the previous live owner usable.
         private fun writeOrder(
-            persistMetadataFirst: Boolean,
+            mode: MutationMode,
             scoped: Boolean,
             state: OverrideState?,
         ): List<RestoreComponent> =
-            when {
-                persistMetadataFirst ->
+            when (mode) {
+                MutationMode.PREPARED_OWNERSHIP ->
+                    listOf(RestoreComponent.METADATA, RestoreComponent.OWNERSHIP)
+                MutationMode.PREPARED_VALUE ->
                     listOf(RestoreComponent.METADATA, RestoreComponent.OWNERSHIP, RestoreComponent.VALUE)
-                scoped && state is OverrideState.Owned ->
-                    listOf(RestoreComponent.OWNERSHIP, RestoreComponent.METADATA, RestoreComponent.VALUE)
-                else -> RestoreComponent.entries
+                MutationMode.IMMEDIATE ->
+                    if (scoped && state is OverrideState.Owned) {
+                        listOf(RestoreComponent.OWNERSHIP, RestoreComponent.METADATA, RestoreComponent.VALUE)
+                    } else {
+                        RestoreComponent.entries
+                    }
             }
+
+        enum class MutationMode { IMMEDIATE, PREPARED_VALUE, PREPARED_OWNERSHIP }
 
         private inner class RefreshCheckpoint(
             private val capturedTarget: EditorColorsScheme?,
@@ -835,37 +848,89 @@ internal object EditorSchemeOverrides {
             value: SchemeValue,
         ): PreparedOverride =
             synchronized(lock) {
-                val before = observeOverride(scheme, owner, entry, qualifyInherited = true)
-                val persistence = scheme as? AbstractColorsScheme
-                if (persistence != null && before.metadata != before.state?.let(OverrideCodec::encode)) {
-                    return PreparedOverride(null) { OverrideWriteResult.SKIPPED }
+                prepareChange(scheme, owner, entry) { before -> planOverride(owner, value, before) }
+                    ?: PreparedOverride(null) { OverrideWriteResult.SKIPPED }
+            }
+
+        fun prepareRestore(
+            scheme: AbstractColorsScheme,
+            owner: EditorSchemeOwner,
+        ): List<PreparedOverride> =
+            synchronized(lock) {
+                val entries = states[scheme].orEmpty().keys.asSequence() + OverrideMetadata.entries(scheme)
+                entries
+                    .distinct()
+                    .mapNotNull { entry ->
+                        prepareChange(scheme, owner, entry) { before -> planRestore(owner, before) }
+                    }.toList()
+            }
+
+        private fun prepareChange(
+            scheme: EditorColorsScheme,
+            owner: EditorSchemeOwner,
+            entry: SchemeEntry,
+            decide: (OverrideObservation) -> OverridePlan?,
+        ): PreparedOverride? {
+            val before = observeOverride(scheme, owner, entry, qualifyInherited = true)
+            val persistence = scheme as? AbstractColorsScheme
+            if (persistence != null && before.metadata != before.state?.let(OverrideCodec::encode)) return null
+            val plan = decide(before) ?: return null
+            val recovery = if (persistence != null) captureRecovery(entry, before, plan) else null
+            val mode =
+                when {
+                    recovery == null -> SchemeCheckpoints.MutationMode.IMMEDIATE
+                    recovery.before.directValue == recovery.written.directValue ->
+                        SchemeCheckpoints.MutationMode.PREPARED_OWNERSHIP
+                    else -> SchemeCheckpoints.MutationMode.PREPARED_VALUE
                 }
-                val plan = planOverride(owner, value, before)
-                val recovery = if (persistence != null) captureRecovery(entry, before, plan) else null
-                PreparedOverride(recovery) {
-                    synchronized(lock) {
-                        checkpoints.prepare()
-                        val metadata = scheme.metaProperties.getProperty(entry.metadataKey)
-                        val unchanged =
-                            metadata == before.metadata &&
-                                observeOverride(
-                                    scheme,
-                                    owner,
-                                    entry,
-                                    qualifyInherited = true,
-                                    metadata = metadata,
-                                ) == before
-                        if (unchanged) {
-                            if (recovery != null && recovery.before != recovery.written) {
-                                persistence?.setSaveNeeded(true)
-                            }
-                            applyOverride(scheme, entry, before.state, plan, persistMetadataFirst = recovery != null)
-                        } else {
-                            OverrideWriteResult.SKIPPED
+            return PreparedOverride(recovery) {
+                synchronized(lock) {
+                    checkpoints.prepare()
+                    val metadata = scheme.metaProperties.getProperty(entry.metadataKey)
+                    val unchanged =
+                        metadata == before.metadata &&
+                            observeOverride(
+                                scheme,
+                                owner,
+                                entry,
+                                qualifyInherited = true,
+                                metadata = metadata,
+                            ) == before
+                    if (unchanged) {
+                        if (recovery != null && recovery.before != recovery.written) {
+                            persistence?.setSaveNeeded(true)
                         }
+                        applyOverride(scheme, entry, before.state, plan, mode)
+                    } else {
+                        OverrideWriteResult.SKIPPED
                     }
                 }
             }
+        }
+
+        private fun planRestore(
+            owner: EditorSchemeOwner,
+            before: OverrideObservation,
+        ): OverridePlan? {
+            val state = before.state as? OverrideState.Owned ?: return null
+            if (state.owner != owner) return null
+            val current = CheckpointEntry(checkNotNull(before.directValue), state, before.metadata)
+            val stillOwned = current.directValue == state.lastWritten && before.effectiveValue == state.lastWritten
+            val desired = restoredEntry(state, current, stillOwned)
+            val result =
+                if (desired.overrideState == null) OverrideWriteResult.APPLIED else OverrideWriteResult.RELINQUISHED
+            return OverridePlan(desired, result)
+        }
+
+        fun restoredEntry(
+            state: OverrideState.Owned,
+            current: CheckpointEntry,
+            stillOwned: Boolean,
+        ): CheckpointEntry {
+            if (stillOwned) return CheckpointEntry(state.original.snapshot(), null, null)
+            val relinquished = OverrideState.Relinquished(state.owner)
+            return current.copy(overrideState = relinquished, metadataValue = OverrideCodec.encode(relinquished))
+        }
 
         private fun captureRecovery(
             entry: SchemeEntry,
@@ -958,7 +1023,7 @@ internal object EditorSchemeOverrides {
             entry: SchemeEntry,
             previousState: OverrideState?,
             plan: OverridePlan,
-            persistMetadataFirst: Boolean = false,
+            mode: SchemeCheckpoints.MutationMode = SchemeCheckpoints.MutationMode.IMMEDIATE,
         ): OverrideWriteResult {
             if (previousState != null) {
                 states.getOrPut(scheme) { mutableMapOf() }.putIfAbsent(entry, previousState)
@@ -968,7 +1033,7 @@ internal object EditorSchemeOverrides {
                 log.warn("Skipping editor scheme override because $entry is already owned by $existingOwner")
             }
             val desired = plan.desired ?: return plan.result
-            return if (checkpoints.mutate(scheme, entry, desired, persistMetadataFirst)) {
+            return if (checkpoints.mutate(scheme, entry, desired, mode)) {
                 plan.result
             } else {
                 OverrideWriteResult.RELINQUISHED
@@ -1122,13 +1187,8 @@ internal object EditorSchemeOverrides {
         if (state.owner != owner || state !is OverrideState.Owned) return null
         return try {
             val current = snapshotEntry(scheme, entry)
-            val desired =
-                if (read(scheme, entry) != state.lastWritten) {
-                    val relinquished = OverrideState.Relinquished(owner)
-                    current.copy(overrideState = relinquished, metadataValue = OverrideCodec.encode(relinquished))
-                } else {
-                    CheckpointEntry(state.original.snapshot(), null, null)
-                }
+            val stillOwned = read(scheme, entry) == state.lastWritten
+            val desired = OverrideWrites.restoredEntry(state, current, stillOwned)
             checkpoints.mutate(scheme, entry, desired)
             null
         } catch (exception: RuntimeException) {
