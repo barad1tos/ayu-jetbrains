@@ -244,8 +244,10 @@ class StudioAppearanceStoreTest {
                 val latest = assertIs<StoreLoad.Ready>(store.load()).document
                 val plan = applyPlan(latest, edit, EffectObservation(1, limitations = StudioList(listOf(advisory))))
                 val prepared = assertIs<PrepareResult.Prepared>(store.prepare(plan))
+                assertEquals(latest, store.confirmedDocument)
                 val pending = assertIs<StoreLoad.Recovering>(store.load())
                 assertEquals(latest, pending.document)
+                assertEquals(latest, store.confirmedDocument)
                 assertEquals(prepared.journal, pending.journal)
                 assertEquals(edit.target, prepared.journal.recovery.target)
                 assertEquals(RecoveryPurpose.UserAcceptance, prepared.journal.recovery.purpose)
@@ -253,10 +255,12 @@ class StudioAppearanceStoreTest {
                 assertEquals(listOf(advisory), prepared.journal.recovery.limitations)
                 assertEquals(CommitResolution.NotCommitted, store.resolveOutcome(prepared.token))
                 assertEquals(CommitResult.Committed(plan.document), store.commit(prepared.token, plan.document.runtime))
+                assertEquals(plan.document, store.confirmedDocument)
                 prepared.journal
             }
         open().use { reopened ->
             val loaded = assertIs<StoreLoad.Recovering>(reopened.load())
+            assertEquals(loaded.document, reopened.confirmedDocument)
             assertEquals(CommitResolution.Committed, reopened.resolveOutcome(accepted.token))
             val persisted = requireNotNull(loaded.document)
             val selected = persisted.currents.projects.single()
@@ -323,6 +327,7 @@ class StudioAppearanceStoreTest {
             losePrepare = true
             val unconfirmed = assertIs<PrepareResult.Rejected>(store.prepare(plan))
             assertEquals(StoreIssue.IO, unconfirmed.issue)
+            assertEquals(latest, store.confirmedDocument)
             val pending = assertIs<StoreLoad.Recovering>(store.load())
             assertEquals(pending.journal, unconfirmed.attemptedJournal)
             assertEquals(latest, pending.document)
@@ -417,7 +422,9 @@ class StudioAppearanceStoreTest {
         StudioAppearanceStore(fault).use { store ->
             val token = prepareFirst(store, candidate)
             assertIs<CommitResult.OutcomeUnknown>(store.commit(token, candidate.runtime))
+            assertNull(store.confirmedDocument)
             assertEquals(CommitResolution.Committed, store.resolveOutcome(token))
+            assertEquals(candidate, store.confirmedDocument)
             assertEquals(JournalResult.Rejected(StoreIssue.RECOVERY_REQUIRED), store.finishRollback(token))
             assertEquals(JournalResult.Acknowledged, store.finishAccepted(token))
         }

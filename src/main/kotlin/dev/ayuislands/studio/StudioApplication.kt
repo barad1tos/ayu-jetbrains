@@ -25,9 +25,11 @@ internal sealed interface StudioApplicationState {
     data object Loading : StudioApplicationState
 
     data class Ready(
-        val document: StudioDocument,
+        private val store: StudioAppearanceStore,
         val coordinator: StudioApplyCoordinator,
-    ) : StudioApplicationState
+    ) : StudioApplicationState {
+        val document: StudioDocument? get() = store.confirmedDocument
+    }
 
     data class Unavailable(
         val reason: StudioBootstrapResult,
@@ -86,7 +88,7 @@ internal class StudioApplication(
             when (result) {
                 is StudioBootstrapResult.Ready -> {
                     applyLeases.restoreAccepted(result.document, startupTarget(result.document))
-                    StudioApplicationState.Ready(result.document, retainedCoordinator())
+                    StudioApplicationState.Ready(checkNotNull(store), retainedCoordinator())
                 }
                 else -> StudioApplicationState.Unavailable(result)
             }
