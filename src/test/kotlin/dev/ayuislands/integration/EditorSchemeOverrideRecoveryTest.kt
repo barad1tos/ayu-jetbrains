@@ -8,8 +8,11 @@ import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
 import com.intellij.openapi.editor.colors.ColorKey
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.EditorColorsScheme
+import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl
+import com.intellij.openapi.editor.markup.EffectType
+import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.options.SchemeManager
 import com.intellij.openapi.options.SchemeManagerFactory
 import com.intellij.openapi.options.SchemeProcessor
@@ -18,12 +21,15 @@ import com.intellij.testFramework.ApplicationRule
 import dev.ayuislands.accent.AccentEditorPalette
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.glow.GlowTabMode
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.catalogTestWork
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
@@ -33,6 +39,7 @@ import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.StudioVcsEdit
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
@@ -54,8 +61,12 @@ import dev.ayuislands.studio.session.StudioEditorSchemeTargets
 import dev.ayuislands.studio.session.StudioEditorSchemes
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
+import dev.ayuislands.studio.session.StudioTargets
+import dev.ayuislands.studio.session.StudioVcsEditing
 import dev.ayuislands.studio.session.prepareAccentEditorPalette
 import dev.ayuislands.studio.session.withAccent
+import dev.ayuislands.studio.session.withVcs
+import dev.ayuislands.theme.AyuEditorSchemeBinder
 import dev.ayuislands.theme.EditorSchemeOverrides
 import dev.ayuislands.theme.EditorSchemeOverrides.Recovery
 import dev.ayuislands.theme.EditorSchemeOverrides.SchemeEntry
@@ -72,8 +83,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.awt.Color
+import java.awt.Font
 import java.nio.file.Path
 import java.time.Instant
+import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -81,7 +94,9 @@ import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -219,7 +234,7 @@ class EditorSchemeOverrideRecoveryTest {
                             }
                         val lease =
                             accentLeases(editor, StudioProcess(41, Instant.EPOCH))
-                                .acquire(accentPlan(initial, next))
+                                .acquire(effectPlan(initial, next, EffectOwner.ACCENT))
                         val journal = StudioOwnerJournal(store, io)
                         applyCombinedAccent(journal, work, lease, scenario)
                         withContext(editorEdt) {
@@ -291,14 +306,15 @@ class EditorSchemeOverrideRecoveryTest {
         }
     }
 
-    private fun accentPlan(
+    private fun effectPlan(
         initial: StudioDocument,
         next: StudioDocument,
+        owner: EffectOwner,
     ): AcceptancePlan.Commit =
         AcceptancePlan.Commit(
             target = StudioTarget.Global,
             document = next,
-            route = StudioEffectRoute(owners = StudioList(listOf(EffectOwner.ACCENT))),
+            route = StudioEffectRoute(owners = StudioList(listOf(owner))),
             limitations = StudioList(emptyList()),
             native = StudioList(emptyList()),
             lease = AcceptanceLease(initial.header.revision, targetGeneration = 1, capabilityRevision = 1),
@@ -306,10 +322,7 @@ class EditorSchemeOverrideRecoveryTest {
             trigger = AcceptanceTrigger.USER_APPLY,
         )
 
-    private fun accentLeases(
-        editor: StudioEditorSchemes,
-        process: StudioProcess,
-    ): StudioApplyLeases =
+    private fun testLeases(): StudioApplyLeases =
         StudioApplyLeases(
             acquire = {
                 object : StudioApplyLease {
@@ -323,7 +336,13 @@ class EditorSchemeOverrideRecoveryTest {
                 }
             },
             recover = { _, _ -> null },
-        ).withAccent(
+        )
+
+    private fun accentLeases(
+        editor: StudioEditorSchemes,
+        process: StudioProcess,
+    ): StudioApplyLeases =
+        testLeases().withAccent(
             editorEdt,
             { accentInput(Color.ORANGE) },
             UiDefaultsOwnership(),
@@ -333,6 +352,352 @@ class EditorSchemeOverrideRecoveryTest {
             },
             editorSchemes = editor,
         )
+
+    @Test
+    fun studioVcsApplyWritesOnlyTheSelectedAyuSchemeAndRollsBack() = verifyVcsApply(alreadyOwned = false)
+
+    @Test
+    fun studioVcsRepeatedApplyRollsBackToAnOwnerThatCanStillRestoreTheOriginalBackground() =
+        verifyVcsApply(alreadyOwned = true)
+
+    @Test
+    fun studioVcsApplyTracksTheMatchingEditorScheme(): Unit =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val plan = effectPlan(initial, withVcsEnabled(nextDocument(initial), true), EffectOwner.VCS)
+            var variant: AyuVariant? = null
+            val editor = editorSchemes(scheme, editorEdt)
+            val leases = testLeases().withVcs(editorEdt, editor, { variant }) { LicenseEntitlement.LICENSED }
+            assertNull(leases.acquire(plan).capture(EffectOwner.VCS))
+            variant = AyuVariant.MIRAGE
+            assertNull(leases.acquire(plan).capture(EffectOwner.VCS))
+
+            withContext(editorEdt) {
+                scheme.name = AyuEditorSchemeBinder.targetSchemeName(AyuVariant.MIRAGE)
+                scheme.setColor(ColorKey.find("DIFF_MODIFIED"), Color.YELLOW)
+            }
+            val lease = leases.acquire(plan)
+            assertTrue(lease.qualifies())
+            assertNotNull(lease.capture(EffectOwner.VCS))
+            assertTrue(lease.qualifies())
+            withContext(editorEdt) { scheme.name = "Personal Accent" }
+            assertFalse(lease.qualifies())
+            withContext(editorEdt) { scheme.name = AyuEditorSchemeBinder.targetSchemeName(AyuVariant.MIRAGE) }
+            variant = null
+            assertFalse(lease.qualifies())
+        }
+
+    private fun verifyVcsApply(alreadyOwned: Boolean): Unit =
+        runBlocking {
+            val initial = withVcsEnabled(catalogTestDocument(), alreadyOwned)
+            val candidate = withVcsEnabled(nextDocument(initial), true)
+            val variant = AyuVariant.MIRAGE
+            val key = ColorKey.find("DIFF_MODIFIED")
+            val attributesKey = TextAttributesKey.find("DIFF_MODIFIED")
+            val userAttributes = vcsSampleAttributes()
+            val priorAttributes =
+                if (alreadyOwned) userAttributes.clone().apply { backgroundColor = Color.ORANGE } else userAttributes
+            val inactive = registerInactiveVcsScheme(key)
+            withContext(editorEdt) {
+                scheme.name = AyuEditorSchemeBinder.targetSchemeName(variant)
+                scheme.setColor(key, Color.YELLOW)
+                scheme.setAttributes(attributesKey, userAttributes)
+                if (alreadyOwned) {
+                    EditorSchemeOverrides.writeAttributes(scheme, EditorSchemeOwner.Vcs, attributesKey, priorAttributes)
+                }
+            }
+
+            val directory = temporaryFolder.newFolder("apply-vcs").toPath()
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                    seed(store, initial)
+                    val work = prepare(store, initial, candidate, EffectOwner.VCS)
+                    val journal = StudioOwnerJournal(store, io)
+                    val lease =
+                        testLeases()
+                            .withVcs(editorEdt, editorSchemes(scheme, io), { variant }, { LicenseEntitlement.LICENSED })
+                            .acquire(effectPlan(initial, candidate, EffectOwner.VCS))
+                    assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                    assertNotEquals(Color.YELLOW, scheme.getColor(key))
+                    val appliedBackground = scheme.getAttributes(attributesKey)?.backgroundColor
+                    assertNotEquals(priorAttributes.backgroundColor, appliedBackground)
+                    assertEquals(Color.BLUE, inactive.getColor(key))
+                    assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                    assertEquals(Color.YELLOW, scheme.getColor(key))
+                    assertEquals(priorAttributes, scheme.getAttributes(attributesKey))
+                    assertEquals(Color.BLUE, inactive.getColor(key))
+                    if (alreadyOwned) {
+                        withContext(editorEdt) {
+                            val restore = Recovery.prepareRestore(scheme, EditorSchemeOwner.Vcs).single()
+                            assertEquals(OverrideWriteResult.APPLIED, restore.apply())
+                            assertEquals(userAttributes, scheme.getAttributes(attributesKey))
+                        }
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun preparedVcsBackgroundReturnRestoresInheritedComposedStyle() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_APPLY)
+
+    @Test
+    fun preparedVcsDisablePreservesAnEffectAddedToTheInheritedStyleAfterApply() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.DISABLE_AFTER_EDIT)
+
+    @Test
+    fun preparedVcsAbortDisableRestoresTintAndKeepsInheritedEffects() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_DISABLE)
+
+    @Test
+    fun preparedVcsAbortDisableRetainsOwnershipAfterMetadataRetry() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_DISABLE, interruptMetadata = true)
+
+    @Test
+    fun preparedVcsAbortRepeatedApplyRetainsInheritedOwnership() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_REAPPLY)
+
+    @Test
+    fun preparedVcsInterruptedRepeatedApplyRetainsInheritedOwnership() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_PARTIAL_REAPPLY)
+
+    @Test
+    fun preparedVcsInterruptedRepeatedApplyPreservesEffectRemoval() =
+        verifyVcsInheritedReturn(VcsInheritedReturn.ABORT_PARTIAL_REAPPLY, removeSecondaryEffect = true)
+
+    private enum class VcsInheritedReturn {
+        ABORT_APPLY,
+        DISABLE_AFTER_EDIT,
+        ABORT_DISABLE,
+        ABORT_REAPPLY,
+        ABORT_PARTIAL_REAPPLY,
+    }
+
+    private fun verifyVcsInheritedReturn(
+        mode: VcsInheritedReturn,
+        interruptMetadata: Boolean = false,
+        removeSecondaryEffect: Boolean = false,
+    ) {
+        val key = TextAttributesKey.createTextAttributesKey("AYU_TEST_VCS_COMPOSED_PARENT")
+        val inherited = vcsSampleAttributes()
+        val parent = EditorColorsSchemeImpl(scheme.parentScheme).apply { setAttributes(key, inherited) }
+        val properties =
+            object : Properties() {
+                var failOnWrite = false
+
+                override fun setProperty(
+                    propertyName: String,
+                    value: String,
+                ): Any? {
+                    check(!failOnWrite) { "Interrupted before restoring editor metadata" }
+                    return super.setProperty(propertyName, value)
+                }
+            }
+        val child =
+            object : EditorColorsSchemeImpl(parent) {
+                var failOnAttributes = false
+
+                override fun getMetaProperties(): Properties = properties
+
+                override fun setAttributes(
+                    attributesKey: TextAttributesKey,
+                    attributes: TextAttributes,
+                ) {
+                    check(!failOnAttributes) { "Interrupted before writing editor attributes" }
+                    super.setAttributes(attributesKey, attributes)
+                }
+            }.apply {
+                setAttributes(key, AbstractColorsScheme.INHERITED_ATTRS_MARKER)
+            }
+        val tint = inherited.clone().apply { backgroundColor = Color.CYAN }
+        val prepared = EditorSchemeOverrides.prepareAttributeOverride(child, EditorSchemeOwner.Vcs, key, tint)
+        val record = assertNotNull(prepared.recovery)
+        assertEquals(OverrideWriteResult.APPLIED, prepared.apply())
+        assertEquals(tint, child.getAttributes(key))
+
+        if (mode == VcsInheritedReturn.DISABLE_AFTER_EDIT) {
+            val manual =
+                if (tint.effectType == EffectType.BOXED) {
+                    vcsSampleAttributes(underlineColor = Color.ORANGE)
+                } else {
+                    vcsSampleAttributes(boxColor = Color.ORANGE)
+                }
+            manual.backgroundColor = tint.backgroundColor
+            assertNotEquals(tint, manual)
+            assertEquals(tint.backgroundColor, manual.backgroundColor)
+            assertEquals(tint.effectType, manual.effectType)
+            assertEquals(tint.effectColor, manual.effectColor)
+            child.setAttributes(key, manual)
+            val disable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
+            assertEquals(OverrideWriteResult.APPLIED, disable.apply())
+            assertEquals(manual, child.getAttributes(key))
+            return
+        }
+
+        if (mode == VcsInheritedReturn.ABORT_APPLY) {
+            assertEquals(Recovery.Status.RESTORED, Recovery.restore(child, record))
+            assertEquals(inherited, child.getAttributes(key))
+            assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
+            return
+        }
+
+        val rollback =
+            if (mode == VcsInheritedReturn.ABORT_REAPPLY || mode == VcsInheritedReturn.ABORT_PARTIAL_REAPPLY) {
+                val newTint = tint.clone().apply { backgroundColor = Color.PINK }
+                val reapply = EditorSchemeOverrides.prepareAttributeOverride(child, EditorSchemeOwner.Vcs, key, newTint)
+                val reapplyRecord = assertNotNull(reapply.recovery)
+                if (mode == VcsInheritedReturn.ABORT_PARTIAL_REAPPLY) {
+                    child.failOnAttributes = true
+                    assertFailsWith<IllegalStateException> { reapply.apply() }
+                    assertEquals(tint, child.getAttributes(key))
+                    assertEquals(reapplyRecord.written.metadata, properties.getProperty(reapplyRecord.metadataKey))
+                    child.failOnAttributes = false
+                } else {
+                    assertEquals(OverrideWriteResult.APPLIED, reapply.apply())
+                    assertEquals(newTint, child.getAttributes(key))
+                }
+                reapplyRecord
+            } else {
+                val disable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
+                assertEquals(OverrideWriteResult.APPLIED, disable.apply())
+                assertEquals(inherited, child.getAttributes(key))
+                assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
+                assertNotNull(disable.recovery)
+            }
+        if (removeSecondaryEffect) {
+            val manual =
+                TextAttributes(
+                    tint.foregroundColor,
+                    tint.backgroundColor,
+                    tint.effectColor,
+                    tint.effectType,
+                    tint.fontType,
+                )
+            assertNotEquals(tint, manual)
+            child.setAttributes(key, manual)
+            val result = Recovery.restore(child, rollback)
+            val disable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
+            assertEquals(OverrideWriteResult.APPLIED, disable.apply())
+            assertEquals(manual, child.getAttributes(key))
+            assertEquals(Recovery.Status.FOREIGN, result)
+            return
+        }
+        if (interruptMetadata) {
+            properties.failOnWrite = true
+            assertFailsWith<IllegalStateException> { Recovery.restore(child, rollback) }
+            assertEquals(tint, child.getAttributes(key))
+            assertNull(properties.getProperty(rollback.metadataKey))
+            properties.failOnWrite = false
+        }
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(child, rollback))
+        assertEquals(tint, child.getAttributes(key))
+
+        val finalDisable = Recovery.prepareRestore(child, EditorSchemeOwner.Vcs, rearm = true).single()
+        assertEquals(OverrideWriteResult.APPLIED, finalDisable.apply())
+        assertEquals(inherited, child.getAttributes(key))
+        assertSame(AbstractColorsScheme.INHERITED_ATTRS_MARKER, child.getDirectlyDefinedAttributes(key))
+    }
+
+    private fun vcsSampleAttributes(
+        boxColor: Color = Color.MAGENTA,
+        underlineColor: Color = Color.GREEN,
+    ): TextAttributes {
+        val underline =
+            TextAttributes(
+                Color.WHITE,
+                Color.BLACK,
+                underlineColor,
+                EffectType.LINE_UNDERSCORE,
+                Font.PLAIN,
+            )
+        val box = TextAttributes(null, null, boxColor, EffectType.BOXED, Font.PLAIN)
+        return TextAttributes.merge(underline, box)
+    }
+
+    @Test
+    fun studioVcsDisableRestoresRegisteredSchemesAndRearmsManualColors() = verifyVcsRelease(VcsRelease.DISABLE)
+
+    @Test
+    fun studioVcsLicenseLossPreservesManualColorProtection() = verifyVcsRelease(VcsRelease.ENTITLEMENT_LOSS)
+
+    @Test
+    fun studioVcsAbortedDisableRecoversAllRegisteredSchemesFromTheJournal() = verifyVcsRelease(VcsRelease.ABORT)
+
+    private enum class VcsRelease { DISABLE, ENTITLEMENT_LOSS, ABORT }
+
+    private fun verifyVcsRelease(release: VcsRelease): Unit =
+        runBlocking {
+            val initial = withVcsEnabled(catalogTestDocument(), true)
+            val lostEntitlement = release == VcsRelease.ENTITLEMENT_LOSS
+            val candidate = withVcsEnabled(nextDocument(initial), lostEntitlement)
+            val key = ColorKey.find("DIFF_MODIFIED")
+            val inactive = registerInactiveVcsScheme(key)
+            withContext(editorEdt) {
+                scheme.setColor(key, Color.YELLOW)
+                EditorSchemeOverrides.writeColor(scheme, EditorSchemeOwner.Vcs, key, Color.CYAN)
+                EditorSchemeOverrides.writeColor(inactive, EditorSchemeOwner.Vcs, key, Color.CYAN)
+                inactive.setColor(key, Color.GREEN)
+            }
+
+            val directory = temporaryFolder.newFolder("disable-vcs").toPath()
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                StudioAppearanceStore(openStudioFiles(directory)).use releaseStore@{ store ->
+                    seed(store, initial)
+                    val work = prepare(store, initial, candidate, EffectOwner.VCS)
+                    val journal = StudioOwnerJournal(store, io)
+                    val entitlement =
+                        if (lostEntitlement) LicenseEntitlement.UNLICENSED else LicenseEntitlement.LICENSED
+                    val leases =
+                        testLeases()
+                            .withVcs(editorEdt, editorSchemes(scheme, io), { AyuVariant.MIRAGE }, { entitlement })
+                    val lease = leases.acquire(effectPlan(initial, candidate, EffectOwner.VCS))
+                    assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                    assertEquals(Color.YELLOW, scheme.getColor(key))
+                    assertEquals(Color.GREEN, inactive.getColor(key))
+                    if (release == VcsRelease.ABORT) {
+                        val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
+                        val schemeResources = pending.receipts.mapTo(mutableSetOf()) { it.identity.resource }
+                        assertEquals(2, schemeResources.size)
+                        val recovery = assertNotNull(leases.recover(pending, CommitResolution.NotCommitted))
+                        val recovered = StudioOwnerWork(pending, recovery::recover)
+                        assertEquals(OwnerRollback.Settled, journal.rollback(recovered))
+                        assertEquals(Color.CYAN, scheme.getColor(key))
+                        assertEquals(Color.GREEN, inactive.getColor(key))
+                        assertEquals(JournalResult.Acknowledged, store.finishRollback(pending.token))
+                        return@releaseStore
+                    }
+                    assertIs<CommitResult.Committed>(store.commit(work.journal.token, candidate.runtime))
+                    assertEquals(OwnerAcceptance.Completed, journal.accept(work))
+                    assertEquals(JournalResult.Acknowledged, store.finishAccepted(work.journal.token))
+                    withContext(editorEdt) {
+                        EditorSchemeOverrides.writeColor(inactive, EditorSchemeOwner.Vcs, key, Color.ORANGE)
+                        val expected = if (lostEntitlement) Color.GREEN else Color.ORANGE
+                        assertEquals(expected, inactive.getColor(key))
+                        EditorSchemeOverrides.restore(inactive, EditorSchemeOwner.Vcs)
+                        assertEquals(Color.GREEN, inactive.getColor(key))
+                    }
+                }
+            }
+        }
+
+    private suspend fun registerInactiveVcsScheme(key: ColorKey): EditorColorsSchemeImpl =
+        withContext(editorEdt) {
+            EditorColorsSchemeImpl(scheme.parentScheme).apply {
+                name = AyuEditorSchemeBinder.targetSchemeName(AyuVariant.DARK)
+                setColor(key, Color.BLUE)
+                schemeManager.addScheme(this)
+            }
+        }
+
+    private fun withVcsEnabled(
+        document: StudioDocument,
+        enabled: Boolean,
+    ): StudioDocument {
+        val draft = catalogTestWork(document).drafts.single()
+        val appearance = StudioVcsEditing.edit(draft, StudioVcsEdit.Enable(enabled)).appearance
+        val accepted = document.currents.global.copy(appearance = appearance)
+        return StudioTargets.replace(document, StudioTarget.Global, accepted)
+    }
 
     @Test
     fun sharedEditorJournalRecoversVcsWithoutChangingAcceptedAccent() =
@@ -754,6 +1119,12 @@ class EditorSchemeOverrideRecoveryTest {
         assertEquals(Color.GREEN, reloaded.getColor(key))
         assertEquals(record.written.metadata, reloaded.metaProperties.getProperty(record.metadataKey))
         assertTrue(Recovery.prepareRestore(reloaded, owner).isEmpty())
+        val rearm = Recovery.prepareRestore(reloaded, owner, rearm = true).single()
+        val rearmRecord = assertNotNull(rearm.recovery)
+        assertEquals(OverrideWriteResult.APPLIED, rearm.apply())
+        assertNull(reloaded.metaProperties.getProperty(record.metadataKey))
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(reloaded, rearmRecord))
+        assertEquals(record.written.metadata, reloaded.metaProperties.getProperty(record.metadataKey))
         EditorSchemeOverrides.reset()
 
         assertEquals(Recovery.Status.RESTORED, Recovery.restore(reloaded, record))
