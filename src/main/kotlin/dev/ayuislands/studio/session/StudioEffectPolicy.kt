@@ -38,8 +38,21 @@ internal object StudioEffectPolicy {
     ): StudioEffectRoute {
         if (observed.presence != TargetPresence.ACTIVE) return StudioEffectRoute()
         val after = candidate.document
-        val owners = appearanceOwners(before, candidate, observed)
-        val glow = StudioGlowSelectionPolicy.select(before, after, candidate.draft, observed.target)
+        val owners =
+            if (themeChoice == null) {
+                appearanceOwners(before, candidate, observed)
+            } else {
+                StudioDomain.entries.mapTo(mutableSetOf(), ::owner)
+            }
+        val syncAppearance = StudioGlowSelectionPolicy.shouldSyncAppearance(before, after)
+        val glow =
+            StudioGlowSelectionPolicy.select(
+                before,
+                after,
+                candidate.draft,
+                observed.target,
+                themeChoice != null || syncAppearance,
+            )
         if (glow.fields.isNotEmpty() || glow.dependencies.isNotEmpty()) owners.add(EffectOwner.GLOW)
         if (GlowDependency.ACCENT in glow.dependencies) owners.add(EffectOwner.ACCENT)
 
@@ -60,7 +73,7 @@ internal object StudioEffectPolicy {
             workspace = workspace,
             integrations = integrations(before.shared.plugins, after.shared.plugins),
             glow = glow,
-            syncAppearance = StudioGlowSelectionPolicy.shouldSyncAppearance(before, after),
+            syncAppearance = syncAppearance,
             themeChoice = themeChoice,
         )
     }

@@ -20,6 +20,7 @@ internal object StudioGlowSelectionPolicy {
         after: StudioDocument,
         draft: DraftRecord,
         target: StudioTarget,
+        hasThemeSwitch: Boolean = shouldSyncAppearance(before, after),
     ): StudioGlowSelection {
         val current = requireNotNull(StudioTargets.current(before, target)).appearance
         val proposed = requireNotNull(StudioTargets.current(after, target)).appearance
@@ -28,7 +29,6 @@ internal object StudioGlowSelectionPolicy {
         val hasFollowChange =
             StudioAccentPolicy.followsSystem(current, before.shared.systemAccentPolicy) !=
                 StudioAccentPolicy.followsSystem(proposed, after.shared.systemAccentPolicy)
-        val hasThemeSwitch = shouldSyncAppearance(before, after)
         val hasColorChange =
             draft.tracking.intent == DraftIntent.FULL_PROFILE ||
                 hasFollowChange ||

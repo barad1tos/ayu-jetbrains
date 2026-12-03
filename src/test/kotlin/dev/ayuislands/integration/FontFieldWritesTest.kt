@@ -30,8 +30,10 @@ import dev.ayuislands.font.FontSurface
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
@@ -45,10 +47,12 @@ import dev.ayuislands.studio.model.FontObservation
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.CommitResult
@@ -1300,6 +1304,32 @@ class FontFieldWritesTest {
         }
 
     @Test
+    fun switchingThemeKeepsPreferencesWhenTheAcceptedFontIsUnavailable() =
+        runBlocking {
+            val scheme = studioScheme()
+            val accepted = applyStudioPreset(scheme, catalogTestDocument(), applyToConsole = false)
+            val document = assertIs<ApplySettlement.Accepted>(accepted.settlement).document
+            val baseline = withContext(fontEdt) { FontSurface.EDITOR.captureExact(scheme) }
+            val choice = StudioThemeChoice("Ayu Mirage", "Ayu Dark")
+            val plan =
+                AcceptancePlan.Commit(
+                    target = StudioTarget.Global,
+                    document = document,
+                    route = StudioEffectRoute(StudioList(listOf(EffectOwner.FONT)), themeChoice = choice),
+                    limitations = StudioList(emptyList()),
+                    native = StudioList(emptyList()),
+                    lease = AcceptanceLease(document.header.revision, 1, 1),
+                    rotation = null,
+                    trigger = AcceptanceTrigger.USER_APPLY,
+                )
+            val leases = studioFontLeases({ scheme }, resolveFamily = { null }) { FontSchemeCensus(arrayOf(scheme)) }
+            val lease = leases.acquire(plan)
+            assertNull(lease.capture(EffectOwner.FONT))
+            assertEquals(document.runtime, lease.settledRuntime(document))
+            assertEquals(baseline, withContext(fontEdt) { FontSurface.EDITOR.captureExact(scheme) })
+        }
+
+    @Test
     fun studioRecoversEnrollmentInterruptedBeforeItsFirstNativeWrite() =
         runBlocking {
             val scheme = withContext(fontEdt) { failingScheme().apply { name = "New font scheme" } }
@@ -1727,7 +1757,7 @@ class FontFieldWritesTest {
                                 EffectObservation(1, font),
                             )
                         },
-                        leases = studioFontLeases(observeActive, observeSchemes),
+                        leases = studioFontLeases(observeActive, observeSchemes = observeSchemes),
                     )
                 val submission = coordinator.submit(request, UUID.randomUUID())
                 return assertIs<Submission.Admitted<ApplyExecution>>(submission).result
@@ -1737,6 +1767,9 @@ class FontFieldWritesTest {
 
     private fun studioFontLeases(
         observeActive: () -> EditorColorsScheme,
+        resolveFamily: (FontSettings) -> String? = { settings ->
+            settings.fontFamily.takeIf { it in FontDetector.listMonospaceFonts() }
+        },
         observeSchemes: () -> FontSchemeCensus,
     ): StudioApplyLeases =
         StudioApplyLeases(
@@ -1744,7 +1777,7 @@ class FontFieldWritesTest {
             recover = { _, _ -> error("Apply must settle the live Font owner") },
         ).withFont(
             nativeDispatcher = fontEdt,
-            resolveFamily = { settings -> settings.fontFamily.takeIf { it in FontDetector.listMonospaceFonts() } },
+            resolveFamily = resolveFamily,
             observeActive = observeActive,
             observeSchemes = observeSchemes,
         )

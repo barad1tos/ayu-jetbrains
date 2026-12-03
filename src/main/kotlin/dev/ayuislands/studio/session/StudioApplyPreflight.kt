@@ -134,7 +134,7 @@ internal object StudioApplyPreflight {
         route: StudioEffectRoute,
         target: StudioTarget,
     ): StudioFields? {
-        if (EffectOwner.FONT !in route.owners) return null
+        if (EffectOwner.FONT !in route.owners || route.themeChoice != null) return null
         val font = requireNotNull(StudioTargets.current(candidate.document, target)).appearance.font
         return font.takeIf {
             it.records.single { field -> field.key.name == "fontPresetEnabled" }.value == RawValue.BooleanValue(true)

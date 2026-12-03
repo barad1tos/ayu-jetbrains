@@ -55,11 +55,7 @@ internal class StudioFontApplyLease(
         val current = checkNotNull(StudioTargets.current(plan.document, plan.target))
         val font = StudioFontProjection.settings(current.appearance)
         if (!font.enabled) return captureDisabled(owner)
-        val origin =
-            when (plan.trigger) {
-                AcceptanceTrigger.USER_APPLY -> FontApplyOrigin.EXPLICIT
-                AcceptanceTrigger.FOCUS_HANDOFF -> FontApplyOrigin.AUTOMATIC
-            }
+        val origin = if (isFontEdit) FontApplyOrigin.EXPLICIT else FontApplyOrigin.AUTOMATIC
         val settings = font.resolved
         if (settings == null && origin == FontApplyOrigin.AUTOMATIC) return null
         checkNotNull(settings) { "The accepted Font preset is unavailable" }
@@ -99,7 +95,7 @@ internal class StudioFontApplyLease(
     }
 
     private suspend fun captureDisabled(owner: EffectOwner): StudioOwnerOperation? {
-        if (plan.trigger != AcceptanceTrigger.USER_APPLY) return delegate.capture(owner)
+        if (!isFontEdit) return delegate.capture(owner)
         val release =
             withContext(nativeDispatcher) {
                 captureStudioFontDisable(
@@ -112,6 +108,9 @@ internal class StudioFontApplyLease(
         prepared = PreparedFont(null, release.schemes)
         return release.operation
     }
+
+    private val isFontEdit: Boolean
+        get() = plan.trigger == AcceptanceTrigger.USER_APPLY && plan.route.themeChoice == null
 
     private fun capturePreset(
         settings: FontSettings,

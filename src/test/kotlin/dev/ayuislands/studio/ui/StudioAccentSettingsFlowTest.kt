@@ -2610,6 +2610,7 @@ internal object StudioAccentSettingsScenarios {
             val host = fixture.themeHost
             val mirageScheme = host.scheme(AyuEditorSchemeBinder.targetSchemeName(AyuVariant.MIRAGE))
             val lightScheme = host.scheme(AyuEditorSchemeBinder.targetSchemeName(AyuVariant.LIGHT))
+            val lightAccent = StudioAccentEditing.sample(fixture.document.currents.global.appearance, AyuVariant.LIGHT)
             host.selectScheme(mirageScheme)
             val popup = fixture.openProfilePopup()
             val choice = fixture.themeChoice(host.light.name)
@@ -2623,13 +2624,16 @@ internal object StudioAccentSettingsScenarios {
             val first = assertIs<ApplySettlement.Accepted>(popup.chooseTheme(choice).settlement())
             assertEquals(host.light, host.observe().theme)
             assertEquals(lightScheme, host.active())
+            assertEquals(Color.decode(lightAccent.value).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
 
             host.switchTo(host.mirage)
             host.selectScheme(mirageScheme)
+            UIManager.put(AccentUiKeys.TAB_UNDERLINE, fixture.originalUnderline)
             fixture.afterEffects = { error("Another IDE effect failed before saving") }
             assertEquals(ApplySettlement.NotAccepted, popup.chooseTheme(choice).settlement())
             assertEquals(host.mirage, host.observe().theme)
             assertEquals(mirageScheme, host.active())
+            assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
             assertEquals(first.document, fixture.stored())
 
             fixture.afterEffects = {}
@@ -2637,6 +2641,7 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(first.document.shared, retry.document.shared)
             assertEquals(host.light, host.observe().theme)
             assertEquals(lightScheme, host.active())
+            assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
 
             val stale = StudioThemeChoice(host.mirage.name, host.dark.name)
             assertEquals(ApplySettlement.NotAccepted, popup.chooseTheme(stale).settlement())
@@ -3393,7 +3398,9 @@ internal object StudioAccentSettingsScenarios {
                 ).withAccent(
                     nativeDispatcher = edt,
                     observeInput = { plan ->
-                        val input = accentInput(plan.document, null, plan.target)
+                        val activeTheme = checkNotNull(themeHost.observe().theme)
+                        val variant = checkNotNull(AyuVariant.fromThemeName(activeTheme.name))
+                        val input = accentInput(plan.document, null, plan.target, variant)
                         val policy = uiPolicy
                         if (policy == null) input else input.copy(policy = policy)
                     },
@@ -3816,14 +3823,15 @@ internal object StudioAccentSettingsScenarios {
         document: StudioDocument,
         rotationHex: String?,
         target: StudioTarget,
+        variant: AyuVariant = AyuVariant.MIRAGE,
     ): AccentUiInput {
         val output = document.runtime.rotation?.output
         val current = requireNotNull(StudioTargets.current(document, target))
-        val manual = StudioAccentEditing.sample(current.appearance, AyuVariant.MIRAGE).value
-        val retained = StudioAccentContinuationPolicy.retainedColor(document, target, AyuVariant.MIRAGE)?.value
+        val manual = StudioAccentEditing.sample(current.appearance, variant).value
+        val retained = StudioAccentContinuationPolicy.retainedColor(document, target, variant)?.value
         return AccentUiInput(
             Color.decode(rotationHex ?: retained ?: output?.hex ?: manual),
-            Color.decode(AyuVariant.MIRAGE.neutralGray),
+            Color.decode(variant.neutralGray),
             GlowTabMode.MINIMAL,
             Color.WHITE.rgb,
             accentUiPolicy(
