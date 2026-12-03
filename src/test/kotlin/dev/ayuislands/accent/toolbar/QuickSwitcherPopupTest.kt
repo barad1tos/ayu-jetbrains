@@ -45,10 +45,12 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioGlowProjection
@@ -531,7 +533,7 @@ class QuickSwitcherPopupTest {
     }
 
     @Test
-    fun `Studio confirms the theme from the IDE and lets a failed choice be retried`() {
+    fun `Studio reports Quick Switcher theme choices from the Apply result and IDE readback`() {
         stubPopupBodyDependencies()
         val content = slot<JComponent>()
         stubPopupBuilder(content)
@@ -545,26 +547,7 @@ class QuickSwitcherPopupTest {
         coEvery { coordinator.acknowledge(any()) } returns true
         var activeTheme = "Ayu Mirage"
         val switchedTheme = "Ayu Mirage (Islands UI)"
-        var shouldSelectTheme = false
-        val lafManager = LafManager.getInstance()
-        var uiRefreshed = false
-        lateinit var retry: AbstractButton
-        every { lafManager.updateUI() } answers {
-            assertFalse(retry.isEnabled)
-            uiRefreshed = true
-        }
         every { AyuLaf.currentThemeName(any()) } answers { activeTheme }
-        every {
-            AyuLaf.switchToThemeByName(switchedTheme, shouldLockEditorScheme = false, shouldApplyLater = false)
-        } answers {
-            assertTrue(SwingUtilities.isEventDispatchThread())
-            if (!shouldSelectTheme) {
-                false
-            } else {
-                activeTheme = switchedTheme
-                error("The IDE could not finish refreshing its UI")
-            }
-        }
         val session =
             StudioQuickSwitcherSession(
                 document,
@@ -592,6 +575,7 @@ class QuickSwitcherPopupTest {
                 val request = requested.captured
                 assertEquals(ApplyOrigin.QUICK_SWITCHER, request.origin)
                 assertEquals(7L, request.targetGeneration)
+                assertEquals(StudioThemeChoice(activeTheme, switchedTheme), request.themeChoice)
                 val intent =
                     assertIs<SharedIntent.Field>(
                         request.session.work.shared
@@ -603,19 +587,19 @@ class QuickSwitcherPopupTest {
                 assertFalse(pill.isEnabled)
                 assertTrue(variant.components.none { it.isEnabled })
                 verify(exactly = 0) { AyuLaf.switchToThemeByName(any(), any(), any()) }
-                outcome.complete(accepted)
+                outcome.complete(Submission.Admitted(ApplyExecution(ApplySettlement.NotAccepted, failure = null)))
             }
             SwingUtilities.invokeAndWait {
                 assertFalse(pill.isSelected)
                 assertTrue(pill.isEnabled)
-                assertTrue(content.captured.visibleTexts().any { it.contains("retry", ignoreCase = true) })
+                assertTrue("Theme could not be applied" in content.captured.visibleTexts())
                 admission = { Submission.Review(StudioList(listOf(AcceptanceReview.LiveSession("settings")))) }
                 pill.click()
             }
             SwingUtilities.invokeAndWait {
                 assertFalse(pill.isSelected)
                 assertTrue("Review required" in content.captured.visibleTexts())
-                verify(exactly = 1) { AyuLaf.switchToThemeByName(any(), any(), any()) }
+                verify(exactly = 0) { AyuLaf.switchToThemeByName(any(), any(), any()) }
                 val pending = CompletableDeferred<Submission<ApplyExecution>>()
                 admission = { pending.await() }
                 pill.click()
@@ -625,7 +609,7 @@ class QuickSwitcherPopupTest {
             SwingUtilities.invokeAndWait {
                 assertEquals(AyuVariant.LIGHT, variant.selectedVariant)
                 assertFalse(pill.isEnabled)
-                verify(exactly = 1) { AyuLaf.switchToThemeByName(any(), any(), any()) }
+                verify(exactly = 0) { AyuLaf.switchToThemeByName(any(), any(), any()) }
                 activeTheme = "Ayu Mirage"
                 QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
                 pill =
@@ -633,23 +617,18 @@ class QuickSwitcherPopupTest {
                         .descendants()
                         .filterIsInstance<IslandsUiPill>()
                         .single()
-                admission = { accepted }
-                shouldSelectTheme = true
+                admission = {
+                    activeTheme = switchedTheme
+                    accepted
+                }
                 pill.click()
             }
             SwingUtilities.invokeAndWait {
                 assertEquals(switchedTheme, activeTheme)
                 assertTrue(pill.isSelected)
                 assertFalse(pill.isEnabled)
-                retry =
-                    content.captured
-                        .descendants()
-                        .filterIsInstance<AbstractButton>()
-                        .single { it.text == "Retry refresh" }
-                retry.doClick()
-                assertTrue(uiRefreshed)
                 assertTrue(content.captured.visibleTexts().any { it.startsWith("Theme active.") })
-                verify(exactly = 2) { AyuLaf.switchToThemeByName(any(), any(), any()) }
+                verify(exactly = 0) { AyuLaf.switchToThemeByName(any(), any(), any()) }
 
                 QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
                 val opened =
@@ -666,6 +645,27 @@ class QuickSwitcherPopupTest {
                 assertEquals(AyuVariant.LIGHT, opened.selectedVariant)
                 assertFalse(mirage.isEnabled)
             }
+            SwingUtilities.invokeAndWait {
+                activeTheme = "Ayu Mirage"
+                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
+                pill =
+                    content.captured
+                        .descendants()
+                        .filterIsInstance<IslandsUiPill>()
+                        .single()
+                admission = {
+                    activeTheme = switchedTheme
+                    val recovery = ApplySettlement.RecoveryRequired(SettlementProblem.TimedOut)
+                    Submission.Admitted(ApplyExecution(recovery, failure = null))
+                }
+                pill.click()
+            }
+            SwingUtilities.invokeAndWait {
+                assertTrue(pill.isSelected)
+                assertFalse(pill.isEnabled)
+                assertTrue("Recovery required" in content.captured.visibleTexts())
+                verify(exactly = 0) { AyuLaf.switchToThemeByName(any(), any(), any()) }
+            }
         } finally {
             scope.cancel()
         }
@@ -677,23 +677,18 @@ class QuickSwitcherPopupTest {
         val document = catalogTestDocument()
         val coordinator = mockk<StudioApplyCoordinator>()
         val acknowledge = CompletableDeferred<Unit>()
+        var activeTheme = "Ayu Mirage"
         var saves = 0
         coEvery { coordinator.submit(any(), any()) } answers {
             saves++
+            activeTheme = "Ayu Dark"
             Submission.Admitted(ApplyExecution(ApplySettlement.Accepted(document), failure = null))
         }
         coEvery { coordinator.acknowledge(any()) } coAnswers {
             acknowledge.await()
             true
         }
-        var activeTheme = "Ayu Mirage"
         every { AyuLaf.currentThemeName(any()) } answers { activeTheme }
-        every {
-            AyuLaf.switchToThemeByName("Ayu Dark", shouldLockEditorScheme = false, shouldApplyLater = false)
-        } answers {
-            activeTheme = "Ayu Dark"
-            true
-        }
         val scope = CoroutineScope(edt)
 
         fun section() =
@@ -715,8 +710,7 @@ class QuickSwitcherPopupTest {
                 second = section()
                 first.chooseTheme("Ayu Mirage", "Ayu Dark")
                 second.chooseTheme("Ayu Mirage", "Ayu Light")
-                assertEquals(1, saves, "A second popup must wait for the first native switch")
-                assertEquals("Ayu Mirage", activeTheme)
+                assertEquals(1, saves, "A second popup must leave the earlier choice intact")
                 acknowledge.complete(Unit)
             }
             SwingUtilities.invokeAndWait { }

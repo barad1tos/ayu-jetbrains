@@ -6,6 +6,7 @@ internal data class StudioEffectRoute(
     val integrations: StudioIntegrationSelection = StudioIntegrationSelection(),
     val glow: StudioGlowSelection = StudioGlowSelection(),
     val syncAppearance: Boolean = false,
+    val themeChoice: StudioThemeChoice? = null,
 )
 
 /** Ordinary reapplication never rearms suspended integrations. */

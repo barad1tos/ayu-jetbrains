@@ -16,6 +16,7 @@ import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
@@ -46,7 +47,6 @@ internal class QuickSwitcherProfilesSection(
     private var updateAccentControls: (Boolean) -> Unit = {}
     private var refreshAccent: () -> Unit = {}
     private var pendingReview = StudioList<AcceptanceReview>(emptyList())
-    private var pendingRefresh: String? = null
     val canPinAccent = session.hasProject
     val systemAccentPolicy get() = session.systemAccentPolicy
     val rotationPausedBySystemAccent get() = session.rotationPausedBySystemAccent
@@ -61,10 +61,7 @@ internal class QuickSwitcherProfilesSection(
     private val status = JLabel("Accent · Font · Glow · Syntax · VCS")
     private val review =
         JButton("Open settings…").apply {
-            addActionListener {
-                val theme = pendingRefresh
-                if (theme == null) openSettings(pendingReview) else retryThemeRefresh(theme)
-            }
+            addActionListener { openSettings(pendingReview) }
         }
 
     val component =
@@ -121,7 +118,8 @@ internal class QuickSwitcherProfilesSection(
             return
         }
         if (source == selected) return
-        runCommand(PopupCommand.THEME, ThemeChoice(source, selected)) { session.rememberTheme(selected) }
+        val choice = StudioThemeChoice(source, selected)
+        runCommand(PopupCommand.THEME, choice) { session.chooseTheme(choice) }
     }
 
     fun confirmedAccent(context: AccentContext) = session.confirmedAccent(context)
@@ -160,7 +158,7 @@ internal class QuickSwitcherProfilesSection(
 
     private fun runCommand(
         command: PopupCommand,
-        theme: ThemeChoice? = null,
+        theme: StudioThemeChoice? = null,
         execute: suspend () -> Submission<ApplyExecution>,
     ) {
         if (!commandsEnabled || closed) return
@@ -186,7 +184,7 @@ internal class QuickSwitcherProfilesSection(
     }
 
     private suspend fun runThemeCommand(
-        theme: ThemeChoice,
+        theme: StudioThemeChoice,
         execute: suspend () -> Submission<ApplyExecution>,
     ) {
         themeCommands.withLock {
@@ -207,95 +205,36 @@ internal class QuickSwitcherProfilesSection(
     private fun finishCommand(
         command: PopupCommand,
         result: Submission<ApplyExecution>,
-        theme: ThemeChoice?,
+        theme: StudioThemeChoice?,
     ) {
         val settlement = (result as? Submission.Admitted)?.result?.settlement
-        val accepted = settlement is ApplySettlement.Accepted
-        val readback = theme?.let { if (accepted) switchTheme(it) else ThemeReadback(AyuLaf.currentThemeName()) }
         if (closed) return
-        val sameTheme = theme == null || readback?.name == theme.source
+        val accepted = settlement is ApplySettlement.Accepted || settlement is ApplySettlement.AcceptedCleanupPending
+        val activeTheme = theme?.let { AyuLaf.currentThemeName() }
+        val sameTheme = theme == null || activeTheme == theme.source
         pendingReview = if (result is Submission.Review) result.items else StudioList(emptyList())
-        val themeMessage = updateThemeFeedback(theme, readback, sameTheme, accepted)
-        updateFollowUp()
-        status.text = themeMessage ?: resultMessage(command, result)
-        if (sameTheme && (accepted || settlement is ApplySettlement.AcceptedCleanupPending)) {
-            refreshAccent()
-        }
+        review.text = if (pendingReview.isEmpty()) "Open settings…" else "Review changes"
+        val message = resultMessage(command, result)
+        status.text = if (theme == null) message else themeStatus(theme, activeTheme, result, message)
+        if (sameTheme && accepted) refreshAccent()
         setControlsEnabled(sameTheme && result.allowsAnotherCommand())
         review.isEnabled = true
     }
 
-    private fun updateThemeFeedback(
-        theme: ThemeChoice?,
-        readback: ThemeReadback?,
-        sameTheme: Boolean,
-        accepted: Boolean,
-    ): String? {
-        val selected = accepted && theme != null && readback?.name == theme.selected
-        pendingRefresh = readback?.name?.takeIf { selected && !readback.updated }
+    private fun themeStatus(
+        theme: StudioThemeChoice,
+        activeTheme: String?,
+        result: Submission<ApplyExecution>,
+        message: String,
+    ): String {
+        val settlement = (result as? Submission.Admitted)?.result?.settlement
         return when {
-            pendingRefresh != null -> REFRESH_FAILED
-            selected -> PopupCommand.THEME.confirmed
-            !sameTheme -> STALE_THEME
-            theme != null && accepted -> "Theme did not change. Select it again to retry"
-            else -> null
+            result is Submission.Recovery || settlement is ApplySettlement.RecoveryRequired -> message
+            settlement is ApplySettlement.AcceptedCleanupPending || activeTheme == theme.selected -> message
+            activeTheme != theme.source -> STALE_THEME
+            settlement is ApplySettlement.Accepted -> "Theme did not change. Select it again to retry"
+            else -> message
         }
-    }
-
-    private fun updateFollowUp() {
-        review.text =
-            when {
-                pendingRefresh != null -> "Retry refresh"
-                pendingReview.isNotEmpty() -> "Review changes"
-                else -> "Open settings…"
-            }
-    }
-
-    private fun switchTheme(choice: ThemeChoice): ThemeReadback {
-        val active = AyuLaf.currentThemeName()
-        if (active != choice.source) return ThemeReadback(active)
-        return updateTheme(choice.selected) {
-            AyuLaf.switchToThemeByName(choice.selected, shouldLockEditorScheme = false, shouldApplyLater = false)
-        }
-    }
-
-    private fun retryThemeRefresh(theme: String) {
-        review.isEnabled = false
-        val actual = AyuLaf.currentThemeName()
-        val readback =
-            if (actual == theme) {
-                updateTheme(theme) {
-                    AyuLaf.refreshThemeUi()
-                    true
-                }
-            } else {
-                ThemeReadback(actual)
-            }
-        if (closed) return
-        pendingRefresh = theme.takeIf { readback.name == theme && !readback.updated }
-        updateFollowUp()
-        status.text =
-            when {
-                readback.name != theme -> STALE_THEME
-                readback.updated -> PopupCommand.THEME.confirmed
-                else -> REFRESH_FAILED
-            }
-        setControlsEnabled(false)
-        review.isEnabled = true
-    }
-
-    private fun updateTheme(
-        theme: String,
-        update: () -> Boolean,
-    ): ThemeReadback {
-        val updated =
-            try {
-                update().also { if (!it) LOG.warn("Quick Switcher could not find theme $theme") }
-            } catch (failure: RuntimeException) {
-                LOG.warn("Quick Switcher could not update theme $theme", failure)
-                false
-            }
-        return ThemeReadback(AyuLaf.currentThemeName(), updated)
     }
 
     private fun resultMessage(
@@ -355,7 +294,6 @@ internal class QuickSwitcherProfilesSection(
         }
 
     private companion object {
-        const val REFRESH_FAILED = "Theme selected. UI refresh failed"
         const val STALE_THEME = "Theme changed. Reopen the switcher"
         val LOG = logger<QuickSwitcherProfilesSection>()
 
@@ -371,16 +309,6 @@ private fun Submission<ApplyExecution>.allowsAnotherCommand(): Boolean =
         is Submission.Blocked, is Submission.Review, is Submission.Retained, is Submission.FlushFailed -> true
         else -> false
     }
-
-private data class ThemeChoice(
-    val source: String,
-    val selected: String,
-)
-
-private data class ThemeReadback(
-    val name: String,
-    val updated: Boolean = true,
-)
 
 private enum class PopupCommand(
     val pending: String,
@@ -423,11 +351,11 @@ private enum class PopupCommand(
         "Setting change could not be confirmed",
     ),
     THEME(
-        "Saving theme choice…",
+        "Applying theme…",
         "Theme active. Reopen the switcher",
-        "Theme choice saved",
-        "Theme choice already saved",
-        "Theme choice could not be saved",
+        "Theme applied",
+        "Theme already active",
+        "Theme could not be applied",
         "Theme choice could not be confirmed",
     ),
 }

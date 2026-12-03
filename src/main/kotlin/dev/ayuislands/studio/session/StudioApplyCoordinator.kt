@@ -21,6 +21,7 @@ import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.PrepareResult
 import dev.ayuislands.studio.persistence.PreparedToken
 import dev.ayuislands.studio.persistence.RecoveryPurpose
+import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
@@ -353,6 +354,11 @@ internal class StudioApplyCoordinator(
             }
         val work = bind(active, journal)
         owners.applyQualified(work, active.lease)?.let { return it }
+        if (active.plan.route.themeChoice != null) {
+            check(work.journal.receipts.any { StudioSystemThemeReceipt.owns(it) && it.status == RestoreStatus.OWNED }) {
+                "Explicit theme choice did not complete its native switch"
+            }
+        }
         val runtime = active.lease.settledRuntime(journal.candidate)
         val completed =
             when (val rotation = rotationApply.complete(active.plan)) {

@@ -14,6 +14,7 @@ import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioGlowSelection
 import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 
@@ -33,6 +34,7 @@ internal object StudioEffectPolicy {
         before: StudioDocument,
         candidate: ApplyCandidate.Ready,
         observed: TargetObservation,
+        themeChoice: StudioThemeChoice? = null,
     ): StudioEffectRoute {
         if (observed.presence != TargetPresence.ACTIVE) return StudioEffectRoute()
         val after = candidate.document
@@ -43,7 +45,9 @@ internal object StudioEffectPolicy {
 
         val workspace = changedFields(before.shared.workspace, after.shared.workspace)
         if (workspace.isNotEmpty()) owners.add(EffectOwner.WORKSPACE)
-        if (StudioAcceptanceMerge.changed(before.shared.system, after.shared.system)) owners.add(EffectOwner.SYSTEM)
+        if (themeChoice != null || StudioAcceptanceMerge.changed(before.shared.system, after.shared.system)) {
+            owners.add(EffectOwner.SYSTEM)
+        }
         if (StudioAcceptanceMerge.changed(before.shared.mappings, after.shared.mappings) ||
             before.shared.systemAccentPolicy != after.shared.systemAccentPolicy
         ) {
@@ -57,6 +61,7 @@ internal object StudioEffectPolicy {
             integrations = integrations(before.shared.plugins, after.shared.plugins),
             glow = glow,
             syncAppearance = StudioGlowSelectionPolicy.shouldSyncAppearance(before, after),
+            themeChoice = themeChoice,
         )
     }
 

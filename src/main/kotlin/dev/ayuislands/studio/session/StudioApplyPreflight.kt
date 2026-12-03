@@ -45,9 +45,12 @@ internal object StudioApplyPreflight {
         candidate: ApplyCandidate.Ready,
     ): ApplyPreflight {
         val target = context.observation.target
-        val requested = StudioEffectPolicy.route(latest, candidate, target)
+        val requested = StudioEffectPolicy.route(latest, candidate, target, request.themeChoice)
         val limitations = effects.limitations.filter { it.owner in requested.owners }
         val route = allowedRoute(requested, limitations)
+        if (request.themeChoice != null && EffectOwner.SYSTEM !in route.owners) {
+            return ApplyPreflight.Blocked(AcceptanceBlock.INVALID_REQUEST)
+        }
         val font = requestedFont(candidate, route, target.target)
         if (font != null && (effects.font == null || StudioAcceptanceMerge.changed(effects.font.requested, font))) {
             return ApplyPreflight.Blocked(AcceptanceBlock.FONT_REFRESH)

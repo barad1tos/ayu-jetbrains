@@ -2,6 +2,7 @@ package dev.ayuislands.studio
 
 import com.intellij.openapi.editor.colors.EditorColorsScheme
 import dev.ayuislands.AyuTheme
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider.Appearance
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
@@ -13,6 +14,7 @@ import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
@@ -29,9 +31,12 @@ import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
+import dev.ayuislands.studio.session.StudioSchemeHost
 import dev.ayuislands.studio.session.StudioThemeHost
 import dev.ayuislands.studio.session.StudioThemeState
 import dev.ayuislands.studio.session.withSystemAppearance
+import dev.ayuislands.theme.AyuEditorSchemeBinder
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
@@ -65,7 +70,7 @@ class StudioSystemAppearanceTest {
 
     private fun acceptFollow(appearance: Appearance) =
         runBlocking {
-            val host = ThemeHost()
+            val host = StudioTestThemeHost()
             val originalScheme = host.observe().scheme
             val requested = if (appearance == Appearance.LIGHT) host.light else host.dark
             val plan = plan(host.light.name, host.dark.name, listOf(EffectOwner.SYSTEM, EffectOwner.ACCENT))
@@ -95,7 +100,7 @@ class StudioSystemAppearanceTest {
     @Test
     fun `abort restores the prior theme and preserves a newer editor scheme`() =
         runBlocking {
-            val host = ThemeHost()
+            val host = StudioTestThemeHost()
             withApply(host) { work, journal, lease ->
                 assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
                 assertSame(host.light, host.observe().theme)
@@ -118,7 +123,7 @@ class StudioSystemAppearanceTest {
     @Test
     fun `a manual theme change takes precedence before settlement`() =
         runBlocking {
-            val host = ThemeHost()
+            val host = StudioTestThemeHost()
             withApply(host) { work, journal, lease ->
                 assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
 
@@ -132,13 +137,13 @@ class StudioSystemAppearanceTest {
 
     @Test
     fun `a switch declined by the platform leaves the previous theme recoverable`() =
-        expectFailedSwitch(ThemeHost().apply { acceptsSwitch = false })
+        expectFailedSwitch(StudioTestThemeHost().apply { acceptsSwitch = false })
 
     @Test
     fun `an editor scheme replaced during the switch is preserved during rollback`() =
-        expectFailedSwitch(ThemeHost().apply { beforeSwitch = { selectScheme(mockk()) } })
+        expectFailedSwitch(StudioTestThemeHost().apply { beforeSwitch = { selectScheme(mockk()) } })
 
-    private fun expectFailedSwitch(host: ThemeHost) =
+    private fun expectFailedSwitch(host: StudioTestThemeHost) =
         runBlocking {
             withApply(host) { work, journal, lease ->
                 assertIs<OwnerApply.OwnerFailed>(journal.apply(work, lease::qualifies, lease::capture))
@@ -155,7 +160,7 @@ class StudioSystemAppearanceTest {
     @Test
     fun `follow leaves an ineligible theme selection alone`() =
         runBlocking {
-            val host = ThemeHost()
+            val host = StudioTestThemeHost()
             val missing = plan("Unavailable theme")
             val available = plan(host.light.name)
             val activeFollow = available.copy(route = available.route.copy(syncAppearance = false))
@@ -183,17 +188,59 @@ class StudioSystemAppearanceTest {
     @Test
     fun `restart acknowledges a theme already restored before exiting`() = recoverTheme { mirage }
 
+    @Test
+    fun `restart restores both selections after an interrupted explicit theme change`() =
+        runBlocking {
+            val host = StudioTestThemeHost()
+            val original = AyuEditorSchemeBinder.targetSchemeName(AyuVariant.MIRAGE)
+            val selected = AyuEditorSchemeBinder.targetSchemeName(AyuVariant.LIGHT)
+            host.selectScheme(host.scheme(original))
+            val nextScheme = host.scheme(selected)
+            val follow = plan(host.light.name)
+            val explicit =
+                follow.copy(
+                    route = follow.route.copy(themeChoice = StudioThemeChoice(host.mirage.name, host.light.name)),
+                )
+            store().use { store ->
+                val work = prepare(store, explicit)
+                val journal = StudioOwnerJournal(store, dispatcher)
+                val lease = leases(host, appearance = Appearance.DARK).acquire(explicit)
+                host.beforeSchemeSelection = {
+                    val receipts = assertIs<StoreLoad.Recovering>(store.load()).journal.receipts
+                    assertEquals(listOf(RestoreStatus.OWNED, RestoreStatus.PENDING), receipts.map { it.status })
+                    assertSame(host.light, host.observe().theme)
+                }
+                assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                assertSame(nextScheme, host.active())
+            }
+
+            val restarted = StudioTestThemeHost()
+            restarted.switchTo(restarted.light)
+            restarted.selectScheme(restarted.scheme(selected))
+            val restored = restarted.scheme(original)
+            store().use { store ->
+                val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
+                val recovered =
+                    assertNotNull(leases(restarted, pid = 2).recover(pending, CommitResolution.NotCommitted))
+                val work = StudioOwnerWork(pending, recovered::recover)
+                assertEquals(OwnerRollback.Settled, StudioOwnerJournal(store, dispatcher).rollback(work))
+                assertTrue(work.journal.receipts.all { it.status == RestoreStatus.RESTORED })
+                assertSame(restarted.mirage, restarted.observe().theme)
+                assertSame(restored, restarted.active())
+            }
+        }
+
     private fun recoverTheme(
         expected: RestoreStatus = RestoreStatus.RESTORED,
-        selection: ThemeHost.() -> AyuTheme,
+        selection: StudioTestThemeHost.() -> AyuTheme,
     ) = runBlocking {
-        val host = ThemeHost()
+        val host = StudioTestThemeHost()
         withApply(host) { work, journal, lease ->
             assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
             assertSame(host.light, host.observe().theme)
         }
 
-        val restarted = ThemeHost()
+        val restarted = StudioTestThemeHost()
         val selected = restarted.selection()
         val expectedTheme = if (expected == RestoreStatus.FOREIGN) selected else restarted.mirage
         restarted.switchTo(selected)
@@ -213,7 +260,7 @@ class StudioSystemAppearanceTest {
     }
 
     private suspend fun withApply(
-        host: ThemeHost,
+        host: StudioTestThemeHost,
         action: suspend (StudioOwnerWork, StudioOwnerJournal, StudioApplyLease) -> Unit,
     ) {
         val plan = plan(host.light.name)
@@ -223,7 +270,7 @@ class StudioSystemAppearanceTest {
     }
 
     private fun leases(
-        host: ThemeHost,
+        host: StudioTestThemeHost,
         pid: Long = 1,
         appearance: Appearance? = Appearance.LIGHT,
     ): StudioApplyLeases =
@@ -240,7 +287,7 @@ class StudioSystemAppearanceTest {
                 }
             },
             recover = { _, _ -> null },
-        ).withSystemAppearance(dispatcher, { appearance }, host) { Result.success(StudioProcess(pid, null)) }
+        ).withSystemAppearance(dispatcher, { appearance }, host, host) { Result.success(StudioProcess(pid, null)) }
 
     private fun plan(
         themeName: String,
@@ -293,38 +340,66 @@ class StudioSystemAppearanceTest {
     }
 
     private fun StudioOwnerWork.themeStatus() = journal.receipts.single().status
+}
 
-    private class ThemeHost : StudioThemeHost {
-        val mirage: AyuTheme = TestTheme("mirage", "Ayu Mirage (Islands UI)")
-        val light: AyuTheme = TestTheme("light", "Ayu Light (Islands UI)")
-        val dark: AyuTheme = TestTheme("dark", "Ayu Dark (Islands UI)")
-        val external: AyuTheme = TestTheme("external", "External theme")
-        private var state = StudioThemeState(mirage, MetalLookAndFeel(), mockk())
-        var beforeSwitch: () -> Unit = {}
-        var afterSwitch: () -> Unit = {}
-        var acceptsSwitch = true
+internal class StudioTestThemeHost :
+    StudioThemeHost,
+    StudioSchemeHost {
+    val mirage: AyuTheme = TestTheme("mirage", "Ayu Mirage (Islands UI)")
+    val light: AyuTheme = TestTheme("light", "Ayu Light (Islands UI)")
+    val dark: AyuTheme = TestTheme("dark", "Ayu Dark (Islands UI)")
+    val external: AyuTheme = TestTheme("external", "External theme")
+    private val schemes = mutableMapOf<String, EditorColorsScheme>()
+    private var state = StudioThemeState(mirage, MetalLookAndFeel(), scheme("Personal"))
+    var beforeSwitch: () -> Unit = {}
+    var afterSwitch: () -> Unit = {}
+    var acceptsSwitch = true
+    var beforeSchemeSelection: () -> Unit = {}
 
-        override fun observe() = state
+    override fun observe() = state
 
-        override fun installed() = listOf(mirage, light, dark, external)
+    private val themes =
+        listOf(mirage, light, dark, external) +
+            AyuVariant.entries.map { variant ->
+                val name = variant.themeNames.single { !it.endsWith("(Islands UI)") }
+                TestTheme(name, name)
+            }
 
-        override fun switchTo(theme: AyuTheme) {
-            beforeSwitch()
-            if (acceptsSwitch) state = state.copy(theme = theme, lookAndFeel = MetalLookAndFeel())
-            afterSwitch()
-        }
+    override fun installed() = themes
 
-        fun clearTheme() {
-            state = state.copy(theme = null)
-        }
+    override fun active(): EditorColorsScheme = state.scheme
 
-        fun selectScheme(scheme: EditorColorsScheme) {
-            state = state.copy(scheme = scheme)
-        }
+    override fun find(name: String): EditorColorsScheme? = schemes[name]
 
-        private class TestTheme(
-            override val id: String,
-            override val name: String,
-        ) : AyuTheme
+    override fun select(scheme: EditorColorsScheme) {
+        beforeSchemeSelection()
+        selectScheme(scheme)
     }
+
+    fun scheme(name: String): EditorColorsScheme =
+        schemes.getOrPut(name) {
+            mockk {
+                every { this@mockk.name } returns
+                    name
+            }
+        }
+
+    override fun switchTo(theme: AyuTheme) {
+        beforeSwitch()
+        if (acceptsSwitch) state = state.copy(theme = theme, lookAndFeel = MetalLookAndFeel())
+        afterSwitch()
+    }
+
+    fun clearTheme() {
+        state = state.copy(theme = null)
+    }
+
+    fun selectScheme(scheme: EditorColorsScheme) {
+        state = state.copy(scheme = scheme)
+    }
+
+    private class TestTheme(
+        override val id: String,
+        override val name: String,
+    ) : AyuTheme
 }

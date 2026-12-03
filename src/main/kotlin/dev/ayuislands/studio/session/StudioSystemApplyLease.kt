@@ -5,6 +5,7 @@ import dev.ayuislands.accent.SystemAppearanceProvider.Appearance
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
@@ -13,29 +14,46 @@ internal fun StudioApplyLeases.withSystemAppearance(
     nativeDispatcher: CoroutineDispatcher,
     observeAppearance: suspend () -> Appearance?,
     host: StudioThemeHost = StudioIdeThemeHost(),
+    schemeHost: StudioSchemeHost = StudioIdeSchemeHost(),
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
-): StudioApplyLeases =
-    bindNativeOwner(
+): StudioApplyLeases {
+    val schemes = StudioSchemeSelection(nativeDispatcher, schemeHost)
+    return bindNativeOwner(
         EffectOwner.SYSTEM,
         acquireOwner = { plan, acquireDelegate ->
-            StudioSystemApplyLease(acquireDelegate(), plan, nativeDispatcher, host, observeAppearance, observeProcess)
-        },
-        reattach = { journal, receipts ->
-            StudioSystemThemeRecovery.reattach(
-                journal.token,
-                receipts,
+            StudioSystemApplyLease(
+                acquireDelegate(),
+                plan,
                 nativeDispatcher,
                 host,
-                observeProcess().getOrNull(),
+                schemes,
+                observeAppearance,
+                observeProcess,
             )
         },
+        reattach = { journal, receipts ->
+            val process = observeProcess().getOrNull()
+            val operations =
+                receipts.map { receipt ->
+                    val reattached =
+                        if (StudioSchemeSelectionReceipt.owns(receipt)) {
+                            schemes.reattach(journal.token.transactionId, receipt, process)
+                        } else {
+                            StudioSystemThemeRecovery.reattach(journal.token, receipt, nativeDispatcher, host, process)
+                        }
+                    reattached ?: return@bindNativeOwner null
+                }
+            StudioOwnerOperations(operations, restoreIndependently = true)
+        },
     )
+}
 
 private class StudioSystemApplyLease(
     private val delegate: StudioApplyLease,
     private val plan: AcceptancePlan.Commit,
     private val nativeDispatcher: CoroutineDispatcher,
     private val host: StudioThemeHost,
+    private val schemes: StudioSchemeSelection,
     private val observeAppearance: suspend () -> Appearance?,
     private val observeProcess: () -> Result<StudioProcess>,
 ) : StudioApplyLease by delegate {
@@ -45,32 +63,46 @@ private class StudioSystemApplyLease(
 
     override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
         if (owner != EffectOwner.SYSTEM) return delegate.capture(owner)
-        if (!plan.route.syncAppearance) return null
+        val choice = plan.route.themeChoice
+        if (choice == null && !plan.route.syncAppearance) return null
         val settings = checkNotNull(StudioLegacyProjection.project(plan.document, plan.target)).settings
-        val requestedName =
-            when (observeAppearance()) {
-                Appearance.DARK -> settings.lastDarkAppearanceTheme
-                Appearance.LIGHT -> settings.lastLightAppearanceTheme
-                null -> null
-            } ?: return null
+        val requestedName = choice?.selected ?: rememberedTheme(settings) ?: return null
         return withContext(nativeDispatcher) {
             val before = host.observe()
+            val requested = host.installed().singleOrNull { it.name == requestedName }
+            if (choice != null) {
+                check(before.theme?.name == choice.source) { "Active theme changed before Apply" }
+                checkNotNull(requested) { "Requested native theme is no longer installed" }
+            }
             val selected = before.theme ?: return@withContext null
-            if (AyuVariant.fromThemeName(selected.name) == null ||
-                selected.name == requestedName
-            ) {
+            if (choice == null && (AyuVariant.fromThemeName(selected.name) == null || selected.name == requestedName)) {
                 return@withContext null
             }
-            val requested = host.installed().singleOrNull { it.name == requestedName } ?: return@withContext null
+            if (requested == null) return@withContext null
             val process = observeProcess().getOrThrow()
+            val transaction = plan.document.header.transactionId
             val receipt =
                 StudioSystemThemeReceipt.capture(
-                    plan.document.header.transactionId,
+                    transaction,
                     process,
                     selected.id,
                     requested.id,
                 )
-            StudioSystemThemeOperation(nativeDispatcher, host, before, requested, receipt).also { themeOperation = it }
+            val theme = StudioSystemThemeOperation(nativeDispatcher, host, before, requested, receipt)
+            val scheme =
+                choice?.let {
+                    val variant = checkNotNull(AyuVariant.fromThemeName(requestedName))
+                    schemes.capture(transaction, process, variant, settings.syncEditorScheme)
+                }
+            themeOperation = theme
+            if (scheme == null) theme else StudioOwnerOperations(listOf(theme, scheme), restoreIndependently = true)
         }
     }
+
+    private suspend fun rememberedTheme(settings: AyuSettingsView): String? =
+        when (observeAppearance()) {
+            Appearance.DARK -> settings.lastDarkAppearanceTheme
+            Appearance.LIGHT -> settings.lastLightAppearanceTheme
+            null -> null
+        }
 }

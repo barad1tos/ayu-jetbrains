@@ -54,6 +54,7 @@ import dev.ayuislands.studio.IoEvent
 import dev.ayuislands.studio.IoOperation
 import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioBootstrapResult
+import dev.ayuislands.studio.StudioTestThemeHost
 import dev.ayuislands.studio.journalRecord
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
@@ -96,6 +97,7 @@ import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -137,6 +139,8 @@ import dev.ayuislands.studio.session.StudioVcsProjection
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.observeStudioProcess
 import dev.ayuislands.studio.session.withAccent
+import dev.ayuislands.studio.session.withSystemAppearance
+import dev.ayuislands.theme.AyuEditorSchemeBinder
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -258,6 +262,10 @@ class StudioAccentSettingsFlowTest {
     @Test
     fun `remembered popup themes survive reopen and preserve newer System choices`() =
         StudioAccentSettingsScenarios.rememberPopupThemes()
+
+    @Test
+    fun `a popup reapplies a remembered theme and restores both native choices on failure`() =
+        StudioAccentSettingsScenarios.applyPopupThemeAndScheme()
 
     @Test
     fun `a popup theme change waits for an unsaved Settings edit`() = StudioAccentSettingsScenarios.reviewPopupTheme()
@@ -1841,7 +1849,10 @@ internal object StudioAccentSettingsScenarios {
 
             for (remembered in listOf("Ayu Mirage", "Ayu Mirage (Islands UI)")) {
                 val popup = fixture.openProfilePopup(captured = fixture.stored())
-                val baseline = assertIs<ApplySettlement.Accepted>(popup.rememberTheme(remembered).settlement()).document
+                val baseline =
+                    assertIs<ApplySettlement.Accepted>(
+                        popup.chooseTheme(fixture.themeChoice(remembered)).settlement(),
+                    ).document
                 val host = fixture.host(baseline, systemAppearanceAvailable = true)
                 val follow = host.button(label)
                 val night = host.nightThemeCombo()
@@ -2558,8 +2569,14 @@ internal object StudioAccentSettingsScenarios {
             val popup = fixture.openProfilePopup()
             val darkTheme = "Ayu Dark (Islands UI)"
             val lightTheme = "Ayu Light"
-            val dark = assertIs<ApplySettlement.Accepted>(popup.rememberTheme(darkTheme).settlement()).document
-            val light = assertIs<ApplySettlement.Accepted>(popup.rememberTheme(lightTheme).settlement()).document
+            val dark =
+                assertIs<ApplySettlement.Accepted>(
+                    popup.chooseTheme(fixture.themeChoice(darkTheme)).settlement(),
+                ).document
+            val light =
+                assertIs<ApplySettlement.Accepted>(
+                    popup.chooseTheme(fixture.themeChoice(lightTheme)).settlement(),
+                ).document
             val original =
                 initial.shared.system.records
                     .toSet()
@@ -2577,9 +2594,9 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(initial.sessions, light.sessions)
             assertEquals(dark.runtime, light.runtime)
 
-            val newer = fixture.openProfilePopup(captured = light).rememberTheme("Ayu Mirage")
+            val newer = fixture.openProfilePopup(captured = light).chooseTheme(fixture.themeChoice("Ayu Mirage"))
             val latest = assertIs<ApplySettlement.Accepted>(newer.settlement()).document
-            val retry = assertIs<Submission.Review>(popup.rememberTheme(darkTheme))
+            val retry = assertIs<Submission.Review>(popup.chooseTheme(fixture.themeChoice(darkTheme)))
             val conflict = assertIs<AcceptanceReview.Field>(retry.items.single()).conflict
             assertEquals("lastDarkAppearanceTheme", conflict.address.field.name)
             assertEquals(FieldValue.Present(RawValue.Text("Ayu Mirage")), conflict.latest)
@@ -2588,13 +2605,53 @@ internal object StudioAccentSettingsScenarios {
             assertContentEquals(fixture.legacy, fixture.readLegacy())
         }
 
+    fun applyPopupThemeAndScheme() =
+        exercise { fixture, _ ->
+            val host = fixture.themeHost
+            val mirageScheme = host.scheme(AyuEditorSchemeBinder.targetSchemeName(AyuVariant.MIRAGE))
+            val lightScheme = host.scheme(AyuEditorSchemeBinder.targetSchemeName(AyuVariant.LIGHT))
+            host.selectScheme(mirageScheme)
+            val popup = fixture.openProfilePopup()
+            val choice = fixture.themeChoice(host.light.name)
+            host.acceptsSwitch = false
+            assertEquals(ApplySettlement.NotAccepted, popup.chooseTheme(choice).settlement())
+            assertEquals(host.mirage, host.observe().theme)
+            assertEquals(mirageScheme, host.active())
+            assertEquals(fixture.document, fixture.stored())
+
+            host.acceptsSwitch = true
+            val first = assertIs<ApplySettlement.Accepted>(popup.chooseTheme(choice).settlement())
+            assertEquals(host.light, host.observe().theme)
+            assertEquals(lightScheme, host.active())
+
+            host.switchTo(host.mirage)
+            host.selectScheme(mirageScheme)
+            fixture.afterEffects = { error("Another IDE effect failed before saving") }
+            assertEquals(ApplySettlement.NotAccepted, popup.chooseTheme(choice).settlement())
+            assertEquals(host.mirage, host.observe().theme)
+            assertEquals(mirageScheme, host.active())
+            assertEquals(first.document, fixture.stored())
+
+            fixture.afterEffects = {}
+            val retry = assertIs<ApplySettlement.Accepted>(popup.chooseTheme(choice).settlement())
+            assertEquals(first.document.shared, retry.document.shared)
+            assertEquals(host.light, host.observe().theme)
+            assertEquals(lightScheme, host.active())
+
+            val stale = StudioThemeChoice(host.mirage.name, host.dark.name)
+            assertEquals(ApplySettlement.NotAccepted, popup.chooseTheme(stale).settlement())
+            assertEquals(host.light, host.observe().theme)
+            assertEquals(lightScheme, host.active())
+            assertEquals(retry.document, fixture.reopen())
+        }
+
     fun reviewPopupTheme() =
         exercise { fixture, host ->
             val popup = fixture.openProfilePopup()
             val coral = AYU_ACCENT_PRESETS.first().hex
             host.clickSwatch(coral)
 
-            val rejected = assertIs<Submission.Review>(popup.rememberTheme("Ayu Dark"))
+            val rejected = assertIs<Submission.Review>(popup.chooseTheme(fixture.themeChoice("Ayu Dark")))
             assertIs<AcceptanceReview.LiveSession>(rejected.items.single())
             assertEquals(fixture.document, fixture.stored())
             assertEquals(coral, previewHex(host))
@@ -3217,6 +3274,7 @@ internal object StudioAccentSettingsScenarios {
     ) : AutoCloseable {
         private val queue = Mutex()
         private val defaultsOwner = UiDefaultsOwnership()
+        val themeHost = StudioTestThemeHost()
         private var files = openFiles()
         private var store = StudioAppearanceStore(files)
         private var drafts = StudioDraftStore(store)
@@ -3341,7 +3399,7 @@ internal object StudioAccentSettingsScenarios {
                     },
                     defaultsOwner = defaultsOwner,
                     observeProcess = { observeProcess() },
-                )
+                ).withSystemAppearance(edt, { null }, themeHost, themeHost) { observeProcess() }
             return StudioApplyLeases(
                 acquire = { plan ->
                     val attached = bound.acquire(plan)
@@ -3377,6 +3435,9 @@ internal object StudioAccentSettingsScenarios {
 
         suspend fun submitPopup(request: ApplyRequest): Submission<ApplyExecution> =
             settingsCoordinator.submit(request, UUID.randomUUID())
+
+        fun themeChoice(name: String): StudioThemeChoice =
+            StudioThemeChoice(checkNotNull(themeHost.observe().theme).name, name)
 
         fun openProfilePopup(
             target: TargetObservation = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
