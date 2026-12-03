@@ -79,6 +79,11 @@ internal object EditorSchemeOverrides {
 
         enum class Status { RESTORED, OWNED, FOREIGN }
 
+        fun observe(
+            scheme: AbstractColorsScheme,
+            record: Record,
+        ): Cell = synchronized(lock) { observe(scheme, entry(record.metadataKey)) }
+
         fun classify(
             record: Record,
             current: Cell,
@@ -97,10 +102,7 @@ internal object EditorSchemeOverrides {
             record: Record,
         ): Status =
             synchronized(lock) {
-                val entry =
-                    requireNotNull(
-                        record.metadataKey.takeIf { it.startsWith(METADATA_PREFIX) }?.let(SchemeEntry::fromMetadataKey),
-                    ) { "Invalid editor override recovery key" }
+                val entry = entry(record.metadataKey)
                 val current = observe(scheme, entry)
                 val status = classify(record, current)
                 if (status != Status.OWNED) return status
@@ -138,6 +140,11 @@ internal object EditorSchemeOverrides {
                     "Could not restore editor metadata for ${entry.metadataKey}"
                 }
                 Status.RESTORED
+            }
+
+        private fun entry(metadataKey: String): SchemeEntry =
+            requireNotNull(metadataKey.takeIf { it.startsWith(METADATA_PREFIX) }?.let(SchemeEntry::fromMetadataKey)) {
+                "Invalid editor override recovery key"
             }
 
         private fun observe(
