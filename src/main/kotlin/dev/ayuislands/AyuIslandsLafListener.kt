@@ -11,6 +11,7 @@ import dev.ayuislands.settings.AyuIslandsSettings
 /** Re-applies accent, font, glow, and scrollbar settings on theme change. */
 class AyuIslandsLafListener : LafManagerListener {
     override fun lookAndFeelChanged(source: LafManager) {
+        if (AyuLaf.ownsThemeChange(source)) return
         val context = AccentContext.detect()
 
         // Appearance-sync bookkeeping needs the LafManager source and is UI-order-independent,
