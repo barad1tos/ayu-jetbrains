@@ -9,6 +9,7 @@ import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme
 import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
@@ -317,6 +318,24 @@ class SyntaxIntensityService {
         category: PrimitiveCategory,
     ): Int? = replacementFonts[language]?.get(category.name)
 
+    @RequiresEdt
+    internal fun publishAcceptedFontStyles(
+        config: SyntaxPresetConfig,
+        isLicensed: Boolean,
+    ) {
+        val preset = SyntaxPreset.fromName(config.selectedPreset).effective(isLicensed)
+        val accepted = resolveReplacementFonts(preset, config.customStyles, config.customEmphasis)
+        val previous = replacementFonts
+        if (accepted == previous) return
+        replacementFonts = accepted
+        try {
+            EditorSchemeChange.publish()
+        } catch (failure: RuntimeException) {
+            replacementFonts = previous
+            throw failure
+        }
+    }
+
     private data class ApplyContext(
         val preset: SyntaxPreset,
         val customOverrides: Map<String, Map<String, Int>>,
@@ -327,16 +346,7 @@ class SyntaxIntensityService {
         val ignorePluginSyntaxColorsEnabled: Boolean,
     ) {
         fun withChanges(changes: List<SyntaxSchemeChange>): SyntaxPreparedChanges =
-            SyntaxPreparedChanges(changes, replacementFonts())
-
-        private fun replacementFonts(): Map<String, Map<String, Int>> {
-            if (preset != SyntaxPreset.CUSTOM) return emptyMap()
-            return customStyles.mapValues { (language, styles) ->
-                styles.mapValues { (category, style) ->
-                    style or (customEmphasis[language]?.get(category) ?: Font.PLAIN)
-                }
-            }
-        }
+            SyntaxPreparedChanges(changes, resolveReplacementFonts(preset, customStyles, customEmphasis))
 
         companion object {
             fun resolve(
@@ -725,6 +735,19 @@ class SyntaxIntensityService {
         fun getInstance(): SyntaxIntensityService {
             val app = ApplicationManager.getApplication()
             return app.getService(SyntaxIntensityService::class.java)
+        }
+    }
+}
+
+private fun resolveReplacementFonts(
+    preset: SyntaxPreset,
+    customStyles: Map<String, Map<String, Int>>,
+    customEmphasis: Map<String, Map<String, Int>>,
+): Map<String, Map<String, Int>> {
+    if (preset != SyntaxPreset.CUSTOM) return emptyMap()
+    return customStyles.mapValues { (language, styles) ->
+        styles.mapValues { (category, style) ->
+            style or (customEmphasis[language]?.get(category) ?: Font.PLAIN)
         }
     }
 }

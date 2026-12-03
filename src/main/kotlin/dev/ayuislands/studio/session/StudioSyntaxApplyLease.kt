@@ -19,6 +19,9 @@ internal fun StudioApplyLeases.withSyntax(
     nativeDispatcher: CoroutineDispatcher,
     editor: StudioEditorSchemes,
     observeEntitlement: () -> LicenseEntitlement,
+    publishStyles: (SyntaxPresetConfig, Boolean) -> Unit = { config, licensed ->
+        SyntaxIntensityService.getInstance().publishAcceptedFontStyles(config, licensed)
+    },
     prepare: (SyntaxPresetConfig, Boolean, Boolean) -> SyntaxPreparedChanges = { config, licensed, ignoreColors ->
         SyntaxIntensityService.getInstance().prepare(config, licensed, ignoreColors)
     },
@@ -38,6 +41,17 @@ internal fun StudioApplyLeases.withSyntax(
                 nativeDispatcher,
                 editor,
             )
+        },
+        publishAccepted = { document, target ->
+            withContext(nativeDispatcher) {
+                val entitlement = observeEntitlement()
+                if (entitlement == LicenseEntitlement.UNKNOWN) return@withContext
+                val accepted = checkNotNull(StudioTargets.current(document, target))
+                publishStyles(
+                    StudioSyntaxProjection.config(accepted.appearance),
+                    entitlement == LicenseEntitlement.LICENSED,
+                )
+            }
         },
     )
 

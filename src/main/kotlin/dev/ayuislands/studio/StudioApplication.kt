@@ -2,6 +2,7 @@ package dev.ayuislands.studio
 
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.StoreDataException
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
@@ -44,6 +45,7 @@ internal class StudioApplication(
     private val observeApply: suspend (ApplyRequest, StudioDocument) -> ApplyInputs,
     private val applyLeases: StudioApplyLeases,
     private val transactionId: () -> String,
+    private val startupTarget: suspend (StudioDocument) -> StudioTarget = { StudioTarget.Global },
 ) {
     private val lifecycle = Mutex()
     private val transactions = Mutex()
@@ -82,7 +84,10 @@ internal class StudioApplication(
         val result = if (loaded is StudioBootstrapResult.Recovering) recoverApply(loaded) else loaded
         val next =
             when (result) {
-                is StudioBootstrapResult.Ready -> StudioApplicationState.Ready(result.document, retainedCoordinator())
+                is StudioBootstrapResult.Ready -> {
+                    applyLeases.restoreAccepted(result.document, startupTarget(result.document))
+                    StudioApplicationState.Ready(result.document, retainedCoordinator())
+                }
                 else -> StudioApplicationState.Unavailable(result)
             }
         state = next
