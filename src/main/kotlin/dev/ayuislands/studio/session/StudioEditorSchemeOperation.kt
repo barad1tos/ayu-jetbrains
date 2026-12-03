@@ -36,6 +36,7 @@ internal class StudioEditorSchemeOperation private constructor(
     private data class Live(
         val scheme: AbstractColorsScheme,
         val writes: List<PreparedOverride>,
+        val requiresActive: Boolean,
     )
 
     private var identityReceipt = group.identity
@@ -47,7 +48,7 @@ internal class StudioEditorSchemeOperation private constructor(
 
     suspend fun qualifies(): Boolean =
         withContext(nativeDispatcher) {
-            isCurrent(prepared().scheme, editor.observe())
+            isQualified(prepared(), editor.observe())
         }
 
     override suspend fun applyPrerequisite(writes: StudioNativeWrite): Boolean {
@@ -217,11 +218,12 @@ internal class StudioEditorSchemeOperation private constructor(
             .singleOrNull()
             ?.takeIf { live == null || live.scheme === it }
 
-    private fun isCurrent(
-        scheme: AbstractColorsScheme,
+    private fun isQualified(
+        capture: Live,
         targets: StudioEditorSchemeTargets,
     ): Boolean {
-        if (targets.active !== scheme) return false
+        val scheme = capture.scheme
+        if (capture.requiresActive && targets.active !== scheme) return false
         return if (!group.enrolledByApply || identityReceipt.status == RestoreStatus.OWNED) {
             resolve(targets) === scheme
         } else {
@@ -247,10 +249,7 @@ internal class StudioEditorSchemeOperation private constructor(
                 }
                 val existing = scheme.metaProperties[domain.metadataKey]
                 val schemeId = selectId(domain, targets, scheme, existing, transactionId) ?: return@withContext null
-                val planned =
-                    prepare(scheme).filter { candidate ->
-                        candidate.recovery?.let { it.before != it.written } == true
-                    }
+                val planned = changedWrites(prepare(scheme))
                 if (planned.isEmpty()) return@withContext null
                 val group =
                     StudioEditorSchemeReceipts.capture(
@@ -260,7 +259,42 @@ internal class StudioEditorSchemeOperation private constructor(
                         enroll = existing == null,
                         records = planned.map { checkNotNull(it.recovery) },
                     )
-                StudioEditorSchemeOperation(group, nativeDispatcher, editor, Live(scheme, planned))
+                val live = Live(scheme, planned, requiresActive = true)
+                StudioEditorSchemeOperation(group, nativeDispatcher, editor, live)
+            }
+
+        suspend fun captureRegistered(
+            domain: StudioEditorSchemeDomain,
+            transactionId: String,
+            nativeDispatcher: CoroutineDispatcher,
+            editor: StudioEditorSchemes,
+            prepare: (AbstractColorsScheme) -> List<PreparedOverride>,
+        ): List<StudioEditorSchemeOperation> =
+            withContext(nativeDispatcher) {
+                val targets = editor.observe()
+                targets.registered.filterIsInstance<AbstractColorsScheme>().mapNotNull { scheme ->
+                    val planned = changedWrites(prepare(scheme))
+                    if (planned.isEmpty()) return@mapNotNull null
+                    check(scheme.schemeState != SchemeState.NON_PERSISTENT) {
+                        "Cannot save a registered ${domain.owner} scheme"
+                    }
+                    val existing = scheme.metaProperties[domain.metadataKey]
+                    val enrollmentId = UUID.randomUUID().toString()
+                    val schemeId =
+                        checkNotNull(selectId(domain, targets, scheme, existing, enrollmentId)) {
+                            "The registered ${domain.owner} scheme does not have a unique identity"
+                        }
+                    val group =
+                        StudioEditorSchemeReceipts.capture(
+                            domain,
+                            transactionId,
+                            schemeId,
+                            enroll = existing == null,
+                            records = planned.map { checkNotNull(it.recovery) },
+                        )
+                    val live = Live(scheme, planned, requiresActive = false)
+                    StudioEditorSchemeOperation(group, nativeDispatcher, editor, live)
+                }
             }
 
         fun reattach(
@@ -274,14 +308,19 @@ internal class StudioEditorSchemeOperation private constructor(
             return StudioEditorSchemeOperation(group, nativeDispatcher, editor, live = null)
         }
 
+        private fun changedWrites(prepared: List<PreparedOverride>): List<PreparedOverride> =
+            prepared.filter { candidate ->
+                candidate.recovery?.let { it.before != it.written } == true
+            }
+
         private fun selectId(
             domain: StudioEditorSchemeDomain,
             targets: StudioEditorSchemeTargets,
             scheme: AbstractColorsScheme,
             existing: Any?,
-            transactionId: String,
+            enrollmentId: String,
         ): String? {
-            val id = if (existing == null) transactionId else existing as? String ?: return null
+            val id = if (existing == null) enrollmentId else existing as? String ?: return null
             val canonical =
                 try {
                     UUID.fromString(id).toString()

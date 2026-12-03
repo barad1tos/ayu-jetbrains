@@ -83,7 +83,8 @@ internal object EditorSchemeOverrides {
         fun prepareRestore(
             scheme: AbstractColorsScheme,
             owner: EditorSchemeOwner,
-        ): List<PreparedOverride> = OverrideWrites.prepareRestore(scheme, owner)
+            rearm: Boolean = false,
+        ): List<PreparedOverride> = OverrideWrites.prepareRestore(scheme, owner, rearm)
 
         fun observe(
             scheme: AbstractColorsScheme,
@@ -114,20 +115,16 @@ internal object EditorSchemeOverrides {
                 if (status != Status.OWNED) return status
 
                 val baseline = OverrideMetadata.decode(record.before.metadata)
+                val applied = OverrideMetadata.decode(record.written.metadata)
+                val owner = baseline?.owner ?: applied?.owner
+                val vcsBackground = entry is SchemeEntry.AttributesEntry && owner == EditorSchemeOwner.Vcs
                 val cached = states[scheme]?.get(entry)
-                if (
-                    cached != null &&
-                    cached != baseline &&
-                    cached != OverrideMetadata.decode(record.written.metadata)
-                ) {
-                    return Status.FOREIGN
-                }
-                val desired =
-                    CheckpointEntry(
-                        OverrideCodec.decodeValue(record.before.directValue),
-                        baseline,
-                        record.before.metadata,
-                    )
+                if (!matchesRecordedOwner(cached, baseline, applied, record, vcsBackground)) return Status.FOREIGN
+                val original = OverrideCodec.decodeValue(record.before.directValue)
+                val restoreValue =
+                    if (vcsBackground) restoreVcsValue(scheme, entry, original, record, cached) else original
+                if (restoreValue == null) return Status.FOREIGN
+                val desired = CheckpointEntry(restoreValue, baseline, record.before.metadata)
                 scheme.setSaveNeeded(true)
                 if (current.directValue != record.before.directValue) {
                     writeComponent(scheme, entry, desired, RestoreComponent.VALUE)
@@ -147,6 +144,40 @@ internal object EditorSchemeOverrides {
                 }
                 Status.RESTORED
             }
+
+        private fun matchesRecordedOwner(
+            cached: OverrideState?,
+            baseline: OverrideState?,
+            applied: OverrideState?,
+            record: Record,
+            vcsBackground: Boolean,
+        ): Boolean {
+            if (cached == null || cached == baseline || cached == applied) return true
+            if (!vcsBackground) return false
+            val encoded = OverrideCodec.encode(cached)
+            return encoded == record.before.metadata || encoded == record.written.metadata
+        }
+
+        private fun restoreVcsValue(
+            scheme: AbstractColorsScheme,
+            entry: SchemeEntry,
+            original: SchemeValue,
+            record: Record,
+            cached: OverrideState?,
+        ): SchemeValue? {
+            val live = read(scheme, entry, isBaseline = true)
+            if ((original as? SchemeValue.AttributesValue)?.value != null) {
+                return OverrideWrites.restoreVcsBackground(original, live)
+            }
+            if (OverrideCodec.encodeValue(live) == record.before.directValue) return original
+
+            // Returning an absent or inherited attribute would replace any effects added in memory.
+            val cachedWrite = (cached as? OverrideState.Owned)?.lastWritten
+            val applied =
+                cachedWrite?.takeIf { OverrideCodec.encodeValue(it) == record.written.directValue }
+                    ?: OverrideCodec.decodeValue(record.written.directValue)
+            return original.takeIf { live == applied }
+        }
 
         private fun entry(metadataKey: String): SchemeEntry =
             requireNotNull(metadataKey.takeIf { it.startsWith(METADATA_PREFIX) }?.let(SchemeEntry::fromMetadataKey)) {
@@ -855,13 +886,17 @@ internal object EditorSchemeOverrides {
         fun prepareRestore(
             scheme: AbstractColorsScheme,
             owner: EditorSchemeOwner,
+            rearm: Boolean,
         ): List<PreparedOverride> =
             synchronized(lock) {
                 val entries = states[scheme].orEmpty().keys.asSequence() + OverrideMetadata.entries(scheme)
+                val observationMode = if (rearm) ObservationMode.REARM else ObservationMode.PREPARED
                 entries
                     .distinct()
                     .mapNotNull { entry ->
-                        prepareChange(scheme, owner, entry) { before -> planRestore(owner, before) }
+                        prepareChange(scheme, owner, entry, observationMode) { before ->
+                            planRestore(owner, before, rearm)
+                        }
                     }.toList()
             }
 
@@ -869,9 +904,10 @@ internal object EditorSchemeOverrides {
             scheme: EditorColorsScheme,
             owner: EditorSchemeOwner,
             entry: SchemeEntry,
+            observationMode: ObservationMode = ObservationMode.PREPARED,
             decide: (OverrideObservation) -> OverridePlan?,
         ): PreparedOverride? {
-            val before = observeOverride(scheme, owner, entry, qualifyInherited = true)
+            val before = observeOverride(scheme, owner, entry, observationMode)
             val persistence = scheme as? AbstractColorsScheme
             if (persistence != null && before.metadata != before.state?.let(OverrideCodec::encode)) return null
             val plan = decide(before) ?: return null
@@ -893,7 +929,7 @@ internal object EditorSchemeOverrides {
                                 scheme,
                                 owner,
                                 entry,
-                                qualifyInherited = true,
+                                mode = observationMode,
                                 metadata = metadata,
                             ) == before
                     if (unchanged) {
@@ -911,12 +947,27 @@ internal object EditorSchemeOverrides {
         private fun planRestore(
             owner: EditorSchemeOwner,
             before: OverrideObservation,
+            rearm: Boolean,
         ): OverridePlan? {
-            val state = before.state as? OverrideState.Owned ?: return null
-            if (state.owner != owner) return null
+            val state = before.state ?: return null
+            if (state.owner != owner || (!rearm && state is OverrideState.Relinquished)) return null
             val current = CheckpointEntry(checkNotNull(before.directValue), state, before.metadata)
-            val stillOwned = current.directValue == state.lastWritten && before.effectiveValue == state.lastWritten
-            val desired = restoredEntry(state, current, stillOwned)
+            val restored =
+                when (state) {
+                    is OverrideState.Owned -> {
+                        val stillOwned =
+                            matchesOwnedValue(state, current.directValue) &&
+                                matchesOwnedValue(state, before.effectiveValue)
+                        restoredEntry(state, current, stillOwned)
+                    }
+                    is OverrideState.Relinquished -> current
+                }
+            val desired =
+                if (rearm && restored.overrideState is OverrideState.Relinquished) {
+                    restored.copy(overrideState = null, metadataValue = null)
+                } else {
+                    restored
+                }
             val result =
                 if (desired.overrideState == null) OverrideWriteResult.APPLIED else OverrideWriteResult.RELINQUISHED
             return OverridePlan(desired, result)
@@ -927,9 +978,42 @@ internal object EditorSchemeOverrides {
             current: CheckpointEntry,
             stillOwned: Boolean,
         ): CheckpointEntry {
-            if (stillOwned) return CheckpointEntry(state.original.snapshot(), null, null)
+            if (stillOwned) {
+                val original = state.original.snapshot()
+                val value =
+                    if (state.owner == EditorSchemeOwner.Vcs) {
+                        restoreVcsBackground(original, current.directValue)
+                    } else {
+                        original
+                    }
+                return CheckpointEntry(value, null, null)
+            }
             val relinquished = OverrideState.Relinquished(state.owner)
             return current.copy(overrideState = relinquished, metadataValue = OverrideCodec.encode(relinquished))
+        }
+
+        fun restoreVcsBackground(
+            original: SchemeValue,
+            current: SchemeValue,
+        ): SchemeValue {
+            val before = (original as? SchemeValue.AttributesValue)?.value ?: return original
+            val live = (current as? SchemeValue.AttributesValue)?.value ?: return original
+            val restored = SchemeValue.AttributesValue(live.clone().apply { backgroundColor = before.backgroundColor })
+            val serialized = OverrideCodec.encodeValue(restored)
+            return if (serialized == OverrideCodec.encodeValue(original)) restored else original
+        }
+
+        private fun matchesOwnedValue(
+            state: OverrideState.Owned,
+            actual: SchemeValue?,
+        ): Boolean {
+            val expected = state.lastWritten
+            if (actual == expected) return true
+            return state.owner == EditorSchemeOwner.Vcs &&
+                (state.original as? SchemeValue.AttributesValue)?.value != null &&
+                actual is SchemeValue.AttributesValue &&
+                expected is SchemeValue.AttributesValue &&
+                OverrideCodec.encodeValue(actual) == OverrideCodec.encodeValue(expected)
         }
 
         private fun captureRecovery(
@@ -969,27 +1053,31 @@ internal object EditorSchemeOverrides {
             val result: OverrideWriteResult,
         )
 
+        private enum class ObservationMode { IMMEDIATE, PREPARED, REARM }
+
         private fun observeOverride(
             scheme: EditorColorsScheme,
             owner: EditorSchemeOwner,
             entry: SchemeEntry,
-            qualifyInherited: Boolean = false,
+            mode: ObservationMode = ObservationMode.IMMEDIATE,
             metadata: String? = scheme.metaProperties.getProperty(entry.metadataKey),
         ): OverrideObservation {
             val state = states[scheme]?.get(entry)?.snapshot() ?: OverrideMetadata.decode(metadata)
             val ownedByCaller = state is OverrideState.Owned && state.owner == owner
+            val rearmMarker = mode == ObservationMode.REARM && state?.owner == owner
             val directValue =
-                if (state == null || ownedByCaller) {
+                if (state == null || ownedByCaller || rearmMarker) {
                     read(scheme, entry, isBaseline = true).snapshot()
                 } else {
                     null
                 }
             val inherited = directValue == SchemeValue.InheritedColor || directValue == SchemeValue.InheritedAttributes
+            val observeEffective = ownedByCaller || (mode != ObservationMode.IMMEDIATE && inherited)
             return OverrideObservation(
                 state,
                 metadata,
                 directValue,
-                effectiveValue = if (ownedByCaller || (qualifyInherited && inherited)) read(scheme, entry) else null,
+                effectiveValue = if (observeEffective) read(scheme, entry) else null,
             )
         }
 
@@ -1004,7 +1092,7 @@ internal object EditorSchemeOverrides {
                     is OverrideState.Relinquished -> return OverridePlan(null, OverrideWriteResult.RELINQUISHED)
                     is OverrideState.Owned -> {
                         if (state.owner != owner) return OverridePlan(null, OverrideWriteResult.SKIPPED)
-                        if (before.effectiveValue == state.lastWritten) {
+                        if (matchesOwnedValue(state, before.effectiveValue)) {
                             state.copy(lastWritten = value.snapshot())
                         } else {
                             OverrideState.Relinquished(owner)
