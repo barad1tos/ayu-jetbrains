@@ -23,15 +23,18 @@ internal class ProjectRootRendererOwner(
 
     val isRetained: Boolean get() = held != null
 
-    fun applyLegacy(
+    fun apply(
         tree: JTree,
         hidePath: Boolean,
+        accepted: Boolean,
+        confirmedLicense: Boolean?,
     ) {
         if (hidePath) {
+            val visibility = if (accepted) requestedHidden else legacyVisibility
             tree.cellRenderer?.let { current ->
-                if (current !is RootFilteringRenderer) tree.cellRenderer = wrap(current, legacyVisibility)
+                if (current !is RootFilteringRenderer) tree.cellRenderer = wrap(current, visibility)
             }
-            bind(tree, legacyVisibility)
+            bind(tree, visibility, confirmedLicense)
         } else {
             clear(tree)
         }
@@ -39,6 +42,10 @@ internal class ProjectRootRendererOwner(
 
     fun stopGuard() {
         if (!isRetained) unbind()
+    }
+
+    fun refreshAcceptedGuard(confirmedLicense: Boolean?) {
+        guard?.tree?.let { bind(it, requestedHidden, confirmedLicense) }
     }
 
     fun clear(tree: JTree?) {
@@ -57,7 +64,10 @@ internal class ProjectRootRendererOwner(
         }
     }
 
-    fun prepare(hidePath: Boolean): Checkpoint? {
+    fun prepare(
+        hidePath: Boolean,
+        confirmedLicense: Boolean?,
+    ): Checkpoint? {
         checkEdt()
         check(!isRetained) { "Project root renderer recovery must settle before capture" }
         val tree = currentTree() ?: return null
@@ -65,7 +75,7 @@ internal class ProjectRootRendererOwner(
         val delegate = (before as? RootFilteringRenderer)?.delegate ?: before
         val planned = if (hidePath) wrap(delegate, requestedHidden) else delegate
         if (planned === before && guard?.tree !== tree) return null
-        return Checkpoint(tree, before, planned, hidePath)
+        return Checkpoint(tree, before, planned, hidePath, confirmedLicense)
     }
 
     private fun wrap(
@@ -76,22 +86,28 @@ internal class ProjectRootRendererOwner(
     private fun bind(
         tree: JTree,
         visibility: () -> Boolean,
+        confirmedLicense: Boolean?,
     ) {
         val current = guard
-        if (current?.tree === tree && current.visibility === visibility) return
+        if (current?.tree === tree &&
+            current.visibility === visibility &&
+            current.confirmedLicense == confirmedLicense
+        ) {
+            return
+        }
         unbind()
         val listener =
             PropertyChangeListener { event ->
                 if (!isRetained && guard?.tree === tree) {
                     val replacement = event.newValue as? TreeCellRenderer ?: return@PropertyChangeListener
-                    eligible = LicenseChecker.isLicensedOrGrace()
+                    eligible = confirmedLicense ?: LicenseChecker.isLicensedOrGrace()
                     if (replacement !is RootFilteringRenderer && eligible && visibility()) {
                         tree.cellRenderer = wrap(replacement, visibility)
                     }
                 }
             }
         tree.addPropertyChangeListener("cellRenderer", listener)
-        guard = RendererGuard(tree, visibility, listener)
+        guard = RendererGuard(tree, visibility, confirmedLicense, listener)
     }
 
     private fun unbind() {
@@ -105,9 +121,11 @@ internal class ProjectRootRendererOwner(
         val before: TreeCellRenderer,
         val planned: TreeCellRenderer,
         private val hidePath: Boolean,
+        private val confirmedLicense: Boolean?,
     ) : AccentCheckpoint {
         private val target = UiDefaultsTarget()
         private val priorGuard = guard
+        private val priorEligibility = eligible
         private var expected = before
         var phase = Phase.PREPARED
             private set
@@ -118,7 +136,7 @@ internal class ProjectRootRendererOwner(
             checkEdt()
             check(phase == Phase.PREPARED)
             if (isRetained || !matchesPreparation()) return reject()
-            val allowed = LicenseChecker.isLicensedOrGrace()
+            val allowed = confirmedLicense ?: LicenseChecker.isLicensedOrGrace()
             if (hidePath && !allowed) return reject()
             eligible = allowed
             held = this
@@ -136,6 +154,7 @@ internal class ProjectRootRendererOwner(
                 check(blockedBy.none { it is Checkpoint && it.tree === tree && it.hasPending }) {
                     "Project root renderer restoration is blocked by a newer write"
                 }
+                eligible = priorEligibility
                 write(before)
             }
             phase = if (ownsRenderer()) Phase.RESTORED else Phase.FOREIGN
@@ -150,7 +169,7 @@ internal class ProjectRootRendererOwner(
                 phase = Phase.FOREIGN
                 return
             }
-            if (hidePath) bind(tree, requestedHidden) else unbind()
+            if (hidePath) bind(tree, requestedHidden, confirmedLicense) else unbind()
             phase = Phase.ACCEPTED
         }
 
@@ -189,6 +208,7 @@ internal class ProjectRootRendererOwner(
     private data class RendererGuard(
         val tree: JTree,
         val visibility: () -> Boolean,
+        val confirmedLicense: Boolean?,
         val listener: PropertyChangeListener,
     )
 

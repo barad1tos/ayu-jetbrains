@@ -7,6 +7,7 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ToolWindowType
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.ui.content.ContentManager
+import dev.ayuislands.settings.AcceptedWorkspaceWidth
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspaceWidth
 import org.jetbrains.annotations.TestOnly
@@ -31,8 +32,8 @@ class ToolWindowAutoFitter(
     private var expansionTree: JTree? = null
     private var retryTimer: Timer? = null
     private var isApplying = false
-    private var acceptedWidth: WorkspaceWidth? = null
-    private val dockedWidth = DockedWidthOwner(::currentWidthWindow) { !isApplying && canApply() }
+    private var acceptedWidth: AcceptedWorkspaceWidth? = null
+    private val dockedWidth = DockedWidthOwner(::currentWidthWindow)
 
     // Defensive idempotence: fingerprint of the last successfully-measured tree shape.
     // Composed of (rowCount, maxRowWidth) — these are the only inputs that affect
@@ -43,7 +44,7 @@ class ToolWindowAutoFitter(
     private var lastFingerprint: Int? = null
     private val debounceTimer =
         Timer(DEBOUNCE_DELAY_MS) {
-            if (canApply()) fitAfterExpansion()
+            if (isWidthLicensed()) fitAfterExpansion()
         }.apply { isRepeats = false }
 
     /** Lambda to get the current max width from settings (called at fit time, not init time). */
@@ -56,9 +57,9 @@ class ToolWindowAutoFitter(
         assert(SwingUtilities.isEventDispatchThread()) {
             "applyAutoFitWidth must be called on EDT"
         }
-        if (!canApply()) return
+        if (!isWidthLicensed()) return
         findTreeWithRetry { tree ->
-            if (!canApply()) return@findTreeWithRetry
+            if (!isWidthLicensed()) return@findTreeWithRetry
             val toolWindowEx =
                 resolveToolWindowEx("Auto-fit")
                     ?: return@findTreeWithRetry
@@ -69,7 +70,7 @@ class ToolWindowAutoFitter(
                 AutoFitCalculator.calculateDesiredWidth(
                     maxRowWidth,
                     maxWidth,
-                    acceptedWidth?.minimum ?: minWidthProvider(),
+                    acceptedWidth?.settings?.minimum ?: minWidthProvider(),
                 )
             // Fingerprint guard: when tree content is unchanged AND the resulting width
             // would only differ by jitter, skip the stretchWidth call. Prevents stray
@@ -91,7 +92,7 @@ class ToolWindowAutoFitter(
         assert(SwingUtilities.isEventDispatchThread()) {
             "applyFixedWidth must be called on EDT"
         }
-        if (!canApply()) return
+        if (!isWidthLicensed()) return
         val toolWindowEx = resolveToolWindowEx("Fixed-width") ?: return
         applyWidth(toolWindowEx, targetWidth)
     }
@@ -99,9 +100,10 @@ class ToolWindowAutoFitter(
     /** Capture without initializing hidden tool window content or changing persistent preferences. */
     internal fun prepareDockedWidth(
         settings: WorkspaceWidth,
+        confirmedLicense: Boolean? = null,
         measureRows: (JTree) -> Int = AutoFitCalculator::measureTreeMaxRowWidth,
     ): DockedWidthOwner.Checkpoint? =
-        dockedWidth.prepare { window ->
+        dockedWidth.prepare(canApply = { !isApplying && (confirmedLicense ?: canApply()) }) { window ->
             when (PanelWidthMode.fromString(settings.mode)) {
                 PanelWidthMode.DEFAULT -> null
                 PanelWidthMode.FIXED -> settings.fixed
@@ -194,7 +196,7 @@ class ToolWindowAutoFitter(
         autoFitMaxWidth: Int,
         fixedWidth: Int,
     ) {
-        if (!canApply()) {
+        if (!isWidthLicensed()) {
             removeExpansionListener()
             return
         }
@@ -211,18 +213,23 @@ class ToolWindowAutoFitter(
         }
     }
 
-    internal fun acceptedMode(): PanelWidthMode? = acceptedWidth?.let { PanelWidthMode.fromString(it.mode) }
+    internal fun isWidthLicensed(): Boolean = acceptedWidth?.confirmedLicense ?: canApply()
+
+    internal fun acceptedMode(): PanelWidthMode? = acceptedWidth?.let { PanelWidthMode.fromString(it.settings.mode) }
 
     internal fun applyAcceptedWidth(): Boolean {
-        val settings = acceptedWidth ?: return false
+        val settings = acceptedWidth?.settings ?: return false
         applyWidthMode(PanelWidthMode.fromString(settings.mode), settings.maximum, settings.fixed)
         return true
     }
 
-    internal fun acceptWidth(settings: WorkspaceWidth) {
-        acceptedWidth = settings
+    internal fun acceptWidth(
+        settings: WorkspaceWidth,
+        confirmedLicense: Boolean? = null,
+    ) {
+        acceptedWidth = AcceptedWorkspaceWidth(settings, confirmedLicense)
         debounceTimer.stop()
-        if (acceptedMode() == PanelWidthMode.AUTO_FIT && canApply()) {
+        if (acceptedMode() == PanelWidthMode.AUTO_FIT && isWidthLicensed()) {
             findTree(currentWidthWindow()?.contentManagerIfCreated)?.let(::bindExpansionListener)
         } else {
             removeExpansionListener()
@@ -234,12 +241,12 @@ class ToolWindowAutoFitter(
     }
 
     fun installExpansionListener() {
-        if (!canApply()) return
+        if (!isWidthLicensed()) return
         findTreeWithRetry(onFound = ::bindExpansionListener)
     }
 
     private fun bindExpansionListener(tree: JTree) {
-        if (!canApply() || expansionTree === tree && expansionListener != null) return
+        if (!isWidthLicensed() || expansionTree === tree && expansionListener != null) return
 
         removeExpansionListener()
         expansionTree = tree
@@ -272,7 +279,7 @@ class ToolWindowAutoFitter(
     }
 
     fun scheduleAutoFit() {
-        if (!canApply()) {
+        if (!isWidthLicensed()) {
             debounceTimer.stop()
             return
         }
@@ -293,14 +300,14 @@ class ToolWindowAutoFitter(
     }
 
     private fun fitAfterExpansion() {
-        applyAutoFitWidth(acceptedWidth?.maximum ?: maxWidthProvider())
+        applyAutoFitWidth(acceptedWidth?.settings?.maximum ?: maxWidthProvider())
     }
 
     private fun findTreeWithRetry(
         retriesLeft: Int = MAX_RETRIES,
         onFound: (JTree) -> Unit,
     ) {
-        if (project.isDisposed || !canApply()) return
+        if (project.isDisposed || !isWidthLicensed()) return
         val tree = findTree()
         if (tree != null) {
             onFound(tree)
@@ -313,7 +320,7 @@ class ToolWindowAutoFitter(
                     (MAX_RETRIES - retriesLeft + 1) *
                         RETRY_DELAY_MS,
                 ) {
-                    if (!project.isDisposed && canApply()) {
+                    if (!project.isDisposed && isWidthLicensed()) {
                         findTreeWithRetry(retriesLeft - 1, onFound)
                     }
                 }.apply {

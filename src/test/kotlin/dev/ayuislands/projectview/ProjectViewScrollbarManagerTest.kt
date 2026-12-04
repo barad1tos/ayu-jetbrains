@@ -27,6 +27,7 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
+import java.awt.Component
 import java.awt.FlowLayout
 import java.util.MissingResourceException
 import javax.swing.JPanel
@@ -324,22 +325,43 @@ class ProjectViewScrollbarManagerTest {
             verify(exactly = 0) { toolWindow.contentManager }
             assertTrue(checkpoint.apply())
             val renderer = assertIs<RootFilteringRenderer>(tree.cellRenderer)
-            val rendered =
-                renderer.getTreeCellRendererComponent(
-                    tree,
-                    tree.model.root,
-                    selected = false,
-                    expanded = false,
-                    leaf = false,
-                    row = 0,
-                    hasFocus = false,
-                )
+            val rendered = paintRootRow(tree, renderer)
             assertEquals(1, assertIs<SimpleColoredComponent>(rendered).fragmentCount)
             assertFalse(realState.hideProjectRootPath)
 
             checkpoint.restore()
             assertSame(delegate, tree.cellRenderer)
             assertFalse(checkpoint.hasPending)
+        }
+
+    @Test
+    fun `root renderer uses confirmed entitlement through replacement and rolls back a pending suspension`() =
+        withRootRenderer { manager, tree, _ ->
+            every { LicenseChecker.isLicensedOrGrace() } returns false
+            val renewal = assertNotNull(manager.prepareRootRenderer(hidePath = true, confirmedLicense = true))
+            assertTrue(renewal.apply())
+            renewal.commit()
+            renewal.releaseResources()
+
+            val replacement =
+                TreeCellRenderer { _, _, _, _, _, _, _ ->
+                    SimpleColoredComponent().apply {
+                        append("TestProject", SimpleTextAttributes.REGULAR_ATTRIBUTES)
+                        append("  /tmp/test", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    }
+                }
+            tree.cellRenderer = replacement
+            val wrapper = assertIs<RootFilteringRenderer>(tree.cellRenderer)
+            assertSame(replacement, wrapper.delegate)
+            assertEquals(1, assertIs<SimpleColoredComponent>(paintRootRow(tree, wrapper)).fragmentCount)
+
+            val loss = assertNotNull(manager.prepareRootRenderer(hidePath = false, confirmedLicense = false))
+            assertTrue(loss.apply())
+            assertSame(replacement, tree.cellRenderer)
+            assertEquals(2, assertIs<SimpleColoredComponent>(paintRootRow(tree, replacement)).fragmentCount)
+            loss.restore()
+            assertSame(wrapper, tree.cellRenderer)
+            assertEquals(1, assertIs<SimpleColoredComponent>(paintRootRow(tree, wrapper)).fragmentCount)
         }
 
     @Test
@@ -572,12 +594,12 @@ class ProjectViewScrollbarManagerTest {
     private fun paintRootRow(
         tree: JTree,
         renderer: TreeCellRenderer,
-    ) {
+    ): Component {
         val isSelected = false
         val isExpanded = false
         val isLeaf = false
         val hasFocus = false
-        renderer.getTreeCellRendererComponent(
+        return renderer.getTreeCellRendererComponent(
             tree,
             tree.model.root,
             isSelected,

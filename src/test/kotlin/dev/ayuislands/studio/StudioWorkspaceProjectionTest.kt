@@ -123,6 +123,35 @@ class StudioWorkspaceProjectionTest {
     }
 
     @Test
+    fun `entitlement reconciliation selects active switches and width modes in saved order`() {
+        val fields =
+            values(
+                mapOf(
+                    WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR.field to RawValue.BooleanValue(true),
+                    WorkspaceSurface.PROJECT.modeField to RawValue.Text(PanelWidthMode.AUTO_FIT.name),
+                    WorkspaceSurface.COMMIT.modeField to RawValue.Text(PanelWidthMode.FIXED.name),
+                    WorkspaceSurface.GIT.fixedField to RawValue.Integer(637),
+                ),
+            )
+        val selected = StudioWorkspaceProjection.entitlementFields(fields)
+        assertEquals(
+            listOf(
+                WorkspaceSurface.PROJECT.modeField,
+                WorkspaceSurface.COMMIT.modeField,
+                WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR.field,
+            ),
+            selected.map { it.field.name },
+        )
+        val disabled = StudioWorkspaceProjection.resolve(fields, selected, false)
+        val enabled = StudioWorkspaceProjection.resolve(fields, selected, true)
+        assertEquals(setOf(WorkspaceSurface.PROJECT, WorkspaceSurface.COMMIT), disabled.widths)
+        assertTrue(disabled.isCommitRendererSelected)
+        assertFalse(disabled.settings.hideProjectHorizontal)
+        assertTrue(enabled.settings.hideProjectHorizontal)
+        assertEquals(637, enabled.settings.git.fixed)
+    }
+
+    @Test
     fun `a selected address must belong to a complete Workspace field`() {
         val document = catalogTestDocument()
         val fields = document.shared.workspace

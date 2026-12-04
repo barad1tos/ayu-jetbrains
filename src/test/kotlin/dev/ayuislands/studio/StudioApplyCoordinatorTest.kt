@@ -25,6 +25,8 @@ import dev.ayuislands.rotation.RotationTimingPlan
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.planRotationTiming
 import dev.ayuislands.rotation.transitionRotationRuntime
+import dev.ayuislands.settings.WorkspacePanelEvent
+import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
@@ -99,6 +101,7 @@ import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioEntitlementObservation
 import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioOwnerOperation
+import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.applyRecoveryId
 import kotlinx.coroutines.CancellationException
@@ -1425,6 +1428,43 @@ class StudioApplyCoordinatorTest {
             val settled = requireNotNull(fixture.coordinator.retry(NEXT))
             assertEquals(ApplySettlement.Accepted(accepted), settled.settlement)
             assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+        }
+    }
+
+    @Test
+    fun `confirmed entitlement changes reconcile an enabled Workspace effect without rewriting preferences`() {
+        val (initial, target) = licensedProject()
+        val workspace = initial.shared.workspace
+        val edit =
+            StudioWorkspaceEditing
+                .edits(workspace, WorkspacePanelEvent.Toggle(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, true))
+                .single()
+        val records = workspace.records.map { if (it == edit.before) edit.after else it }
+        val configured = workspace.copy(records = StudioList(records))
+        val document = initial.copy(shared = initial.shared.copy(workspace = configured))
+
+        exercise(document) { fixture ->
+            fixture.captureAllOwners = true
+            val loss = entitlementLoss(target).copy(limitations = StudioList(emptyList()))
+            val lost =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitEntitlement(NEXT) { loss },
+                ).result
+            val unlicensed = assertIs<ApplySettlement.Accepted>(lost.settlement).document
+            assertEquals(configured, unlicensed.shared.workspace)
+            assertEquals(LicenseEntitlement.UNLICENSED, unlicensed.runtime.confirmedEntitlement())
+            assertEquals(1, fixture.appliedOwners.count { it == EffectOwner.WORKSPACE })
+
+            val renewal = loss.copy(rawLicense = true, observedAtMs = loss.observedAtMs + 1)
+            val regained =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitEntitlement(AFTER) { renewal },
+                ).result
+            val licensed = assertIs<ApplySettlement.Accepted>(regained.settlement).document
+            assertEquals(configured, licensed.shared.workspace)
+            assertEquals(LicenseEntitlement.LICENSED, licensed.runtime.confirmedEntitlement())
+            assertEquals(2, fixture.appliedOwners.count { it == EffectOwner.WORKSPACE })
+            assertEquals(StoreLoad.Ready(licensed), fixture.store.load())
         }
     }
 

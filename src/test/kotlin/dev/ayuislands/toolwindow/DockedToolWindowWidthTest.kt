@@ -22,6 +22,7 @@ import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceWidth
 import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
@@ -212,10 +213,10 @@ class DockedToolWindowWidthTest {
         SwingUtilities.invokeAndWait {
             val dock = Dock()
             var licensed = true
-            val owner = DockedWidthOwner({ dock.window }) { licensed }
-            val checkpoint = assertNotNull(owner.prepare { 420 })
+            val owner = DockedWidthOwner { dock.window }
+            val checkpoint = assertNotNull(owner.prepare(canApply = { licensed }) { 420 })
             licensed = false
-            assertNull(owner.prepare { 450 })
+            assertNull(owner.prepare(canApply = { licensed }) { 450 })
             assertFalse(checkpoint.apply())
             assertEquals(300, dock.width)
         }
@@ -351,11 +352,16 @@ class DockedToolWindowWidthTest {
     }
 
     @Test
-    fun `Workspace journals the Commit width and restores it on abort`() = verifyJournaledWidth(WorkspaceSurface.COMMIT)
+    fun `Workspace journals Commit width after a suspension and restores it on abort`() =
+        verifyJournaledWidth(WorkspaceSurface.COMMIT)
 
     @Test
     fun `Workspace journals the Project width and preserves a later manual resize`() =
         verifyJournaledWidth(WorkspaceSurface.PROJECT)
+
+    @Test
+    fun `confirmed renewal restores the saved docked width before the legacy gate updates`() =
+        verifyJournaledWidth(WorkspaceSurface.COMMIT, AcceptanceTrigger.ENTITLEMENT_CHANGE)
 
     @Test
     fun `Workspace acceptance updates only selected width managers`() =
@@ -413,18 +419,30 @@ class DockedToolWindowWidthTest {
             verify(exactly = 1) { projectManager.acceptWidth(settings.project) }
             verify(exactly = 1) { gitManager.acceptWidth(settings.git) }
             verify(exactly = 0) { commitManager.acceptWidth(any()) }
+
+            val expired = document.copy(runtime = document.runtime.observeEntitlement(false, 200_000_000))
+            val loss = plan.copy(document = expired, trigger = AcceptanceTrigger.ENTITLEMENT_CHANGE)
+            leases.acquire(loss).release(expired)
+            val disabledProject = settings.project.copy(mode = PanelWidthMode.DEFAULT.name)
+            val disabledGit = settings.git.copy(mode = PanelWidthMode.DEFAULT.name)
+            verify(exactly = 1) { projectManager.acceptWidth(disabledProject, confirmedLicense = false) }
+            verify(exactly = 1) { gitManager.acceptWidth(disabledGit, confirmedLicense = false) }
+            verify(exactly = 0) { commitManager.acceptWidth(any(), any()) }
         }
 
-    private fun verifyJournaledWidth(surface: WorkspaceSurface) {
+    private fun verifyJournaledWidth(
+        surface: WorkspaceSurface,
+        trigger: AcceptanceTrigger = AcceptanceTrigger.USER_APPLY,
+    ) {
         val bus = mockk<MessageBus>(relaxed = true)
         every { project.messageBus } returns bus
         mockkObject(LicenseChecker, AyuIslandsSettings.Companion)
         try {
-            every { LicenseChecker.isLicensedOrGrace() } returns true
+            every { LicenseChecker.isLicensedOrGrace() } returns (trigger == AcceptanceTrigger.USER_APPLY)
             every { AyuIslandsSettings.getInstance() } returns mockk { every { state } returns AyuIslandsState() }
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
                 StudioAppearanceStore(openStudioFiles(directory)).use { store ->
-                    runBlocking { journalWidth(surface, store, io) }
+                    runBlocking { journalWidth(surface, store, io, trigger) }
                 }
             }
         } finally {
@@ -436,15 +454,19 @@ class DockedToolWindowWidthTest {
         surface: WorkspaceSurface,
         store: StudioAppearanceStore,
         io: CoroutineDispatcher,
+        trigger: AcceptanceTrigger,
     ) {
         val base = catalogTestDocument()
         val workspace = base.shared.workspace
         val initialMode =
             StudioWorkspaceEditing.edits(workspace, WorkspacePanelEvent.Mode(surface, PanelWidthMode.FIXED)).single()
         val fields = workspace.replacing(initialMode.after)
-        val before = base.copy(shared = base.shared.copy(workspace = fields))
         val width = StudioWorkspaceEditing.edits(fields, WorkspacePanelEvent.Fixed(surface, 430)).single()
         val edited = fields.replacing(width.after)
+        val licenseChange = trigger == AcceptanceTrigger.ENTITLEMENT_CHANGE
+        val before = base.copy(shared = base.shared.copy(workspace = if (licenseChange) edited else fields))
+        val runtime = if (licenseChange) before.runtime.observeEntitlement(true, 1_000) else before.runtime
+        val selected = if (licenseChange) initialMode.after.key else width.after.key
         val startup = RecoveryPlan(StudioTarget.Global, StudioList(emptyList()))
         assertEquals(StoreLoad.Empty, store.load())
         assertEquals(JournalResult.Acknowledged, store.preserveSource(before.header.migration))
@@ -455,6 +477,7 @@ class DockedToolWindowWidthTest {
             before.copy(
                 header = before.header.copy(revision = 1, transactionId = "docked-width"),
                 shared = before.shared.copy(workspace = edited),
+                runtime = runtime,
             )
         val plan = startup.copy(owners = StudioList(listOf(EffectOwner.WORKSPACE)))
         val pending = assertIs<PrepareResult.Prepared>(store.prepare(0, candidate, plan)).journal
@@ -466,6 +489,11 @@ class DockedToolWindowWidthTest {
         val previousWidth = withContext(edt) { dock.width }
         val nativeField = if (isProject) "WIDTH_LAST_SIZE" else "WIDTH_FIRST_SIZE"
         try {
+            if (!isProject && !licenseChange) {
+                val settings = StudioWorkspaceEditing.settings(before.shared.workspace).commit
+                val suspended = settings.copy(mode = PanelWidthMode.DEFAULT.name)
+                withContext(edt) { targets.commits.single().acceptWidth(suspended, confirmedLicense = false) }
+            }
             val baseLease = mockk<StudioApplyLease>()
             val leases =
                 StudioApplyLeases(acquire = { baseLease }, recover = { _, _ -> null }).withWorkspaceEffects(
@@ -481,13 +509,13 @@ class DockedToolWindowWidthTest {
                     route =
                         StudioEffectRoute(
                             owners = plan.owners,
-                            workspace = StudioList(listOf(FieldAddress(width.after.key))),
+                            workspace = StudioList(listOf(FieldAddress(selected))),
                         ),
                     limitations = StudioList(emptyList()),
                     native = StudioList(emptyList()),
                     lease = AcceptanceLease(0, 1, 1),
                     rotation = null,
-                    trigger = AcceptanceTrigger.USER_APPLY,
+                    trigger = trigger,
                 )
             val lease = leases.acquire(applyPlan)
             var checkedBeforeWrite = false

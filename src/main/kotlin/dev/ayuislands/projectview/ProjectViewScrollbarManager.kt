@@ -14,6 +14,7 @@ import com.intellij.ui.SimpleTextAttributes
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspaceSettings
 import dev.ayuislands.settings.WorkspaceWidth
 import dev.ayuislands.toolwindow.AutoFitCalculator
 import dev.ayuislands.toolwindow.DockedWidthOwner
@@ -59,6 +60,7 @@ class ProjectViewScrollbarManager private constructor(
         }
     private var hasRegistryLease = false
     private var lastAppliedHidePath: Boolean? = null
+    private var acceptedVisibility: ProjectVisibility? = null
     private val rootPathLease: RootPathLease
         get() = rootPathLeaseProvider()
     private val autoFitter =
@@ -105,21 +107,20 @@ class ProjectViewScrollbarManager private constructor(
     private fun applyIfAnyProjectFeatureManaged() {
         val state = AyuIslandsSettings.getInstance().state
         val widthMode = autoFitter.acceptedMode() ?: PanelWidthMode.fromString(state.projectPanelWidthMode)
-        val allFeaturesDisabled =
-            !state.hideProjectRootPath &&
-                !state.hideProjectViewHScrollbar
+        val allFeaturesDisabled = !hideRootPath() && !hideHorizontalScrollbar()
         if (allFeaturesDisabled && widthMode == PanelWidthMode.DEFAULT) return
         apply()
     }
 
     fun apply() {
         if (disposed) return
-        rootRenderer.eligible = LicenseChecker.isLicensedOrGrace()
+        rootRenderer.eligible = isVisibilityLicensed()
         if (!rootRenderer.eligible) {
-            cleanupRuntime()
+            val widthHandled = autoFitter.applyAcceptedWidth()
+            cleanupRuntime(clearWidth = !widthHandled)
             return
         }
-        applyScrollbar(AyuIslandsSettings.getInstance().state.hideProjectViewHScrollbar)
+        applyScrollbar(hideHorizontalScrollbar())
         applyRootDisplay()
         manageAutoFit()
     }
@@ -132,10 +133,7 @@ class ProjectViewScrollbarManager private constructor(
     private fun postScrollbarRefresh() {
         SwingUtilities.invokeLater {
             if (!project.isDisposed) {
-                val hideHorizontal =
-                    !disposed &&
-                        LicenseChecker.isLicensedOrGrace() &&
-                        AyuIslandsSettings.getInstance().state.hideProjectViewHScrollbar
+                val hideHorizontal = !disposed && isVisibilityLicensed() && hideHorizontalScrollbar()
                 applyScrollbar(hideHorizontal)
             }
         }
@@ -144,20 +142,48 @@ class ProjectViewScrollbarManager private constructor(
     internal fun prepareScrollbar(hideHorizontal: Boolean): ProjectScrollbarOwner.Checkpoint? =
         scrollbar.prepare(hideHorizontal)
 
-    internal fun prepareRootRenderer(hidePath: Boolean): ProjectRootRendererOwner.Checkpoint? =
-        rootRenderer.prepare(hidePath)
+    internal fun prepareRootRenderer(
+        hidePath: Boolean,
+        confirmedLicense: Boolean? = null,
+    ): ProjectRootRendererOwner.Checkpoint? = rootRenderer.prepare(hidePath, confirmedLicense)
 
-    internal fun prepareDockedWidth(settings: WorkspaceWidth): DockedWidthOwner.Checkpoint? =
-        if (disposed) null else autoFitter.prepareDockedWidth(settings)
+    internal fun prepareDockedWidth(
+        settings: WorkspaceWidth,
+        confirmedLicense: Boolean? = null,
+    ): DockedWidthOwner.Checkpoint? = if (disposed) null else autoFitter.prepareDockedWidth(settings, confirmedLicense)
 
-    internal fun acceptWidth(settings: WorkspaceWidth) {
-        if (!disposed && !project.isDisposed) autoFitter.acceptWidth(settings)
+    internal fun acceptWidth(
+        settings: WorkspaceWidth,
+        confirmedLicense: Boolean? = null,
+    ) {
+        if (!disposed && !project.isDisposed) autoFitter.acceptWidth(settings, confirmedLicense)
+    }
+
+    internal fun acceptVisibility(
+        settings: WorkspaceSettings,
+        confirmedLicense: Boolean?,
+    ) {
+        if (!disposed && !project.isDisposed) {
+            acceptedVisibility =
+                ProjectVisibility(settings.hideProjectRootPath, settings.hideProjectHorizontal, confirmedLicense)
+            if (settings.hideProjectRootPath) rootRenderer.refreshAcceptedGuard(confirmedLicense)
+        }
     }
 
     internal fun applyLegacySettings(widthChanged: Boolean) {
         if (widthChanged) autoFitter.clearAcceptedWidth()
+        acceptedVisibility = null
         apply()
     }
+
+    private fun isVisibilityLicensed(): Boolean =
+        acceptedVisibility?.confirmedLicense ?: LicenseChecker.isLicensedOrGrace()
+
+    private fun hideRootPath(): Boolean =
+        acceptedVisibility?.hidePath ?: AyuIslandsSettings.getInstance().state.hideProjectRootPath
+
+    private fun hideHorizontalScrollbar(): Boolean =
+        acceptedVisibility?.hideHorizontal ?: AyuIslandsSettings.getInstance().state.hideProjectViewHScrollbar
 
     private fun manageAutoFit() {
         if (autoFitter.applyAcceptedWidth()) return
@@ -177,7 +203,7 @@ class ProjectViewScrollbarManager private constructor(
 
     private fun applyRootDisplay() {
         if (rootRenderer.isRetained) return
-        val hidePath = AyuIslandsSettings.getInstance().state.hideProjectRootPath
+        val hidePath = hideRootPath()
         if (hidePath == lastAppliedHidePath) return
         lastAppliedHidePath = hidePath
 
@@ -204,7 +230,13 @@ class ProjectViewScrollbarManager private constructor(
         }
 
         val tree = findProjectTree() ?: return
-        rootRenderer.applyLegacy(tree, hidePath)
+        val visibility = acceptedVisibility
+        rootRenderer.apply(
+            tree,
+            hidePath,
+            accepted = visibility != null,
+            confirmedLicense = visibility?.confirmedLicense,
+        )
 
         // Force full tree rebuild to pick up Registry change
         ProjectView.getInstance(project).currentProjectViewPane?.updateFromRoot(true)
@@ -249,10 +281,10 @@ class ProjectViewScrollbarManager private constructor(
         }
     }
 
-    private fun cleanupRuntime() {
+    private fun cleanupRuntime(clearWidth: Boolean = true) {
         rootRenderer.eligible = false
         rootRenderer.stopGuard()
-        autoFitter.removeExpansionListener()
+        if (clearWidth) autoFitter.removeExpansionListener()
         applyScrollbar(hideHorizontal = false)
         try {
             rootPathLease.release(project, registryValueProvider())
@@ -266,6 +298,12 @@ class ProjectViewScrollbarManager private constructor(
         rootRenderer.clear(findProjectTree())
         lastAppliedHidePath = null
     }
+
+    private data class ProjectVisibility(
+        val hidePath: Boolean,
+        val hideHorizontal: Boolean,
+        val confirmedLicense: Boolean?,
+    )
 
     companion object {
         private val LOG = logger<ProjectViewScrollbarManager>()

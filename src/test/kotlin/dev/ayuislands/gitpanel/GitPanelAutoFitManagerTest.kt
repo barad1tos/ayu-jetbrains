@@ -587,7 +587,13 @@ class GitPanelAutoFitManagerTest {
     }
 
     @Test
-    fun `accepted Git auto fit reacts to expansion with accepted limits`() {
+    fun `accepted Git auto fit reacts to expansion with accepted limits`() = verifyAcceptedAutoFit()
+
+    @Test
+    fun `an ordinary licensed Git Apply can replace a previous suspension`() =
+        verifyAcceptedAutoFit(afterSuspension = true)
+
+    private fun verifyAcceptedAutoFit(afterSuspension: Boolean = false) {
         SwingUtilities.invokeAndWait {
             every { LicenseChecker.isLicensedOrGrace() } returns true
             val fixture = createAutoFitFixture()
@@ -597,6 +603,11 @@ class GitPanelAutoFitManagerTest {
             fixture.splitter.proportion = 0.62f
             val settings = WorkspaceWidth(PanelWidthMode.AUTO_FIT.name, minimum = 200, maximum = 420, fixed = 300)
 
+            if (afterSuspension) {
+                val suspended = settings.copy(mode = PanelWidthMode.DEFAULT.name)
+                fixture.manager.acceptWidth(suspended, confirmedLicense = false)
+                assertEquals(1, fixture.manager.prepareWidths(settings).size)
+            }
             fixture.manager.acceptWidth(settings)
             assertEquals(0.62f, fixture.splitter.proportion)
 
@@ -607,6 +618,36 @@ class GitPanelAutoFitManagerTest {
             assertEquals(PanelWidthMode.DEFAULT.name, realState.gitPanelWidthMode)
             assertEquals(500, realState.gitPanelAutoFitMaxWidth)
             fixture.manager.dispose()
+        }
+    }
+
+    @Test
+    fun `confirmed renewal restores Git width and installs automation without waiting for the legacy gate`() {
+        SwingUtilities.invokeAndWait {
+            every { LicenseChecker.isLicensedOrGrace() } returns false
+            val fixture = createAutoFitFixture()
+            try {
+                every { AutoFitCalculator.measureTreeMaxRowWidth(fixture.tree) } returns 480
+                fixture.splitter.proportion = 0.62f
+                val settings = WorkspaceWidth(PanelWidthMode.AUTO_FIT.name, minimum = 200, maximum = 420, fixed = 300)
+                val initialListeners = fixture.tree.treeExpansionListeners.toSet()
+                assertTrue(fixture.manager.prepareWidths(settings).isEmpty())
+
+                val checkpoint = fixture.manager.prepareWidths(settings, confirmedLicense = true).single()
+                assertTrue(checkpoint.apply())
+                assertEquals(1.0f - 0.42f, fixture.splitter.proportion)
+                checkpoint.restore()
+                assertEquals(0.62f, fixture.splitter.proportion)
+
+                fixture.manager.acceptWidth(settings, confirmedLicense = true)
+                val listener = fixture.tree.treeExpansionListeners.single { it !in initialListeners }
+                assertEquals(0.62f, fixture.splitter.proportion)
+                listener.treeExpanded(TreeExpansionEvent(fixture.tree, TreePath(fixture.tree.model.root)))
+                fixture.manager.flushDebounceForTesting()
+                assertEquals(1.0f - 0.42f, fixture.splitter.proportion)
+            } finally {
+                fixture.manager.dispose()
+            }
         }
     }
 

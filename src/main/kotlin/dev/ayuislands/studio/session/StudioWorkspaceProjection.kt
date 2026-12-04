@@ -22,8 +22,20 @@ internal data class StudioWorkspaceSelection(
     val isCommitRendererSelected: Boolean,
 )
 
-/** Resolves only explicit field edits; dormant legacy flags do not replay native effects. */
+/** Projects Workspace effects from selected fields without changing the saved preferences. */
 internal object StudioWorkspaceProjection {
+    fun entitlementFields(fields: StudioFields): StudioList<FieldAddress> {
+        val settings = StudioWorkspaceEditing.settings(fields)
+        val enabled =
+            buildSet {
+                WorkspaceToggle.entries.filter(settings::isHidden).mapTo(this, WorkspaceToggle::field)
+                WorkspaceSurface.entries
+                    .filter { PanelWidthMode.fromString(settings.width(it).mode) != PanelWidthMode.DEFAULT }
+                    .mapTo(this, WorkspaceSurface::modeField)
+            }
+        return StudioList(fields.records.filter { it.key.name in enabled }.map { FieldAddress(it.key) })
+    }
+
     fun resolve(
         fields: StudioFields,
         edited: List<FieldAddress>,
