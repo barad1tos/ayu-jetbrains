@@ -12,6 +12,7 @@ import javax.swing.tree.TreeCellRenderer
 /** Keeps the Commit renderer and replacement listener together on the EDT. */
 internal class CommitPathRendererOwner(
     private val currentTree: () -> JTree?,
+    private val acceptedWidthMode: () -> PanelWidthMode?,
 ) {
     private var guard: RendererGuard? = null
     private var held: Checkpoint? = null
@@ -68,13 +69,15 @@ internal class CommitPathRendererOwner(
     }
 
     private fun legacyRenderer(delegate: TreeCellRenderer): CommitPathShorteningRenderer =
-        CommitPathShorteningRenderer(delegate, canApply = { legacyLicensed })
+        CommitPathShorteningRenderer(delegate, presentation = ::legacyPresentation, canApply = { legacyLicensed })
+
+    private fun legacyPresentation(): CommitPathPresentation =
+        AyuIslandsSettings.getInstance().state.commitPathPresentation(acceptedWidthMode())
 
     private fun replaceLegacy(delegate: TreeCellRenderer): CommitPathShorteningRenderer? {
         legacyLicensed = LicenseChecker.isLicensedOrGrace()
-        if (legacyLicensed) {
-            val mode = PanelWidthMode.fromString(AyuIslandsSettings.getInstance().state.commitPanelWidthMode)
-            if (mode != PanelWidthMode.DEFAULT) return legacyRenderer(delegate)
+        if (legacyLicensed && legacyPresentation().widthMode != PanelWidthMode.DEFAULT) {
+            return legacyRenderer(delegate)
         }
         clear()
         return null

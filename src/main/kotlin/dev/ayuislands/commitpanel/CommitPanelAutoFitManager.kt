@@ -29,7 +29,7 @@ class CommitPanelAutoFitManager(
             maxWidthProvider = { AyuIslandsSettings.getInstance().state.autoFitCommitMaxWidth }
             minWidthProvider = { AyuIslandsSettings.getInstance().state.commitPanelAutoFitMinWidth }
         }
-    private val pathRenderer = CommitPathRendererOwner(autoFitter::findTree)
+    private val pathRenderer = CommitPathRendererOwner(autoFitter::findTree, autoFitter::acceptedMode)
 
     init {
         project.messageBus.connect(this).subscribe(
