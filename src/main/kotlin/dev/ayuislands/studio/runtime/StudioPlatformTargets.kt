@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.runtime
 
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Key
@@ -10,13 +11,14 @@ import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 
 /** Reads a live project instance without putting platform state into the accepted document. */
 internal class StudioPlatformTargets(
-    private val nativeContext: CoroutineContext,
+    private val nativeContext: CoroutineContext? = null,
     private val ioDispatcher: CoroutineDispatcher,
     private val openProjects: () -> List<Project> = { ProjectManager.getInstance().openProjects.asList() },
     private val focusedProject: () -> Project? = ::resolveActiveProject,
@@ -29,13 +31,14 @@ internal class StudioPlatformTargets(
 
     private suspend fun observeProject(target: StudioTarget.Project): TargetObservation {
         val unavailable = TargetObservation(target, NO_PROJECT_GENERATION, TargetPresence.UNAVAILABLE)
-        val projects = withContext(nativeContext) { openProjects().filter { !it.isDefault && !it.isDisposed } }
+        val context = nativeContext ?: Dispatchers.EDT
+        val projects = withContext(context) { openProjects().filter { !it.isDefault && !it.isDisposed } }
         val project =
             withContext(ioDispatcher) {
                 projects.singleOrNull { AccentResolver.projectKey(it) == target.key.value }
             }
         if (project == null) return unavailable
-        return withContext(nativeContext) {
+        return withContext(context) {
             if (project.isDisposed || openProjects().none { it === project }) {
                 unavailable
             } else {
