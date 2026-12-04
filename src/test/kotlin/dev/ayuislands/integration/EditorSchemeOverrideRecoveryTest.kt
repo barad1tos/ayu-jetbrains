@@ -25,6 +25,9 @@ import dev.ayuislands.accent.AccentEditorPalette
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.CgpViewport
+import dev.ayuislands.accent.CgpViewportProvider
+import dev.ayuislands.accent.TestCgpService
 import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
@@ -45,6 +48,7 @@ import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioIntegrationSelection
@@ -363,7 +367,7 @@ class EditorSchemeOverrideRecoveryTest {
                     StudioAppearanceStore(openStudioFiles(directory)).use { store ->
                         seed(store, initial)
                         val work = prepare(store, initial, candidate)
-                        val lease = indentLeases(41).acquire(plan)
+                        val lease = pluginLeases(41).acquire(plan)
                         val journal = StudioOwnerJournal(store, io)
                         val outcome = journal.apply(work, lease::qualifies, lease::capture)
                         if (torn) {
@@ -382,7 +386,7 @@ class EditorSchemeOverrideRecoveryTest {
                     }
                     StudioAppearanceStore(openStudioFiles(directory)).use { store ->
                         val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
-                        val recovery = assertNotNull(indentLeases(42).recover(pending, decision))
+                        val recovery = assertNotNull(pluginLeases(42).recover(pending, decision))
                         val work = StudioOwnerWork(pending, recovery::recover)
                         val journal = StudioOwnerJournal(store, io)
                         if (decision == CommitResolution.NotCommitted) {
@@ -446,7 +450,7 @@ class EditorSchemeOverrideRecoveryTest {
                     StudioAppearanceStore(openStudioFiles(directory)).use { store ->
                         seed(store, initial)
                         val work = prepare(store, initial, candidate)
-                        val lease = indentLeases(41).acquire(selected)
+                        val lease = pluginLeases(41).acquire(selected)
                         val journal = StudioOwnerJournal(store, io)
                         try {
                             val outcome = journal.apply(work, lease::qualifies, lease::capture)
@@ -507,8 +511,19 @@ class EditorSchemeOverrideRecoveryTest {
         candidate: StudioDocument,
         accent: Color = Color.ORANGE,
     ): StudioDocument {
+        val plan = effectPlan(previous, candidate, EffectOwner.ACCENT)
+        val lease = pluginLeases(42, accent).acquire(plan)
+        return acceptAccent(store, io, previous, candidate, lease)
+    }
+
+    private suspend fun acceptAccent(
+        store: StudioAppearanceStore,
+        io: CoroutineDispatcher,
+        previous: StudioDocument,
+        candidate: StudioDocument,
+        lease: StudioApplyLease,
+    ): StudioDocument {
         val work = prepare(store, previous, candidate)
-        val lease = indentLeases(42, accent).acquire(effectPlan(previous, candidate, EffectOwner.ACCENT))
         val journal = StudioOwnerJournal(store, io)
         assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
         val runtime = lease.settledRuntime(candidate)
@@ -516,6 +531,218 @@ class EditorSchemeOverrideRecoveryTest {
         assertEquals(OwnerAcceptance.Completed, journal.accept(work))
         assertEquals(JournalResult.Acknowledged, store.finishAccepted(work.journal.token))
         return committed
+    }
+
+    @Test
+    fun codeGlanceApplyAndDisableRestoreTheExactViewport(): Unit =
+        runBlocking {
+            val viewport = TestCgpService().getState()
+            val original = CgpViewport("", "foreign-border", 7)
+            viewport.setViewportColor(original.color)
+            viewport.setViewportBorderColor(original.border)
+            viewport.setViewportBorderThickness(original.thickness)
+            val lifetime = Disposer.newDisposable()
+            installViewport(lifetime) { viewport }
+            try {
+                val directory = temporaryFolder.newFolder("code-glance-appearance").toPath()
+                val initial = catalogTestDocument()
+                val candidate = setCodeGlance(nextDocument(initial), enabled = true)
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, initial)
+                        val lease = pluginLeases(42).acquire(selectCodeGlance(initial, candidate))
+                        val accepted = acceptAccent(store, io, initial, candidate, lease)
+                        assertEquals(CgpViewport("FFC800", "FFC800", 1), viewport.readViewport())
+                        val baseline =
+                            accepted.runtime.legacy.records
+                                .single { it.key.name == "cgpBaseColor" }
+                        assertEquals(RawValue.Text(original.color), baseline.value)
+                        val unlicensed = selectEntitlement(nextDocument(accepted), LicenseEntitlement.UNLICENSED)
+                        val retained = acceptIndent(store, io, accepted, unlicensed)
+                        assertEquals(original, viewport.readViewport())
+                        assertEquals(accepted.shared.plugins, retained.shared.plugins)
+
+                        val licensed = selectEntitlement(nextDocument(retained), LicenseEntitlement.LICENSED)
+                        val resumed = acceptIndent(store, io, retained, licensed)
+                        assertEquals(CgpViewport("FFC800", "FFC800", 1), viewport.readViewport())
+                        val disabled = setCodeGlance(nextDocument(resumed), enabled = false)
+                        val released = acceptIndent(store, io, resumed, disabled)
+                        assertEquals(original, viewport.readViewport())
+                        val cleared =
+                            released.runtime.legacy.records
+                                .single { it.key.name == "cgpOwnership" }
+                        assertEquals(RawValue.Text(IntegrationOwnership.UNOWNED.name), cleared.value)
+                    }
+                }
+            } finally {
+                withContext(editorEdt) { Disposer.dispose(lifetime) }
+            }
+        }
+
+    @Test
+    fun codeGlanceRestartRollbackKeepsManualViewportEdits(): Unit =
+        runBlocking {
+            val viewport = TestCgpService().getState()
+            val original = viewport.readViewport()
+            val lifetime = Disposer.newDisposable()
+            var available = true
+            installViewport(lifetime) { viewport.takeIf { available } }
+            try {
+                val directory = temporaryFolder.newFolder("code-glance-restart").toPath()
+                val initial = catalogTestDocument()
+                val candidate = setCodeGlance(nextDocument(initial), enabled = true)
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, initial)
+                        val work = prepare(store, initial, candidate)
+                        val lease = pluginLeases(41).acquire(selectCodeGlance(initial, candidate))
+                        val journal = StudioOwnerJournal(store, io)
+                        assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                        assertEquals(CgpViewport("FFC800", "FFC800", 1), viewport.readViewport())
+                    }
+                    withContext(editorEdt) {
+                        viewport.setViewportBorderColor("manual border")
+                        available = false
+                    }
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
+                        val recovery =
+                            assertNotNull(pluginLeases(42).recover(pending, CommitResolution.NotCommitted))
+                        val work = StudioOwnerWork(pending, recovery::recover)
+                        val journal = StudioOwnerJournal(store, io)
+                        assertEquals(OwnerRollback.Pending, journal.rollback(work))
+                        assertEquals(CgpViewport("FFC800", "manual border", 1), viewport.readViewport())
+                        withContext(editorEdt) { available = true }
+                        assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                        assertEquals(JournalResult.Acknowledged, store.finishRollback(pending.token))
+                        assertEquals(original.copy(border = "manual border"), viewport.readViewport())
+                    }
+                }
+            } finally {
+                withContext(editorEdt) { Disposer.dispose(lifetime) }
+            }
+        }
+
+    @Test
+    fun codeGlanceExplicitEnableSurvivesAnUnavailableViewport(): Unit =
+        runBlocking {
+            val viewport = TestCgpService().getState()
+            val original = viewport.readViewport()
+            val lifetime = Disposer.newDisposable()
+            var available = false
+            installViewport(lifetime) { viewport.takeIf { available } }
+            try {
+                val directory = temporaryFolder.newFolder("code-glance-opt-in").toPath()
+                val initial = catalogTestDocument()
+                val candidate = setCodeGlance(nextDocument(initial), enabled = true)
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, initial)
+                        val lease = pluginLeases(42).acquire(selectCodeGlance(initial, candidate))
+                        val accepted = acceptAccent(store, io, initial, candidate, lease)
+                        assertEquals(original, viewport.readViewport())
+                        assertEquals(candidate.shared.plugins, accepted.shared.plugins)
+                        withContext(editorEdt) { available = true }
+                        acceptIndent(store, io, accepted, nextDocument(accepted))
+                        assertEquals(CgpViewport("FFC800", "FFC800", 1), viewport.readViewport())
+                    }
+                }
+            } finally {
+                withContext(editorEdt) { Disposer.dispose(lifetime) }
+            }
+        }
+
+    @Test
+    fun codeGlanceResolutionFailureKeepsAccentRollbackIndependent(): Unit =
+        runBlocking {
+            val viewport = TestCgpService().getState()
+            val original = viewport.readViewport()
+            val lifetime = Disposer.newDisposable()
+            val providerFailure = IllegalStateException("viewport provider unavailable")
+            var fails = false
+            installViewport(lifetime) { if (fails) throw providerFailure else viewport }
+            val editorKey = AccentEditorPalette.colorKeys.first()
+            val swingKey = "Button.default.startBackground"
+            val defaults =
+                withContext(editorEdt) {
+                    val before = AccentUiKeys.colors.associateWith { readRawUiDefault(UIManager.getDefaults(), it) }
+                    UIManager.put(swingKey, Color.BLUE)
+                    scheme.setColor(editorKey, Color.CYAN)
+                    before
+                }
+            try {
+                val directory = temporaryFolder.newFolder("code-glance-provider-failure").toPath()
+                val initial = catalogTestDocument()
+                val candidate = setCodeGlance(nextDocument(initial), enabled = true)
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, initial)
+                        val work = prepare(store, initial, candidate)
+                        val leases = accentLeases(editorSchemes(scheme, io), StudioProcess(41, Instant.EPOCH))
+                        val lease = leases.acquire(selectCodeGlance(initial, candidate))
+                        val journal = StudioOwnerJournal(store, io)
+                        assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                        assertEquals(Color.ORANGE, readSavedScheme().getColor(editorKey))
+                        withContext(editorEdt) { fails = true }
+                        val rollback = assertIs<OwnerRollback.OwnerFailed>(journal.rollback(work))
+                        assertEquals(providerFailure.message, rollback.cause.message)
+                        assertEquals(Color.CYAN, readSavedScheme().getColor(editorKey))
+                        withContext(editorEdt) {
+                            assertEquals(Color.BLUE.rgb, UIManager.getColor(swingKey).rgb)
+                            fails = false
+                        }
+                        assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                        assertEquals(original, viewport.readViewport())
+                    }
+                }
+            } finally {
+                withContext(editorEdt) {
+                    defaults.forEach { (key, value) -> UIManager.put(key, value) }
+                    Disposer.dispose(lifetime)
+                }
+            }
+        }
+
+    private suspend fun installViewport(
+        lifetime: Disposable,
+        provider: CgpViewportProvider,
+    ) = withContext(editorEdt) {
+        ApplicationManager.getApplication().replaceService(CgpViewportProvider::class.java, provider, lifetime)
+    }
+
+    private fun selectCodeGlance(
+        initial: StudioDocument,
+        candidate: StudioDocument,
+    ): AcceptancePlan.Commit {
+        val plan = effectPlan(initial, candidate, EffectOwner.ACCENT)
+        val selection = StudioIntegrationSelection(enablesCodeGlance = true)
+        return plan.copy(route = plan.route.copy(integrations = selection))
+    }
+
+    private fun setCodeGlance(
+        document: StudioDocument,
+        enabled: Boolean,
+    ): StudioDocument {
+        val fields = document.shared.plugins
+        val edits =
+            listOf(
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.CODE_GLANCE_INTEGRATION, enabled),
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS, true),
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_CODE_GLANCE, true),
+            ).flatMap { StudioPluginsEditing.edits(fields, it) }
+        return document.copy(shared = document.shared.copy(plugins = StudioSharedDraft.project(fields, edits)))
+    }
+
+    private fun selectEntitlement(
+        document: StudioDocument,
+        entitlement: LicenseEntitlement,
+    ): StudioDocument {
+        val legacy = document.runtime.legacy
+        val records =
+            legacy.records.map {
+                if (it.key.name == "lastConfirmedEntitlement") it.copy(value = RawValue.Text(entitlement.name)) else it
+            }
+        return document.copy(runtime = document.runtime.copy(legacy = legacy.copy(records = StudioList(records))))
     }
 
     private fun selectIndent(
@@ -534,7 +761,7 @@ class EditorSchemeOverrideRecoveryTest {
         ApplicationManager.getApplication().replaceService(IrPaletteProvider::class.java, provider, lifetime)
     }
 
-    private fun indentLeases(
+    private fun pluginLeases(
         pid: Long,
         accent: Color = Color.ORANGE,
     ): StudioApplyLeases {

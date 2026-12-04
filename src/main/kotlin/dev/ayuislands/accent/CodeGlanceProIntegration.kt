@@ -16,7 +16,6 @@ internal object CodeGlanceProIntegration {
     private const val CGP_RESOLUTION_FAILED = "viewport access failed"
     private const val CGP_SYNC_FAILED = "sync failed"
     private const val CGP_RESTORE_FAILED = "restore failed"
-    private const val AYU_BORDER_THICKNESS = 1
 
     /**
      * CodeGlance Pro viewport defaults extracted via javap from
@@ -121,7 +120,7 @@ internal object CodeGlanceProIntegration {
                 IntegrationOwnership.SUSPENDED -> return IntegrationOutcome.Skipped
             }
 
-            val target = CgpViewport(color, color, AYU_BORDER_THICKNESS)
+            val target = CgpViewport.fromAccent(color)
             if (ownership == IntegrationOwnership.UNOWNED) {
                 state.storeCgpBase(current)
             }
@@ -220,7 +219,7 @@ internal object CodeGlanceProIntegration {
                 CgpCheckpoint(
                     state = state,
                     isCurrent = { AyuIslandsSettings.getInstance().state === state },
-                    isTarget = { access -> access.isTarget(currentViewport()) },
+                    isTarget = { access -> access.isTarget(currentCodeGlanceViewport()) },
                     retainReceipt = receipts::retain,
                 )
             },
@@ -231,7 +230,7 @@ internal object CodeGlanceProIntegration {
     private fun withViewport(action: (CgpAccess) -> IntegrationOutcome): IntegrationOutcome {
         val native =
             try {
-                currentViewport()
+                currentCodeGlanceViewport()
             } catch (failure: RuntimeException) {
                 return failedOutcome(CGP_RESOLUTION_FAILED, failure)
             } ?: return IntegrationOutcome.Skipped
@@ -311,7 +310,7 @@ internal object CodeGlanceProIntegration {
     }
 }
 
-private fun currentViewport(): CgpViewportAccess? =
+internal fun currentCodeGlanceViewport(): CgpViewportAccess? =
     ApplicationManager.getApplication()?.getService(CgpViewportProvider::class.java)?.current()
 
 private fun failedOutcome(
@@ -396,7 +395,13 @@ internal data class CgpViewport(
     val color: String,
     val border: String,
     val thickness: Int,
-)
+) {
+    companion object {
+        private const val AYU_BORDER_THICKNESS = 1
+
+        fun fromAccent(color: String): CgpViewport = CgpViewport(color, color, AYU_BORDER_THICKNESS)
+    }
+}
 
 internal data class ViewportWriteFailure(
     val error: Throwable,

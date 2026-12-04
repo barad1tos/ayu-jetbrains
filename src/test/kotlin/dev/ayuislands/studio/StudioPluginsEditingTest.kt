@@ -2,6 +2,7 @@ package dev.ayuislands.studio
 
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.CgpViewport
 import dev.ayuislands.accent.ExternalAccentSource
 import dev.ayuislands.indent.IndentPreset
 import dev.ayuislands.indent.IrPalette
@@ -24,10 +25,14 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.SystemAccentPolicy
+import dev.ayuislands.studio.session.StudioCodeGlanceOwnership
 import dev.ayuislands.studio.session.StudioIndentRainbowOwnership
+import dev.ayuislands.studio.session.StudioIntegrationClaim
 import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioSharedMerge
+import dev.ayuislands.studio.session.codeGlanceViewport
 import dev.ayuislands.studio.session.indentRainbowPalette
+import dev.ayuislands.studio.session.planCodeGlance
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -36,6 +41,68 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StudioPluginsEditingTest {
+    @Test
+    fun `CodeGlance permission keeps external and global choices separate`() {
+        val enabled =
+            fields(
+                "cgpIntegrationEnabled" to boolean(true),
+                "externalThemeEnhancementsEnabled" to boolean(true),
+                "externalThemeCodeGlanceProEnabled" to boolean(false),
+            )
+        val accent = "34ABCD"
+        val viewport = CgpViewport(accent, accent, 1)
+        assertEquals(viewport, StudioPluginsEditing.settings(enabled).codeGlanceViewport(accent, external = false))
+        assertNull(StudioPluginsEditing.settings(enabled).codeGlanceViewport(accent, external = true))
+        val external =
+            assertChanges(
+                enabled,
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_CODE_GLANCE, true),
+                "externalThemeCodeGlanceProEnabled" to boolean(true),
+            )
+        assertEquals(viewport, StudioPluginsEditing.settings(external).codeGlanceViewport(accent, external = true))
+        val disabled =
+            assertChanges(
+                external,
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.CODE_GLANCE_INTEGRATION, false),
+                "cgpIntegrationEnabled" to boolean(false),
+            )
+        assertNull(StudioPluginsEditing.settings(disabled).codeGlanceViewport(accent, external = true))
+    }
+
+    @Test
+    fun `CodeGlance recovery restores only a matching viewport and preserves a partial legacy baseline`() {
+        val runtime = catalogTestDocument().runtime
+        val original = CgpViewport("", "my border", 7)
+        val previous = CgpViewport("34ABCD", "34ABCD", 1)
+        val pending = StudioIntegrationClaim(true, IntegrationOwnership.RECOVERY_PENDING, original, previous)
+        val saved = StudioCodeGlanceOwnership.publish(runtime, pending)
+        val restoredClaim = StudioCodeGlanceOwnership.read(saved)
+        assertEquals(pending, restoredClaim)
+        val release = assertNotNull(restoredClaim.planCodeGlance(previous, null, explicitEnable = false))
+        assertEquals(original, release.target)
+        assertEquals(IntegrationOwnership.UNOWNED, release.claim.ownership)
+
+        val manual = previous.copy(border = "manually changed")
+        val foreign = assertNotNull(restoredClaim.planCodeGlance(manual, null, explicitEnable = false))
+        assertNull(foreign.target)
+        assertEquals(IntegrationOwnership.SUSPENDED, foreign.claim.ownership)
+        val records =
+            saved.legacy.records.map {
+                if (it.key.name == "cgpBaseBorder") it.copy(value = RawValue.Null) else it
+            }
+        val partial = saved.copy(legacy = saved.legacy.copy(records = StudioList(records)))
+        val claim = StudioCodeGlanceOwnership.read(partial)
+        val suspended = assertNotNull(claim.planCodeGlance(previous, null, explicitEnable = false))
+        assertNull(suspended.target)
+        val after = StudioCodeGlanceOwnership.publish(partial, suspended.claim)
+        val changes =
+            partial.legacy.records
+                .zip(after.legacy.records)
+                .filter { (before, next) -> before != next }
+        assertEquals(listOf("cgpOwnership"), changes.map { (before, _) -> before.key.name })
+        assertEquals(IntegrationOwnership.SUSPENDED, StudioCodeGlanceOwnership.read(after).ownership)
+    }
+
     @Test
     fun `Indent Rainbow palette follows the variant and explicit external permissions`() {
         val global = "irIntegrationEnabled"
