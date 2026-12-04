@@ -19,7 +19,7 @@ private const val RGB_MASK = 0xFFFFFF
 
 /** The accepted ownership projection and the native palette it is based on. */
 internal class StudioIndentRainbowCapture private constructor(
-    val operation: StudioIndentRainbowOperation?,
+    val operation: StudioOwnerOperation?,
     val ownership: StudioIndentRainbowOwnership,
     private val access: IrPaletteAccess,
     private val expected: IrPalette,

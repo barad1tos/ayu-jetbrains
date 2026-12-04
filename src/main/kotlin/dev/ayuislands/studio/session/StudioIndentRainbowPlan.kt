@@ -43,24 +43,13 @@ internal data class StudioIndentRainbowOwnership(
         check(ownership != IntegrationOwnership.RECOVERY_PENDING) {
             "The existing Indent Rainbow palette needs recovery"
         }
-        if (ownership == IntegrationOwnership.OWNED && applied != current) {
-            return StudioIndentRainbowPlan(null, copy(migrated = true, ownership = IntegrationOwnership.SUSPENDED))
-        }
-        if (requested == null) {
-            if (ownership != IntegrationOwnership.OWNED) return null
-            val original = checkNotNull(base) { "The owned Indent Rainbow palette has no recorded baseline" }
-            val cleared = StudioIndentRainbowOwnership(true, IntegrationOwnership.UNOWNED, null, null)
-            return StudioIndentRainbowPlan(original, cleared)
-        }
-        if (!explicitEnable) {
-            if (ownership == IntegrationOwnership.SUSPENDED) return null
-            if (!migrated && ownership == IntegrationOwnership.UNOWNED) {
-                return StudioIndentRainbowPlan(null, copy(migrated = true, ownership = IntegrationOwnership.SUSPENDED))
-            }
-        }
-        val original = if (ownership == IntegrationOwnership.OWNED) checkNotNull(base) else current
-        val updated = StudioIndentRainbowOwnership(true, IntegrationOwnership.OWNED, original, requested)
-        return StudioIndentRainbowPlan(requested, updated)
+        val claim = StudioIntegrationClaim(migrated, ownership, base, applied)
+        val plan = claim.plan(current, requested, explicitEnable) ?: return null
+        val next = plan.claim
+        return StudioIndentRainbowPlan(
+            plan.target,
+            StudioIndentRainbowOwnership(next.migrated, next.ownership, next.base, next.applied),
+        )
     }
 
     fun publish(runtime: StudioRuntimeState): StudioRuntimeState {
