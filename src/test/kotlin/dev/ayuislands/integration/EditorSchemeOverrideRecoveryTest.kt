@@ -1,6 +1,7 @@
 package dev.ayuislands.integration
 
 import com.intellij.configurationStore.SchemeExtensionProvider
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ex.ApplicationEx
 import com.intellij.openapi.components.SettingsCategory
@@ -254,20 +255,24 @@ class EditorSchemeOverrideRecoveryTest {
     @Test
     fun indentApplyWaitsForItsOriginalProvider(): Unit =
         runBlocking {
+            val editorKey = AccentEditorPalette.colorKeys.first()
+            val swingKey = "Button.default.startBackground"
             val palette = IrHarness(FakePaletteType.RAINBOW, "original palette", 4)
             val replacement = IrHarness(FakePaletteType.DEFAULT, "replacement palette", 3)
             val original = palette.readPalette().palette
             val untouched = replacement.readPalette().palette
             val lifetime = Disposer.newDisposable()
             var active = palette
-            withContext(editorEdt) {
-                ApplicationManager.getApplication().replaceService(
-                    IrPaletteProvider::class.java,
-                    IrPaletteProvider { active },
-                    lifetime,
-                )
-                palette.beforeWrite = { part -> if (part == IrPart.PALETTE) active = replacement }
-            }
+            palette.beforeWrite = { part -> if (part == IrPart.PALETTE) active = replacement }
+            installIndentPalette(lifetime) { active }
+            val defaults =
+                withContext(editorEdt) {
+                    val table = UIManager.getDefaults()
+                    val snapshot = AccentUiKeys.colors.associateWith { readRawUiDefault(table, it) }
+                    UIManager.put(swingKey, Color.BLUE)
+                    scheme.setColor(editorKey, Color.CYAN)
+                    snapshot
+                }
             try {
                 val initial = catalogTestDocument()
                 val candidate = indentEnabledDocument(nextDocument(initial))
@@ -276,12 +281,17 @@ class EditorSchemeOverrideRecoveryTest {
                     StudioAppearanceStore(openStudioFiles(directory)).use { store ->
                         seed(store, initial)
                         val work = prepare(store, initial, candidate)
-                        val lease = indentLeases(41).acquire(selectIndent(initial, candidate))
+                        val leases = accentLeases(editorSchemes(scheme, io), StudioProcess(41, Instant.EPOCH))
+                        val lease = leases.acquire(selectIndent(initial, candidate))
                         val journal = StudioOwnerJournal(store, io)
                         assertEquals(OwnerApply.LeaseLost, journal.apply(work, lease::qualifies, lease::capture))
                         assertEquals(FakePaletteType.CUSTOM, palette.type)
                         assertEquals(original.colorCount, palette.colorCount)
+                        withContext(editorEdt) { assertEquals(Color.ORANGE.rgb, UIManager.getColor(swingKey).rgb) }
+                        assertEquals(Color.ORANGE, readSavedScheme().getColor(editorKey))
                         assertEquals(OwnerRollback.Pending, journal.rollback(work))
+                        assertEquals(Color.CYAN, readSavedScheme().getColor(editorKey))
+                        withContext(editorEdt) { assertEquals(Color.BLUE.rgb, UIManager.getColor(swingKey).rgb) }
                         assertEquals(untouched, replacement.readPalette().palette)
                         withContext(editorEdt) {
                             palette.beforeWrite = {}
@@ -293,7 +303,10 @@ class EditorSchemeOverrideRecoveryTest {
                     }
                 }
             } finally {
-                withContext(editorEdt) { Disposer.dispose(lifetime) }
+                withContext(editorEdt) {
+                    defaults.forEach { (key, value) -> UIManager.put(key, value) }
+                    Disposer.dispose(lifetime)
+                }
             }
         }
 
@@ -304,13 +317,7 @@ class EditorSchemeOverrideRecoveryTest {
             val original = palette.readPalette().palette
             val lifetime = Disposer.newDisposable()
             var installed = false
-            withContext(editorEdt) {
-                ApplicationManager.getApplication().replaceService(
-                    IrPaletteProvider::class.java,
-                    IrPaletteProvider { palette.takeIf { installed } },
-                    lifetime,
-                )
-            }
+            installIndentPalette(lifetime) { palette.takeIf { installed } }
             try {
                 val directory = temporaryFolder.newFolder("migrated-indent").toPath()
                 val initial = indentEnabledDocument(catalogTestDocument())
@@ -346,13 +353,7 @@ class EditorSchemeOverrideRecoveryTest {
             val original = palette.readPalette().palette
             val lifetime = Disposer.newDisposable()
             var installed = true
-            withContext(editorEdt) {
-                ApplicationManager.getApplication().replaceService(
-                    IrPaletteProvider::class.java,
-                    IrPaletteProvider { palette.takeIf { installed } },
-                    lifetime,
-                )
-            }
+            installIndentPalette(lifetime) { palette.takeIf { installed } }
             try {
                 val directory = temporaryFolder.newFolder("restarted-indent").toPath()
                 val initial = catalogTestDocument()
@@ -435,13 +436,7 @@ class EditorSchemeOverrideRecoveryTest {
             val palette = IrHarness(FakePaletteType.RAINBOW, "original palette", 4)
             palette.shouldFailNextPalette = failAfterWrite
             val original = palette.readPalette()
-            withContext(editorEdt) {
-                ApplicationManager.getApplication().replaceService(
-                    IrPaletteProvider::class.java,
-                    IrPaletteProvider { palette },
-                    lifetime,
-                )
-            }
+            installIndentPalette(lifetime) { palette }
             try {
                 val initial = catalogTestDocument()
                 val candidate = indentEnabledDocument(nextDocument(initial))
@@ -530,6 +525,13 @@ class EditorSchemeOverrideRecoveryTest {
         val plan = effectPlan(initial, candidate, EffectOwner.ACCENT)
         val integrations = StudioIntegrationSelection(enablesIndentRainbow = true)
         return plan.copy(route = plan.route.copy(integrations = integrations))
+    }
+
+    private suspend fun installIndentPalette(
+        lifetime: Disposable,
+        provider: IrPaletteProvider,
+    ) = withContext(editorEdt) {
+        ApplicationManager.getApplication().replaceService(IrPaletteProvider::class.java, provider, lifetime)
     }
 
     private fun indentLeases(

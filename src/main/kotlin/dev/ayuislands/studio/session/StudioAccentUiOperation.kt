@@ -264,7 +264,7 @@ internal fun StudioApplyLeases.withAccent(
                             ) { scheme -> prepareAccentEditorPalette(scheme, input) }
                         }
                     indentRainbow = StudioIndentRainbowCapture.capture(plan, input, nativeDispatcher) { process }
-                    return composeAccent(defaults, editor, indentRainbow?.operation)
+                    return composeAccent(defaults, editor).withIndependentRollback(indentRainbow?.operation)
                 }
 
                 override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
@@ -313,7 +313,7 @@ internal fun StudioApplyLeases.withAccent(
                         nativeDispatcher,
                     )
                 }
-            composeAccent(defaults, editor, indentRainbow)
+            composeAccent(defaults, editor).withIndependentRollback(indentRainbow)
         },
     )
 
@@ -337,11 +337,19 @@ internal fun prepareAccentEditorPalette(
         }
     }
 
-private fun composeAccent(vararg operations: StudioOwnerOperation?): StudioOwnerOperation? {
-    val groups = operations.filterNotNull()
-    return when (groups.size) {
-        0 -> null
-        1 -> groups.single()
-        else -> StudioOwnerOperations(groups)
+private fun composeAccent(
+    defaults: StudioOwnerOperation?,
+    editor: StudioOwnerOperation?,
+): StudioOwnerOperation? =
+    when {
+        defaults == null -> editor
+        editor == null -> defaults
+        else -> StudioOwnerOperations(listOf(defaults, editor))
     }
-}
+
+private fun StudioOwnerOperation?.withIndependentRollback(other: StudioOwnerOperation?): StudioOwnerOperation? =
+    when {
+        this == null -> other
+        other == null -> this
+        else -> StudioOwnerOperations(listOf(this, other), restoreIndependently = true)
+    }
