@@ -11,12 +11,12 @@ import dev.ayuislands.syntax.SyntaxPreparedChanges
 import dev.ayuislands.syntax.SyntaxPresetConfig
 import dev.ayuislands.syntax.SyntaxSchemeChange
 import dev.ayuislands.theme.EditorSchemeOverrides
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.IdentityHashMap
+import kotlin.coroutines.CoroutineContext
 
 internal fun StudioApplyLeases.withSyntax(
-    nativeDispatcher: CoroutineDispatcher,
+    nativeContext: CoroutineContext,
     editor: StudioEditorSchemes,
     observeEntitlement: () -> LicenseEntitlement,
     publishStyles: (SyntaxPresetConfig, Boolean) -> Unit = { config, licensed ->
@@ -30,20 +30,20 @@ internal fun StudioApplyLeases.withSyntax(
         EffectOwner.SYNTAX,
         acquireOwner = { plan, acquireDelegate ->
             val delegate = acquireDelegate()
-            val entitlement = withContext(nativeDispatcher) { observeEntitlement() }
-            StudioSyntaxApplyLease(delegate, plan, nativeDispatcher, editor, entitlement, observeEntitlement, prepare)
+            val entitlement = withContext(nativeContext) { observeEntitlement() }
+            StudioSyntaxApplyLease(delegate, plan, nativeContext, editor, entitlement, observeEntitlement, prepare)
         },
         reattach = { journal, receipts ->
             StudioEditorSchemeOperation.reattachRegistered(
                 StudioEditorSchemeDomain.SYNTAX,
                 journal.token.transactionId,
                 receipts,
-                nativeDispatcher,
+                nativeContext,
                 editor,
             )
         },
         publishAccepted = { document, target ->
-            withContext(nativeDispatcher) {
+            withContext(nativeContext) {
                 val entitlement = observeEntitlement()
                 if (entitlement == LicenseEntitlement.UNKNOWN) return@withContext
                 val accepted = checkNotNull(StudioTargets.current(document, target))
@@ -58,7 +58,7 @@ internal fun StudioApplyLeases.withSyntax(
 private class StudioSyntaxApplyLease(
     private val delegate: StudioApplyLease,
     private val plan: AcceptancePlan.Commit,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val editor: StudioEditorSchemes,
     private val entitlement: LicenseEntitlement,
     private val observeEntitlement: () -> LicenseEntitlement,
@@ -69,13 +69,13 @@ private class StudioSyntaxApplyLease(
     override suspend fun qualifies(): Boolean =
         entitlement != LicenseEntitlement.UNKNOWN &&
             delegate.qualifies() &&
-            withContext(nativeDispatcher) { observeEntitlement() == entitlement } &&
+            withContext(nativeContext) { observeEntitlement() == entitlement } &&
             operations.all { it.qualifies() }
 
     override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
         if (owner != EffectOwner.SYNTAX) return delegate.capture(owner)
         if (entitlement == LicenseEntitlement.UNKNOWN) return null
-        return withContext(nativeDispatcher) {
+        return withContext(nativeContext) {
             val document = plan.document
             val accepted = checkNotNull(StudioTargets.current(document, plan.target))
             val config = StudioSyntaxProjection.config(accepted.appearance)
@@ -91,7 +91,7 @@ private class StudioSyntaxApplyLease(
                 StudioEditorSchemeOperation.captureRegistered(
                     StudioEditorSchemeDomain.SYNTAX,
                     document.header.transactionId,
-                    nativeDispatcher,
+                    nativeContext,
                     editor,
                 ) { scheme ->
                     val change = byScheme[scheme]

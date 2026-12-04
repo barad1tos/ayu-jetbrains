@@ -14,6 +14,7 @@ import dev.ayuislands.theme.OverrideWriteResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 internal data class StudioEditorSchemeTargets(
     val active: EditorColorsScheme?,
@@ -29,7 +30,7 @@ internal class StudioEditorSchemes(
 /** Applies and recovers native editor cells owned by a Studio effect. */
 internal class StudioEditorSchemeOperation private constructor(
     private val group: StudioEditorSchemeReceipts.Group,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val editor: StudioEditorSchemes,
     private val live: Live?,
 ) : StudioOwnerOperation {
@@ -47,7 +48,7 @@ internal class StudioEditorSchemeOperation private constructor(
         get() = StudioList(listOf(identityReceipt) + fields.map { it.receipt })
 
     suspend fun qualifies(): Boolean =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             isQualified(prepared(), editor.observe())
         }
 
@@ -56,7 +57,7 @@ internal class StudioEditorSchemeOperation private constructor(
             val target = prepared().scheme
             val metadataKey = group.domain.metadataKey
             val recorded =
-                writes.execute(nativeDispatcher) {
+                writes.execute(nativeContext) {
                     check(target.metaProperties[metadataKey] == null) {
                         "The ${group.domain.owner} scheme was already enrolled"
                     }
@@ -70,13 +71,13 @@ internal class StudioEditorSchemeOperation private constructor(
     }
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             val capture = prepared()
             var changed = false
             try {
                 for (index in fields.indices) {
                     val written =
-                        writes.execute(nativeDispatcher) {
+                        writes.execute(nativeContext) {
                             changed = true
                             applyField(capture, index)
                         }
@@ -105,7 +106,7 @@ internal class StudioEditorSchemeOperation private constructor(
     }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             val target = resolve(editor.observe())
             if (fields.all { StudioReceiptPolicy.isTerminal(it.receipt) }) {
                 restoreIdentity(target)
@@ -193,7 +194,7 @@ internal class StudioEditorSchemeOperation private constructor(
         target: AbstractColorsScheme,
         expected: Map<Recovery.Record, Recovery.Cell>,
     ) {
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             check(resolve(editor.observe()) === target) { "The ${group.domain.owner} scheme changed before saving" }
             target.setSaveNeeded(true)
         }
@@ -237,11 +238,11 @@ internal class StudioEditorSchemeOperation private constructor(
         suspend fun capture(
             domain: StudioEditorSchemeDomain,
             transactionId: String,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             editor: StudioEditorSchemes,
             prepare: (AbstractColorsScheme) -> List<PreparedOverride>,
         ): StudioEditorSchemeOperation? =
-            withContext(nativeDispatcher) {
+            withContext(nativeContext) {
                 val targets = editor.observe()
                 val scheme = targets.active as? AbstractColorsScheme ?: return@withContext null
                 if (scheme.schemeState == SchemeState.NON_PERSISTENT || targets.registered.none { it === scheme }) {
@@ -260,17 +261,17 @@ internal class StudioEditorSchemeOperation private constructor(
                         records = planned.map { checkNotNull(it.recovery) },
                     )
                 val live = Live(scheme, planned, requiresActive = true)
-                StudioEditorSchemeOperation(group, nativeDispatcher, editor, live)
+                StudioEditorSchemeOperation(group, nativeContext, editor, live)
             }
 
         suspend fun captureRegistered(
             domain: StudioEditorSchemeDomain,
             transactionId: String,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             editor: StudioEditorSchemes,
             prepare: (AbstractColorsScheme) -> List<PreparedOverride>,
         ): List<StudioEditorSchemeOperation> =
-            withContext(nativeDispatcher) {
+            withContext(nativeContext) {
                 val targets = editor.observe()
                 targets.registered.filterIsInstance<AbstractColorsScheme>().mapNotNull { scheme ->
                     val planned = changedWrites(prepare(scheme))
@@ -293,7 +294,7 @@ internal class StudioEditorSchemeOperation private constructor(
                             records = planned.map { checkNotNull(it.recovery) },
                         )
                     val live = Live(scheme, planned, requiresActive = false)
-                    StudioEditorSchemeOperation(group, nativeDispatcher, editor, live)
+                    StudioEditorSchemeOperation(group, nativeContext, editor, live)
                 }
             }
 
@@ -308,7 +309,7 @@ internal class StudioEditorSchemeOperation private constructor(
             domain: StudioEditorSchemeDomain,
             transactionId: String,
             receipts: List<PortableReceipt>,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             editor: StudioEditorSchemes,
         ): StudioOwnerOperation? {
             require(receipts.all { StudioEditorSchemeReceipts.includes(domain, it) }) {
@@ -316,7 +317,7 @@ internal class StudioEditorSchemeOperation private constructor(
             }
             val operations =
                 receipts.groupBy { it.identity.resource }.values.map { fields ->
-                    reattach(domain, transactionId, fields, nativeDispatcher, editor)
+                    reattach(domain, transactionId, fields, nativeContext, editor)
                 }
             return compose(operations)
         }
@@ -325,11 +326,11 @@ internal class StudioEditorSchemeOperation private constructor(
             domain: StudioEditorSchemeDomain,
             transactionId: String,
             receipts: List<PortableReceipt>,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             editor: StudioEditorSchemes,
         ): StudioEditorSchemeOperation {
             val group = StudioEditorSchemeReceipts.decode(domain, transactionId, receipts)
-            return StudioEditorSchemeOperation(group, nativeDispatcher, editor, live = null)
+            return StudioEditorSchemeOperation(group, nativeContext, editor, live = null)
         }
 
         private fun changedWrites(prepared: List<PreparedOverride>): List<PreparedOverride> =

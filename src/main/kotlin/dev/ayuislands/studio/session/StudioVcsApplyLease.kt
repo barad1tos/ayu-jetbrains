@@ -11,11 +11,11 @@ import dev.ayuislands.theme.EditorSchemeOwner
 import dev.ayuislands.vcs.VcsColorApplier
 import dev.ayuislands.vcs.VcsColorSnapshot
 import dev.ayuislands.vcs.VcsPaletteChange
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 internal fun StudioApplyLeases.withVcs(
-    nativeDispatcher: CoroutineDispatcher,
+    nativeContext: CoroutineContext,
     editor: StudioEditorSchemes,
     observeVariant: () -> AyuVariant? = { AyuVariant.detect() },
     observeEntitlement: () -> LicenseEntitlement,
@@ -23,14 +23,14 @@ internal fun StudioApplyLeases.withVcs(
     bindNativeOwner(
         EffectOwner.VCS,
         acquireOwner = { plan, acquireDelegate ->
-            StudioVcsApplyLease(acquireDelegate(), plan, nativeDispatcher, editor, observeVariant, observeEntitlement)
+            StudioVcsApplyLease(acquireDelegate(), plan, nativeContext, editor, observeVariant, observeEntitlement)
         },
         reattach = { journal, receipts ->
             StudioEditorSchemeOperation.reattachRegistered(
                 StudioEditorSchemeDomain.VCS,
                 journal.token.transactionId,
                 receipts,
-                nativeDispatcher,
+                nativeContext,
                 editor,
             )
         },
@@ -39,7 +39,7 @@ internal fun StudioApplyLeases.withVcs(
 private class StudioVcsApplyLease(
     private val delegate: StudioApplyLease,
     private val plan: AcceptancePlan.Commit,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val editor: StudioEditorSchemes,
     private val observeVariant: () -> AyuVariant?,
     private val observeEntitlement: () -> LicenseEntitlement,
@@ -80,10 +80,10 @@ private class StudioVcsApplyLease(
     }
 
     private suspend fun observeEligibility(): Eligibility =
-        withContext(nativeDispatcher) { Eligibility(observeVariant(), observeEntitlement()) }
+        withContext(nativeContext) { Eligibility(observeVariant(), observeEntitlement()) }
 
     private suspend fun observesMatchingScheme(variant: AyuVariant): Boolean =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             editor.observe().active?.let { AyuEditorSchemeBinder.matchesVariant(it.name, variant) } == true
         }
 
@@ -95,7 +95,7 @@ private class StudioVcsApplyLease(
         StudioEditorSchemeOperation.capture(
             StudioEditorSchemeDomain.VCS,
             transactionId,
-            nativeDispatcher,
+            nativeContext,
             editor,
         ) { scheme ->
             if (!AyuEditorSchemeBinder.matchesVariant(scheme.name, variant)) return@capture emptyList()
@@ -117,7 +117,7 @@ private class StudioVcsApplyLease(
         StudioEditorSchemeOperation.captureRegistered(
             StudioEditorSchemeDomain.VCS,
             transactionId,
-            nativeDispatcher,
+            nativeContext,
             editor,
         ) { scheme ->
             EditorSchemeOverrides.Recovery.prepareRestore(scheme, EditorSchemeOwner.Vcs, rearm)

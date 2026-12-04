@@ -3,6 +3,7 @@ package dev.ayuislands.integration
 import com.intellij.configurationStore.SchemeExtensionProvider
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ex.ApplicationEx
 import com.intellij.openapi.components.SettingsCategory
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
@@ -21,6 +22,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
+import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentEditorPalette
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
@@ -38,7 +40,6 @@ import dev.ayuislands.indent.IrHarness
 import dev.ayuislands.indent.IrPalette
 import dev.ayuislands.indent.IrPaletteProvider
 import dev.ayuislands.indent.IrPart
-import dev.ayuislands.integration.IntegrationOwnership
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
@@ -93,6 +94,7 @@ import dev.ayuislands.studio.session.prepareAccentEditorPalette
 import dev.ayuislands.studio.session.withAccent
 import dev.ayuislands.studio.session.withSyntax
 import dev.ayuislands.studio.session.withVcs
+import dev.ayuislands.studio.withPlatformEditorEffects
 import dev.ayuislands.syntax.FontStyleOverride
 import dev.ayuislands.syntax.PrimitiveCategory
 import dev.ayuislands.syntax.SyntaxIntensityService
@@ -105,7 +107,12 @@ import dev.ayuislands.theme.EditorSchemeOverrides.Recovery
 import dev.ayuislands.theme.EditorSchemeOverrides.SchemeEntry
 import dev.ayuislands.theme.EditorSchemeOwner
 import dev.ayuislands.theme.OverrideWriteResult
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -1061,6 +1068,89 @@ class EditorSchemeOverrideRecoveryTest {
                 assertEquals(previous, foreign.getAttributes(key))
             }
         }
+
+    @Test
+    fun platformEditorEffectsRestoreSyntaxAndVcsTogether(): Unit =
+        runBlocking {
+            val original = catalogTestDocument()
+            val candidate = withVcsEnabled(withSyntaxSelection(nextDocument(original)), true)
+            val owners = StudioList(listOf(EffectOwner.SYNTAX, EffectOwner.VCS))
+            val plan = effectPlan(original, candidate, EffectOwner.SYNTAX)
+            val combined = plan.copy(route = plan.route.copy(owners = owners))
+            val syntax = DefaultLanguageHighlighterColors.KEYWORD
+            val vcs = ColorKey.find("DIFF_MODIFIED")
+            val keyword = TextAttributes().apply { foregroundColor = Color.WHITE }
+            withContext(Dispatchers.EDT) {
+                scheme.name = AyuEditorSchemeBinder.targetSchemeName(AyuVariant.MIRAGE)
+                scheme.setAttributes(syntax, keyword)
+                scheme.setColor(vcs, Color.YELLOW)
+            }
+
+            val directory = temporaryFolder.newFolder("platform-editor-effects").toPath()
+            withPlatformSchemeService {
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, original)
+                        val recovery = RecoveryPlan(StudioTarget.Global, owners)
+                        val prepared = store.prepare(original.header.revision, candidate, recovery)
+                        val work = StudioOwnerWork(assertIs<PrepareResult.Prepared>(prepared).journal)
+                        val journal = StudioOwnerJournal(store, io)
+                        val files = StudioEditorSchemeFiles.ide(io, configDirectory, schemeManager::save)
+                        val leases = testLeases().withPlatformEditorEffects(io, { LicenseEntitlement.LICENSED }, files)
+                        val lease = leases.acquire(combined)
+
+                        assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                        val receipts = work.journal.receipts
+                        assertEquals(owners.toSet(), receipts.mapTo(mutableSetOf()) { it.owner })
+                        withContext(Dispatchers.EDT) {
+                            assertNotEquals(keyword, scheme.getAttributes(syntax))
+                            assertNotEquals(Color.YELLOW, scheme.getColor(vcs))
+                        }
+                        assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                        assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+                        assertEquals(StoreLoad.Ready(original), store.load())
+                        withContext(Dispatchers.EDT) {
+                            assertEquals(keyword, scheme.getAttributes(syntax))
+                            assertEquals(Color.YELLOW, scheme.getColor(vcs))
+                        }
+                        val saved = withContext(io) { readSavedScheme() }
+                        assertEquals(keyword, saved.getAttributes(syntax))
+                        assertEquals(Color.YELLOW, saved.getColor(vcs))
+                    }
+                }
+            }
+        }
+
+    private suspend fun withPlatformSchemeService(action: suspend () -> Unit) {
+        val lifetime = Disposer.newDisposable()
+        mockkObject(AyuLaf)
+        try {
+            every { AyuLaf.currentThemeName(any()) } returns "Ayu Mirage"
+            withContext(Dispatchers.EDT) {
+                val services =
+                    mockk<EditorColorsManager> {
+                        every { activeVisibleScheme } answers {
+                            assertTrue(ApplicationManager.getApplication().isDispatchThread)
+                            scheme
+                        }
+                        every { globalScheme } answers { scheme }
+                        every { allSchemes } answers {
+                            assertTrue(ApplicationManager.getApplication().isDispatchThread)
+                            schemeManager.allSchemes.toTypedArray()
+                        }
+                        every { getScheme(any()) } answers { schemeManager.findSchemeByName(firstArg()) }
+                    }
+                ApplicationManager.getApplication().replaceService(EditorColorsManager::class.java, services, lifetime)
+            }
+            action()
+        } finally {
+            try {
+                withContext(Dispatchers.EDT) { Disposer.dispose(lifetime) }
+            } finally {
+                unmockkObject(AyuLaf)
+            }
+        }
+    }
 
     @Test
     fun studioSyntaxWaitsForEntitlement(): Unit =
