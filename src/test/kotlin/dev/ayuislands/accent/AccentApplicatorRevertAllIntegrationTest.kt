@@ -27,6 +27,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
+import io.mockk.verifyOrder
 import java.awt.Color
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
@@ -34,31 +35,11 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-/**
- * Behavioral coverage for [AccentApplicator.revertAll] integration revert wiring.
- *
- * Pre-fix, `revertAll()` cleared UIManager keys but never reverted the two
- * integrations that read app-scoped state — IndentRainbow's `IrConfig` and
- * CodeGlance Pro's `CodeGlanceConfigService`. After a theme switch, the user
- * still saw the old Ayu accent in the indent palette and the CGP minimap
- * viewport because both integrations' app-scoped caches kept the last
- * apply()'d hex.
- *
- * The integration revert wiring covers:
- *   - `IndentRainbowSync.revert()` — already public, never wired before
- *   - `revertCodeGlanceProViewport()` — mirror of `syncCodeGlanceProViewport`,
- *     restores documented javap-verified defaults ("00FF00", "A0A0A0", 0)
- *   - `codeGlanceProRevertHook` ThreadLocal observer — lets tests assert the
- *     three default values are written without bringing CGP into the test
- *     classpath (matches the [ChromeDecorationsProbe.osSupplier] template)
- *
- * The tests rely on:
- *   - `AccentApplicator.codeGlanceProRevertHook` (ThreadLocal)
- *   - `AccentApplicator.resetCodeGlanceProRevertHookForTests`
- */
+/** Exercises Accent apply and revert against native integration state and captured baselines. */
 class AccentApplicatorRevertAllIntegrationTest {
     private val mockScheme = mockk<EditorColorsScheme>(relaxed = true)
     private val mockColorsManager = mockk<EditorColorsManager>(relaxed = true)
@@ -376,65 +357,14 @@ class AccentApplicatorRevertAllIntegrationTest {
     }
 
     @Test
-    fun `syncCodeGlanceProViewportForSwap delegates to CodeGlanceProIntegration syncCodeGlanceProViewport`() {
-        // Regression lock. Pre-fix: AccentApplicator.syncCodeGlanceProViewportForSwap
-        // was a one-line wrapper "verified by association" — its only test was
-        // that it did NOT throw. A future agent who deleted the wrapper or
-        // renamed the underlying call would silently break the swap path's
-        // CGP refresh. This test stages a non-null reflection chain via mocks,
-        // calls the wrapper directly, and verifies the inner setter receives
-        // the hex with the # prefix stripped (CGP rejects # silently).
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-        every { mockSetColor.invoke(mockConfig, any()) } returns null
-        every { mockSetBorderColor.invoke(mockConfig, any()) } returns null
-        every { mockSetBorderThickness.invoke(mockConfig, any()) } returns null
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
+    fun `project swap sync writes the resolved accent to the viewport`() {
+        val viewport = installCgpService().getState()
 
         AccentApplicator.syncCodeGlanceProViewportForSwap("#5CCFE6")
 
-        // Hex stripped of the # prefix per CGP's plain-string contract.
-        verify(exactly = 1) { mockSetColor.invoke(mockConfig, "5CCFE6") }
-        verify(exactly = 1) { mockSetBorderColor.invoke(mockConfig, "5CCFE6") }
-        verify(exactly = 1) { mockSetBorderThickness.invoke(mockConfig, 1) }
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport resolves CGP app service dynamically and writes viewport state`() {
-        val cgpService = CodeGlanceConfigService()
-        mockkObject(AyuPlugin)
-        val mockPlugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        every { AyuPlugin.findLoadedPlugin(any()) } returns mockPlugin
-        every { mockPlugin.pluginClassLoader } returns cgpService.javaClass.classLoader
-        every { mockApplication.getService(any<Class<*>>()) } returns cgpService
-
-        CodeGlanceProIntegration.resetReflectionCache()
-        CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6")
-
-        val state = cgpService.getState()
-        assertEquals(
-            "5CCFE6",
-            state.viewportColor,
-            "CGP must receive the accent hex without the # prefix through its app service.",
-        )
-        assertEquals(
-            "5CCFE6",
-            state.viewportBorderColor,
-            "CGP viewport border must match the accent written through the dynamic app service.",
-        )
-        assertEquals(1, state.viewportBorderThickness, "Ayu accent sync must enable the CGP viewport border.")
+        assertEquals("5CCFE6", viewport.viewportColor)
+        assertEquals("5CCFE6", viewport.viewportBorderColor)
+        assertEquals(1, viewport.viewportBorderThickness)
     }
 
     @Test
@@ -545,7 +475,10 @@ class AccentApplicatorRevertAllIntegrationTest {
 
         val outcome = CodeGlanceProIntegration.restoreOwnedState()
 
-        assertTrue(outcome is IntegrationOutcome.Failed)
+        assertEquals(
+            "viewport border write rejected after mutation",
+            assertIs<IntegrationOutcome.Failed>(outcome).error.message,
+        )
         assertEquals("5CCFE6", viewport.viewportColor)
         assertEquals("5CCFE6", viewport.viewportBorderColor)
         assertEquals(1, viewport.viewportBorderThickness)
@@ -692,409 +625,60 @@ class AccentApplicatorRevertAllIntegrationTest {
     }
 
     @Test
-    fun `revertCodeGlanceProViewport via reflection restores captured baseline in order`() {
+    fun `CodeGlance sync and restore write the three viewport fields in order`() {
+        val viewport = installCgpService().getState()
+        viewport.setViewportColor("123456")
+        viewport.setViewportBorderColor("654321")
+        viewport.setViewportBorderThickness(2)
+        mockkObject(viewport)
+
+        assertEquals(IntegrationOutcome.Applied, CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6"))
+        assertEquals(IntegrationOutcome.Restored, CodeGlanceProIntegration.revertCodeGlanceProViewport())
+
+        verifyOrder {
+            viewport.setViewportColor("5CCFE6")
+            viewport.setViewportBorderColor("5CCFE6")
+            viewport.setViewportBorderThickness(1)
+            viewport.setViewportColor("123456")
+            viewport.setViewportBorderColor("654321")
+            viewport.setViewportBorderThickness(2)
+        }
+        assertEquals("123456", viewport.viewportColor)
+        assertEquals("654321", viewport.viewportBorderColor)
+        assertEquals(2, viewport.viewportBorderThickness)
+    }
+
+    @Test
+    fun `CodeGlance sync accepts bare hex without losing its first digit`() {
+        val viewport = installCgpService().getState()
+
+        assertEquals(IntegrationOutcome.Applied, CodeGlanceProIntegration.syncCodeGlanceProViewport("FFCC66"))
+
+        assertEquals("FFCC66", viewport.viewportColor)
+        assertEquals("FFCC66", viewport.viewportBorderColor)
+        assertEquals(1, viewport.viewportBorderThickness)
+    }
+
+    @Test
+    fun `unavailable CodeGlance service leaves its viewport and saved baseline untouched`() {
+        val viewport = installCgpService().getState()
+        viewport.setViewportColor("00FF00")
+        viewport.setViewportBorderColor("A0A0A0")
+        viewport.setViewportBorderThickness(0)
+        every { mockApplication.getService(CodeGlanceConfigService::class.java) } returns null
+
+        assertEquals(IntegrationOutcome.Skipped, CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6"))
+        assertEquals(IntegrationOwnership.UNOWNED.name, state.cgpOwnership)
         seedOwnedCgp()
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
+        assertEquals(IntegrationOutcome.Skipped, CodeGlanceProIntegration.revertCodeGlanceProViewport())
 
-        val callOrder = mutableListOf<String>()
-        every { mockSetColor.invoke(mockConfig, "123456") } answers {
-            callOrder += "color"
-            null
-        }
-        every { mockSetBorderColor.invoke(mockConfig, "654321") } answers {
-            callOrder += "border-color"
-            null
-        }
-        every { mockSetBorderThickness.invoke(mockConfig, 2) } answers {
-            callOrder += "border-thickness"
-            null
-        }
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        CodeGlanceProIntegration.revertCodeGlanceProViewport()
-
-        assertEquals(
-            listOf("color", "border-color", "border-thickness"),
-            callOrder,
-            "CGP restore must reproduce the captured pre-Ayu viewport in a stable order.",
-        )
-    }
-
-    @Test
-    fun `revertCodeGlanceProViewport handles InvocationTargetException gracefully`() {
-        // Catch-path coverage. CGP setters can throw via reflection if upstream
-        // renames or guards a setter. The InvocationTargetException catch must
-        // swallow the failure with a WARN — a thrown exception here would
-        // propagate up through revertAll and break theme switch.
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-        every { mockSetColor.invoke(mockConfig, any()) } throws
-            java.lang.reflect.InvocationTargetException(IllegalStateException("CGP setter rejected"))
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        // Expectation: no throw. Test fails (assertion in finally) only if
-        // the InvocationTargetException catch is dropped from the source.
-        CodeGlanceProIntegration.revertCodeGlanceProViewport()
-    }
-
-    @Test
-    fun `revertCodeGlanceProViewport handles ReflectiveOperationException gracefully`() {
-        // Catch-path coverage for the IllegalAccessException /
-        // NoSuchMethodException class. Same argument as the InvocationTargetException
-        // case — must swallow without propagating to revertAll.
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-        every { mockSetColor.invoke(mockConfig, any()) } throws
-            IllegalAccessException("CGP setter inaccessible")
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        CodeGlanceProIntegration.revertCodeGlanceProViewport()
-    }
-
-    @Test
-    fun `revertCodeGlanceProViewport passes hex without hash prefix to CGP setters`() {
-        // Contract lock. CGP rejects '#' silently — its setters store the value
-        // as-is, so '#5CCFE6' would be persisted as a literal 7-char string and
-        // the minimap would render with a broken hex. The defaults are
-        // pre-stripped (00FF00, A0A0A0); this test pins that the values passed
-        // have no '#' character regardless of how the constants were declared.
-        val passedValues = mutableListOf<Any?>()
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-        every { mockSetColor.invoke(mockConfig, any()) } answers {
-            passedValues += secondArg<Any?>()
-            null
-        }
-        every { mockSetBorderColor.invoke(mockConfig, any()) } answers {
-            passedValues += secondArg<Any?>()
-            null
-        }
-        every { mockSetBorderThickness.invoke(mockConfig, any()) } returns null
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        CodeGlanceProIntegration.revertCodeGlanceProViewport()
-
-        for (value in passedValues) {
-            assertEquals(
-                false,
-                (value as? String)?.contains("#") ?: false,
-                "CGP setter MUST receive a hex without '#' prefix — got '$value'. " +
-                    "CGP would store '#XXXXXX' as a literal 7-char string and render broken hex.",
-            )
-        }
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport via reflection writes hex without hash to setters in order`() {
-        // Mirrors the reflection test for
-        // [CodeGlanceProIntegration.revertCodeGlanceProViewport]. Pre-test, the
-        // `syncCodeGlanceProViewport` reflection happy path (CodeGlanceProIntegration.kt
-        // lines ~152-169) had no behavior-locked test — only the
-        // `cgpMethods ?: return` short-circuit was hit. This stages the
-        // reflection chain via `seedCgpMethods`, calls sync
-        // directly, and verifies all three setters fire with the `#`
-        // stripped from the input AND in the documented order: color,
-        // border-color, border-thickness=1 (active accent thickness, NOT
-        // the 0 default the revert path writes). Pattern G — apply/revert
-        // symmetry: sync writes thickness=1, revert writes thickness=0.
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-
-        val callOrder = mutableListOf<String>()
-        every { mockSetColor.invoke(mockConfig, "5CCFE6") } answers {
-            callOrder += "color"
-            null
-        }
-        every { mockSetBorderColor.invoke(mockConfig, "5CCFE6") } answers {
-            callOrder += "border-color"
-            null
-        }
-        every { mockSetBorderThickness.invoke(mockConfig, 1) } answers {
-            callOrder += "border-thickness"
-            null
-        }
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6")
-
-        assertEquals(
-            listOf("color", "border-color", "border-thickness"),
-            callOrder,
-            "sync MUST call setViewportColor, setViewportBorderColor, " +
-                "setViewportBorderThickness in that order with the # prefix " +
-                "stripped — order regression would tint the minimap before the " +
-                "border, and a leaked `#` would persist as a literal 7-char string.",
-        )
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport via reflection accepts bare hex with no hash prefix`() {
-        // Pattern L source-regex lock for `accentHex.removePrefix("#")`
-        // (CodeGlanceProIntegration.kt line 161). When the caller passes a bare
-        // hex (no `#`), removePrefix is a no-op and the raw 6-char string flows
-        // to the setter unchanged. Locks the contract that production accepts
-        // BOTH `#XXXXXX` and `XXXXXX` forms — a regression to
-        // `accentHex.substring(1)` would silently drop the first character of
-        // the bare-hex callsite.
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-        every { mockSetColor.invoke(mockConfig, any()) } returns null
-        every { mockSetBorderColor.invoke(mockConfig, any()) } returns null
-        every { mockSetBorderThickness.invoke(mockConfig, any()) } returns null
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        CodeGlanceProIntegration.syncCodeGlanceProViewport("FFCC66")
-
-        verify(exactly = 1) { mockSetColor.invoke(mockConfig, "FFCC66") }
-        verify(exactly = 1) { mockSetBorderColor.invoke(mockConfig, "FFCC66") }
-        verify(exactly = 1) { mockSetBorderThickness.invoke(mockConfig, 1) }
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport via reflection short-circuits when getState returns null`() {
-        // Pattern L: defensive guard at `getState.invoke(service) ?: return`
-        // (CodeGlanceProIntegration.kt line 162). Unreachable in production
-        // today (CGP's getState always returns the cached state object), but
-        // the guard exists so a future CGP version that returns null mid-init
-        // does not NPE through to the setters. This test pins the branch so a
-        // refactor that drops `?: return` would visibly call setters on a null
-        // config.
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns null
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6")
-
-        verify(exactly = 0) { mockSetColor.invoke(any(), any()) }
-        verify(exactly = 0) { mockSetBorderColor.invoke(any(), any()) }
-        verify(exactly = 0) { mockSetBorderThickness.invoke(any(), any()) }
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport via reflection handles InvocationTargetException gracefully`() {
-        // Pattern B isolation: CGP's setters can throw via reflection if
-        // upstream guards a setter. The `InvocationTargetException` catch at
-        // CodeGlanceProIntegration.kt lines 170-176 must swallow the failure
-        // with a WARN — a thrown exception here would propagate up through
-        // `AccentApplicator.apply` and break a theme apply.
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-        every { mockSetColor.invoke(mockConfig, any()) } throws
-            java.lang.reflect.InvocationTargetException(IllegalStateException("CGP setter rejected"))
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        // Expectation: no throw. Test fails only if the
-        // `InvocationTargetException` catch is dropped from the source.
-        CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6")
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport via reflection handles ReflectiveOperationException gracefully`() {
-        // Pattern B isolation: catch path at CodeGlanceProIntegration.kt
-        // lines 177-182 must swallow `IllegalAccessException` /
-        // `NoSuchMethodException` without re-throwing.
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-        every { mockSetColor.invoke(mockConfig, any()) } throws
-            IllegalAccessException("CGP setter inaccessible")
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6")
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport via reflection handles RuntimeException gracefully`() {
-        // Pattern B isolation: the third catch at CodeGlanceProIntegration.kt
-        // lines 183-189 covers a plain `RuntimeException` bubbling out of the
-        // reflective invoke (e.g. CGP's setter dereferences a stale field
-        // internally). Must NOT propagate to the theme apply caller.
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-        every { mockSetColor.invoke(mockConfig, any()) } throws
-            IllegalStateException("CGP internal NPE")
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6")
-    }
-
-    @Test
-    fun `revertCodeGlanceProViewport via reflection short-circuits when getState returns null`() {
-        // Pattern L: defensive guard at `getState.invoke(service) ?: return`
-        // (CodeGlanceProIntegration.kt line 240). Mirror of the sync-side
-        // getState-null lock — Pattern G symmetry. `codeGlanceProRevertHook`
-        // left null so the production reflection path runs.
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns null
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        CodeGlanceProIntegration.revertCodeGlanceProViewport()
-
-        verify(exactly = 0) { mockSetColor.invoke(any(), any()) }
-        verify(exactly = 0) { mockSetBorderColor.invoke(any(), any()) }
-        verify(exactly = 0) { mockSetBorderThickness.invoke(any(), any()) }
-    }
-
-    @Test
-    fun `revertCodeGlanceProViewport via reflection handles RuntimeException gracefully`() {
-        // Pattern B + G symmetry: existing reflection tests cover the
-        // `InvocationTargetException` and `ReflectiveOperationException`
-        // catches on revert; this pins the third catch
-        // (CodeGlanceProIntegration.kt lines 259-265) so a regression that
-        // narrows the catch surface back to two clauses would surface here
-        // instead of breaking the user's theme switch when CGP's setter NPEs
-        // internally.
-        val mockConfig = mockk<Any>(relaxed = true)
-        val mockService = mockk<Any>(relaxed = true)
-        val mockGetState = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val mockSetBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { mockGetState.invoke(mockService) } returns mockConfig
-        every { mockSetColor.invoke(mockConfig, any()) } throws
-            IllegalStateException("CGP internal NPE on revert")
-
-        seedCgpMethods(
-            service = mockService,
-            getState = mockGetState,
-            setColor = mockSetColor,
-            setBorderColor = mockSetBorderColor,
-            setBorderThickness = mockSetBorderThickness,
-        )
-
-        // Expectation: no throw. Test fails only if the third catch is
-        // dropped from the source.
-        CodeGlanceProIntegration.revertCodeGlanceProViewport()
+        assertEquals(IntegrationOwnership.OWNED.name, state.cgpOwnership)
+        assertEquals("123456", state.cgpBaseColor)
+        assertEquals("654321", state.cgpBaseBorder)
+        assertEquals(2, state.cgpBaseThickness)
+        assertEquals("00FF00", viewport.viewportColor)
+        assertEquals("A0A0A0", viewport.viewportBorderColor)
+        assertEquals(0, viewport.viewportBorderThickness)
     }
 
     @Test
@@ -1183,43 +767,13 @@ class AccentApplicatorRevertAllIntegrationTest {
         assertEquals(IntegrationOwnership.UNOWNED.name, state.cgpOwnership)
     }
 
-    private fun seedCgpMethods(
-        service: Any,
-        getState: java.lang.reflect.Method,
-        setColor: java.lang.reflect.Method,
-        setBorderColor: java.lang.reflect.Method,
-        setBorderThickness: java.lang.reflect.Method,
-    ) {
-        val getColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val getBorderColor = mockk<java.lang.reflect.Method>(relaxed = true)
-        val getBorderThickness = mockk<java.lang.reflect.Method>(relaxed = true)
-        every { getColor.invoke(any()) } returns "00FF00"
-        every { getBorderColor.invoke(any()) } returns "A0A0A0"
-        every { getBorderThickness.invoke(any()) } returns 0
-        CodeGlanceProIntegration.seedReflectionMethods(
-            CodeGlanceProIntegration.CgpMethods(
-                service = service,
-                getState = getState,
-                viewport =
-                    CodeGlanceProIntegration.CgpViewportMethods(
-                        getColor = getColor,
-                        getBorder = getBorderColor,
-                        getThickness = getBorderThickness,
-                        setColor = setColor,
-                        setBorder = setBorderColor,
-                        setThickness = setBorderThickness,
-                    ),
-            ),
-        )
-    }
-
     private fun installCgpService(shouldResetCache: Boolean = true): CodeGlanceConfigService {
         val service = CodeGlanceConfigService()
         mockkObject(AyuPlugin)
         val plugin = mockk<IdeaPluginDescriptor>(relaxed = true)
         every { AyuPlugin.findLoadedPlugin(any()) } returns plugin
         every { plugin.pluginClassLoader } returns service.javaClass.classLoader
-        every { mockApplication.getService(any<Class<*>>()) } returns service
+        every { mockApplication.getService(CodeGlanceConfigService::class.java) } returns service
         if (shouldResetCache) {
             CodeGlanceProIntegration.resetReflectionCache()
         }
