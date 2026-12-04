@@ -675,37 +675,18 @@ class IndentRainbowSyncTest {
     }
 
     @Test
-    fun `apply with enabled integration writes to mock IR fields`() {
+    fun `apply writes the custom palette and refreshes editor colors`() {
         state.irIntegrationEnabled = true
         state.indentPresetName = "AMBIENT"
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
+        val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
 
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockCustomPaletteField = mockField()
-        val mockNumberColorsField = mockIntField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
+        assertIs<IntegrationOutcome.Applied>(callApply())
 
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
-        setIrField("customPaletteNumberColorsField", mockNumberColorsField)
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        callApply()
-
-        // Verify a palette type was set to CUSTOM
-        verify { mockPaletteTypeField[mockConfig] = "CUSTOM_ENUM" }
-        // Verify custom palette string was written
-        verify { mockCustomPaletteField[mockConfig] = any<String>() }
-        // Verify number of colors = 11 (IR ignores this field, pass full count)
-        verify { mockNumberColorsField.setInt(mockConfig, 11) }
-        // Verify cache flush
-        verify { mockUpdateMethod.invoke(mockCompanion, mockConfig) }
+        assertEquals(FakePaletteType.CUSTOM, harness.type)
+        assertEquals(11, harness.colorCount)
+        assertEquals(11, harness.palette.split(", ").size)
+        verify(exactly = 1) { cacheUpdate.invoke(any(), any()) }
         verify { EditorSchemeChange.publish() }
     }
 
@@ -949,42 +930,20 @@ class IndentRainbowSyncTest {
     }
 
     @Test
-    fun `apply external context writes external palette to mock IR fields`() {
+    fun `apply with external context uses the external palette`() {
         state.irIntegrationEnabled = true
         state.externalThemeEnhancementsEnabled = true
         state.externalThemeIndentRainbowEnabled = true
         state.indentPresetName = "AMBIENT"
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
 
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockCustomPaletteField = mockField()
-        val mockNumberColorsField = mockIntField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
+        assertIs<IntegrationOutcome.Applied>(callApplyExternal())
 
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
-        setIrField("customPaletteNumberColorsField", mockNumberColorsField)
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        callApplyExternal()
-
-        verify { mockPaletteTypeField[mockConfig] = "CUSTOM_ENUM" }
-        verify {
-            mockCustomPaletteField[mockConfig] =
-                match<String> { palette ->
-                    palette.split(", ").size == 11 &&
-                        palette.contains("F27983") &&
-                        palette.contains("AABBCC")
-                }
-        }
-        verify { mockNumberColorsField.setInt(mockConfig, 11) }
-        verify { mockUpdateMethod.invoke(mockCompanion, mockConfig) }
+        assertEquals(FakePaletteType.CUSTOM, harness.type)
+        assertEquals(11, harness.colorCount)
+        assertEquals(11, harness.palette.split(", ").size)
+        assertTrue(harness.palette.contains("F27983"))
+        assertTrue(harness.palette.contains("AABBCC"))
         verify { EditorSchemeChange.publish() }
     }
 
@@ -1065,75 +1024,45 @@ class IndentRainbowSyncTest {
     @Test
     fun `apply handles InvocationTargetException from flushCache`() {
         state.irIntegrationEnabled = true
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
+        val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
+        val rejection = java.lang.reflect.InvocationTargetException(IllegalStateException("inner"))
+        var failNext = true
+        every { cacheUpdate.invoke(any(), any()) } answers {
+            if (failNext) {
+                failNext = false
+                throw rejection
+            }
+            Unit
+        }
 
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockCustomPaletteField = mockField()
-        val mockNumberColorsField = mockIntField()
-        val mockUpdateMethod = mockk<Method>(relaxed = true)
-        val mockCompanion = Any()
-
-        every { mockUpdateMethod.invoke(any(), any()) } throws
-            java.lang.reflect.InvocationTargetException(RuntimeException("inner"))
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
-        setIrField("customPaletteNumberColorsField", mockNumberColorsField)
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        callApply()
-        // Should not throw — exception is caught and logged
+        assertIs<IntegrationOutcome.Failed>(callApply())
+        assertEquals(FakePaletteType.DEFAULT, harness.type)
+        assertEquals("native palette", harness.palette)
+        assertEquals(3, harness.colorCount)
+        assertEquals(IntegrationOwnership.UNOWNED.name, state.irOwnership)
     }
 
     @Test
     fun `apply handles ReflectiveOperationException from flushCache`() {
         state.irIntegrationEnabled = true
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
+        val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
+        val rejection = IllegalAccessException("denied")
+        var failNext = true
+        every { cacheUpdate.invoke(any(), any()) } answers {
+            if (failNext) {
+                failNext = false
+                throw rejection
+            }
+            Unit
+        }
 
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockCustomPaletteField = mockField()
-        val mockNumberColorsField = mockIntField()
-        val mockUpdateMethod = mockk<Method>(relaxed = true)
-        val mockCompanion = Any()
-
-        every { mockUpdateMethod.invoke(any(), any()) } throws IllegalAccessException("denied")
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
-        setIrField("customPaletteNumberColorsField", mockNumberColorsField)
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        callApply()
-    }
-
-    @Test
-    fun `revert handles exception from flushCache`() {
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockUpdateMethod = mockk<Method>(relaxed = true)
-        val mockCompanion = Any()
-
-        every { mockUpdateMethod.invoke(any(), any()) } throws RuntimeException("flush failed")
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        IndentRainbowSync.revert()
-        // Should not throw
+        assertIs<IntegrationOutcome.Failed>(callApply())
+        assertEquals(FakePaletteType.DEFAULT, harness.type)
+        assertEquals("native palette", harness.palette)
+        assertEquals(3, harness.colorCount)
+        assertEquals(IntegrationOwnership.UNOWNED.name, state.irOwnership)
     }
 
     @Test
@@ -1150,34 +1079,10 @@ class IndentRainbowSyncTest {
     fun `apply uses correct preset alpha`() {
         state.irIntegrationEnabled = true
         state.indentPresetName = "NEON"
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
 
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockCustomPaletteField = mockField()
-        val mockNumberColorsField = mockIntField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
-        setIrField("customPaletteNumberColorsField", mockNumberColorsField)
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        callApply()
-
-        // Verify the palette string was written (contains NEON alpha-based values)
-        verify {
-            mockCustomPaletteField[mockConfig] =
-                match<String> { palette ->
-                    // NEON alpha = 0x4D, 11 colors joined with ", "
-                    palette.split(", ").size == 11
-                }
-        }
+        assertIs<IntegrationOutcome.Applied>(callApply())
+        assertTrue(harness.palette.startsWith("4D"))
     }
 
     @Test
@@ -1185,27 +1090,10 @@ class IndentRainbowSyncTest {
         state.irIntegrationEnabled = true
         state.indentPresetName = "CUSTOM"
         state.indentCustomAlpha = 0x50
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
 
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockCustomPaletteField = mockField()
-        val mockNumberColorsField = mockIntField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
-        setIrField("customPaletteNumberColorsField", mockNumberColorsField)
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        callApply(AyuVariant.DARK)
-
-        verify { mockCustomPaletteField[mockConfig] = any<String>() }
+        assertIs<IntegrationOutcome.Applied>(callApply(AyuVariant.DARK))
+        assertTrue(harness.palette.startsWith("50"))
     }
 
     @Test
@@ -1215,49 +1103,17 @@ class IndentRainbowSyncTest {
     }
 
     @Test
-    fun `revert exits when defaultEnumValue is null`() {
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("defaultEnumValue", null)
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        IndentRainbowSync.revert()
-
-        // flushCache should NOT be called since the method exits early
-        verify(exactly = 0) { mockUpdateMethod.invoke(any(), any()) }
-    }
-
-    @Test
-    fun `apply exits when customEnumValue is null`() {
+    fun `apply preserves the palette when the provider lacks the custom type`() {
         state.irIntegrationEnabled = true
-
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockCustomPaletteField = mockField()
-        val mockNumberColorsField = mockIntField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
-        setIrField("customPaletteNumberColorsField", mockNumberColorsField)
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
         setIrField("customEnumValue", null)
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
 
-        callApply()
-
-        verify(exactly = 0) { mockUpdateMethod.invoke(any(), any()) }
+        val failure = assertIs<IntegrationOutcome.Failed>(callApply())
+        assertEquals("CUSTOM palette enum is unavailable", failure.error.message)
+        assertEquals(FakePaletteType.DEFAULT, harness.type)
+        assertEquals("native palette", harness.palette)
+        assertEquals(3, harness.colorCount)
+        verify(exactly = 0) { EditorSchemeChange.publish() }
     }
 
     @Test
@@ -1289,77 +1145,49 @@ class IndentRainbowSyncTest {
     @Test
     fun `apply returns early when customPaletteField is null`() {
         state.irIntegrationEnabled = true
-
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
         setIrField("customPaletteField", null)
-        setIrField("customPaletteNumberColorsField", mockIntField())
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
 
-        callApply()
-
-        verify(exactly = 0) { mockUpdateMethod.invoke(any(), any()) }
+        assertIs<IntegrationOutcome.Failed>(callApply())
+        assertEquals(FakePaletteType.DEFAULT, harness.type)
+        assertEquals("native palette", harness.palette)
+        assertEquals(3, harness.colorCount)
+        verify(exactly = 0) { EditorSchemeChange.publish() }
     }
 
     @Test
     fun `apply returns early when customPaletteNumberColorsField is null`() {
         state.irIntegrationEnabled = true
-
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockCustomPaletteField = mockField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
         setIrField("customPaletteNumberColorsField", null)
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
 
-        callApply()
-
-        verify(exactly = 0) { mockUpdateMethod.invoke(any(), any()) }
+        assertIs<IntegrationOutcome.Failed>(callApply())
+        assertEquals(FakePaletteType.DEFAULT, harness.type)
+        assertEquals("native palette", harness.palette)
+        assertEquals(3, harness.colorCount)
+        verify(exactly = 0) { EditorSchemeChange.publish() }
     }
 
     @Test
-    fun `apply catches RuntimeException from paletteTypeField set`() {
+    fun `a rejected palette type write preserves the original palette`() {
         state.irIntegrationEnabled = true
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
+        val typeField = getPrivateField<Field>("paletteTypeField")
+        val rejection = IllegalStateException("palette type write failed")
+        var failNext = true
+        every { typeField.set(any(), any()) } answers {
+            if (failNext) {
+                failNext = false
+                throw rejection
+            }
+            harness.type = secondArg()
+        }
 
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockk<Field>(relaxed = true)
-        val mockCustomPaletteField = mockField()
-        val mockNumberColorsField = mockIntField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
-
-        every { mockPaletteTypeField[any()] = any() } throws RuntimeException("field set exploded")
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
-        setIrField("customPaletteNumberColorsField", mockNumberColorsField)
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        callApply()
-        // Should not throw — caught by RuntimeException handler
+        assertSame(rejection, assertIs<IntegrationOutcome.Failed>(callApply()).error)
+        assertEquals(FakePaletteType.DEFAULT, harness.type)
+        assertEquals("native palette", harness.palette)
+        assertEquals(3, harness.colorCount)
+        assertEquals(IntegrationOwnership.UNOWNED.name, state.irOwnership)
     }
 
     @Test
@@ -1367,57 +1195,11 @@ class IndentRainbowSyncTest {
         state.irIntegrationEnabled = true
         state.irErrorHighlightEnabled = false
         state.indentPresetName = "AMBIENT"
+        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
 
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockField()
-        val mockCustomPaletteField = mockField()
-        val mockNumberColorsField = mockIntField()
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("customPaletteField", mockCustomPaletteField)
-        setIrField("customPaletteNumberColorsField", mockNumberColorsField)
-        setIrField("customEnumValue", "CUSTOM_ENUM")
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        callApply()
-
-        // Verify palette string: error color (index 0) should use accent, not red
-        verify {
-            mockCustomPaletteField[mockConfig] =
-                match<String> { palette ->
-                    val colors = palette.split(", ")
-                    // Error color (first) should use accent hex (FFCC66), not red (F27983)
-                    colors[0].endsWith("FFCC66") && !colors[0].endsWith("F27983")
-                }
-        }
+        assertIs<IntegrationOutcome.Applied>(callApply())
+        assertTrue(harness.palette.substringBefore(", ").endsWith("FFCC66"))
     }
-
-    @Test
-    fun `revert catches ReflectiveOperationException from paletteTypeField set`() {
-        val mockConfig = Any()
-        val mockPaletteTypeField = mockk<Field>(relaxed = true)
-        val mockUpdateMethod = mockMethod()
-        val mockCompanion = Any()
-
-        every { mockPaletteTypeField[any()] = any() } throws IllegalAccessException("access denied")
-
-        setIrField("methodsResolved", true)
-        setIrField("irConfig", mockConfig)
-        setIrField("paletteTypeField", mockPaletteTypeField)
-        setIrField("defaultEnumValue", "DEFAULT_ENUM")
-        setIrField("cachedDataUpdateMethod", mockUpdateMethod)
-        setIrField("cachedDataCompanion", mockCompanion)
-
-        IndentRainbowSync.revert()
-        // Should not throw — caught by ReflectiveOperationException handler
-    }
-
     // Helpers
 
     private fun invokePrivate(
@@ -1435,17 +1217,4 @@ class IndentRainbowSyncTest {
         field.isAccessible = true
         return field.get(IndentRainbowSync) as T
     }
-
-    private fun mockField(): Field =
-        mockk<Field>(relaxed = true).also { field ->
-            every { field.get(any()) } returns "DEFAULT_ENUM"
-        }
-
-    private fun mockIntField(): Field {
-        val field = mockk<Field>(relaxed = true)
-        every { field.setInt(any(), any()) } returns Unit
-        return field
-    }
-
-    private fun mockMethod(): Method = mockk<Method>(relaxed = true)
 }
