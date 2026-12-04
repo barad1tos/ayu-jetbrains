@@ -6,12 +6,12 @@ import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.PendingJournal
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.StoreIssue
-import kotlinx.coroutines.CoroutineDispatcher
+import kotlin.coroutines.CoroutineContext
 
 /** Qualifies Apply on the target dispatcher immediately before a synchronous native write. */
 internal fun interface StudioNativeWrite {
     suspend fun execute(
-        dispatcher: CoroutineDispatcher,
+        context: CoroutineContext,
         write: () -> Unit,
     ): Boolean
 }

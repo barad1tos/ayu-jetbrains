@@ -287,7 +287,7 @@ class StudioSystemAppearanceTest {
                 }
             },
             recover = { _, _ -> null },
-        ).withSystemAppearance(dispatcher, { appearance }, host, host) { Result.success(StudioProcess(pid, null)) }
+        ).withSystemAppearance({ dispatcher }, { appearance }, host, host) { Result.success(StudioProcess(pid, null)) }
 
     private fun plan(
         themeName: String,

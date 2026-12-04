@@ -134,8 +134,8 @@ internal class StudioOwnerJournal(
         val applied =
             try {
                 val writes =
-                    StudioNativeWrite { dispatcher, write ->
-                        withContext(dispatcher) {
+                    StudioNativeWrite { context, write ->
+                        withContext(context) {
                             if (!isQualified(qualifies)) return@withContext false
                             write()
                             true

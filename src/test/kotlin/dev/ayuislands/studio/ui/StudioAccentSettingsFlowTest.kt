@@ -3406,7 +3406,7 @@ internal object StudioAccentSettingsScenarios {
                     },
                     defaultsOwner = defaultsOwner,
                     observeProcess = { observeProcess() },
-                ).withSystemAppearance(edt, { null }, themeHost, themeHost) { observeProcess() }
+                ).withSystemAppearance({ edt }, { null }, themeHost, themeHost) { observeProcess() }
             return StudioApplyLeases(
                 acquire = { plan ->
                     val attached = bound.acquire(plan)

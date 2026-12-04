@@ -11,8 +11,8 @@ import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy
 import dev.ayuislands.theme.AyuEditorSchemeBinder
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 internal interface StudioSchemeHost {
     fun active(): EditorColorsScheme?
@@ -33,7 +33,7 @@ internal class StudioIdeSchemeHost : StudioSchemeHost {
 }
 
 internal class StudioSchemeSelection(
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val host: StudioSchemeHost,
 ) {
     suspend fun capture(
@@ -43,14 +43,14 @@ internal class StudioSchemeSelection(
         enabled: Boolean,
     ): StudioOwnerOperation? {
         if (!enabled) return null
-        return withContext(nativeDispatcher) {
+        return withContext(nativeContext) {
             val before = host.active() ?: return@withContext null
             if (!shouldSelect(before.name, variant)) return@withContext null
             if (host.find(before.name) !== before) return@withContext null
             val target = host.find(AyuEditorSchemeBinder.targetSchemeName(variant)) ?: return@withContext null
             val visible = host.visibleScheme(target) ?: return@withContext null
             val receipt = StudioSchemeSelectionReceipt.capture(transaction, process, before.name, visible.name)
-            LiveSchemeSelection(nativeDispatcher, host, SchemeSelection(before, target, visible), receipt)
+            LiveSchemeSelection(nativeContext, host, SchemeSelection(before, target, visible), receipt)
         }
     }
 
@@ -65,7 +65,7 @@ internal class StudioSchemeSelection(
         ) {
             return null
         }
-        return RecoveredSchemeSelection(nativeDispatcher, host, evidence, receipt)
+        return RecoveredSchemeSelection(nativeContext, host, evidence, receipt)
     }
 
     private fun shouldSelect(
@@ -81,7 +81,7 @@ private data class SchemeSelection(
 )
 
 private class LiveSchemeSelection(
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val host: StudioSchemeHost,
     private val selection: SchemeSelection,
     private var receipt: PortableReceipt,
@@ -91,7 +91,7 @@ private class LiveSchemeSelection(
     override val receipts: List<PortableReceipt> get() = listOf(receipt)
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
-        writes.execute(nativeDispatcher) {
+        writes.execute(nativeContext) {
             check(host.active() === selection.before) { "Active editor scheme changed before Apply" }
             check(
                 host.find(selection.target.name) === selection.target,
@@ -109,7 +109,7 @@ private class LiveSchemeSelection(
         }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             if (!StudioReceiptPolicy.isTerminal(receipt)) receipt = receipt.copy(status = restoreSelection())
             RestoreContinuation.COMPLETE
         }
@@ -129,7 +129,7 @@ private class LiveSchemeSelection(
 }
 
 private class RecoveredSchemeSelection(
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val host: StudioSchemeHost,
     private val evidence: StudioSchemeSelectionReceipt,
     private var receipt: PortableReceipt,
@@ -139,7 +139,7 @@ private class RecoveredSchemeSelection(
     override suspend fun apply(writes: StudioNativeWrite): Boolean = error("Cannot reapply a recovered editor scheme")
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             if (!StudioReceiptPolicy.isTerminal(receipt)) receipt = receipt.copy(status = restoreSelection())
             RestoreContinuation.COMPLETE
         }

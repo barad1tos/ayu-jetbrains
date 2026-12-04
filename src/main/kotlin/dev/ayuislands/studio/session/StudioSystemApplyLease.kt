@@ -7,31 +7,33 @@ import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 internal fun StudioApplyLeases.withSystemAppearance(
-    nativeDispatcher: CoroutineDispatcher,
+    nativeContext: () -> CoroutineContext,
     observeAppearance: suspend () -> Appearance?,
     host: StudioThemeHost = StudioIdeThemeHost(),
     schemeHost: StudioSchemeHost = StudioIdeSchemeHost(),
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
-): StudioApplyLeases {
-    val schemes = StudioSchemeSelection(nativeDispatcher, schemeHost)
-    return bindNativeOwner(
+): StudioApplyLeases =
+    bindNativeOwner(
         EffectOwner.SYSTEM,
         acquireOwner = { plan, acquireDelegate ->
+            val context = nativeContext()
             StudioSystemApplyLease(
                 acquireDelegate(),
                 plan,
-                nativeDispatcher,
+                context,
                 host,
-                schemes,
+                StudioSchemeSelection(context, schemeHost),
                 observeAppearance,
                 observeProcess,
             )
         },
         reattach = { journal, receipts ->
+            val context = nativeContext()
+            val schemes = StudioSchemeSelection(context, schemeHost)
             val process = observeProcess().getOrNull()
             val operations =
                 receipts.map { receipt ->
@@ -39,19 +41,18 @@ internal fun StudioApplyLeases.withSystemAppearance(
                         if (StudioSchemeSelectionReceipt.owns(receipt)) {
                             schemes.reattach(journal.token.transactionId, receipt, process)
                         } else {
-                            StudioSystemThemeRecovery.reattach(journal.token, receipt, nativeDispatcher, host, process)
+                            StudioSystemThemeRecovery.reattach(journal.token, receipt, context, host, process)
                         }
                     reattached ?: return@bindNativeOwner null
                 }
             StudioOwnerOperations(operations, restoreIndependently = true)
         },
     )
-}
 
 private class StudioSystemApplyLease(
     private val delegate: StudioApplyLease,
     private val plan: AcceptancePlan.Commit,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val host: StudioThemeHost,
     private val schemes: StudioSchemeSelection,
     private val observeAppearance: suspend () -> Appearance?,
@@ -67,7 +68,7 @@ private class StudioSystemApplyLease(
         if (choice == null && !plan.route.syncAppearance) return null
         val settings = checkNotNull(StudioLegacyProjection.project(plan.document, plan.target)).settings
         val requestedName = choice?.selected ?: rememberedTheme(settings) ?: return null
-        return withContext(nativeDispatcher) {
+        return withContext(nativeContext) {
             val before = host.observe()
             val requested = host.installed().singleOrNull { it.name == requestedName }
             if (choice != null) {
@@ -88,7 +89,7 @@ private class StudioSystemApplyLease(
                     selected.id,
                     requested.id,
                 )
-            val theme = StudioSystemThemeOperation(nativeDispatcher, host, before, requested, receipt)
+            val theme = StudioSystemThemeOperation(nativeContext, host, before, requested, receipt)
             val scheme =
                 choice?.let {
                     val variant = checkNotNull(AyuVariant.fromThemeName(requestedName))
