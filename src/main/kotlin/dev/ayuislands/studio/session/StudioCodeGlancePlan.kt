@@ -3,6 +3,7 @@ package dev.ayuislands.studio.session
 import dev.ayuislands.accent.CgpViewport
 import dev.ayuislands.integration.IntegrationOwnership
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.RawValue
@@ -10,11 +11,8 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioRuntimeState
 
-internal fun StudioRuntimeState.codeGlanceLicenseAllowsSync(): Boolean {
-    val record = legacy.records.single { it.key == LegacyFieldKey(LegacyStore.SETTINGS, "lastConfirmedEntitlement") }
-    val entitlement = LicenseEntitlement.fromName((record.value as? RawValue.Text)?.value)
-    return entitlement != LicenseEntitlement.UNLICENSED
-}
+internal fun StudioRuntimeState.codeGlanceLicenseAllowsSync(): Boolean =
+    confirmedEntitlement() != LicenseEntitlement.UNLICENSED
 
 internal fun StudioPluginsSettings.codeGlanceViewport(
     accent: String,

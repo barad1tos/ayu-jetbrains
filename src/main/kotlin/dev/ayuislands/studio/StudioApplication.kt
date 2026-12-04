@@ -8,6 +8,7 @@ import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
+import dev.ayuislands.studio.persistence.StudioEntitlementStore
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioApplyCoordinator
@@ -27,6 +28,7 @@ internal sealed interface StudioApplicationState {
     data class Ready(
         private val store: StudioAppearanceStore,
         val coordinator: StudioApplyCoordinator,
+        val entitlement: StudioEntitlementStore,
     ) : StudioApplicationState {
         val document: StudioDocument? get() = store.confirmedDocument
     }
@@ -88,7 +90,12 @@ internal class StudioApplication(
             when (result) {
                 is StudioBootstrapResult.Ready -> {
                     applyLeases.restoreAccepted(result.document, startupTarget(result.document))
-                    StudioApplicationState.Ready(checkNotNull(store), retainedCoordinator())
+                    val owner = checkNotNull(store)
+                    StudioApplicationState.Ready(
+                        owner,
+                        retainedCoordinator(),
+                        StudioEntitlementStore(owner, transactions, ioDispatcher, transactionId),
+                    )
                 }
                 else -> StudioApplicationState.Unavailable(result)
             }
