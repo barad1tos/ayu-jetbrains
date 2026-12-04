@@ -1,13 +1,6 @@
 package dev.ayuislands.studio
 
-import dev.ayuislands.studio.model.ApplyRequest
-import dev.ayuislands.studio.model.CatalogCommand
-import dev.ayuislands.studio.model.CatalogStage
-import dev.ayuislands.studio.model.DraftId
-import dev.ayuislands.studio.model.EffectObservation
-import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.ProfileDefinition
-import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioFields
@@ -24,13 +17,8 @@ import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioFiles
 import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.persistence.openStudioFiles
-import dev.ayuislands.studio.session.ApplyExecution
-import dev.ayuislands.studio.session.ApplySettlement
-import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
-import dev.ayuislands.studio.session.StudioCatalogStaging
 import dev.ayuislands.studio.session.StudioProjectOpen
-import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
@@ -62,83 +50,6 @@ class StudioBootstrapTest {
 
     @AfterEach
     fun closeDispatcher() = ioDispatcher.close()
-
-    @Test
-    fun `IDE config startup migrates original options and reopens an accepted profile`() =
-        runBlocking {
-            val original = legacySettings()
-            val location = directory.resolve("ayu-islands/studio")
-            val application = openPlatformApplication()
-            assertFalse(Files.exists(location))
-            val accepted =
-                try {
-                    val ready = assertIs<StudioApplicationState.Ready>(application.start())
-                    val migrated = assertNotNull(ready.document)
-                    withContext(ioDispatcher) {
-                        val state = location.resolve("state.xml")
-                        assertTrue(Files.isRegularFile(state), "Studio state belongs under the IDE config directory")
-                        val archive = location.resolve("source-backup/${migrated.header.migration.id}/settings.xml")
-                        assertContentEquals(original, Files.readAllBytes(archive))
-                    }
-                    val appearance = migrated.currents.global.appearance
-                    assertEquals(RawValue.Text("WAVEFORM"), appearance.glow.value("glowShape"))
-                    assertEquals(RawValue.BooleanValue(true), appearance.accent.value("accentRotationEnabled"))
-                    applyNewProfile(ready, migrated)
-                } finally {
-                    application.close()
-                }
-
-            val reopened = openPlatformApplication()
-            try {
-                val ready = assertIs<StudioApplicationState.Ready>(reopened.start())
-                assertEquals(accepted, ready.document)
-                val preserved = withContext(ioDispatcher) { Files.readAllBytes(options.resolve("ayuIslands.xml")) }
-                assertContentEquals(original, preserved)
-            } finally {
-                reopened.close()
-            }
-        }
-
-    private suspend fun applyNewProfile(
-        ready: StudioApplicationState.Ready,
-        before: StudioDocument,
-    ): StudioDocument {
-        val draft = DraftId("global-draft")
-        val profile = ProfileId("saved-profile")
-        val session = assertNotNull(StudioSessionRecords.current(before, StudioTarget.Global, "settings", draft))
-        val work = StudioCatalogStaging.stage(before, session.work, CatalogCommand.Create(draft, profile, "Saved"))
-        val updated = session.copy(work = assertIs<CatalogStage.Staged>(work).work)
-        val result = ready.coordinator.submit(ApplyRequest(updated, targetGeneration = 0), UUID.randomUUID())
-        val execution = assertIs<Submission.Admitted<ApplyExecution>>(result).result
-        val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
-        assertEquals("Saved", accepted.catalog.single { it.id == profile }.name)
-        assertEquals(before.currents, accepted.currents)
-        return accepted
-    }
-
-    private fun openPlatformApplication(): StudioApplication =
-        createStudioPlatformApplication(
-            ioDispatcher = ioDispatcher,
-            observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
-            applyLeases =
-                StudioApplyLeases(
-                    acquire = { plan ->
-                        assertTrue(plan.route.owners.isEmpty())
-                        object : StudioApplyLease {
-                            override suspend fun qualifies(): Boolean = true
-
-                            override suspend fun capture(owner: EffectOwner) =
-                                error("Saving a profile has no native effect")
-
-                            override suspend fun settledRuntime(candidate: StudioDocument) = candidate.runtime
-
-                            override suspend fun release(accepted: StudioDocument?) = Unit
-                        }
-                    },
-                    recover = { _, _ -> error("The accepted profile does not need recovery") },
-                ),
-            configDirectory = directory,
-        )
 
     @Test
     fun `concurrent starts share one durable application owner until close`() =
