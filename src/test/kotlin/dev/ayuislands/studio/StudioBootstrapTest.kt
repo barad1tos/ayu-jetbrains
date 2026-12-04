@@ -119,6 +119,116 @@ class StudioBootstrapTest {
         }
 
     @Test
+    fun `entitlement observations preserve grace and user settings across restart`() =
+        runBlocking {
+            val legacyBytes = legacySettings()
+            val application = createApplication()
+            val accepted =
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                    val before = assertNotNull(ready.document)
+                    val licensedAt = 1_000_000L
+                    val graceExpiresAt = licensedAt + 48 * 60 * 60 * 1_000L
+                    val licensed = ready.recordEntitlement(true, licensedAt)
+                    assertEquals(before.header.revision + 1, licensed.header.revision)
+                    assertEquals(RawValue.LongValue(licensedAt), licensed.runtime.legacy.value("lastKnownLicensedMs"))
+                    assertEquals(RawValue.Text("LICENSED"), licensed.runtime.legacy.value("lastConfirmedEntitlement"))
+                    assertEquals(licensed, ready.recordEntitlement(true, licensedAt - 1))
+                    assertEquals(licensed, ready.recordEntitlement(false, graceExpiresAt - 1))
+
+                    val unlicensed = ready.recordEntitlement(false, graceExpiresAt)
+                    assertEquals(licensed.header.revision + 1, unlicensed.header.revision)
+                    assertEquals(
+                        RawValue.Text("UNLICENSED"),
+                        unlicensed.runtime.legacy.value("lastConfirmedEntitlement"),
+                    )
+                    assertEquals(unlicensed, ready.recordEntitlement(null, graceExpiresAt + 1))
+
+                    val afterClockRollback = ready.recordEntitlement(false, licensedAt - 1)
+                    assertEquals(unlicensed.header.revision + 1, afterClockRollback.header.revision)
+                    assertEquals(RawValue.LongValue(0), afterClockRollback.runtime.legacy.value("lastKnownLicensedMs"))
+                    assertEquals(afterClockRollback, ready.document)
+                    assertOnlyEntitlementChanged(before, afterClockRollback)
+                    afterClockRollback
+                } finally {
+                    application.close()
+                }
+
+            val reopened = createApplication()
+            try {
+                val ready = assertIs<StudioApplicationState.Ready>(reopened.start())
+                assertEquals(accepted, ready.document)
+                assertContentEquals(legacyBytes, Files.readAllBytes(options.resolve("ayuIslands.xml")))
+            } finally {
+                reopened.close()
+            }
+        }
+
+    @Test
+    fun `a pending Apply keeps exclusive ownership of the appearance journal`() =
+        runBlocking {
+            legacySettings()
+            val store = open()
+            val application = createApplication { store }
+            try {
+                val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                val before = assertNotNull(ready.document)
+                val header = before.header.copy(revision = before.header.revision + 1, transactionId = "apply")
+                val plan = RecoveryPlan(StudioTarget.Global, StudioList(emptyList()))
+                val candidate = before.copy(header = header)
+                val prepared = assertIs<PrepareResult.Prepared>(store.prepare(before.header.revision, candidate, plan))
+                val pending = ready.entitlement.record(true, 1_000_000)
+                assertEquals(Submission.Recovery(prepared.token.transactionId), pending)
+                assertEquals(prepared.journal, assertIs<StoreLoad.Recovering>(store.load()).journal)
+                assertEquals(before, ready.document)
+            } finally {
+                application.close()
+            }
+        }
+
+    @Test
+    fun `startup settles an accepted entitlement observation after interrupted journal cleanup`() =
+        runBlocking {
+            legacySettings()
+            val files = openStudioFiles(studio)
+            var interruptCleanup = false
+            val interrupted =
+                object : StudioFiles by files {
+                    override fun remove(name: String) {
+                        if (name == "pending.xml" && interruptCleanup) {
+                            throw IOException("Entitlement cleanup interrupted")
+                        }
+                        files.remove(name)
+                    }
+                }
+            val application = createApplication { StudioAppearanceStore(interrupted) }
+            val accepted =
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                    val before = assertNotNull(ready.document)
+                    interruptCleanup = true
+                    val pending = assertIs<Submission.Recovery>(ready.entitlement.record(true, 1_000_000))
+                    val committed = assertNotNull(ready.document)
+                    assertEquals(pending.transactionId, committed.header.transactionId)
+                    assertEquals(before.header.revision + 1, committed.header.revision)
+                    assertOnlyEntitlementChanged(before, committed)
+                    committed
+                } finally {
+                    application.close()
+                }
+
+            val reopened = createApplication()
+            try {
+                val ready = assertIs<StudioApplicationState.Ready>(reopened.start())
+                assertEquals(accepted, ready.document)
+                assertEquals(accepted, ready.recordEntitlement(null, 1_000_001))
+                assertFalse(Files.exists(studio.resolve("pending.xml")))
+            } finally {
+                reopened.close()
+            }
+        }
+
+    @Test
     fun `retry acquires a new handle after a competing lock is released`() =
         runBlocking {
             legacySettings()
@@ -450,7 +560,7 @@ class StudioBootstrapTest {
                     acquire = { error("Bootstrap must not acquire a native lease") },
                     recover = { _, _ -> error("Initial migration has no native receipts") },
                 ),
-            transactionId = { "application" },
+            transactionId = { UUID.randomUUID().toString() },
         )
 
     private fun bootstrap(store: StudioAppearanceStore): StudioBootstrap = StudioBootstrap(store, options, "/home/ayu")
@@ -480,4 +590,35 @@ class StudioBootstrapTest {
     }
 
     private fun StudioFields.value(name: String): RawValue = records.single { it.key.name == name }.value
+
+    private suspend fun StudioApplicationState.Ready.recordEntitlement(
+        rawLicense: Boolean?,
+        observedAtMs: Long,
+    ): StudioDocument {
+        val observation = entitlement.record(rawLicense, observedAtMs)
+        return assertIs<Submission.Admitted<StudioDocument>>(observation).result
+    }
+
+    private fun assertOnlyEntitlementChanged(
+        before: StudioDocument,
+        after: StudioDocument,
+    ) {
+        val originalLegacy = before.runtime.legacy
+        val originalRecords = originalLegacy.records.associateBy { it.key }
+        val replaced = setOf("lastKnownLicensedMs", "lastConfirmedEntitlement")
+        val legacy = after.runtime.legacy
+        val restored =
+            legacy.records.map { field ->
+                if (field.key.name in replaced) {
+                    val original = originalRecords.getValue(field.key)
+                    assertEquals(original.origin, field.origin)
+                    original
+                } else {
+                    field
+                }
+            }
+        val runtime = after.runtime.copy(legacy = legacy.copy(records = StudioList(restored)))
+        val header = after.header.copy(revision = before.header.revision, transactionId = before.header.transactionId)
+        assertEquals(before, after.copy(header = header, runtime = runtime))
+    }
 }
