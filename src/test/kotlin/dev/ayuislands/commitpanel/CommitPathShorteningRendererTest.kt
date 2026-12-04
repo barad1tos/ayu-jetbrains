@@ -85,7 +85,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "AddProjectMappingDialog.kt",
                             path = "alpha/beta/gamma/delta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(260))
@@ -112,7 +112,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "AddProjectMappingDialog.kt",
                             path = "alpha/beta/gamma/delta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(120))
@@ -134,13 +134,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = { _, _, _, _, _, _, _ -> label },
-                    stateProvider = {
-                        AyuIslandsState().apply {
-                            commitPanelWidthMode = PanelWidthMode.FIXED.name
-                            commitPanelPathMinHiddenLevels = 2
-                            commitPanelPathMaxHiddenLevels = 2
-                        }
-                    },
+                    presentation = { error("Unsupported delegates do not need path settings") },
                 )
 
             val rendered = renderComponent(renderer, treeWithVisibleWidth(120))
@@ -166,7 +160,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "LongEnoughFileName.kt",
                             path = "alpha/beta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -194,7 +188,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "AddProjectMappingDialog.kt",
                             path = "alpha/beta/gamma/delta/epsilon/zeta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(160))
@@ -223,7 +217,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "CommitPanelAutoFitManager.kt",
                             path = SAMPLE_SOURCE_PATH,
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -252,7 +246,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "CommitPanelAutoFitManager.kt",
                             path = SAMPLE_SOURCE_PATH,
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -281,7 +275,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "CommitPanelAutoFitManager.kt",
                             path = SAMPLE_SOURCE_PATH,
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -306,7 +300,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "proguard-rules.pro",
                             path = "ayu-jetbrains",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -329,7 +323,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = pathOnlyRenderer(),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -367,7 +361,7 @@ class CommitPathShorteningRendererTest {
                             }
                             reusedComponent
                         },
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
             val tree = treeWithVisibleWidth(1000)
 
@@ -403,7 +397,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = pathOnlyRenderer(),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -429,7 +423,7 @@ class CommitPathShorteningRendererTest {
                         nestedFilePathRenderer(
                             path = "alpha/beta/gamma/delta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = renderComponent(renderer, treeWithVisibleWidth(1000)) as JPanel
@@ -455,7 +449,7 @@ class CommitPathShorteningRendererTest {
                         nestedFilePathRenderer(
                             path = "alpha/beta/gamma/delta/epsilon/zeta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = renderComponent(renderer, treeWithVisibleWidth(160))
@@ -485,7 +479,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "AddProjectMappingDialog.kt",
                             path = "alpha/beta/gamma/delta/epsilon/zeta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeRejectingRowBounds())
@@ -598,7 +592,7 @@ class CommitPathShorteningRendererTest {
                                 append("delegate", SimpleTextAttributes.REGULAR_ATTRIBUTES)
                             }
                         },
-                    stateProvider = { AyuIslandsState() },
+                    presentation = { AyuIslandsState().commitPathPresentation() },
                     isLockProhibited = { true },
                 )
 
@@ -615,7 +609,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = { _, _, _, _, _, _, _ -> throw FakeLockAccessDisallowed() },
-                    stateProvider = { AyuIslandsState() },
+                    presentation = { AyuIslandsState().commitPathPresentation() },
                     isLockProhibited = { false },
                 )
 
@@ -634,7 +628,7 @@ class CommitPathShorteningRendererTest {
                         { _, _, _, _, _, _, _ ->
                             throw IllegalStateException("render failed", FakeLockAccessDisallowed())
                         },
-                    stateProvider = { AyuIslandsState() },
+                    presentation = { AyuIslandsState().commitPathPresentation() },
                     isLockProhibited = { false },
                 )
 
@@ -650,7 +644,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = { _, _, _, _, _, _, _ -> throw IllegalStateException("boom") },
-                    stateProvider = { AyuIslandsState() },
+                    presentation = { AyuIslandsState().commitPathPresentation() },
                     isLockProhibited = { false },
                 )
 

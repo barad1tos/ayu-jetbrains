@@ -5,6 +5,8 @@ import dev.ayuislands.accent.AccentCheckpoint
 import dev.ayuislands.accent.combineUiFailures
 import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.commitpanel.CommitPanelAutoFitManager
+import dev.ayuislands.commitpanel.CommitPathPresentation
+import dev.ayuislands.commitpanel.CommitPathRendererOwner
 import dev.ayuislands.editor.EditorScrollbarManager
 import dev.ayuislands.editor.EditorScrollbarSnapshot
 import dev.ayuislands.editor.EditorScrollbarWrite
@@ -16,6 +18,7 @@ import dev.ayuislands.projectview.ProjectScrollbarOwner
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootPathLease
 import dev.ayuislands.projectview.RootPathRecoveryPlan
+import dev.ayuislands.settings.WorkspacePathField
 import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.model.AcceptancePlan
@@ -292,6 +295,36 @@ internal class StudioWorkspaceOperation private constructor(
         }
     }
 
+    private class CommitRendererCheckpoint(
+        override val native: CommitPathRendererOwner.Checkpoint,
+    ) : WorkspaceCheckpoint {
+        override val fields = listOf(WorkspaceNativeField.COMMIT_RENDERER)
+
+        override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
+            write { check(native.apply()) { "Prepared Commit renderer changed before Apply" } }
+
+        override fun evidence(context: ReceiptContext): List<PortableReceipt> =
+            listOf(
+                context.receipt(
+                    context.tokens.token(native.tree),
+                    WorkspaceNativeField.COMMIT_RENDERER,
+                    StudioNativeEvidence.reference(context.tokens.token(native.before)),
+                    StudioNativeEvidence.reference(context.tokens.token(native.planned)),
+                ),
+            )
+
+        override fun statuses(tokens: StudioNativeTokens): List<Pair<String, RestoreStatus>> {
+            val status =
+                when (native.phase) {
+                    CommitPathRendererOwner.Phase.PREPARED -> RestoreStatus.PENDING
+                    CommitPathRendererOwner.Phase.OWNED, CommitPathRendererOwner.Phase.ACCEPTED -> RestoreStatus.OWNED
+                    CommitPathRendererOwner.Phase.FOREIGN -> RestoreStatus.FOREIGN
+                    CommitPathRendererOwner.Phase.RESTORED -> RestoreStatus.RESTORED
+                }
+            return listOf(tokens.token(native.tree) to status)
+        }
+    }
+
     private class DockedWidthCheckpoint(
         override val native: DockedWidthOwner.Checkpoint,
     ) : WorkspaceCheckpoint {
@@ -430,12 +463,15 @@ internal class StudioWorkspaceOperation private constructor(
                                 .map(::ProjectCheckpoint)
                         }.orEmpty()
                 val roots = hideRoot?.let { captureRootDisplay(targets.projects, it) }.orEmpty()
+                val renderers =
+                    if (selection.isCommitRendererSelected) captureCommitRenderers(targets, selection) else emptyMap()
                 val checkpoints =
                     buildList {
                         addAll(editors)
                         addAll(projects)
                         addAll(roots)
-                        addAll(captureWidths(targets, selection))
+                        addAll(renderers.values.map(::CommitRendererCheckpoint))
+                        addAll(captureWidths(targets, selection, renderers))
                     }
                 if (checkpoints.isEmpty()) return@withContext null
                 val context = ReceiptContext(StudioWorkspaceReceipts.ownerToken(transactionId), process)
@@ -444,9 +480,22 @@ internal class StudioWorkspaceOperation private constructor(
             }
         }
 
+        private fun captureCommitRenderers(
+            targets: Targets,
+            selection: StudioWorkspaceSelection,
+        ): Map<CommitPanelAutoFitManager, CommitPathRendererOwner.Checkpoint> {
+            val paths = selection.settings.paths
+            val presentation =
+                CommitPathPresentation.from(selection.settings.commit.mode, paths.mode, paths.minimum, paths.maximum)
+            return targets.commits
+                .mapNotNull { manager -> manager.preparePathRenderer(presentation)?.let { manager to it } }
+                .toMap()
+        }
+
         private fun captureWidths(
             targets: Targets,
             selection: StudioWorkspaceSelection,
+            renderers: Map<CommitPanelAutoFitManager, CommitPathRendererOwner.Checkpoint>,
         ): List<WorkspaceCheckpoint> =
             buildList {
                 if (WorkspaceSurface.PROJECT in selection.widths) {
@@ -456,7 +505,7 @@ internal class StudioWorkspaceOperation private constructor(
                 }
                 if (WorkspaceSurface.COMMIT in selection.widths) {
                     targets.commits.mapNotNullTo(this) {
-                        it.prepareDockedWidth(selection.settings.commit)?.let(::DockedWidthCheckpoint)
+                        it.prepareDockedWidth(selection.settings.commit, renderers[it])?.let(::DockedWidthCheckpoint)
                     }
                 }
                 if (WorkspaceSurface.GIT in selection.widths) {
@@ -500,7 +549,7 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
         acquireOwner = { plan, acquireDelegate ->
             val selection =
                 StudioWorkspaceProjection.resolve(plan.document.shared.workspace, plan.route.workspace, isLicensed())
-            check(!selection.isCommitRendererSelected && selection.addresses.all { isSupportedField(it.field.name) }) {
+            check(selection.addresses.all { isSupportedField(it.field.name) }) {
                 "Workspace Apply requires another native effect"
             }
             val process = observeProcess().getOrThrow()
@@ -531,4 +580,6 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
     )
 
 private fun isSupportedField(name: String): Boolean =
-    name in supportedToggleFields || WorkspaceSurface.entries.any { it.includesWidthField(name) }
+    name in supportedToggleFields ||
+        WorkspacePathField.entries.any { it.field == name } ||
+        WorkspaceSurface.entries.any { it.includesWidthField(name) }

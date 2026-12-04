@@ -7,7 +7,6 @@ import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.SimpleTextAttributes
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.CommitPathDisplayMode
 import dev.ayuislands.settings.PanelWidthMode
 import java.awt.Component
@@ -22,10 +21,14 @@ import javax.swing.tree.TreeCellRenderer
 
 internal class CommitPathShorteningRenderer(
     internal val delegate: TreeCellRenderer,
-    private val stateProvider: () -> AyuIslandsState = { AyuIslandsSettings.getInstance().state },
+    private val presentation: () -> CommitPathPresentation = Companion::legacyPresentation,
     private val isLockProhibited: () -> Boolean = Companion::isLockProhibited,
     private val canApply: () -> Boolean = { LicenseChecker.isLicensedOrGrace() },
+    private val showTooltips: Boolean = true,
 ) : TreeCellRenderer {
+    fun forMeasurement(): TreeCellRenderer =
+        CommitPathShorteningRenderer(delegate, presentation, isLockProhibited, canApply, showTooltips = false)
+
     override fun getTreeCellRendererComponent(
         tree: JTree,
         value: Any?,
@@ -70,14 +73,14 @@ internal class CommitPathShorteningRenderer(
                 }
                 return fallbackComponent(value)
             }
-        component.clearRendererTooltips()
+        if (showTooltips) component.clearRendererTooltips()
         val textComponent = component.findPathTextComponent() ?: return component
         shortenPathFragment(
             tree = tree,
             component = textComponent,
             fullRowWidth = component.preferredSize.width,
         )
-        if (component is JComponent && component !== textComponent) {
+        if (showTooltips && component is JComponent && component !== textComponent) {
             component.toolTipText = textComponent.toolTipText
         }
         return component
@@ -88,20 +91,20 @@ internal class CommitPathShorteningRenderer(
         component: SimpleColoredComponent,
         fullRowWidth: Int,
     ) {
-        val state = stateProvider()
-        if (PanelWidthMode.fromString(state.commitPanelWidthMode) == PanelWidthMode.DEFAULT) return
+        val options = presentation()
+        if (options.widthMode == PanelWidthMode.DEFAULT) return
 
         val fragments = component.fragments()
         val pathIndex = fragments.pathFragmentIndex()
         if (pathIndex < 0) return
 
         val originalPath = PathFragment(text = fragments[pathIndex].text, index = pathIndex)
-        if (CommitPathDisplayMode.fromString(state.commitPanelPathDisplayMode) == CommitPathDisplayMode.TOOLTIP) {
+        if (options.pathMode == CommitPathDisplayMode.TOOLTIP) {
             applyTooltipOnlyPath(tree, component, fragments, originalPath)
             return
         }
 
-        component.toolTipText = null
+        if (showTooltips) component.toolTipText = null
         val font =
             component.font
                 ?: tree.font
@@ -121,8 +124,8 @@ internal class CommitPathShorteningRenderer(
                     pathText = originalPath.text,
                     fullRowWidth = fullRowWidth,
                     availableRowWidth = availableRowWidth,
-                    minHiddenLevels = state.commitPanelPathMinHiddenLevels,
-                    maxHiddenLevels = state.commitPanelPathMaxHiddenLevels,
+                    minHiddenLevels = options.minimum,
+                    maxHiddenLevels = options.maximum,
                 ),
             )
         if (shortened == originalPath.text) return
@@ -145,7 +148,7 @@ internal class CommitPathShorteningRenderer(
         path: PathFragment,
     ) {
         val tooltip = path.text.trim().takeIf { it.isNotEmpty() } ?: return
-        ToolTipManager.sharedInstance().registerComponent(tree)
+        if (showTooltips) ToolTipManager.sharedInstance().registerComponent(tree)
 
         val icon = component.icon
         component.clear()
@@ -158,7 +161,7 @@ internal class CommitPathShorteningRenderer(
             val pathLeaf = path.text.lastPathSegment() ?: tooltip
             component.append(pathLeaf, fragments[path.index].attributes)
         }
-        component.toolTipText = tooltip
+        if (showTooltips) component.toolTipText = tooltip
     }
 
     private fun List<Fragment>.hasPathAnchorBefore(path: PathFragment): Boolean =
@@ -314,6 +317,9 @@ internal class CommitPathShorteningRenderer(
 
     companion object {
         private val log = logger<CommitPathShorteningRenderer>()
+
+        private fun legacyPresentation(): CommitPathPresentation =
+            AyuIslandsSettings.getInstance().state.commitPathPresentation()
 
         /**
          * One WARN per IDE session, not per walked node — the accessibility

@@ -2,7 +2,9 @@ package dev.ayuislands.toolwindow
 
 import java.awt.Component
 import java.awt.Container
+import java.awt.Rectangle
 import javax.swing.JTree
+import javax.swing.tree.TreeCellRenderer
 import kotlin.math.abs
 
 /** Pure calculation utilities for tool window auto-fit, extracted for testability. */
@@ -24,12 +26,36 @@ object AutoFitCalculator {
             .coerceAtMost(maxWidth)
             .coerceAtLeast(minWidth)
 
-    fun measureTreeMaxRowWidth(tree: JTree): Int {
+    fun measureTreeMaxRowWidth(tree: JTree): Int = measureRows(tree) { _, bounds -> bounds.x + bounds.width }
+
+    internal fun measureTreeMaxRowWidth(
+        tree: JTree,
+        renderer: TreeCellRenderer,
+    ): Int =
+        measureRows(tree) { row, bounds ->
+            val path = tree.getPathForRow(row) ?: return@measureRows bounds.x + bounds.width
+            val value = path.lastPathComponent
+            val rowComponent =
+                renderer.getTreeCellRendererComponent(
+                    tree,
+                    value,
+                    tree.isRowSelected(row),
+                    tree.isExpanded(path),
+                    tree.model.isLeaf(value),
+                    row,
+                    tree.hasFocus() && tree.leadSelectionRow == row,
+                )
+            bounds.x + rowComponent.preferredSize.width
+        }
+
+    private inline fun measureRows(
+        tree: JTree,
+        rowRight: (Int, Rectangle) -> Int,
+    ): Int {
         var maxRowWidth = 0
         for (row in 0 until tree.rowCount) {
             val bounds = tree.getRowBounds(row) ?: continue
-            val rowRight = bounds.x + bounds.width
-            if (rowRight > maxRowWidth) maxRowWidth = rowRight
+            maxRowWidth = maxOf(maxRowWidth, rowRight(row, bounds))
         }
         return maxRowWidth
     }
