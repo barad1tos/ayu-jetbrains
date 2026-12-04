@@ -13,16 +13,16 @@ import dev.ayuislands.studio.persistence.NativeValue
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 /** Writes one new scheme ID, then uses it to qualify the ordinary Font field writes. */
 internal class StudioFontSchemeEnrollment private constructor(
     private val capturedScheme: AbstractColorsScheme?,
     private var receipt: PortableReceipt,
     private val fields: StudioOwnerOperation?,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val observeSchemes: () -> FontSchemeCensus,
     private var attempted: Boolean = false,
 ) : StudioOwnerOperation {
@@ -31,13 +31,13 @@ internal class StudioFontSchemeEnrollment private constructor(
         schemeId: UUID,
         operation: UUID,
         fields: StudioOwnerOperation?,
-        nativeDispatcher: CoroutineDispatcher,
+        nativeContext: CoroutineContext,
         observeSchemes: () -> FontSchemeCensus,
     ) : this(
         scheme,
         prepareReceipt(schemeId, operation),
         fields,
-        nativeDispatcher,
+        nativeContext,
         observeSchemes,
     )
 
@@ -47,7 +47,7 @@ internal class StudioFontSchemeEnrollment private constructor(
         get() = listOf(receipt) + fields?.receipts.orEmpty()
 
     override suspend fun applyPrerequisite(writes: StudioNativeWrite): Boolean =
-        writes.execute(nativeDispatcher, ::claimIdentity)
+        writes.execute(nativeContext, ::claimIdentity)
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean = fields?.apply(writes) ?: true
 
@@ -67,7 +67,7 @@ internal class StudioFontSchemeEnrollment private constructor(
             }
         }
         if (!StudioReceiptPolicy.isTerminal(receipt)) {
-            val status = withContext(nativeDispatcher) { releaseIdentity(blocked) }
+            val status = withContext(nativeContext) { releaseIdentity(blocked) }
             receipt = receipt.copy(status = status)
         }
         return RestoreContinuation.COMPLETE
@@ -119,10 +119,10 @@ internal class StudioFontSchemeEnrollment private constructor(
         fun reattach(
             receipt: PortableReceipt,
             fields: StudioOwnerOperation,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             observeSchemes: () -> FontSchemeCensus,
         ): StudioFontSchemeEnrollment =
-            StudioFontSchemeEnrollment(null, receipt, fields, nativeDispatcher, observeSchemes, attempted = true)
+            StudioFontSchemeEnrollment(null, receipt, fields, nativeContext, observeSchemes, attempted = true)
 
         fun readOrigin(
             receipt: PortableReceipt,

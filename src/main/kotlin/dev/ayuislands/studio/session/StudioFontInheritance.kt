@@ -14,9 +14,9 @@ import dev.ayuislands.studio.persistence.NativeValue
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 /** Replaces inherited editor preferences for one explicit Apply and restores the live inheritance link on abort. */
 internal class StudioFontInheritance private constructor(
@@ -24,14 +24,14 @@ internal class StudioFontInheritance private constructor(
     private val change: StudioFontModeChange,
     val origin: StudioProcess,
     private var receipt: PortableReceipt,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val observeSchemes: () -> FontSchemeCensus,
     private var attempted: Boolean,
 ) : StudioOwnerOperation {
     override val receipts: List<PortableReceipt> get() = listOf(receipt)
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
-        writes.execute(nativeDispatcher) {
+        writes.execute(nativeContext) {
             val scheme = requireNotNull(captured)
             check(resolveScheme() === scheme && EDITOR.captureExact(scheme) == FontSnapshot.Inherited) {
                 "The inherited editor font no longer qualifies for Apply"
@@ -46,7 +46,7 @@ internal class StudioFontInheritance private constructor(
         }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             if (!StudioReceiptPolicy.isTerminal(receipt)) receipt = receipt.copy(status = restoreMode(blocked))
             RestoreContinuation.COMPLETE
         }
@@ -84,7 +84,7 @@ internal class StudioFontInheritance private constructor(
             scheme: StudioFontSchemeTarget,
             operation: UUID,
             change: StudioFontModeChange,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             observeSchemes: () -> FontSchemeCensus,
         ): StudioFontInheritance {
             val origin = observeStudioProcess().getOrThrow()
@@ -104,7 +104,7 @@ internal class StudioFontInheritance private constructor(
                 change,
                 origin,
                 receipt,
-                nativeDispatcher,
+                nativeContext,
                 observeSchemes,
                 attempted = false,
             )
@@ -113,7 +113,7 @@ internal class StudioFontInheritance private constructor(
         fun reattach(
             receipt: PortableReceipt,
             operation: UUID,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             observeSchemes: () -> FontSchemeCensus,
         ): StudioFontInheritance {
             val identity = receipt.identity
@@ -131,7 +131,7 @@ internal class StudioFontInheritance private constructor(
                 StudioFontModeChange(inherited, target),
                 origin,
                 receipt,
-                nativeDispatcher,
+                nativeContext,
                 observeSchemes,
                 attempted = true,
             )
