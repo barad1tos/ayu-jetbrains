@@ -1,8 +1,8 @@
 package dev.ayuislands.studio
 
 import com.intellij.openapi.application.EDT
-import com.intellij.openapi.application.PathManager
 import dev.ayuislands.accent.SystemAppearanceProvider
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
@@ -10,26 +10,24 @@ import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
-import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.withSystemAppearance
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.nio.file.Path
 import java.util.UUID
 
 internal fun createStudioPlatformApplication(
-    ioDispatcher: CoroutineDispatcher,
+    storage: StudioPlatformStorage,
     observeEffects: suspend (ApplyRequest, StudioDocument) -> EffectObservation,
+    observeEntitlement: () -> LicenseEntitlement,
     applyLeases: StudioApplyLeases,
-    startupTarget: suspend (StudioDocument) -> StudioTarget = { StudioTarget.Global },
-    configDirectory: Path = PathManager.getConfigDir(),
 ): StudioApplication {
+    val ioDispatcher = storage.ioDispatcher
+    val configDirectory = storage.directory
     val targets = StudioPlatformTargets(ioDispatcher = ioDispatcher)
     return StudioApplication(
         openStore = { StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio"))) },
@@ -42,11 +40,11 @@ internal fun createStudioPlatformApplication(
             ApplyInputs(context, observeEffects(request, document))
         },
         applyLeases =
-            applyLeases.withSystemAppearance(
-                nativeContext = { Dispatchers.EDT },
-                observeAppearance = { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } },
-            ),
+            applyLeases
+                .withSystemAppearance(
+                    nativeContext = { Dispatchers.EDT },
+                    observeAppearance = { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } },
+                ).withPlatformEditorEffects(ioDispatcher, observeEntitlement, storage.editorSchemes),
         transactionId = { UUID.randomUUID().toString() },
-        startupTarget = startupTarget,
     )
 }

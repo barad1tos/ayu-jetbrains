@@ -43,11 +43,16 @@ import dev.ayuislands.indent.IrPart
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.catalogTestWork
+import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
+import dev.ayuislands.studio.model.ApplyRequest
+import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
@@ -70,6 +75,8 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.session.ApplyExecution
+import dev.ayuislands.studio.session.ApplyFailure
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.OwnerAcceptance
 import dev.ayuislands.studio.session.OwnerApply
@@ -86,15 +93,16 @@ import dev.ayuislands.studio.session.StudioIndentRainbowOwnership
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
 import dev.ayuislands.studio.session.StudioPluginsEditing
+import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioSharedDraft
 import dev.ayuislands.studio.session.StudioSyntaxEditing
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.StudioVcsEditing
+import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.prepareAccentEditorPalette
 import dev.ayuislands.studio.session.withAccent
 import dev.ayuislands.studio.session.withSyntax
 import dev.ayuislands.studio.session.withVcs
-import dev.ayuislands.studio.withPlatformEditorEffects
 import dev.ayuislands.syntax.FontStyleOverride
 import dev.ayuislands.syntax.PrimitiveCategory
 import dev.ayuislands.syntax.SyntaxIntensityService
@@ -909,7 +917,7 @@ class EditorSchemeOverrideRecoveryTest {
             trigger = AcceptanceTrigger.USER_APPLY,
         )
 
-    private fun testLeases(): StudioApplyLeases =
+    private fun testLeases(beforeCommit: suspend () -> Unit = {}): StudioApplyLeases =
         StudioApplyLeases(
             acquire = {
                 object : StudioApplyLease {
@@ -917,7 +925,8 @@ class EditorSchemeOverrideRecoveryTest {
 
                     override suspend fun capture(owner: EffectOwner) = null
 
-                    override suspend fun settledRuntime(candidate: StudioDocument) = candidate.runtime
+                    override suspend fun settledRuntime(candidate: StudioDocument) =
+                        candidate.runtime.also { beforeCommit() }
 
                     override suspend fun release(accepted: StudioDocument?) = Unit
                 }
@@ -1073,10 +1082,6 @@ class EditorSchemeOverrideRecoveryTest {
     fun platformEditorEffectsRestoreSyntaxAndVcsTogether(): Unit =
         runBlocking {
             val original = catalogTestDocument()
-            val candidate = withVcsEnabled(withSyntaxSelection(nextDocument(original)), true)
-            val owners = StudioList(listOf(EffectOwner.SYNTAX, EffectOwner.VCS))
-            val plan = effectPlan(original, candidate, EffectOwner.SYNTAX)
-            val combined = plan.copy(route = plan.route.copy(owners = owners))
             val syntax = DefaultLanguageHighlighterColors.KEYWORD
             val vcs = ColorKey.find("DIFF_MODIFIED")
             val keyword = TextAttributes().apply { foregroundColor = Color.WHITE }
@@ -1086,29 +1091,49 @@ class EditorSchemeOverrideRecoveryTest {
                 scheme.setColor(vcs, Color.YELLOW)
             }
 
-            val directory = temporaryFolder.newFolder("platform-editor-effects").toPath()
             withPlatformSchemeService {
                 Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
-                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
-                        seed(store, original)
-                        val recovery = RecoveryPlan(StudioTarget.Global, owners)
-                        val prepared = store.prepare(original.header.revision, candidate, recovery)
-                        val work = StudioOwnerWork(assertIs<PrepareResult.Prepared>(prepared).journal)
-                        val journal = StudioOwnerJournal(store, io)
-                        val files = StudioEditorSchemeFiles.ide(io, configDirectory, schemeManager::save)
-                        val leases = testLeases().withPlatformEditorEffects(io, { LicenseEntitlement.LICENSED }, files)
-                        val lease = leases.acquire(combined)
-
-                        assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
-                        val receipts = work.journal.receipts
-                        assertEquals(owners.toSet(), receipts.mapTo(mutableSetOf()) { it.owner })
-                        withContext(Dispatchers.EDT) {
-                            assertNotEquals(keyword, scheme.getAttributes(syntax))
-                            assertNotEquals(Color.YELLOW, scheme.getColor(vcs))
-                        }
-                        assertEquals(OwnerRollback.Settled, journal.rollback(work))
-                        assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
-                        assertEquals(StoreLoad.Ready(original), store.load())
+                    withContext(io) {
+                        StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio")))
+                            .use { store -> seed(store, original) }
+                    }
+                    val stopBeforeCommit = "Interrupt platform editor Apply"
+                    var preApply: StudioDocument? = null
+                    var nativeWrites: Pair<TextAttributes?, Color?>? = null
+                    val application =
+                        createStudioPlatformApplication(
+                            storage =
+                                StudioPlatformStorage(
+                                    io,
+                                    configDirectory,
+                                    StudioEditorSchemeFiles.ide(io, configDirectory, schemeManager::save),
+                                ),
+                            observeEffects = { _, document ->
+                                preApply = document
+                                EffectObservation(capabilityRevision = 1)
+                            },
+                            observeEntitlement = { LicenseEntitlement.LICENSED },
+                            applyLeases =
+                                testLeases {
+                                    nativeWrites =
+                                        withContext(Dispatchers.EDT) {
+                                            scheme.getAttributes(syntax) to scheme.getColor(vcs)
+                                        }
+                                    error(stopBeforeCommit)
+                                },
+                        )
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                        val submitted = applyPlatformEditorDraft(ready, original)
+                        assertIs<ApplySettlement.NotAccepted>(submitted.settlement)
+                        assertEquals(stopBeforeCommit, assertIs<ApplyFailure.Native>(submitted.failure).cause.message)
+                        val (appliedSyntax, appliedVcs) = assertNotNull(nativeWrites)
+                        assertNotEquals(keyword, appliedSyntax, "Apply must update the native Syntax scheme")
+                        assertNotEquals(Color.YELLOW, appliedVcs, "Apply must update the native VCS color")
+                        val savedDraft = assertNotNull(preApply)
+                        assertEquals(original.currents, savedDraft.currents)
+                        assertEquals(original.header.revision + 1, savedDraft.header.revision)
+                        assertEquals(savedDraft, ready.document)
                         withContext(Dispatchers.EDT) {
                             assertEquals(keyword, scheme.getAttributes(syntax))
                             assertEquals(Color.YELLOW, scheme.getColor(vcs))
@@ -1116,10 +1141,26 @@ class EditorSchemeOverrideRecoveryTest {
                         val saved = withContext(io) { readSavedScheme() }
                         assertEquals(keyword, saved.getAttributes(syntax))
                         assertEquals(Color.YELLOW, saved.getColor(vcs))
+                    } finally {
+                        application.close()
                     }
                 }
             }
         }
+
+    private suspend fun applyPlatformEditorDraft(
+        ready: StudioApplicationState.Ready,
+        original: StudioDocument,
+    ): ApplyExecution {
+        val target = StudioTarget.Global
+        val id = DraftId("editor-effects")
+        val session = assertNotNull(StudioSessionRecords.current(original, target, "settings", id))
+        val syntax = StudioSyntaxEditing.edit(session.work.drafts.single(), StudioSyntaxEdit.Preset(SyntaxPreset.NEON))
+        val edited = StudioVcsEditing.edit(syntax, StudioVcsEdit.Enable(enabled = true))
+        val pending = session.copy(work = session.work.copy(drafts = StudioList(listOf(edited))))
+        val submission = ready.coordinator.submit(ApplyRequest(pending, targetGeneration = 0), UUID.randomUUID())
+        return assertIs<Submission.Admitted<ApplyExecution>>(submission).result
+    }
 
     private suspend fun withPlatformSchemeService(action: suspend () -> Unit) {
         val lifetime = Disposer.newDisposable()

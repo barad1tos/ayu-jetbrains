@@ -17,7 +17,7 @@ import kotlinx.coroutines.Dispatchers
 internal fun StudioApplyLeases.withPlatformEditorEffects(
     ioDispatcher: CoroutineDispatcher,
     observeEntitlement: () -> LicenseEntitlement,
-    files: StudioEditorSchemeFiles = StudioEditorSchemeFiles.ide(ioDispatcher),
+    files: StudioEditorSchemeFiles,
 ): StudioApplyLeases {
     val editor =
         StudioEditorSchemes(
