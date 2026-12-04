@@ -4,8 +4,8 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Key
 import com.intellij.util.concurrency.annotations.RequiresEdt
-import dev.ayuislands.accent.AccentApplicator
 import dev.ayuislands.accent.AccentResolver
+import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -19,7 +19,7 @@ internal class StudioPlatformTargets(
     private val nativeContext: CoroutineContext,
     private val ioDispatcher: CoroutineDispatcher,
     private val openProjects: () -> List<Project> = { ProjectManager.getInstance().openProjects.asList() },
-    private val focusedProject: () -> Project? = AccentApplicator::resolveFocusedProject,
+    private val focusedProject: () -> Project? = ::resolveActiveProject,
 ) {
     suspend fun observe(target: StudioTarget): TargetObservation =
         when (target) {

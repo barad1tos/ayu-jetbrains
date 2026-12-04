@@ -3,21 +3,32 @@ package dev.ayuislands.accent
 import com.intellij.ide.impl.ProjectUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.util.Key
 import com.intellij.openapi.wm.IdeFocusManager
 import com.intellij.openapi.wm.IdeFrame
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.testFramework.LoggedErrorProcessor
 import dev.ayuislands.settings.mappings.ProjectAccentSwapService
+import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.runtime.StudioPlatformTargets
+import io.mockk.Runs
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import java.awt.Window
+import java.util.concurrent.Executors
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -97,6 +108,23 @@ class AccentApplicatorFocusedProjectTest {
         AccentApplicator.osActiveFrameFailureLogged.set(false)
         AccentApplicator.windowManagerUnavailableLogged.set(false)
     }
+
+    @Test
+    fun `Studio marks an open project inactive without an active window`() =
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            val project = stubProject(isDefault = false, isDisposed = false)
+            val key = StudioProjectKey("/open-project")
+            val manager = mockk<ProjectManager>()
+            every { manager.openProjects } returns arrayOf(project)
+            every { ProjectManager.getInstance() } returns manager
+            every { AccentResolver.projectKey(project) } returns key.value
+            every { project.getUserData<Long>(any()) } returns null
+            every { project.putUserData(any<Key<Long>>(), any<Long>()) } just Runs
+
+            val targets = StudioPlatformTargets(EmptyCoroutineContext, io)
+            val observed = runBlocking { targets.observe(StudioTarget.Project(key)) }
+            assertEquals(TargetPresence.INACTIVE, observed.presence)
+        }
 
     @Test
     fun `applyForFocusedProject forwards the resolver output to apply and the swap cache`() {

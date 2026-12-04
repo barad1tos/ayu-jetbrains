@@ -315,8 +315,7 @@ object AccentApplicator {
      */
     @RequiresEdt
     internal fun resolveFocusedProject(): com.intellij.openapi.project.Project? {
-        ProjectUtil.getActiveProject()?.takeIf { it.isUsable() }?.let { return it }
-        osActiveProjectFrame()?.let { return it }
+        resolveActiveProject()?.let { return it }
 
         IdeFocusManager
             .getGlobalInstance()
@@ -339,14 +338,15 @@ object AccentApplicator {
      * sessions do not drown in noise across repeated Apply / LAF-change / rotation-tick
      * calls.
      */
-    private fun osActiveProjectFrame(): com.intellij.openapi.project.Project? {
+    @RequiresEdt
+    internal fun osActiveProjectFrame(): com.intellij.openapi.project.Project? {
         val windowManager = WindowManager.getInstance()
         if (windowManager == null) {
             val context = "thread=${Thread.currentThread().name}"
             if (windowManagerUnavailableLogged.compareAndSet(false, true)) {
                 log.warn(
-                    "WindowManager unavailable during OS-active project resolution ($context); " +
-                        "falling back to IdeFocusManager cascade (further occurrences at DEBUG)",
+                    "WindowManager unavailable during OS-active project resolution ($context) " +
+                        "(further occurrences at DEBUG)",
                 )
             } else {
                 log.debug("WindowManager unavailable during OS-active project resolution ($context)")
@@ -1056,5 +1056,10 @@ private fun publishAccentChanged(
         }?.let(onFailure)
     }
 }
+
+/** Finds the project that owns the active window or frame. */
+@RequiresEdt
+internal fun resolveActiveProject(): com.intellij.openapi.project.Project? =
+    ProjectUtil.getActiveProject()?.takeIf { it.isUsable() } ?: AccentApplicator.osActiveProjectFrame()
 
 private fun com.intellij.openapi.project.Project.isUsable(): Boolean = !isDefault && !isDisposed
