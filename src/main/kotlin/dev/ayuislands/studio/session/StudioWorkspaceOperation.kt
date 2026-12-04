@@ -592,7 +592,10 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
 
                 override suspend fun release(accepted: StudioDocument?) {
                     delegate.release(accepted)
-                    if (accepted == null || selection.widths.isEmpty()) return
+                    val visibilitySelected =
+                        WorkspaceToggle.PROJECT_ROOT_PATH in selection.toggles ||
+                            WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR in selection.toggles
+                    if (accepted == null || selection.widths.isEmpty() && !visibilitySelected) return
                     val settings =
                         if (confirmedLicense != null) {
                             selection.settings
@@ -600,7 +603,11 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
                             StudioWorkspaceEditing.settings(accepted.shared.workspace)
                         }
                     withContext(nativeDispatcher) {
-                        observeTargets(plan).acceptWidths(selection.widths, settings, confirmedLicense)
+                        val targets = observeTargets(plan)
+                        targets.acceptWidths(selection.widths, settings, confirmedLicense)
+                        if (visibilitySelected) {
+                            targets.projects.forEach { it.acceptVisibility(settings, confirmedLicense) }
+                        }
                     }
                 }
             }

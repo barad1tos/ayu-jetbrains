@@ -1196,12 +1196,74 @@ class EditorScrollbarManagerTest {
             }
         }
 
-    private fun seedWorkspace(store: StudioAppearanceStore): StudioDocument {
+    @Test
+    fun `accepted Project View visibility survives refresh before legacy license updates`() =
+        runBlocking {
+            val edt = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher()
+            val toggles = listOf(WorkspaceToggle.PROJECT_ROOT_PATH, WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR)
+            val (root, pane, manager) =
+                withContext(edt) {
+                    val root = RootFixture()
+                    val pane =
+                        JScrollPane().apply {
+                            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS
+                        }
+                    val scenario = JournalScenario(JournalOutcome.ACCEPTED, toggles)
+                    Triple(root, pane, requireNotNull(createProjectViewManager(pane, root, scenario)))
+                }
+            try {
+                val targets = StudioWorkspaceOperation.Targets(emptyList(), listOf(manager))
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        val initial = withContext(io) { seedWorkspace(store, toggles) }
+                        val coordinator = workspaceCoordinator(store, io, edt, targets)
+                        submitWorkspaceEntitlement(coordinator, licensed = false, time = 200_000_000)
+                        every { LicenseChecker.isLicensedOrGrace() } returns false
+                        val renewed = submitWorkspaceEntitlement(coordinator, licensed = true, time = 200_001_000)
+                        assertEquals(initial.shared, renewed.shared)
+                        withContext(edt) {
+                            root.assertHidden(hidden = true)
+                            assertEquals(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER, pane.horizontalScrollBarPolicy)
+
+                            manager.apply()
+
+                            root.assertHidden(hidden = true)
+                            assertEquals(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER, pane.horizontalScrollBarPolicy)
+
+                            every { LicenseChecker.isLicensedOrGrace() } returns true
+                            val settings = StudioWorkspaceEditing.settings(renewed.shared.workspace)
+                            manager.acceptVisibility(settings, confirmedLicense = null)
+                            manager.apply()
+                            root.assertHidden(hidden = true)
+
+                            every { LicenseChecker.isLicensedOrGrace() } returns false
+                            val original = assertIs<RootFilteringRenderer>(root.tree.cellRenderer).delegate
+                            root.tree.cellRenderer = original
+                            assertSame(original, root.tree.cellRenderer)
+                            manager.apply()
+                            root.assertHidden(hidden = false)
+                            val visiblePolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS
+                            assertEquals(visiblePolicy, pane.horizontalScrollBarPolicy)
+                        }
+                    }
+                }
+            } finally {
+                withContext(edt) { manager.dispose() }
+            }
+        }
+
+    private fun seedWorkspace(
+        store: StudioAppearanceStore,
+        toggles: List<WorkspaceToggle> = listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR),
+    ): StudioDocument {
         val initial = catalogTestDocument()
         val workspace = initial.shared.workspace
-        val event = WorkspacePanelEvent.Toggle(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, true)
-        val edit = StudioWorkspaceEditing.edits(workspace, event).single()
-        val records = workspace.records.map { if (it == edit.before) edit.after else it }
+        val edits =
+            toggles.associate { toggle ->
+                val edit = StudioWorkspaceEditing.edits(workspace, WorkspacePanelEvent.Toggle(toggle, true)).single()
+                edit.after.key to edit.after
+            }
+        val records = workspace.records.map { edits[it.key] ?: it }
         val configured = workspace.copy(records = StudioList(records))
         val document =
             initial.copy(

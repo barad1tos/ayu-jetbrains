@@ -494,7 +494,14 @@ class ToolWindowAutoFitterTest {
     fun `docked auto fit responds to expansion after a confirmed renewal while the legacy gate is stale`() =
         verifyAcceptedAutoFit(confirmedLicense = true)
 
-    private fun verifyAcceptedAutoFit(confirmedLicense: Boolean?) {
+    @Test
+    fun `an ordinary licensed docked Apply can replace a previous suspension`() =
+        verifyAcceptedAutoFit(confirmedLicense = null, afterSuspension = true)
+
+    private fun verifyAcceptedAutoFit(
+        confirmedLicense: Boolean?,
+        afterSuspension: Boolean = false,
+    ) {
         SwingUtilities.invokeAndWait {
             mockCalculatorForWidth(280)
             val tree = JTree()
@@ -514,6 +521,10 @@ class ToolWindowAutoFitterTest {
             val fitter = ToolWindowAutoFitter(project, "Project", 100, canApply = { confirmedLicense == null })
 
             val settings = WorkspaceWidth(PanelWidthMode.AUTO_FIT.name, minimum = 355, maximum = 500, fixed = 200)
+            if (afterSuspension) {
+                val suspended = settings.copy(mode = PanelWidthMode.DEFAULT.name)
+                fitter.acceptWidth(suspended, confirmedLicense = false)
+            }
             fitter.acceptWidth(settings, confirmedLicense)
             verify(exactly = 0) { toolWindowEx.contentManager }
             verify(exactly = 0) { toolWindowEx.stretchWidth(any()) }

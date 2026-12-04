@@ -23,15 +23,18 @@ internal class ProjectRootRendererOwner(
 
     val isRetained: Boolean get() = held != null
 
-    fun applyLegacy(
+    fun apply(
         tree: JTree,
         hidePath: Boolean,
+        accepted: Boolean,
+        confirmedLicense: Boolean?,
     ) {
         if (hidePath) {
+            val visibility = if (accepted) requestedHidden else legacyVisibility
             tree.cellRenderer?.let { current ->
-                if (current !is RootFilteringRenderer) tree.cellRenderer = wrap(current, legacyVisibility)
+                if (current !is RootFilteringRenderer) tree.cellRenderer = wrap(current, visibility)
             }
-            bind(tree, legacyVisibility)
+            bind(tree, visibility, confirmedLicense)
         } else {
             clear(tree)
         }
@@ -39,6 +42,10 @@ internal class ProjectRootRendererOwner(
 
     fun stopGuard() {
         if (!isRetained) unbind()
+    }
+
+    fun refreshAcceptedGuard(confirmedLicense: Boolean?) {
+        guard?.tree?.let { bind(it, requestedHidden, confirmedLicense) }
     }
 
     fun clear(tree: JTree?) {
@@ -79,7 +86,7 @@ internal class ProjectRootRendererOwner(
     private fun bind(
         tree: JTree,
         visibility: () -> Boolean,
-        confirmedLicense: Boolean? = null,
+        confirmedLicense: Boolean?,
     ) {
         val current = guard
         if (current?.tree === tree &&

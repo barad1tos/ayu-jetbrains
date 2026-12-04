@@ -587,7 +587,13 @@ class GitPanelAutoFitManagerTest {
     }
 
     @Test
-    fun `accepted Git auto fit reacts to expansion with accepted limits`() {
+    fun `accepted Git auto fit reacts to expansion with accepted limits`() = verifyAcceptedAutoFit()
+
+    @Test
+    fun `an ordinary licensed Git Apply can replace a previous suspension`() =
+        verifyAcceptedAutoFit(afterSuspension = true)
+
+    private fun verifyAcceptedAutoFit(afterSuspension: Boolean = false) {
         SwingUtilities.invokeAndWait {
             every { LicenseChecker.isLicensedOrGrace() } returns true
             val fixture = createAutoFitFixture()
@@ -597,6 +603,11 @@ class GitPanelAutoFitManagerTest {
             fixture.splitter.proportion = 0.62f
             val settings = WorkspaceWidth(PanelWidthMode.AUTO_FIT.name, minimum = 200, maximum = 420, fixed = 300)
 
+            if (afterSuspension) {
+                val suspended = settings.copy(mode = PanelWidthMode.DEFAULT.name)
+                fixture.manager.acceptWidth(suspended, confirmedLicense = false)
+                assertEquals(1, fixture.manager.prepareWidths(settings).size)
+            }
             fixture.manager.acceptWidth(settings)
             assertEquals(0.62f, fixture.splitter.proportion)
 

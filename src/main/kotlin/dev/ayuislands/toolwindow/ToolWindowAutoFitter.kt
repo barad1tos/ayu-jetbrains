@@ -103,7 +103,7 @@ class ToolWindowAutoFitter(
         confirmedLicense: Boolean? = null,
         measureRows: (JTree) -> Int = AutoFitCalculator::measureTreeMaxRowWidth,
     ): DockedWidthOwner.Checkpoint? =
-        dockedWidth.prepare(canApply = { !isApplying && (confirmedLicense ?: isWidthLicensed()) }) { window ->
+        dockedWidth.prepare(canApply = { !isApplying && (confirmedLicense ?: canApply()) }) { window ->
             when (PanelWidthMode.fromString(settings.mode)) {
                 PanelWidthMode.DEFAULT -> null
                 PanelWidthMode.FIXED -> settings.fixed
@@ -227,7 +227,7 @@ class ToolWindowAutoFitter(
         settings: WorkspaceWidth,
         confirmedLicense: Boolean? = null,
     ) {
-        acceptedWidth = AcceptedWorkspaceWidth(settings, confirmedLicense ?: acceptedWidth?.confirmedLicense)
+        acceptedWidth = AcceptedWorkspaceWidth(settings, confirmedLicense)
         debounceTimer.stop()
         if (acceptedMode() == PanelWidthMode.AUTO_FIT && isWidthLicensed()) {
             findTree(currentWidthWindow()?.contentManagerIfCreated)?.let(::bindExpansionListener)

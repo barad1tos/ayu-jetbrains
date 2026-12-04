@@ -95,7 +95,7 @@ class GitPanelAutoFitManager(
         confirmedLicense: Boolean? = null,
     ) {
         if (isClosed()) return
-        acceptedWidth = AcceptedWorkspaceWidth(settings, confirmedLicense ?: acceptedWidth?.confirmedLicense)
+        acceptedWidth = AcceptedWorkspaceWidth(settings, confirmedLicense)
         debounceTimer.stop()
         if (PanelWidthMode.fromString(settings.mode) == PanelWidthMode.AUTO_FIT && isWidthLicensed()) {
             installExpansionListeners(onlyExisting = true)
@@ -171,7 +171,7 @@ class GitPanelAutoFitManager(
         settings: WorkspaceWidth,
         confirmedLicense: Boolean? = null,
     ): List<GitSplitterWidth.Geometry> {
-        val canPrepare = { !isClosed() && (confirmedLicense ?: isWidthLicensed()) }
+        val canPrepare = { !isClosed() && (confirmedLicense ?: LicenseChecker.isLicensedOrGrace()) }
         if (!canPrepare()) return emptyList()
         val mode = PanelWidthMode.fromString(settings.mode)
         if (mode == PanelWidthMode.DEFAULT) return emptyList()

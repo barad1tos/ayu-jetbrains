@@ -352,7 +352,8 @@ class DockedToolWindowWidthTest {
     }
 
     @Test
-    fun `Workspace journals the Commit width and restores it on abort`() = verifyJournaledWidth(WorkspaceSurface.COMMIT)
+    fun `Workspace journals Commit width after a suspension and restores it on abort`() =
+        verifyJournaledWidth(WorkspaceSurface.COMMIT)
 
     @Test
     fun `Workspace journals the Project width and preserves a later manual resize`() =
@@ -488,6 +489,11 @@ class DockedToolWindowWidthTest {
         val previousWidth = withContext(edt) { dock.width }
         val nativeField = if (isProject) "WIDTH_LAST_SIZE" else "WIDTH_FIRST_SIZE"
         try {
+            if (!isProject && !licenseChange) {
+                val settings = StudioWorkspaceEditing.settings(before.shared.workspace).commit
+                val suspended = settings.copy(mode = PanelWidthMode.DEFAULT.name)
+                withContext(edt) { targets.commits.single().acceptWidth(suspended, confirmedLicense = false) }
+            }
             val baseLease = mockk<StudioApplyLease>()
             val leases =
                 StudioApplyLeases(acquire = { baseLease }, recover = { _, _ -> null }).withWorkspaceEffects(
