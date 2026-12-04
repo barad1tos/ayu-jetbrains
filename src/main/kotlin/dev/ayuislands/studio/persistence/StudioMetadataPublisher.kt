@@ -25,7 +25,15 @@ internal class StudioMetadataPublisher(
         document: StudioDocument,
         target: StudioTarget,
         publish: StatePublication = ::publishImmediately,
-    ): Submission<StudioDocument> {
+    ): Submission<StudioDocument> = write(revision, document, target, publish) { it }
+
+    fun <T> write(
+        revision: Long,
+        document: StudioDocument,
+        target: StudioTarget,
+        publish: StatePublication,
+        accepted: (StudioDocument) -> T,
+    ): Submission<T> {
         val recovery = RecoveryPlan(target, StudioList(emptyList()), purpose = RecoveryPurpose.Metadata)
         val prepared = store.prepare(revision, document, recovery)
         if (prepared is PrepareResult.Rejected) {
@@ -36,7 +44,7 @@ internal class StudioMetadataPublisher(
         return when (val result = store.commit(token, document.runtime, publish)) {
             is CommitResult.Committed ->
                 if (store.finishAccepted(token) == JournalResult.Acknowledged) {
-                    Submission.Admitted(result.document)
+                    Submission.Admitted(accepted(result.document))
                 } else {
                     pending
                 }

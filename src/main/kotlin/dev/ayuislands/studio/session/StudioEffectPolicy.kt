@@ -20,9 +20,17 @@ import dev.ayuislands.studio.model.TargetPresence
 
 /** Projects accepted values onto existing effect owners without accessing any native state. */
 internal object StudioEffectPolicy {
-    fun focusRoute(appearance: AppearanceSnapshot): StudioEffectRoute =
+    fun focusRoute(appearance: AppearanceSnapshot): StudioEffectRoute = editorRoute(appearance, StudioDomain.entries)
+
+    fun entitlementRoute(appearance: AppearanceSnapshot): StudioEffectRoute =
+        editorRoute(appearance, StudioDomain.entries - StudioDomain.FONT)
+
+    private fun editorRoute(
+        appearance: AppearanceSnapshot,
+        domains: List<StudioDomain>,
+    ): StudioEffectRoute =
         StudioEffectRoute(
-            owners = StudioList(StudioDomain.entries.map(::owner).sorted()),
+            owners = StudioList(domains.map(::owner).sorted()),
             glow =
                 StudioGlowSelection(
                     fields = StudioList(appearance.glow.records.map { FieldAddress(it.key) }),

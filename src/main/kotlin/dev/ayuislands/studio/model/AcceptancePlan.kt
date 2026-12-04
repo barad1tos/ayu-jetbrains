@@ -6,7 +6,7 @@ import dev.ayuislands.rotation.RotationIntent
 import dev.ayuislands.rotation.RotationResumePlan
 import dev.ayuislands.rotation.RuntimeOwner
 
-internal enum class AcceptanceTrigger { USER_APPLY, FOCUS_HANDOFF }
+internal enum class AcceptanceTrigger { USER_APPLY, FOCUS_HANDOFF, ENTITLEMENT_CHANGE }
 
 internal sealed interface AcceptancePlan {
     data object NoChanges : AcceptancePlan

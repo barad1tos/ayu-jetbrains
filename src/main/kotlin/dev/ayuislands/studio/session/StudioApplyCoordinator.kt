@@ -12,6 +12,7 @@ import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.model.StudioSessionRecord
 import dev.ayuislands.studio.persistence.CommitResolution
@@ -25,6 +26,7 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.StudioMetadataPublisher
 import dev.ayuislands.studio.persistence.StudioProjectStore
 import dev.ayuislands.studio.persistence.publishImmediately
 import dev.ayuislands.studio.persistence.recoveryPlanFor
@@ -71,6 +73,7 @@ internal class StudioApplyCoordinator(
 ) {
     val projects = StudioProjectStore(store, queue, ioDispatcher)
     val liveSettings = StudioLiveSessions()
+    private val metadata = StudioMetadataPublisher(store)
     private val admission =
         StudioSubmitAdmission(
             store,
@@ -119,6 +122,34 @@ internal class StudioApplyCoordinator(
             beforeAdmission = { settlePrior(request, operation) },
         )
 
+    /** Accepts a change for the retained editor target using the latest in-memory observation. */
+    suspend fun submitEntitlement(
+        operation: UUID,
+        observe: () -> StudioEntitlementObservation?,
+    ): Submission<ApplyExecution> =
+        queue.withLock {
+            settlePrior(null, operation)?.let { return@withLock it }
+            val loaded = withContext(ioDispatcher) { metadata.load() }
+            if (loaded !is StoreLoad.Ready) return@withLock checkNotNull(blockedSubmission(loaded))
+            val observed = observe() ?: return@withLock Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            val plan = planEntitlementChange(loaded.document, observed, operation)
+            plan.submitAutomatic { commit ->
+                val qualifies = qualifyEntitlement(commit, observed, observe)
+                if (commit.route.owners.isEmpty()) {
+                    withContext(ioDispatcher) {
+                        metadata.write(
+                            commit.lease.documentRevision,
+                            commit.document,
+                            commit.target,
+                            publish = { replace -> qualifies() && publishImmediately(replace) },
+                        ) { accepted -> ApplyExecution(ApplySettlement.Accepted(accepted), failure = null) }
+                    }
+                } else {
+                    Submission.Admitted(execute(null, operation, commit, qualifies))
+                }
+            }
+        }
+
     /** Reproject accepted appearance. The context reader returns the latest in-memory observation. */
     suspend fun submitFocus(
         previous: RotationReadbackContext,
@@ -135,15 +166,10 @@ internal class StudioApplyCoordinator(
             if (latest == null || !latest.matchesFocusLease(incoming)) {
                 return@withLock Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
             }
-            when (val plan = planFocusHandoff(loaded.document, previous, latest, operation, limitations)) {
-                AcceptancePlan.NoChanges -> Submission.NoChanges
-                is AcceptancePlan.Blocked -> Submission.Blocked(plan.reason)
-                is AcceptancePlan.Commit -> {
-                    val execution = execute(null, operation, plan, qualifyFocus(plan.document, latest, readContext))
-                    if (execution.settlement is ApplySettlement.Finished) outcomes.remove(operation)
-                    Submission.Admitted(execution)
-                }
-                is AcceptancePlan.Review -> error("A focus handoff has no editable draft")
+            val plan = planFocusHandoff(loaded.document, previous, latest, operation, limitations)
+            plan.submitAutomatic { commit ->
+                val qualifies = qualifyFocus(commit.document, latest, readContext)
+                Submission.Admitted(execute(null, operation, commit, qualifies))
             }
         }
 
@@ -297,53 +323,53 @@ internal class StudioApplyCoordinator(
         request: ApplyRequest?,
         operation: UUID,
         plan: AcceptancePlan.Commit,
-        hasFocus: (() -> Boolean)? = null,
-    ): ApplyExecution =
-        try {
-            when (val prepared = rotationApply.prepare(plan, operation)) {
-                is RotationApplyPreparation.Blocked -> {
-                    val failure = rotationFailure(prepared.reason)
-                    record(request, operation, ApplyExecution(ApplySettlement.NotAccepted, failure))
+        qualifyTarget: (() -> Boolean)? = null,
+    ): ApplyExecution {
+        val execution =
+            try {
+                when (val prepared = rotationApply.prepare(plan, operation)) {
+                    is RotationApplyPreparation.Blocked -> {
+                        val failure = rotationFailure(prepared.reason)
+                        record(request, operation, ApplyExecution(ApplySettlement.NotAccepted, failure))
+                    }
+                    is RotationApplyPreparation.Ready -> {
+                        val admitted = prepared.plan
+                        val work =
+                            withContext(NonCancellable) {
+                                val native = leases.acquire(admitted)
+                                val lease =
+                                    if (qualifyTarget == null) native else QualifiedApplyLease(native, qualifyTarget)
+                                val purpose = admitted.trigger.recoveryPurpose(operation)
+                                ActiveApply(request, operation, admitted, lease, purpose).also { activeApply = it }
+                            }
+                        work.failure = apply(work)
+                        settle(work)
+                    }
                 }
-                is RotationApplyPreparation.Ready -> {
-                    val admitted = prepared.plan
-                    val work =
-                        withContext(NonCancellable) {
-                            val native = leases.acquire(admitted)
-                            val lease = if (hasFocus != null) FocusApplyLease(native, hasFocus) else native
-                            val purpose =
-                                when (admitted.trigger) {
-                                    AcceptanceTrigger.FOCUS_HANDOFF ->
-                                        RecoveryPurpose.ContextHandoff(operation, RotationHandoffKind.FOCUS)
-                                    AcceptanceTrigger.USER_APPLY -> RecoveryPurpose.UserAcceptance
-                                }
-                            ActiveApply(request, operation, admitted, lease, purpose).also { activeApply = it }
-                        }
-                    work.failure = apply(work)
-                    settle(work)
+            } catch (cancelled: CancellationException) {
+                withContext(NonCancellable) {
+                    val pending = activeApply as? ActiveApply
+                    if (pending == null) {
+                        record(request, operation, ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.Cancelled))
+                    } else {
+                        pending.failure = ApplyFailure.Cancelled
+                        settleCancelled(pending)
+                    }
                 }
-            }
-        } catch (cancelled: CancellationException) {
-            withContext(NonCancellable) {
+                throw cancelled
+            } catch (failure: RuntimeException) {
                 val pending = activeApply as? ActiveApply
+                val problem = ApplyFailure.Native(failure)
                 if (pending == null) {
-                    record(request, operation, ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.Cancelled))
+                    record(request, operation, ApplyExecution(ApplySettlement.NotAccepted, problem))
                 } else {
-                    pending.failure = ApplyFailure.Cancelled
-                    settleCancelled(pending)
+                    pending.failure = problem
+                    settle(pending)
                 }
             }
-            throw cancelled
-        } catch (failure: RuntimeException) {
-            val pending = activeApply as? ActiveApply
-            val problem = ApplyFailure.Native(failure)
-            if (pending == null) {
-                record(request, operation, ApplyExecution(ApplySettlement.NotAccepted, problem))
-            } else {
-                pending.failure = problem
-                settle(pending)
-            }
-        }
+        if (request == null && execution.settlement is ApplySettlement.Finished) outcomes.remove(operation)
+        return execution
+    }
 
     private suspend fun apply(active: ActiveApply): ApplyFailure? {
         if (!qualifies(active.lease)) return ApplyFailure.LeaseLost
@@ -352,7 +378,7 @@ internal class StudioApplyCoordinator(
                 is PrepareResult.Prepared -> result.journal
                 is PrepareResult.Rejected -> return ApplyFailure.Prepare(result.issue)
             }
-        val work = bind(active, journal)
+        val work = active.bind(journal, store, owners, ioDispatcher)
         owners.applyQualified(work, active.lease)?.let { return it }
         if (active.plan.route.themeChoice != null) {
             check(work.journal.receipts.any { StudioSystemThemeReceipt.owns(it) && it.status == RestoreStatus.OWNED }) {
@@ -438,7 +464,8 @@ internal class StudioApplyCoordinator(
             if (!qualifies(lease)) return@withContext ApplyFailure.LeaseLost
             val committed =
                 store.commit(token, runtime) { replace ->
-                    if ((lease as? FocusApplyLease)?.hasFocus?.invoke() == false) false else publishImmediately(replace)
+                    val qualifies = (lease as? QualifiedApplyLease)?.qualifyTarget?.invoke() != false
+                    if (qualifies) publishImmediately(replace) else false
                 }
             when (committed) {
                 is CommitResult.Committed -> null
@@ -549,7 +576,7 @@ internal class StudioApplyCoordinator(
             ) {
                 return ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed)
             }
-            bind(work, journal)
+            work.bind(journal, store, owners, ioDispatcher)
             return checkNotNull(work.settlement).settle()
         }
         return try {
@@ -561,15 +588,6 @@ internal class StudioApplyCoordinator(
             currentCoroutineContext().ensureActive()
             ApplySettlement.RecoveryRequired(SettlementProblem.Release(failure))
         }
-    }
-
-    private fun bind(
-        active: ActiveApply,
-        journal: PendingJournal,
-    ): StudioOwnerWork {
-        val work = StudioOwnerWork(journal)
-        active.settlement = StudioApplySettlement(store, owners, ioDispatcher, work, release = active.lease::release)
-        return work
     }
 
     private fun record(
@@ -597,6 +615,17 @@ internal class StudioApplyCoordinator(
     ) : ActiveOperation {
         override var failure: ApplyFailure? = null
         override var settlement: StudioApplySettlement? = null
+
+        fun bind(
+            journal: PendingJournal,
+            store: StudioAppearanceStore,
+            owners: StudioOwnerJournal,
+            ioDispatcher: CoroutineDispatcher,
+        ): StudioOwnerWork {
+            val work = StudioOwnerWork(journal)
+            settlement = StudioApplySettlement(store, owners, ioDispatcher, work, release = lease::release)
+            return work
+        }
     }
 
     private class ActiveRotation(
@@ -659,11 +688,11 @@ internal class StudioApplyCoordinator(
     )
 }
 
-private class FocusApplyLease(
+private class QualifiedApplyLease(
     private val native: StudioApplyLease,
-    val hasFocus: () -> Boolean,
+    val qualifyTarget: () -> Boolean,
 ) : StudioApplyLease by native {
-    override suspend fun qualifies(): Boolean = native.qualifies() && hasFocus()
+    override suspend fun qualifies(): Boolean = native.qualifies() && qualifyTarget()
 }
 
 private suspend fun StudioOwnerJournal.applyQualified(
@@ -695,6 +724,23 @@ private fun ApplyFailure?.canRetryRotation(): Boolean =
         else -> false
     }
 
+private suspend fun AcceptancePlan.submitAutomatic(
+    execute: suspend (AcceptancePlan.Commit) -> Submission<ApplyExecution>,
+): Submission<ApplyExecution> =
+    when (this) {
+        AcceptancePlan.NoChanges -> Submission.NoChanges
+        is AcceptancePlan.Blocked -> Submission.Blocked(reason)
+        is AcceptancePlan.Commit -> execute(this)
+        is AcceptancePlan.Review -> error("An automatic appearance change has no editable draft")
+    }
+
+private fun AcceptanceTrigger.recoveryPurpose(operation: UUID): RecoveryPurpose =
+    when (this) {
+        AcceptanceTrigger.USER_APPLY -> RecoveryPurpose.UserAcceptance
+        AcceptanceTrigger.FOCUS_HANDOFF -> RecoveryPurpose.ContextHandoff(operation, RotationHandoffKind.FOCUS)
+        AcceptanceTrigger.ENTITLEMENT_CHANGE -> RecoveryPurpose.NativeChange(operation, StudioNativeChange.Appearance)
+    }
+
 internal fun PendingJournal.applyRecoveryId(): UUID? {
     val operation =
         try {
@@ -711,6 +757,8 @@ private fun PendingJournal.matchesApplyRecovery(operation: UUID): Boolean {
         RecoveryPurpose.UserAcceptance -> true
         is RecoveryPurpose.RotationStep -> purpose.operationId == operation
         is RecoveryPurpose.ContextHandoff -> purpose.operationId == operation
+        is RecoveryPurpose.NativeChange ->
+            purpose.operationId == operation && purpose.change == StudioNativeChange.Appearance
         else -> false
     }
 }
