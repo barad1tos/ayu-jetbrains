@@ -2,49 +2,18 @@ package dev.ayuislands.accent
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.extensions.PluginId
-import dev.ayuislands.AyuPlugin
 import dev.ayuislands.integration.IntegrationOutcome
 import dev.ayuislands.integration.IntegrationOwnership
 import dev.ayuislands.integration.captureFailure
-import dev.ayuislands.integration.invokeNative
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
-import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
 
 private val log = logger<CodeGlanceProIntegration>()
 
-/**
- * CodeGlance Pro integration helper. Owns the reflection chain that talks
- * to BOTH CGP classes the integration depends on:
- *
- *   - `com.nasller.codeglance.config.CodeGlanceConfigService` — app-scoped
- *     service, looked up via `ApplicationManager.getService(...)`.
- *     `getState()` returns the cached state object below.
- *   - `com.nasller.codeglance.config.CodeGlanceConfig` — the state value
- *     class whose `<init>` bytecode supplies the documented viewport
- *     defaults this object pins ([CGP_DEFAULT_VIEWPORT_COLOR] /
- *     [CGP_DEFAULT_VIEWPORT_BORDER_COLOR] /
- *     [CGP_DEFAULT_VIEWPORT_BORDER_THICKNESS]). Re-verifying the defaults
- *     runs `javap` against `CodeGlanceConfig.class` specifically — a
- *     future maintainer who bumps the CGP version must target the state
- *     class, not the service class.
- *
- * Extracted from [AccentApplicator] to keep that object below the detekt
- * `TooManyFunctions` threshold. The cross-object test seam
- * ([AccentApplicator.codeGlanceProRevertHook] +
- * [AccentApplicator.resetCodeGlanceProRevertHookForTests]) stays on
- * [AccentApplicator] because source-regex tests bind those names there.
- *
- * Pattern G — apply/revert symmetry: every write path
- * ([syncCodeGlanceProViewport]) has a paired revert
- * ([revertCodeGlanceProViewport]) so a theme switch / license loss closes
- * the same surface that an apply opened.
- */
+/** Owns and restores the viewport changes applied by Ayu. */
 internal object CodeGlanceProIntegration {
-    private const val CGP_RESOLUTION_FAILED = "method resolution failed"
+    private const val CGP_RESOLUTION_FAILED = "viewport access failed"
     private const val CGP_SYNC_FAILED = "sync failed"
     private const val CGP_RESTORE_FAILED = "restore failed"
     private const val AYU_BORDER_THICKNESS = 1
@@ -78,86 +47,7 @@ internal object CodeGlanceProIntegration {
     internal const val CGP_DEFAULT_VIEWPORT_BORDER_COLOR = "A0A0A0"
     internal const val CGP_DEFAULT_VIEWPORT_BORDER_THICKNESS = 0
 
-    internal data class CgpMethods(
-        val service: Any,
-        val getState: Method,
-        val viewport: CgpViewportMethods,
-    )
-
-    internal data class CgpViewportMethods(
-        val getColor: Method,
-        val getBorder: Method,
-        val getThickness: Method,
-        val setColor: Method,
-        val setBorder: Method,
-        val setThickness: Method,
-    )
-
-    // Cached CodeGlance Pro reflection objects (resolved once per session)
-    @Volatile private var cgpMethods: CgpMethods? = null
-
-    @Volatile private var cgpMethodsResolved = false
-
-    @Volatile private var cgpResolutionFailure: Throwable? = null
-
     private val receipts = IntegrationReceipts<CgpCheckpoint>()
-
-    private fun resolveCgpMethods() {
-        if (cgpMethodsResolved) return
-        cgpMethodsResolved = true
-
-        try {
-            val pluginId = PluginId.getId("com.nasller.CodeGlancePro")
-            val cgpPlugin = AyuPlugin.findLoadedPlugin(pluginId) ?: return
-            val cgpClassLoader = cgpPlugin.pluginClassLoader ?: return
-
-            val serviceClass =
-                Class.forName(
-                    "com.nasller.codeglance.config.CodeGlanceConfigService",
-                    true,
-                    cgpClassLoader,
-                )
-
-            val service = resolveApplicationService(serviceClass) ?: return
-
-            val getState = service.javaClass.getMethod("getState")
-            val config = invokeNative { getState.invoke(service) } ?: return
-            val configClass = config.javaClass
-            val viewport =
-                CgpViewportMethods(
-                    getColor = configClass.getMethod("getViewportColor"),
-                    getBorder = configClass.getMethod("getViewportBorderColor"),
-                    getThickness = configClass.getMethod("getViewportBorderThickness"),
-                    setColor = configClass.getMethod("setViewportColor", String::class.java),
-                    setBorder = configClass.getMethod("setViewportBorderColor", String::class.java),
-                    setThickness = configClass.getMethod("setViewportBorderThickness", Int::class.java),
-                )
-            cgpMethods =
-                CgpMethods(
-                    service = service,
-                    getState = getState,
-                    viewport = viewport,
-                )
-        } catch (exception: ReflectiveOperationException) {
-            cgpResolutionFailure = exception
-            log.warn(
-                "CodeGlance Pro $CGP_RESOLUTION_FAILED (reflective lookup, " +
-                    "CGP plugin API change suspected): " +
-                    "${exception.javaClass.simpleName}: ${exception.message}",
-            )
-        } catch (exception: RuntimeException) {
-            if (exception.isAccentCancellation()) {
-                cgpMethodsResolved = false
-                throw exception
-            }
-            cgpResolutionFailure = exception
-            log.warn(
-                "CodeGlance Pro $CGP_RESOLUTION_FAILED (unexpected runtime error " +
-                    "during method resolution): " +
-                    "${exception.javaClass.simpleName}: ${exception.message}",
-            )
-        }
-    }
 
     /**
      * Push [accentHex] into CGP's app-scoped `CodeGlanceConfigService` cache so
@@ -186,14 +76,7 @@ internal object CodeGlanceProIntegration {
         }
         resolveSyncGate(state, context)?.let { return it }
 
-        resolveCgpMethods()
-        val resolutionFailure = cgpResolutionFailure
-        if (resolutionFailure != null) {
-            resetReflectionCache()
-            return IntegrationOutcome.Failed(CGP_RESOLUTION_FAILED, resolutionFailure)
-        }
-        val access = resolvedAccess() ?: return IntegrationOutcome.Skipped
-        return syncResolvedViewport(state, access, accentHex.removePrefix("#"))
+        return withViewport { access -> syncResolvedViewport(state, access, accentHex.removePrefix("#")) }
     }
 
     private fun resolveSyncGate(
@@ -252,11 +135,6 @@ internal object CodeGlanceProIntegration {
             state.cgpOwnership = IntegrationOwnership.OWNED.name
             log.info("CodeGlance Pro viewport color synced to $color")
             return IntegrationOutcome.Applied
-        } catch (exception: InvocationTargetException) {
-            val cause = exception.cause ?: exception
-            return failedOutcome(CGP_SYNC_FAILED, cause)
-        } catch (exception: ReflectiveOperationException) {
-            return failedOutcome(CGP_SYNC_FAILED, exception)
         } catch (exception: RuntimeException) {
             return failedOutcome(CGP_SYNC_FAILED, exception)
         }
@@ -286,14 +164,15 @@ internal object CodeGlanceProIntegration {
 
         restoreWithHook(state, base)?.let { return it }
 
-        resolveCgpMethods()
-        val resolutionFailure = cgpResolutionFailure
-        if (resolutionFailure != null) {
-            resetReflectionCache()
-            return IntegrationOutcome.Failed(CGP_RESOLUTION_FAILED, resolutionFailure)
-        }
-        val access = resolvedAccess() ?: return IntegrationOutcome.Skipped
+        return withViewport { access -> restoreViewport(state, access, base, applied) }
+    }
 
+    private fun restoreViewport(
+        state: AyuIslandsState,
+        access: CgpAccess,
+        base: CgpViewport,
+        applied: CgpViewport,
+    ): IntegrationOutcome {
         return try {
             val current = access.readViewport()
             if (current != applied) {
@@ -306,11 +185,6 @@ internal object CodeGlanceProIntegration {
             clearOwnership(state)
             log.info("CodeGlance Pro viewport restored to its pre-Ayu values")
             IntegrationOutcome.Restored
-        } catch (exception: InvocationTargetException) {
-            val cause = exception.cause ?: exception
-            failedOutcome(CGP_RESTORE_FAILED, cause)
-        } catch (exception: ReflectiveOperationException) {
-            failedOutcome(CGP_RESTORE_FAILED, exception)
         } catch (exception: RuntimeException) {
             failedOutcome(CGP_RESTORE_FAILED, exception)
         }
@@ -346,12 +220,7 @@ internal object CodeGlanceProIntegration {
                 CgpCheckpoint(
                     state = state,
                     isCurrent = { AyuIslandsSettings.getInstance().state === state },
-                    isTarget = { access ->
-                        val methods = cgpMethods
-                        methods != null &&
-                            resolveApplicationService(methods.service.javaClass) === methods.service &&
-                            access.isTarget(invokeNative { methods.getState.invoke(methods.service) })
-                    },
+                    isTarget = { access -> access.isTarget(currentViewport()) },
                     retainReceipt = receipts::retain,
                 )
             },
@@ -359,19 +228,15 @@ internal object CodeGlanceProIntegration {
             action = action,
         )
 
-    private fun resolvedAccess(): CgpAccess? {
-        val methods = cgpMethods ?: return null
-        val config = invokeNative { methods.getState.invoke(methods.service) } ?: return null
-        val viewport = methods.viewport
-        return CgpAccess(
-            config = config,
-            getColor = viewport.getColor,
-            getBorder = viewport.getBorder,
-            getThickness = viewport.getThickness,
-            setColor = viewport.setColor,
-            setBorder = viewport.setBorder,
-            setThickness = viewport.setThickness,
-        ).also { it.checkpoint = receipts.current }
+    private fun withViewport(action: (CgpAccess) -> IntegrationOutcome): IntegrationOutcome {
+        val native =
+            try {
+                currentViewport()
+            } catch (failure: RuntimeException) {
+                return failedOutcome(CGP_RESOLUTION_FAILED, failure)
+            } ?: return IntegrationOutcome.Skipped
+        val access = CgpAccess(native).also { it.checkpoint = receipts.current }
+        return action(access)
     }
 
     private fun handleSyncRollback(
@@ -428,13 +293,7 @@ internal object CodeGlanceProIntegration {
             return IntegrationOutcome.Skipped
         }
 
-        resolveCgpMethods()
-        val resolutionFailure = cgpResolutionFailure
-        if (resolutionFailure != null) {
-            return IntegrationOutcome.Failed(CGP_RESOLUTION_FAILED, resolutionFailure)
-        }
-        val access = resolvedAccess() ?: return IntegrationOutcome.Skipped
-        return recoverPendingViewport(state, access) ?: IntegrationOutcome.Restored
+        return withViewport { access -> recoverPendingViewport(state, access) ?: IntegrationOutcome.Restored }
     }
 
     private fun restoreWithHook(
@@ -450,28 +309,10 @@ internal object CodeGlanceProIntegration {
             failedOutcome(CGP_RESTORE_FAILED, exception)
         }
     }
-
-    @org.jetbrains.annotations.TestOnly
-    internal fun seedReflectionMethods(methods: CgpMethods) {
-        cgpMethods = methods
-        cgpMethodsResolved = true
-        cgpResolutionFailure = null
-    }
-
-    /** Invalidates a failed reflection chain so the next reconciliation resolves it again. */
-    internal fun resetReflectionCache() {
-        cgpMethods = null
-        cgpMethodsResolved = false
-        cgpResolutionFailure = null
-    }
 }
 
-private fun resolveApplicationService(serviceClass: Class<*>): Any? {
-    // Reuse the existing public service lookup for dynamic CGP classes.
-    val application = ApplicationManager.getApplication()
-    val getService = application.javaClass.getMethod("getService", Class::class.java)
-    return invokeNative { getService.invoke(application, serviceClass) }
-}
+private fun currentViewport(): CgpViewportAccess? =
+    ApplicationManager.getApplication()?.getService(CgpViewportProvider::class.java)?.current()
 
 private fun failedOutcome(
     operation: String,
@@ -562,27 +403,28 @@ internal data class ViewportWriteFailure(
     val isRolledBack: Boolean,
 )
 
-internal data class CgpAccess(
-    val config: Any,
-    val getColor: Method,
-    val getBorder: Method,
-    val getThickness: Method,
-    val setColor: Method,
-    val setBorder: Method,
-    val setThickness: Method,
+internal fun interface CgpViewportProvider {
+    fun current(): CgpViewportAccess?
+}
+
+internal interface CgpViewportAccess {
+    val service: Any
+    val config: Any
+
+    fun readViewport(): CgpViewport
+
+    fun writePart(
+        part: CgpPart,
+        target: CgpViewport,
+    )
+}
+
+internal class CgpAccess(
+    private val native: CgpViewportAccess,
 ) {
     var checkpoint: CgpCheckpoint? = null
 
-    fun readViewport(): CgpViewport =
-        invokeNative {
-            CgpViewport(
-                color = getColor.invoke(config) as? String ?: error("viewportColor getter returned non-string"),
-                border = getBorder.invoke(config) as? String ?: error("viewportBorderColor getter returned non-string"),
-                thickness =
-                    (getThickness.invoke(config) as? Number)?.toInt()
-                        ?: error("viewportBorderThickness getter returned non-number"),
-            )
-        }
+    fun readViewport(): CgpViewport = native.readViewport()
 
     fun writeViewport(viewport: CgpViewport) {
         val receipt = checkpoint
@@ -591,18 +433,13 @@ internal data class CgpAccess(
         }
     }
 
-    fun isTarget(candidate: Any?): Boolean = config === candidate
+    fun isTarget(current: CgpViewportAccess?): Boolean =
+        current != null && native.service === current.service && native.config === current.config
 
     fun writePart(
         part: CgpPart,
         target: CgpViewport,
-    ) {
-        when (part) {
-            CgpPart.COLOR -> setColor.invoke(config, target.color)
-            CgpPart.BORDER -> setBorder.invoke(config, target.border)
-            CgpPart.THICKNESS -> setThickness.invoke(config, target.thickness)
-        }
-    }
+    ) = native.writePart(part, target)
 
     fun writeViewportOrError(viewport: CgpViewport): Throwable? = captureFailure { writeViewport(viewport) }
 

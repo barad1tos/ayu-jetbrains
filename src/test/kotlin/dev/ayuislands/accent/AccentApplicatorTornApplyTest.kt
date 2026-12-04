@@ -1,6 +1,5 @@
 package dev.ayuislands.accent
 
-import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.EditorFactory
@@ -11,7 +10,6 @@ import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.extensions.ExtensionPointName
-import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
@@ -20,8 +18,6 @@ import com.intellij.openapi.wm.StatusBar
 import com.intellij.openapi.wm.WindowManager
 import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.util.messages.MessageBus
-import com.nasller.codeglance.config.CodeGlanceConfig
-import com.nasller.codeglance.config.CodeGlanceConfigService
 import dev.ayuislands.AyuPlugin
 import dev.ayuislands.accent.conflict.ConflictRegistry
 import dev.ayuislands.accent.elements.BracketFadeManager
@@ -1153,7 +1149,6 @@ class AccentApplicatorTornApplyTest {
         unmockkObject(IndentRainbowSync)
         resetIrBindings()
         resetIntegrationReceipts(CodeGlanceProIntegration)
-        CodeGlanceProIntegration.resetReflectionCache()
         mockkObject(LicenseChecker)
         every { LicenseChecker.isLicensedOrGrace() } returns true
         every {
@@ -1163,15 +1158,12 @@ class AccentApplicatorTornApplyTest {
                 .AccentMappingsSettings()
         every { mockApplication.isDispatchThread } answers { SwingUtilities.isEventDispatchThread() }
         val indent = installIrHarness(mockApplication, FakePaletteType.RAINBOW, "user palette", 4)
-        val service = CodeGlanceConfigService()
+        val service = TestCgpService()
         val viewport = service.getState()
         viewport.setViewportColor("123456")
         viewport.setViewportBorderColor("654321")
         viewport.setViewportBorderThickness(3)
-        val plugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        every { plugin.pluginClassLoader } returns service.javaClass.classLoader
-        every { AyuPlugin.findLoadedPlugin(PluginId.getId("com.nasller.CodeGlancePro")) } returns plugin
-        every { mockApplication.getService(CodeGlanceConfigService::class.java) } returns service
+        service.install(mockApplication)
         mockkStatic(EditorFactory::class)
         every { EditorFactory.getInstance() } returns mockk(relaxed = true)
         state.irIntegrationEnabled = true
@@ -1214,7 +1206,6 @@ class AccentApplicatorTornApplyTest {
             AyuEditorSchemeScope.resetClaims()
             resetIrBindings()
             resetIntegrationReceipts(CodeGlanceProIntegration)
-            CodeGlanceProIntegration.resetReflectionCache()
         }
     }
 
@@ -1262,7 +1253,7 @@ class AccentApplicatorTornApplyTest {
 
     private data class NativePipeline(
         val indent: IrHarness,
-        val viewport: CodeGlanceConfig,
+        val viewport: TestCgpViewport,
         val colors: MutableMap<ColorKey, Color?>,
         val attributes: MutableMap<TextAttributesKey, TextAttributes?>,
         val metadata: Properties,
