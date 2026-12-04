@@ -1,13 +1,12 @@
 package dev.ayuislands.integration
 
-import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.Executors
@@ -25,10 +24,15 @@ class StudioPlatformTargetsTest : BasePlatformTestCase() {
                 var focused = true
                 val targets =
                     StudioPlatformTargets(
-                        nativeContext = Dispatchers.EDT,
                         ioDispatcher = io,
-                        openProjects = { open },
-                        focusedProject = { current.takeIf { focused } },
+                        openProjects = {
+                            assertTrue(ApplicationManager.getApplication().isDispatchThread)
+                            open
+                        },
+                        focusedProject = {
+                            assertTrue(ApplicationManager.getApplication().isDispatchThread)
+                            current.takeIf { focused }
+                        },
                     )
 
                 val active = targets.observe(target)
