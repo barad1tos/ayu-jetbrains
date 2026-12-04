@@ -13,14 +13,16 @@ import javax.swing.SwingUtilities
 /** Retains the exact side of a docked splitter until the width change has settled. */
 internal class DockedWidthOwner(
     private val current: () -> ToolWindow?,
-    private val canApply: () -> Boolean,
 ) {
     // The transaction holds legacy writes even after a manual resize takes ownership.
     private var held: Checkpoint? = null
 
     val isRetained: Boolean get() = held != null
 
-    fun prepare(desiredWidth: (ToolWindow) -> Int?): Checkpoint? {
+    fun prepare(
+        canApply: () -> Boolean,
+        desiredWidth: (ToolWindow) -> Int?,
+    ): Checkpoint? {
         checkEdt()
         check(!isRetained) { "Docked width recovery must settle before capture" }
         if (!canApply()) return null
@@ -34,7 +36,7 @@ internal class DockedWidthOwner(
         if (before <= 0 || visibleWidth <= 0) return null
         val planned = slot.limit(visibleWidth + (desired - contentWidth))
         if (planned == before || slot.limit(before) != before) return null
-        return Checkpoint(window, slot, before, planned, visibleWidth)
+        return Checkpoint(window, slot, before, planned, visibleWidth, canApply)
     }
 
     internal inner class Checkpoint internal constructor(
@@ -43,6 +45,7 @@ internal class DockedWidthOwner(
         val before: Int,
         val planned: Int,
         private val visibleWidth: Int,
+        private val canApply: () -> Boolean,
     ) : AccentCheckpoint {
         private var expected = before
         private var writing = false

@@ -79,6 +79,12 @@ internal data class WorkspaceWidth(
     val fixed: Int,
 )
 
+/** Runtime width settings and the entitlement confirmed with them. */
+internal data class AcceptedWorkspaceWidth(
+    val settings: WorkspaceWidth,
+    val confirmedLicense: Boolean?,
+)
+
 internal data class WorkspacePaths(
     val mode: String?,
     val minimum: Int,

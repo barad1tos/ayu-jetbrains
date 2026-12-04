@@ -13,6 +13,7 @@ import dev.ayuislands.editor.EditorScrollbarWrite
 import dev.ayuislands.editor.ScrollbarSize
 import dev.ayuislands.gitpanel.GitPanelAutoFitManager
 import dev.ayuislands.gitpanel.GitSplitterWidth
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.projectview.ProjectRootRendererOwner
 import dev.ayuislands.projectview.ProjectScrollbarOwner
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
@@ -22,7 +23,9 @@ import dev.ayuislands.settings.WorkspacePathField
 import dev.ayuislands.settings.WorkspaceSettings
 import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceToggle
+import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
@@ -407,10 +410,11 @@ internal class StudioWorkspaceOperation private constructor(
         private fun rawProperty(value: String?): RawValue = value?.let(RawValue::Text) ?: RawValue.Null
     }
 
-    private class ReceiptContext(
-        private val owner: String,
+    internal class ReceiptContext(
+        transactionId: String,
         private val process: StudioProcess,
     ) {
+        private val owner = StudioWorkspaceReceipts.ownerToken(transactionId)
         val tokens = StudioNativeTokens(owner)
 
         fun receipt(
@@ -438,9 +442,9 @@ internal class StudioWorkspaceOperation private constructor(
         suspend fun capture(
             targets: Targets,
             selection: StudioWorkspaceSelection,
-            process: StudioProcess,
-            transactionId: String,
+            context: ReceiptContext,
             nativeDispatcher: CoroutineDispatcher,
+            confirmedLicense: Boolean?,
         ): StudioOwnerOperation? {
             val vertical = selected(selection, WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR)
             val horizontal = selected(selection, WorkspaceToggle.EDITOR_HORIZONTAL_SCROLLBAR)
@@ -464,7 +468,7 @@ internal class StudioWorkspaceOperation private constructor(
                                 .mapNotNull { it.prepareScrollbar(hide) }
                                 .map(::ProjectCheckpoint)
                         }.orEmpty()
-                val roots = hideRoot?.let { captureRootDisplay(targets.projects, it) }.orEmpty()
+                val roots = hideRoot?.let { captureRootDisplay(targets.projects, it, confirmedLicense) }.orEmpty()
                 val renderers =
                     if (selection.isCommitRendererSelected) captureCommitRenderers(targets, selection) else emptyMap()
                 val checkpoints =
@@ -473,10 +477,9 @@ internal class StudioWorkspaceOperation private constructor(
                         addAll(projects)
                         addAll(roots)
                         addAll(renderers.values.map(::CommitRendererCheckpoint))
-                        addAll(captureWidths(targets, selection, renderers))
+                        addAll(captureWidths(targets, selection, renderers, confirmedLicense))
                     }
                 if (checkpoints.isEmpty()) return@withContext null
-                val context = ReceiptContext(StudioWorkspaceReceipts.ownerToken(transactionId), process)
                 val captured = checkpoints.flatMap { it.evidence(context) }
                 StudioWorkspaceOperation(checkpoints, context.tokens, nativeDispatcher, captured)
             }
@@ -498,21 +501,28 @@ internal class StudioWorkspaceOperation private constructor(
             targets: Targets,
             selection: StudioWorkspaceSelection,
             renderers: Map<CommitPanelAutoFitManager, CommitPathRendererOwner.Checkpoint>,
+            confirmedLicense: Boolean?,
         ): List<WorkspaceCheckpoint> =
             buildList {
                 if (WorkspaceSurface.PROJECT in selection.widths) {
-                    targets.projects.mapNotNullTo(this) {
-                        it.prepareDockedWidth(selection.settings.project)?.let(::DockedWidthCheckpoint)
+                    targets.projects.mapNotNullTo(this) { manager ->
+                        manager
+                            .prepareDockedWidth(selection.settings.project, confirmedLicense)
+                            ?.let(::DockedWidthCheckpoint)
                     }
                 }
                 if (WorkspaceSurface.COMMIT in selection.widths) {
-                    targets.commits.mapNotNullTo(this) {
-                        it.prepareDockedWidth(selection.settings.commit, renderers[it])?.let(::DockedWidthCheckpoint)
+                    targets.commits.mapNotNullTo(this) { manager ->
+                        manager
+                            .prepareDockedWidth(selection.settings.commit, renderers[manager], confirmedLicense)
+                            ?.let(::DockedWidthCheckpoint)
                     }
                 }
                 if (WorkspaceSurface.GIT in selection.widths) {
                     val geometry =
-                        targets.git.flatMap { it.prepareWidths(selection.settings.git) }.distinctBy { it.splitter }
+                        targets.git
+                            .flatMap { it.prepareWidths(selection.settings.git, confirmedLicense) }
+                            .distinctBy { it.splitter }
                     geometry.mapTo(this, ::GitWidthCheckpoint)
                     if (geometry.any { it.key != null }) {
                         GitSplitterWidth
@@ -525,10 +535,13 @@ internal class StudioWorkspaceOperation private constructor(
         private fun captureRootDisplay(
             managers: List<ProjectViewScrollbarManager>,
             hidePath: Boolean,
+            confirmedLicense: Boolean?,
         ): List<WorkspaceCheckpoint> =
             buildList {
                 ProjectViewScrollbarManager.prepareRootPath(managers, hidePath)?.let { add(RootPathCheckpoint(it)) }
-                managers.mapNotNullTo(this) { it.prepareRootRenderer(hidePath)?.let(::RootRendererCheckpoint) }
+                managers.mapNotNullTo(this) { manager ->
+                    manager.prepareRootRenderer(hidePath, confirmedLicense)?.let(::RootRendererCheckpoint)
+                }
             }
 
         private fun selected(
@@ -549,8 +562,15 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
     bindNativeOwner(
         EffectOwner.WORKSPACE,
         acquireOwner = { plan, acquireDelegate ->
+            val confirmedLicense =
+                if (plan.trigger == AcceptanceTrigger.ENTITLEMENT_CHANGE) {
+                    plan.document.runtime.confirmedEntitlement() == LicenseEntitlement.LICENSED
+                } else {
+                    null
+                }
+            val licensed = confirmedLicense ?: isLicensed()
             val selection =
-                StudioWorkspaceProjection.resolve(plan.document.shared.workspace, plan.route.workspace, isLicensed())
+                StudioWorkspaceProjection.resolve(plan.document.shared.workspace, plan.route.workspace, licensed)
             check(selection.addresses.all { isSupportedField(it.field.name) }) {
                 "Workspace Apply requires another native effect"
             }
@@ -560,21 +580,27 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.WORKSPACE) return delegate.capture(owner)
                     val targets = withContext(nativeDispatcher) { observeTargets(plan) }
+                    val context = StudioWorkspaceOperation.ReceiptContext(plan.document.header.transactionId, process)
                     return StudioWorkspaceOperation.capture(
                         targets,
                         selection,
-                        process,
-                        plan.document.header.transactionId,
+                        context,
                         nativeDispatcher,
+                        confirmedLicense,
                     )
                 }
 
                 override suspend fun release(accepted: StudioDocument?) {
                     delegate.release(accepted)
                     if (accepted == null || selection.widths.isEmpty()) return
-                    val settings = StudioWorkspaceEditing.settings(accepted.shared.workspace)
+                    val settings =
+                        if (confirmedLicense != null) {
+                            selection.settings
+                        } else {
+                            StudioWorkspaceEditing.settings(accepted.shared.workspace)
+                        }
                     withContext(nativeDispatcher) {
-                        observeTargets(plan).acceptWidths(selection.widths, settings)
+                        observeTargets(plan).acceptWidths(selection.widths, settings, confirmedLicense)
                     }
                 }
             }
@@ -593,13 +619,14 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
 private fun StudioWorkspaceOperation.Targets.acceptWidths(
     surfaces: Set<WorkspaceSurface>,
     settings: WorkspaceSettings,
+    confirmedLicense: Boolean?,
 ) {
     for (surface in surfaces) {
         val width = settings.width(surface)
         when (surface) {
-            WorkspaceSurface.PROJECT -> projects.forEach { it.acceptWidth(width) }
-            WorkspaceSurface.COMMIT -> commits.forEach { it.acceptWidth(width) }
-            WorkspaceSurface.GIT -> git.forEach { it.acceptWidth(width) }
+            WorkspaceSurface.PROJECT -> projects.forEach { it.acceptWidth(width, confirmedLicense) }
+            WorkspaceSurface.COMMIT -> commits.forEach { it.acceptWidth(width, confirmedLicense) }
+            WorkspaceSurface.GIT -> git.forEach { it.acceptWidth(width, confirmedLicense) }
         }
     }
 }

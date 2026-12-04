@@ -25,6 +25,7 @@ import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
@@ -33,7 +34,10 @@ import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
@@ -43,18 +47,24 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.session.ApplyExecution
+import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.OwnerAcceptance
 import dev.ayuislands.studio.session.OwnerApply
 import dev.ayuislands.studio.session.OwnerRollback
+import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioEntitlementObservation
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
 import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.StudioWorkspaceOperation
+import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.withWorkspaceEffects
 import dev.ayuislands.ui.ComponentTreeRefreshedListener
 import dev.ayuislands.ui.ComponentTreeRefreshedTopic
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -64,13 +74,17 @@ import io.mockk.unmockkAll
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.io.TempDir
 import java.awt.Dimension
 import java.beans.PropertyChangeListener
 import java.nio.file.Path
+import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JPanel
 import javax.swing.JScrollBar
 import javax.swing.JScrollPane
@@ -1132,6 +1146,149 @@ class EditorScrollbarManagerTest {
             val failure = assertFailsWith<IllegalStateException> { leases.acquire(plan) }
             assertEquals("Workspace Apply requires another native effect", failure.message)
         }
+
+    @Test
+    fun `confirmed entitlement reconciles scrollbars across projects and rolls back an interrupted renewal`() =
+        runBlocking {
+            val edt = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher()
+            val otherProject = mockk<Project>(relaxed = true)
+            val otherPane = withContext(edt) { JScrollPane() }
+            val otherEditor =
+                mockk<EditorEx>(relaxed = true) {
+                    every { project } returns otherProject
+                    every { scrollPane } returns otherPane
+                }
+            every { editorFactory.allEditors } returns arrayOf(editorEx, otherEditor)
+            val firstSize = Dimension(19, 31)
+            val otherSize = Dimension(27, 43)
+            val bars = listOf(scrollPane.verticalScrollBar, otherPane.verticalScrollBar)
+            val managers =
+                withContext(edt) {
+                    bars[0].preferredSize = firstSize
+                    bars[1].preferredSize = otherSize
+                    realState.hideEditorVScrollbar = true
+                    listOf(createManager(), EditorScrollbarManager(otherProject)).onEach { it.apply() }
+                }
+            try {
+                val targets = StudioWorkspaceOperation.Targets(managers, emptyList())
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        val initial = withContext(io) { seedWorkspace(store) }
+                        val coordinator = workspaceCoordinator(store, io, edt, targets)
+                        withContext(edt) { assertEquals(List(2) { Dimension() }, bars.map { it.preferredSize }) }
+
+                        val lost = submitWorkspaceEntitlement(coordinator, licensed = false, time = 200_000_000)
+                        assertEquals(initial.shared, lost.shared)
+                        withContext(edt) { assertEquals(listOf(firstSize, otherSize), bars.map { it.preferredSize }) }
+
+                        abortRenewal(coordinator, bars.first(), edt)
+                        assertEquals(StoreLoad.Ready(lost), withContext(io) { store.load() })
+                        withContext(edt) { assertEquals(listOf(firstSize, otherSize), bars.map { it.preferredSize }) }
+
+                        val regained = submitWorkspaceEntitlement(coordinator, licensed = true, time = 200_002_000)
+                        assertEquals(initial.shared, regained.shared)
+                        assertEquals(StoreLoad.Ready(regained), withContext(io) { store.load() })
+                        withContext(edt) { assertEquals(List(2) { Dimension() }, bars.map { it.preferredSize }) }
+                    }
+                }
+            } finally {
+                withContext(edt) { managers.forEach { it.dispose() } }
+            }
+        }
+
+    private fun seedWorkspace(store: StudioAppearanceStore): StudioDocument {
+        val initial = catalogTestDocument()
+        val workspace = initial.shared.workspace
+        val event = WorkspacePanelEvent.Toggle(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, true)
+        val edit = StudioWorkspaceEditing.edits(workspace, event).single()
+        val records = workspace.records.map { if (it == edit.before) edit.after else it }
+        val configured = workspace.copy(records = StudioList(records))
+        val document =
+            initial.copy(
+                shared = initial.shared.copy(workspace = configured),
+                runtime = initial.runtime.observeEntitlement(true, 1_000),
+            )
+        val plan = RecoveryPlan(StudioTarget.Global, StudioList(emptyList()))
+        assertEquals(StoreLoad.Empty, store.load())
+        assertEquals(JournalResult.Acknowledged, store.preserveSource(document.header.migration))
+        val seed = assertIs<PrepareResult.Prepared>(store.prepare(-1, document, plan)).token
+        assertIs<CommitResult.Committed>(store.commit(seed, document.runtime))
+        assertEquals(JournalResult.Acknowledged, store.finishAccepted(seed))
+        return document
+    }
+
+    private fun workspaceCoordinator(
+        store: StudioAppearanceStore,
+        io: CoroutineDispatcher,
+        edt: CoroutineDispatcher,
+        targets: StudioWorkspaceOperation.Targets,
+    ): StudioApplyCoordinator {
+        val upstream = mockk<StudioApplyLease>(relaxUnitFun = true)
+        coEvery { upstream.qualifies() } returns true
+        coEvery { upstream.capture(any()) } returns null
+        coEvery { upstream.settledRuntime(any()) } answers { firstArg<StudioDocument>().runtime }
+        val leases =
+            StudioApplyLeases(acquire = { upstream }, recover = { _, _ -> null }).withWorkspaceEffects(
+                edt,
+                observeTargets = { targets },
+                isLicensed = { error("Entitlement reconciliation uses the qualified observation") },
+                observeProcess = { Result.success(StudioProcess(21, Instant.EPOCH)) },
+            )
+        return StudioApplyCoordinator(
+            store,
+            Mutex(),
+            io,
+            flush = { error("Unexpected draft") },
+            observe = { _, _ -> error("Unexpected Apply") },
+            leases = leases,
+        )
+    }
+
+    private suspend fun submitWorkspaceEntitlement(
+        coordinator: StudioApplyCoordinator,
+        licensed: Boolean,
+        time: Long,
+    ): StudioDocument {
+        val observation = workspaceEntitlement(licensed, time)
+        val submission = coordinator.submitEntitlement(UUID(0, time)) { observation }
+        val execution = assertIs<Submission.Admitted<ApplyExecution>>(submission).result
+        return assertIs<ApplySettlement.Accepted>(execution.settlement).document
+    }
+
+    private suspend fun abortRenewal(
+        coordinator: StudioApplyCoordinator,
+        bar: JScrollBar,
+        edt: CoroutineDispatcher,
+    ) {
+        val wroteScrollbar = AtomicBoolean()
+        val listener = PropertyChangeListener { if (it.newValue == Dimension()) wroteScrollbar.set(true) }
+        withContext(edt) { bar.addPropertyChangeListener("preferredSize", listener) }
+        try {
+            val renewal = workspaceEntitlement(licensed = true, time = 200_001_000)
+            val revoked = workspaceEntitlement(licensed = false, time = 400_000_000)
+            val submission =
+                coordinator.submitEntitlement(UUID(0, renewal.observedAtMs)) {
+                    if (wroteScrollbar.get()) revoked else renewal
+                }
+            assertTrue(wroteScrollbar.get())
+            val execution = assertIs<Submission.Admitted<ApplyExecution>>(submission).result
+            assertEquals(ApplySettlement.NotAccepted, execution.settlement)
+        } finally {
+            withContext(edt) { bar.removePropertyChangeListener("preferredSize", listener) }
+        }
+    }
+
+    private fun workspaceEntitlement(
+        licensed: Boolean,
+        time: Long,
+    ): StudioEntitlementObservation =
+        StudioEntitlementObservation(
+            TargetObservation(StudioTarget.Global, 1, TargetPresence.ACTIVE),
+            capabilityRevision = 1,
+            rawLicense = licensed,
+            observedAtMs = time,
+            limitations = StudioList(emptyList()),
+        )
 
     private fun exerciseJournaledScrollbars(
         outcome: JournalOutcome,

@@ -22,8 +22,15 @@ import dev.ayuislands.studio.model.TargetPresence
 internal object StudioEffectPolicy {
     fun focusRoute(appearance: AppearanceSnapshot): StudioEffectRoute = editorRoute(appearance, StudioDomain.entries)
 
-    fun entitlementRoute(appearance: AppearanceSnapshot): StudioEffectRoute =
-        editorRoute(appearance, StudioDomain.entries - StudioDomain.FONT)
+    fun entitlementRoute(
+        appearance: AppearanceSnapshot,
+        workspaceFields: StudioFields,
+    ): StudioEffectRoute {
+        val editor = editorRoute(appearance, StudioDomain.entries - StudioDomain.FONT)
+        val workspace = StudioWorkspaceProjection.entitlementFields(workspaceFields)
+        if (workspace.isEmpty()) return editor
+        return editor.copy(owners = StudioList(editor.owners + EffectOwner.WORKSPACE), workspace = workspace)
+    }
 
     private fun editorRoute(
         appearance: AppearanceSnapshot,

@@ -611,6 +611,36 @@ class GitPanelAutoFitManagerTest {
     }
 
     @Test
+    fun `confirmed renewal restores Git width and installs automation without waiting for the legacy gate`() {
+        SwingUtilities.invokeAndWait {
+            every { LicenseChecker.isLicensedOrGrace() } returns false
+            val fixture = createAutoFitFixture()
+            try {
+                every { AutoFitCalculator.measureTreeMaxRowWidth(fixture.tree) } returns 480
+                fixture.splitter.proportion = 0.62f
+                val settings = WorkspaceWidth(PanelWidthMode.AUTO_FIT.name, minimum = 200, maximum = 420, fixed = 300)
+                val initialListeners = fixture.tree.treeExpansionListeners.toSet()
+                assertTrue(fixture.manager.prepareWidths(settings).isEmpty())
+
+                val checkpoint = fixture.manager.prepareWidths(settings, confirmedLicense = true).single()
+                assertTrue(checkpoint.apply())
+                assertEquals(1.0f - 0.42f, fixture.splitter.proportion)
+                checkpoint.restore()
+                assertEquals(0.62f, fixture.splitter.proportion)
+
+                fixture.manager.acceptWidth(settings, confirmedLicense = true)
+                val listener = fixture.tree.treeExpansionListeners.single { it !in initialListeners }
+                assertEquals(0.62f, fixture.splitter.proportion)
+                listener.treeExpanded(TreeExpansionEvent(fixture.tree, TreePath(fixture.tree.model.root)))
+                fixture.manager.flushDebounceForTesting()
+                assertEquals(1.0f - 0.42f, fixture.splitter.proportion)
+            } finally {
+                fixture.manager.dispose()
+            }
+        }
+    }
+
+    @Test
     fun `manual divider movement stays protected until Apply settles`() {
         SwingUtilities.invokeAndWait {
             every { LicenseChecker.isLicensedOrGrace() } returns true

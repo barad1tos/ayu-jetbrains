@@ -57,7 +57,7 @@ class CommitPanelAutoFitManager(
     }
 
     fun apply() {
-        if (!LicenseChecker.isLicensedOrGrace()) {
+        if (!autoFitter.isWidthLicensed()) {
             pathRenderer.applyLegacy(PanelWidthMode.DEFAULT, licensed = false)
             autoFitter.removeExpansionListener()
             return
@@ -84,8 +84,9 @@ class CommitPanelAutoFitManager(
     internal fun prepareDockedWidth(
         settings: WorkspaceWidth,
         renderer: CommitPathRendererOwner.Checkpoint?,
+        confirmedLicense: Boolean? = null,
     ): DockedWidthOwner.Checkpoint? =
-        autoFitter.prepareDockedWidth(settings) { tree ->
+        autoFitter.prepareDockedWidth(settings, confirmedLicense) { tree ->
             val planned = renderer?.planned as? CommitPathShorteningRenderer
             if (planned != null && renderer.tree === tree) {
                 AutoFitCalculator.measureTreeMaxRowWidth(tree, planned.forMeasurement())
@@ -97,12 +98,15 @@ class CommitPanelAutoFitManager(
     internal fun preparePathRenderer(presentation: CommitPathPresentation): CommitPathRendererOwner.Checkpoint? =
         pathRenderer.prepare(presentation)
 
-    internal fun acceptWidth(settings: WorkspaceWidth) = autoFitter.acceptWidth(settings)
+    internal fun acceptWidth(
+        settings: WorkspaceWidth,
+        confirmedLicense: Boolean? = null,
+    ) = autoFitter.acceptWidth(settings, confirmedLicense)
 
     internal fun applyLegacySettings(widthChanged: Boolean) {
         if (widthChanged) autoFitter.clearAcceptedWidth()
         val acceptedMode = autoFitter.acceptedMode()
-        if (acceptedMode != null && LicenseChecker.isLicensedOrGrace()) {
+        if (acceptedMode != null && autoFitter.isWidthLicensed()) {
             pathRenderer.applyLegacy(acceptedMode, licensed = true)
         }
         apply()

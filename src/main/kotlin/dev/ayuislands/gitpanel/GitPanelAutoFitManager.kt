@@ -7,6 +7,7 @@ import com.intellij.openapi.ui.Splitter
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.settings.AcceptedWorkspaceWidth
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspaceWidth
@@ -33,7 +34,7 @@ class GitPanelAutoFitManager(
         mutableListOf<Pair<JTree, TreeExpansionListener>>()
     private val retainedWidths = mutableSetOf<Splitter>()
     private var disposed = false
-    private var acceptedWidth: WorkspaceWidth? = null
+    private var acceptedWidth: AcceptedWorkspaceWidth? = null
 
     init {
         project.messageBus.connect(this).subscribe(
@@ -51,7 +52,7 @@ class GitPanelAutoFitManager(
     }
 
     private fun scheduleFitIfWidthManaged() {
-        if (!LicenseChecker.isLicensedOrGrace()) return
+        if (!isWidthLicensed()) return
         val mode = PanelWidthMode.fromString(widthSettings().mode)
         if (mode == PanelWidthMode.DEFAULT) return
         debounceTimer.restart()
@@ -67,7 +68,7 @@ class GitPanelAutoFitManager(
     }
 
     fun apply() {
-        if (!LicenseChecker.isLicensedOrGrace()) {
+        if (!isWidthLicensed()) {
             removeExpansionListeners()
             return
         }
@@ -89,11 +90,14 @@ class GitPanelAutoFitManager(
         }
     }
 
-    internal fun acceptWidth(settings: WorkspaceWidth) {
+    internal fun acceptWidth(
+        settings: WorkspaceWidth,
+        confirmedLicense: Boolean? = null,
+    ) {
         if (isClosed()) return
-        acceptedWidth = settings
+        acceptedWidth = AcceptedWorkspaceWidth(settings, confirmedLicense ?: acceptedWidth?.confirmedLicense)
         debounceTimer.stop()
-        if (PanelWidthMode.fromString(settings.mode) == PanelWidthMode.AUTO_FIT && LicenseChecker.isLicensedOrGrace()) {
+        if (PanelWidthMode.fromString(settings.mode) == PanelWidthMode.AUTO_FIT && isWidthLicensed()) {
             installExpansionListeners(onlyExisting = true)
         } else {
             removeExpansionListeners()
@@ -113,8 +117,10 @@ class GitPanelAutoFitManager(
         }
     }
 
+    private fun isWidthLicensed(): Boolean = acceptedWidth?.confirmedLicense ?: LicenseChecker.isLicensedOrGrace()
+
     private fun widthSettings(): WorkspaceWidth =
-        acceptedWidth ?: AyuIslandsSettings.getInstance().state.let { state ->
+        acceptedWidth?.settings ?: AyuIslandsSettings.getInstance().state.let { state ->
             WorkspaceWidth(
                 state.gitPanelWidthMode,
                 state.gitPanelAutoFitMinWidth,
@@ -124,11 +130,11 @@ class GitPanelAutoFitManager(
         }
 
     private fun fitSplitters(settings: WorkspaceWidth) {
-        if (!LicenseChecker.isLicensedOrGrace()) return
+        if (!isWidthLicensed()) return
         val logContent = findLogTabContent() ?: return
         for (splitter in widthSplitters(logContent)) {
             val proportion = fitProportion(splitter, settings.maximum, settings.minimum)
-            if (proportion != null && LicenseChecker.isLicensedOrGrace()) splitter.proportion = proportion
+            if (proportion != null && isWidthLicensed()) splitter.proportion = proportion
         }
     }
 
@@ -152,17 +158,21 @@ class GitPanelAutoFitManager(
     }
 
     private fun setFixedProportions(fixedWidth: Int) {
-        if (!LicenseChecker.isLicensedOrGrace()) return
+        if (!isWidthLicensed()) return
         val logContent = findLogTabContent() ?: return
         for (splitter in widthSplitters(logContent)) {
             val proportion = proportionForWidth(splitter, fixedWidth, hasLogTable(splitter))
-            if (!LicenseChecker.isLicensedOrGrace()) return
+            if (!isWidthLicensed()) return
             splitter.proportion = proportion
         }
     }
 
-    internal fun prepareWidths(settings: WorkspaceWidth): List<GitSplitterWidth.Geometry> {
-        if (!canPrepareWidths()) return emptyList()
+    internal fun prepareWidths(
+        settings: WorkspaceWidth,
+        confirmedLicense: Boolean? = null,
+    ): List<GitSplitterWidth.Geometry> {
+        val canPrepare = { !isClosed() && (confirmedLicense ?: isWidthLicensed()) }
+        if (!canPrepare()) return emptyList()
         val mode = PanelWidthMode.fromString(settings.mode)
         if (mode == PanelWidthMode.DEFAULT) return emptyList()
         val currentRoot = { if (isClosed()) null else findLogTabContent(onlyExisting = true) }
@@ -175,11 +185,9 @@ class GitPanelAutoFitManager(
                 } else {
                     fitProportion(splitter, settings.maximum, settings.minimum) ?: return@mapNotNull null
                 }
-            GitSplitterWidth.prepare(splitter, proportion, ::canPrepareWidths, currentRoot, retainedWidths)
+            GitSplitterWidth.prepare(splitter, proportion, canPrepare, currentRoot, retainedWidths)
         }
     }
-
-    private fun canPrepareWidths(): Boolean = !isClosed() && LicenseChecker.isLicensedOrGrace()
 
     private fun isClosed(): Boolean = disposed || project.isDisposed
 

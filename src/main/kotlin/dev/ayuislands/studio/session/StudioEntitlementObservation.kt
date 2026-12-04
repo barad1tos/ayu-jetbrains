@@ -23,7 +23,7 @@ internal data class StudioEntitlementObservation(
     val limitations: StudioList<EffectLimitation>,
 )
 
-/** Reapply editor effects for a definitive entitlement change in the retained target. */
+/** Reapply retained appearance and shared Workspace effects for a definitive entitlement change. */
 internal fun planEntitlementChange(
     document: StudioDocument,
     observed: StudioEntitlementObservation,
@@ -39,7 +39,11 @@ internal fun planEntitlementChange(
             ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     val entitlementChanged = runtime.confirmedEntitlement() != document.runtime.confirmedEntitlement()
     val requested =
-        if (entitlementChanged) StudioEffectPolicy.entitlementRoute(current.appearance) else StudioEffectRoute()
+        if (entitlementChanged) {
+            StudioEffectPolicy.entitlementRoute(current.appearance, document.shared.workspace)
+        } else {
+            StudioEffectRoute()
+        }
     val limitations = observed.limitations.filter { it.owner in requested.owners }
     val header = document.header.copy(revision = document.header.revision + 1, transactionId = operation.toString())
     return AcceptancePlan.Commit(

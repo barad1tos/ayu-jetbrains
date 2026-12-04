@@ -116,7 +116,8 @@ class ProjectViewScrollbarManager private constructor(
         if (disposed) return
         rootRenderer.eligible = LicenseChecker.isLicensedOrGrace()
         if (!rootRenderer.eligible) {
-            cleanupRuntime()
+            val widthHandled = autoFitter.applyAcceptedWidth()
+            cleanupRuntime(clearWidth = !widthHandled)
             return
         }
         applyScrollbar(AyuIslandsSettings.getInstance().state.hideProjectViewHScrollbar)
@@ -144,14 +145,21 @@ class ProjectViewScrollbarManager private constructor(
     internal fun prepareScrollbar(hideHorizontal: Boolean): ProjectScrollbarOwner.Checkpoint? =
         scrollbar.prepare(hideHorizontal)
 
-    internal fun prepareRootRenderer(hidePath: Boolean): ProjectRootRendererOwner.Checkpoint? =
-        rootRenderer.prepare(hidePath)
+    internal fun prepareRootRenderer(
+        hidePath: Boolean,
+        confirmedLicense: Boolean? = null,
+    ): ProjectRootRendererOwner.Checkpoint? = rootRenderer.prepare(hidePath, confirmedLicense)
 
-    internal fun prepareDockedWidth(settings: WorkspaceWidth): DockedWidthOwner.Checkpoint? =
-        if (disposed) null else autoFitter.prepareDockedWidth(settings)
+    internal fun prepareDockedWidth(
+        settings: WorkspaceWidth,
+        confirmedLicense: Boolean? = null,
+    ): DockedWidthOwner.Checkpoint? = if (disposed) null else autoFitter.prepareDockedWidth(settings, confirmedLicense)
 
-    internal fun acceptWidth(settings: WorkspaceWidth) {
-        if (!disposed && !project.isDisposed) autoFitter.acceptWidth(settings)
+    internal fun acceptWidth(
+        settings: WorkspaceWidth,
+        confirmedLicense: Boolean? = null,
+    ) {
+        if (!disposed && !project.isDisposed) autoFitter.acceptWidth(settings, confirmedLicense)
     }
 
     internal fun applyLegacySettings(widthChanged: Boolean) {
@@ -249,10 +257,10 @@ class ProjectViewScrollbarManager private constructor(
         }
     }
 
-    private fun cleanupRuntime() {
+    private fun cleanupRuntime(clearWidth: Boolean = true) {
         rootRenderer.eligible = false
         rootRenderer.stopGuard()
-        autoFitter.removeExpansionListener()
+        if (clearWidth) autoFitter.removeExpansionListener()
         applyScrollbar(hideHorizontal = false)
         try {
             rootPathLease.release(project, registryValueProvider())
