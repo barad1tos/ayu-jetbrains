@@ -2,55 +2,23 @@ package dev.ayuislands.indent
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.extensions.PluginId
-import dev.ayuislands.AyuPlugin
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.IntegrationReceipts
 import dev.ayuislands.accent.combineUiFailures
-import dev.ayuislands.accent.isAccentCancellation
 import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.integration.IntegrationOutcome
 import dev.ayuislands.integration.IntegrationOwnership
 import dev.ayuislands.integration.captureFailure
-import dev.ayuislands.integration.invokeNative
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
-import java.lang.reflect.Field
-import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
 
 private val log = logger<IndentRainbowSync>()
-private const val RESOLUTION_FAILED = "IR method resolution failed"
 
 object IndentRainbowSync {
-    private const val IR_PLUGIN_ID = "indent-rainbow.indent-rainbow"
     private const val SYNC_FAILED = "IR sync failed"
     private const val RESTORE_FAILED = "IR restore failed"
-
-    // Cached reflection objects (resolved once per session)
-    @Volatile private var irConfig: Any? = null
-
-    @Volatile private var paletteTypeField: Field? = null
-
-    @Volatile private var customPaletteField: Field? = null
-
-    @Volatile private var customPaletteNumberColorsField: Field? = null
-
-    @Volatile private var customEnumValue: Any? = null
-
-    @Volatile private var defaultEnumValue: Any? = null
-
-    @Volatile private var paletteEnumValues: Map<String, Any>? = null
-
-    @Volatile private var cachedDataUpdateMethod: Method? = null
-
-    @Volatile private var cachedDataCompanion: Any? = null
-
-    @Volatile private var methodsResolved = false
-
-    @Volatile private var resolutionFailure: Throwable? = null
 
     private val receipts = IntegrationReceipts<IrCheckpoint>()
 
@@ -114,9 +82,10 @@ object IndentRainbowSync {
         }
         resolveApplyGate(state)?.let { return it }
 
-        val resolved = resolveOrReturn() ?: return unresolvedOutcome(SYNC_FAILED)
+        val resolved = resolvePalette() ?: return IntegrationOutcome.Skipped
         val enumValue =
-            customEnumValue ?: return schemaFailure(state, SYNC_FAILED, "CUSTOM palette enum is unavailable")
+            resolved.typeValue("CUSTOM")
+                ?: return schemaFailure(state, SYNC_FAILED, "CUSTOM palette enum is unavailable")
 
         val alpha = IndentPreset.effectiveAlpha(state.indentPresetName, state.indentCustomAlpha)
         val colorStrings =
@@ -126,7 +95,7 @@ object IndentRainbowSync {
             )
         val target =
             IrPalette(
-                type = enumName(enumValue),
+                type = enumValue.name,
                 palette = colorStrings.joinToString(", "),
                 colorCount = colorStrings.size,
             )
@@ -155,7 +124,7 @@ object IndentRainbowSync {
     private fun applyResolvedPalette(
         state: AyuIslandsState,
         resolved: ResolvedIrState,
-        enumValue: Any,
+        enumValue: Enum<*>,
         target: IrPalette,
         logContext: String,
     ): IntegrationOutcome {
@@ -190,11 +159,6 @@ object IndentRainbowSync {
             state.irOwnership = IntegrationOwnership.OWNED.name
             log.info("Indent Rainbow colors synced $logContext")
             return IntegrationOutcome.Applied
-        } catch (exception: InvocationTargetException) {
-            val cause = exception.cause
-            return failedOutcome(SYNC_FAILED, cause ?: exception)
-        } catch (exception: ReflectiveOperationException) {
-            return failedOutcome(SYNC_FAILED, exception)
         } catch (exception: RuntimeException) {
             return failedOutcome(SYNC_FAILED, exception)
         }
@@ -223,9 +187,9 @@ object IndentRainbowSync {
             return IntegrationOutcome.Skipped
         }
 
-        val resolved = resolveOrReturn() ?: return unresolvedOutcome(RESTORE_FAILED)
+        val resolved = resolvePalette() ?: return IntegrationOutcome.Skipped
         val baseEnum =
-            paletteEnumValues?.get(base.type)
+            resolved.typeValue(base.type)
                 ?: return schemaFailure(state, RESTORE_FAILED, "palette enum ${base.type} is unavailable")
 
         try {
@@ -238,10 +202,6 @@ object IndentRainbowSync {
             clearOwnership(state)
             log.info("Indent Rainbow palette restored to its pre-Ayu values")
             return IntegrationOutcome.Restored
-        } catch (exception: InvocationTargetException) {
-            return failedOutcome(RESTORE_FAILED, exception.cause ?: exception)
-        } catch (exception: ReflectiveOperationException) {
-            return failedOutcome(RESTORE_FAILED, exception)
         } catch (exception: RuntimeException) {
             return failedOutcome(RESTORE_FAILED, exception)
         }
@@ -267,55 +227,22 @@ object IndentRainbowSync {
                 IrCheckpoint(
                     state = state,
                     isCurrent = { AyuIslandsSettings.getInstance().state === state },
-                    isTarget = { resolved ->
-                        resolved.isTarget(irConfig) &&
-                            irConfig?.let { candidate ->
-                                resolveApplicationService(candidate.javaClass) === candidate
-                            } == true
-                    },
+                    isTarget = { resolved -> resolved.isTarget(currentPaletteAccess()?.identity) },
                     retainReceipt = receipts::retain,
                 )
             },
             onFailure = { failedOutcome(operation, it) },
-            action = action,
+            action = {
+                try {
+                    action()
+                } catch (failure: RuntimeException) {
+                    failedOutcome(operation, failure)
+                }
+            },
         )
 
-    private fun resolveOrReturn(): ResolvedIrState? {
-        resolveReflection()
-        defaultEnumValue ?: return null
-        return ResolvedIrState(
-            ReflectiveIrPaletteAccess(
-                identity = irConfig ?: return null,
-                paletteTypeField = paletteTypeField ?: return null,
-                customPaletteField = customPaletteField ?: return null,
-                colorCountField = customPaletteNumberColorsField ?: return null,
-                updateMethod = cachedDataUpdateMethod ?: return null,
-                companion = cachedDataCompanion ?: return null,
-            ),
-        ).also { it.checkpoint = receipts.current }
-    }
-
-    private fun unresolvedOutcome(operation: String): IntegrationOutcome {
-        val failure =
-            resolutionFailure
-                ?: if (irConfig != null) {
-                    IllegalStateException("Indent Rainbow reflection schema is incomplete")
-                } else {
-                    return IntegrationOutcome.Skipped
-                }
-        irConfig = null
-        paletteTypeField = null
-        customPaletteField = null
-        customPaletteNumberColorsField = null
-        customEnumValue = null
-        defaultEnumValue = null
-        paletteEnumValues = null
-        cachedDataUpdateMethod = null
-        cachedDataCompanion = null
-        methodsResolved = false
-        resolutionFailure = null
-        return failedOutcome(operation, failure)
-    }
+    private fun resolvePalette(): ResolvedIrState? =
+        currentPaletteAccess()?.let { access -> ResolvedIrState(access).also { it.checkpoint = receipts.current } }
 
     private fun handleApplyRollback(
         state: AyuIslandsState,
@@ -352,7 +279,7 @@ object IndentRainbowSync {
                 return IntegrationOutcome.Skipped
             }
         val baseEnum =
-            paletteEnumValues?.get(base.type) ?: run {
+            resolved.typeValue(base.type) ?: run {
                 return failedOutcome(
                     RESTORE_FAILED,
                     IllegalStateException("palette enum ${base.type} is unavailable"),
@@ -373,7 +300,7 @@ object IndentRainbowSync {
     }
 
     private fun restorePendingPalette(state: AyuIslandsState): IntegrationOutcome {
-        val resolved = resolveOrReturn() ?: return unresolvedOutcome(RESTORE_FAILED)
+        val resolved = resolvePalette() ?: return IntegrationOutcome.Skipped
         return recoverPendingPalette(state, resolved) ?: IntegrationOutcome.Restored
     }
 
@@ -382,7 +309,7 @@ object IndentRainbowSync {
         resolved: ResolvedIrState,
         current: CurrentIrPalette,
         base: IrPalette,
-        baseEnum: Any,
+        baseEnum: Enum<*>,
     ): IntegrationOutcome.Failed? {
         val error = resolved.writePaletteOrError(base, baseEnum) ?: return null
         val failure =
@@ -394,87 +321,6 @@ object IndentRainbowSync {
                 error = error,
             )
         return failedOutcome(RESTORE_FAILED, failure)
-    }
-
-    private fun resolveReflection() {
-        if (methodsResolved) return
-        methodsResolved = true
-
-        try {
-            val pluginId = PluginId.getId(IR_PLUGIN_ID)
-            val irPlugin = AyuPlugin.findLoadedPlugin(pluginId) ?: return
-            val classLoader = irPlugin.pluginClassLoader ?: return
-
-            val configClass =
-                Class.forName(
-                    "indent.rainbow.settings.IrConfig",
-                    true,
-                    classLoader,
-                )
-
-            val config = resolveApplicationService(configClass) ?: return
-
-            irConfig = config
-            paletteTypeField =
-                configClass.getDeclaredField("paletteType").apply {
-                    isAccessible = true
-                }
-            customPaletteField =
-                configClass.getDeclaredField("customPalette").apply {
-                    isAccessible = true
-                }
-            customPaletteNumberColorsField =
-                configClass
-                    .getDeclaredField(
-                        "customPaletteNumberColors",
-                    ).apply {
-                        isAccessible = true
-                    }
-
-            // Load enum values from IrColorsPaletteType
-            val paletteTypeEnumClass =
-                Class.forName(
-                    "indent.rainbow.settings.IrColorsPaletteType",
-                    true,
-                    classLoader,
-                )
-            val enumConstants = paletteTypeEnumClass.enumConstants
-            customEnumValue = enumConstants.first { (it as Enum<*>).name == "CUSTOM" }
-            defaultEnumValue = enumConstants.first { (it as Enum<*>).name == "DEFAULT" }
-            paletteEnumValues = enumConstants.associateBy { (it as Enum<*>).name }
-
-            // Resolve IrCachedData.Companion.update(config) for cache refresh
-            val cachedDataClass =
-                Class.forName(
-                    "indent.rainbow.settings.IrCachedData",
-                    true,
-                    classLoader,
-                )
-            val companion = cachedDataClass.getDeclaredField("Companion")[null]
-            cachedDataCompanion = companion
-            cachedDataUpdateMethod =
-                companion.javaClass.getMethod(
-                    "update",
-                    configClass,
-                )
-        } catch (exception: ReflectiveOperationException) {
-            resolutionFailure = exception
-            logResolutionWarning(exception)
-        } catch (exception: RuntimeException) {
-            if (exception.isAccentCancellation()) {
-                methodsResolved = false
-                throw exception
-            }
-            resolutionFailure = exception
-            logResolutionWarning(exception)
-        }
-    }
-
-    private fun logResolutionWarning(exception: Throwable) {
-        log.warn(
-            "Indent Rainbow $RESOLUTION_FAILED: " +
-                "${exception.javaClass.simpleName}: ${exception.message}",
-        )
     }
 }
 
@@ -504,15 +350,8 @@ private fun failedOutcome(
     return IntegrationOutcome.Failed(operation, error)
 }
 
-private fun resolveApplicationService(serviceClass: Class<*>): Any? {
-    // IR's service class is resolved from IR's plugin classloader, so DevKit
-    // cannot prove registration at compile time. Reflecting the platform
-    // lookup keeps this cross-plugin integration dynamic without adding IR as
-    // a compile-time dependency.
-    val application = ApplicationManager.getApplication()
-    val getService = application.javaClass.getMethod("getService", Class::class.java)
-    return invokeNative { getService.invoke(application, serviceClass) }
-}
+private fun currentPaletteAccess(): IrPaletteAccess? =
+    ApplicationManager.getApplication().getService(IrPaletteProvider::class.java)?.current()
 
 private fun suspendOwnership(state: AyuIslandsState) {
     state.irOwnership = IntegrationOwnership.SUSPENDED.name
@@ -544,7 +383,7 @@ private fun captureRecoveryPalette(
 
 private fun ResolvedIrState.writePaletteOrError(
     palette: IrPalette,
-    typeValue: Any,
+    typeValue: Enum<*>,
 ): Throwable? = captureFailure { writePalette(palette, typeValue) }
 
 private fun AyuIslandsState.migrateIrOwnership(): Boolean {

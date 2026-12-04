@@ -1,11 +1,9 @@
 package dev.ayuislands.indent
 
-import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.util.xmlb.XmlSerializer
-import dev.ayuislands.AyuPlugin
 import dev.ayuislands.accent.AccentApplyScope
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AyuVariant
@@ -21,8 +19,6 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
-import java.lang.reflect.Field
-import java.lang.reflect.Method
 import java.util.concurrent.CancellationException
 import javax.swing.SwingUtilities
 import kotlin.test.AfterTest
@@ -58,8 +54,7 @@ class IndentRainbowSyncTest {
         // itself. After the resolver refactor the caller passes the resolved hex in; the
         // mock becomes dead code. Removed to keep setUp honest.
 
-        mockkObject(AyuPlugin)
-        every { AyuPlugin.findLoadedPlugin(any()) } returns null
+        every { mockApplication.getService(IrPaletteProvider::class.java) } returns null
 
         mockkObject(EditorSchemeChange)
         every { EditorSchemeChange.publish() } returns Unit
@@ -68,7 +63,7 @@ class IndentRainbowSyncTest {
 
     /**
      * Helper that invokes [IndentRainbowSync.apply] with the single test accent hex. Most tests in
-     * this suite verify flow (integration flag, plugin availability, reflection fallbacks, palette
+     * this suite verify flow (integration flag, plugin availability, palette
      * composition) rather than hex-specific behavior — pulling the hex into one constant removes 20
      * hardcoded strings and keeps each test readable as "call apply for variant X".
      */
@@ -309,8 +304,7 @@ class IndentRainbowSyncTest {
         withScope { scope ->
             assertIs<IntegrationOutcome.Applied>(callApply())
             val attemptedPalette = harness.palette
-            val config = getPrivateField<Any>("irConfig")
-            every { mockApplication.getService(config.javaClass) } returns Any()
+            installIrHarness(mockApplication, FakePaletteType.DEFAULT, "replacement palette", 3)
             scope.restore()
             assertEquals(attemptedPalette, harness.palette)
         }
@@ -327,8 +321,7 @@ class IndentRainbowSyncTest {
         withScope { scope ->
             assertIs<IntegrationOutcome.Failed>(callApply())
             assertEquals("user palette", harness.palette)
-            val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
-            every { cacheUpdate.invoke(any(), any()) } throws IllegalStateException("duplicate refresh")
+            harness.onCacheRefresh = { error("duplicate refresh") }
             scope.restore()
         }
 
@@ -342,20 +335,14 @@ class IndentRainbowSyncTest {
     fun `cache cancellation propagates unchanged after local rollback without warning`() {
         state.irIntegrationEnabled = true
         val harness = installIrHarness(mockApplication, FakePaletteType.RAINBOW, "user palette", 4)
-        val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
-        for (
-        cancelled in
-        listOf(ProcessCanceledException(), CancellationException("cancel palette sync"))
-        ) {
+        for (cancelled in listOf(ProcessCanceledException(), CancellationException("cancel palette sync"))) {
             var shouldCancel = true
-            every { cacheUpdate.invoke(any(), any()) } answers
-                {
-                    if (shouldCancel) {
-                        shouldCancel = false
-                        throw cancelled
-                    }
-                    Unit
+            harness.onCacheRefresh = {
+                if (shouldCancel) {
+                    shouldCancel = false
+                    throw cancelled
                 }
+            }
             withScope { scope ->
                 val warnings = mutableListOf<Throwable>()
                 val processor =
@@ -510,13 +497,9 @@ class IndentRainbowSyncTest {
         assertIs<IntegrationOutcome.Applied>(callApply())
         withScope { scope ->
             assertIs<IntegrationOutcome.Applied>(IndentRainbowSync.apply(AyuVariant.MIRAGE, "#112233"))
-            val config = getPrivateField<Any>("irConfig")
-            val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
-            every { cacheUpdate.invoke(any(), any()) } answers
-                {
-                    every { mockApplication.getService(config.javaClass) } returns Any()
-                    Unit
-                }
+            harness.onCacheRefresh = {
+                installIrHarness(mockApplication, FakePaletteType.DEFAULT, "replacement palette", 3)
+            }
             scope.restore()
         }
         assertEquals("SUSPENDED", state.irOwnership)
@@ -527,18 +510,16 @@ class IndentRainbowSyncTest {
     fun `rollback cache cancellation wins over the original write failure`() {
         state.irIntegrationEnabled = true
         val harness = installIrHarness(mockApplication, FakePaletteType.RAINBOW, "user palette", 4)
-        val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
         val writeError = IllegalStateException("cache write failed")
         val cancelled = CancellationException("cache rollback cancelled")
         var updates = 0
-        every { cacheUpdate.invoke(any(), any()) } answers
-            {
-                when (++updates) {
-                    1 -> throw writeError
-                    2 -> throw cancelled
-                    else -> Unit
-                }
+        harness.onCacheRefresh = {
+            when (++updates) {
+                1 -> throw writeError
+                2 -> throw cancelled
+                else -> Unit
             }
+        }
         withScope { scope ->
             assertSame(
                 cancelled,
@@ -577,15 +558,16 @@ class IndentRainbowSyncTest {
     }
 
     @Test
-    fun `resolution cancellation does not cache absent IR bindings`() {
+    fun `palette provider cancellation preserves ownership and allows retry`() {
         state.irIntegrationEnabled = true
         val cancelled = ProcessCanceledException()
-        every { AyuPlugin.findLoadedPlugin(any()) } throws cancelled
+        every { mockApplication.getService(IrPaletteProvider::class.java) } throws cancelled
+
         assertSame(cancelled, assertFailsWith<ProcessCanceledException> { callApply() })
-        assertFalse(getPrivateField("methodsResolved"))
-        every { AyuPlugin.findLoadedPlugin(any()) } returns null
-        assertIs<IntegrationOutcome.Skipped>(callApply())
-        assertTrue(getPrivateField("methodsResolved"))
+        assertEquals(IntegrationOwnership.UNOWNED.name, state.irOwnership)
+
+        installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
+        assertIs<IntegrationOutcome.Applied>(callApply())
     }
 
     private fun withScope(action: (AccentApplyScope) -> Unit) {
@@ -605,64 +587,19 @@ class IndentRainbowSyncTest {
         state.irIntegrationEnabled = false
 
         callApply()
-
-        // Should not throw — revert also gracefully returns when IR not installed
     }
 
     @Test
-    fun `apply with integration enabled but no IR plugin does not throw`() {
+    fun `apply skips when the optional palette provider is absent`() {
         state.irIntegrationEnabled = true
 
-        callApply()
-
-        // resolveReflection finds no plugin, resolveOrReturn returns null, method exits
+        assertIs<IntegrationOutcome.Skipped>(callApply())
+        assertEquals(IntegrationOwnership.UNOWNED.name, state.irOwnership)
     }
 
     @Test
     fun `revert when IR plugin not installed does not throw`() {
         IndentRainbowSync.revert()
-    }
-
-    @Test
-    fun `resolveReflection sets methodsResolved even when plugin not found`() {
-        invokePrivate("resolveReflection")
-
-        val resolved = getPrivateField<Boolean>("methodsResolved")
-        assertTrue(resolved, "methodsResolved should be true after first call")
-    }
-
-    @Test
-    fun `resolveReflection is idempotent`() {
-        invokePrivate("resolveReflection")
-        invokePrivate("resolveReflection")
-
-        // The second call exits immediately via guard
-        val resolved = getPrivateField<Boolean>("methodsResolved")
-        assertTrue(resolved)
-    }
-
-    @Test
-    fun `resolveReflection returns when plugin classloader is null`() {
-        val mockPlugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        every { AyuPlugin.findLoadedPlugin(any()) } returns mockPlugin
-        every { mockPlugin.pluginClassLoader } returns null
-
-        invokePrivate("resolveReflection")
-
-        assertNull(getPrivateField("irConfig"))
-        assertTrue(getPrivateField("methodsResolved"))
-    }
-
-    @Test
-    fun `resolveOrReturn returns null when fields not resolved`() {
-        setIrField("methodsResolved", true)
-        // All fields remain null
-
-        val method =
-            IndentRainbowSync::class.java.declaredMethods.first { it.name == "resolveOrReturn" }
-        method.isAccessible = true
-        val result = method.invoke(IndentRainbowSync)
-        assertNull(result, "resolveOrReturn should return null when irConfig is null")
     }
 
     @Test
@@ -679,14 +616,15 @@ class IndentRainbowSyncTest {
         state.irIntegrationEnabled = true
         state.indentPresetName = "AMBIENT"
         val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
-        val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
+        var refreshes = 0
+        harness.onCacheRefresh = { refreshes++ }
 
         assertIs<IntegrationOutcome.Applied>(callApply())
 
         assertEquals(FakePaletteType.CUSTOM, harness.type)
         assertEquals(11, harness.colorCount)
         assertEquals(11, harness.palette.split(", ").size)
-        verify(exactly = 1) { cacheUpdate.invoke(any(), any()) }
+        assertEquals(1, refreshes)
         verify { EditorSchemeChange.publish() }
     }
 
@@ -772,18 +710,13 @@ class IndentRainbowSyncTest {
                 palette = harness.palette,
                 colorCount = harness.colorCount,
             )
-        val updateMethod = getPrivateField<Method>("cachedDataUpdateMethod")
         var shouldRejectNextUpdate = true
-        every { updateMethod.invoke(any(), any()) } answers
-            {
-                if (shouldRejectNextUpdate) {
-                    shouldRejectNextUpdate = false
-                    throw java.lang.reflect.InvocationTargetException(
-                        IllegalStateException("cache update rejected after field writes"),
-                    )
-                }
-                null
+        harness.onCacheRefresh = {
+            if (shouldRejectNextUpdate) {
+                shouldRejectNextUpdate = false
+                error("cache update rejected after field writes")
             }
+        }
 
         val outcome = IndentRainbowSync.restoreOwnedState()
 
@@ -821,15 +754,12 @@ class IndentRainbowSyncTest {
         state.irAppliedType = FakePaletteType.CUSTOM.name
         state.irAppliedPalette = "ayu-palette"
         state.irAppliedColorCount = 11
-        setIrField("methodsResolved", true)
-        setIrField("resolutionFailure", ClassNotFoundException("temporary"))
+        every { mockApplication.getService(IrPaletteProvider::class.java) } throws IllegalStateException("temporary")
 
         val failed = IndentRainbowSync.restoreOwnedState()
 
         assertTrue(failed is IntegrationOutcome.Failed)
         assertEquals(IntegrationOwnership.OWNED.name, state.irOwnership)
-        assertEquals(false, getPrivateField("methodsResolved"))
-        assertEquals(null, getPrivateField<Throwable?>("resolutionFailure"))
 
         val harness = installIrHarness(mockApplication, FakePaletteType.CUSTOM, "ayu-palette", 11)
         assertEquals(IntegrationOutcome.Restored, IndentRainbowSync.restoreOwnedState())
@@ -891,15 +821,12 @@ class IndentRainbowSyncTest {
         assertTrue(
             IndentRainbowSync.apply(AyuVariant.MIRAGE, TEST_ACCENT_HEX) is IntegrationOutcome.Failed,
         )
-        setIrField(
-            "paletteEnumValues",
-            FakePaletteType.entries.filterNot { it == FakePaletteType.RAINBOW }.associateBy { it.name },
-        )
+        harness.supportedTypes = FakePaletteType.entries.toSet() - FakePaletteType.RAINBOW
 
         assertTrue(IndentRainbowSync.restoreOwnedState() is IntegrationOutcome.Failed)
         assertEquals(IntegrationOwnership.RECOVERY_PENDING.name, state.irOwnership)
 
-        setIrField("paletteEnumValues", FakePaletteType.entries.associateBy { it.name })
+        harness.supportedTypes = FakePaletteType.entries.toSet()
         assertEquals(IntegrationOutcome.Restored, IndentRainbowSync.restoreOwnedState())
         assertEquals(FakePaletteType.RAINBOW, harness.type)
         assertEquals("user-palette", harness.palette)
@@ -1022,60 +949,6 @@ class IndentRainbowSyncTest {
     }
 
     @Test
-    fun `apply handles InvocationTargetException from flushCache`() {
-        state.irIntegrationEnabled = true
-        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
-        val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
-        val rejection = java.lang.reflect.InvocationTargetException(IllegalStateException("inner"))
-        var failNext = true
-        every { cacheUpdate.invoke(any(), any()) } answers {
-            if (failNext) {
-                failNext = false
-                throw rejection
-            }
-            Unit
-        }
-
-        assertIs<IntegrationOutcome.Failed>(callApply())
-        assertEquals(FakePaletteType.DEFAULT, harness.type)
-        assertEquals("native palette", harness.palette)
-        assertEquals(3, harness.colorCount)
-        assertEquals(IntegrationOwnership.UNOWNED.name, state.irOwnership)
-    }
-
-    @Test
-    fun `apply handles ReflectiveOperationException from flushCache`() {
-        state.irIntegrationEnabled = true
-        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
-        val cacheUpdate = getPrivateField<Method>("cachedDataUpdateMethod")
-        val rejection = IllegalAccessException("denied")
-        var failNext = true
-        every { cacheUpdate.invoke(any(), any()) } answers {
-            if (failNext) {
-                failNext = false
-                throw rejection
-            }
-            Unit
-        }
-
-        assertIs<IntegrationOutcome.Failed>(callApply())
-        assertEquals(FakePaletteType.DEFAULT, harness.type)
-        assertEquals("native palette", harness.palette)
-        assertEquals(3, harness.colorCount)
-        assertEquals(IntegrationOwnership.UNOWNED.name, state.irOwnership)
-    }
-
-    @Test
-    fun `logResolutionWarning does not throw`() {
-        invokePrivate("logResolutionWarning", IllegalArgumentException("test message"))
-    }
-
-    @Test
-    fun `logResolutionWarning handles exception with null message`() {
-        invokePrivate("logResolutionWarning", IllegalArgumentException())
-    }
-
-    @Test
     fun `apply uses correct preset alpha`() {
         state.irIntegrationEnabled = true
         state.indentPresetName = "NEON"
@@ -1097,74 +970,16 @@ class IndentRainbowSyncTest {
     }
 
     @Test
-    fun `IR_PLUGIN_ID constant has correct value`() {
-        val pluginId = getPrivateField<String>("IR_PLUGIN_ID")
-        assertEquals("indent-rainbow.indent-rainbow", pluginId)
-    }
-
-    @Test
     fun `apply preserves the palette when the provider lacks the custom type`() {
         state.irIntegrationEnabled = true
         val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
-        setIrField("customEnumValue", null)
+        harness.supportedTypes = setOf(FakePaletteType.DEFAULT)
+        harness.beforeWrite = { error("unsupported type must never write") }
+        val original = harness.readPalette()
 
         val failure = assertIs<IntegrationOutcome.Failed>(callApply())
         assertEquals("CUSTOM palette enum is unavailable", failure.error.message)
-        assertEquals(FakePaletteType.DEFAULT, harness.type)
-        assertEquals("native palette", harness.palette)
-        assertEquals(3, harness.colorCount)
-        verify(exactly = 0) { EditorSchemeChange.publish() }
-    }
-
-    @Test
-    fun `apply keeps ownership retryable when Indent Rainbow schema is unavailable`() {
-        state.irIntegrationEnabled = true
-        val mockPlugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        val schemaUnavailableLoader =
-            object : ClassLoader(this::class.java.classLoader) {
-                override fun loadClass(
-                    name: String,
-                    resolve: Boolean,
-                ): Class<*> {
-                    if (name.startsWith("indent.rainbow.")) throw ClassNotFoundException(name)
-                    return super.loadClass(name, resolve)
-                }
-            }
-        every { AyuPlugin.findLoadedPlugin(any()) } returns mockPlugin
-        every { mockPlugin.pluginClassLoader } returns schemaUnavailableLoader
-
-        val outcome = callApply()
-
-        assertIs<ClassNotFoundException>(assertIs<IntegrationOutcome.Failed>(outcome).error)
-        assertEquals(IntegrationOwnership.UNOWNED.name, state.irOwnership)
-        assertEquals(false, getPrivateField("methodsResolved"))
-        assertNull(getPrivateField("irConfig"))
-        assertNull(getPrivateField("resolutionFailure"))
-    }
-
-    @Test
-    fun `apply returns early when customPaletteField is null`() {
-        state.irIntegrationEnabled = true
-        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
-        setIrField("customPaletteField", null)
-
-        assertIs<IntegrationOutcome.Failed>(callApply())
-        assertEquals(FakePaletteType.DEFAULT, harness.type)
-        assertEquals("native palette", harness.palette)
-        assertEquals(3, harness.colorCount)
-        verify(exactly = 0) { EditorSchemeChange.publish() }
-    }
-
-    @Test
-    fun `apply returns early when customPaletteNumberColorsField is null`() {
-        state.irIntegrationEnabled = true
-        val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
-        setIrField("customPaletteNumberColorsField", null)
-
-        assertIs<IntegrationOutcome.Failed>(callApply())
-        assertEquals(FakePaletteType.DEFAULT, harness.type)
-        assertEquals("native palette", harness.palette)
-        assertEquals(3, harness.colorCount)
+        assertEquals(original, harness.readPalette())
         verify(exactly = 0) { EditorSchemeChange.publish() }
     }
 
@@ -1172,21 +987,17 @@ class IndentRainbowSyncTest {
     fun `a rejected palette type write preserves the original palette`() {
         state.irIntegrationEnabled = true
         val harness = installIrHarness(mockApplication, FakePaletteType.DEFAULT, "native palette", 3)
-        val typeField = getPrivateField<Field>("paletteTypeField")
+        val original = harness.readPalette()
         val rejection = IllegalStateException("palette type write failed")
-        var failNext = true
-        every { typeField.set(any(), any()) } answers {
-            if (failNext) {
-                failNext = false
+        harness.beforeWrite = { part ->
+            if (part == IrPart.TYPE) {
+                harness.beforeWrite = {}
                 throw rejection
             }
-            harness.type = secondArg()
         }
 
         assertSame(rejection, assertIs<IntegrationOutcome.Failed>(callApply()).error)
-        assertEquals(FakePaletteType.DEFAULT, harness.type)
-        assertEquals("native palette", harness.palette)
-        assertEquals(3, harness.colorCount)
+        assertEquals(original, harness.readPalette())
         assertEquals(IntegrationOwnership.UNOWNED.name, state.irOwnership)
     }
 
@@ -1199,22 +1010,5 @@ class IndentRainbowSyncTest {
 
         assertIs<IntegrationOutcome.Applied>(callApply())
         assertTrue(harness.palette.substringBefore(", ").endsWith("FFCC66"))
-    }
-    // Helpers
-
-    private fun invokePrivate(
-        methodName: String,
-        vararg args: Any,
-    ) {
-        val method = IndentRainbowSync::class.java.declaredMethods.first { it.name == methodName }
-        method.isAccessible = true
-        method.invoke(IndentRainbowSync, *args)
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun <T> getPrivateField(fieldName: String): T {
-        val field = IndentRainbowSync::class.java.getDeclaredField(fieldName)
-        field.isAccessible = true
-        return field.get(IndentRainbowSync) as T
     }
 }

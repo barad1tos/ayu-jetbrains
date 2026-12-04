@@ -1,1 +1,7 @@
-<idea-plugin/>
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService
+                serviceInterface="dev.ayuislands.indent.IrPaletteProvider"
+                serviceImplementation="dev.ayuislands.indent.IndentRainbowPlugin"/>
+    </extensions>
+</idea-plugin>
