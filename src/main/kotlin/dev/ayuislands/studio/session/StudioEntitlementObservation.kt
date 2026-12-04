@@ -9,6 +9,7 @@ import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -29,14 +30,16 @@ internal fun planEntitlementChange(
     operation: UUID,
 ): AcceptancePlan {
     val runtime = document.runtime.observeEntitlement(observed.rawLicense, observed.observedAtMs)
-    if (runtime.confirmedEntitlement() == document.runtime.confirmedEntitlement()) return AcceptancePlan.NoChanges
+    if (runtime == document.runtime) return AcceptancePlan.NoChanges
 
     val target = observed.target
     if (target.presence != TargetPresence.ACTIVE) return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     val current =
         StudioTargets.current(document, target.target)
             ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-    val requested = StudioEffectPolicy.entitlementRoute(current.appearance)
+    val entitlementChanged = runtime.confirmedEntitlement() != document.runtime.confirmedEntitlement()
+    val requested =
+        if (entitlementChanged) StudioEffectPolicy.entitlementRoute(current.appearance) else StudioEffectRoute()
     val limitations = observed.limitations.filter { it.owner in requested.owners }
     val header = document.header.copy(revision = document.header.revision + 1, transactionId = operation.toString())
     return AcceptancePlan.Commit(
@@ -52,17 +55,17 @@ internal fun planEntitlementChange(
 }
 
 internal fun qualifyEntitlement(
-    before: StudioDocument,
     plan: AcceptancePlan.Commit,
     expected: StudioEntitlementObservation,
     observe: () -> StudioEntitlementObservation?,
 ): () -> Boolean {
-    val entitlement = plan.document.runtime.confirmedEntitlement()
+    val runtime = plan.document.runtime
+    val entitlement = runtime.confirmedEntitlement()
     return {
         val latest = observe()
         latest != null &&
             latest.target == expected.target &&
             latest.capabilityRevision == expected.capabilityRevision &&
-            before.runtime.resolveEntitlement(latest.rawLicense, latest.observedAtMs).entitlement == entitlement
+            runtime.resolveEntitlement(latest.rawLicense, latest.observedAtMs).entitlement == entitlement
     }
 }

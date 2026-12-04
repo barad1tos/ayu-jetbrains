@@ -26,6 +26,7 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.StudioMetadataPublisher
 import dev.ayuislands.studio.persistence.StudioProjectStore
 import dev.ayuislands.studio.persistence.publishImmediately
 import dev.ayuislands.studio.persistence.recoveryPlanFor
@@ -72,6 +73,7 @@ internal class StudioApplyCoordinator(
 ) {
     val projects = StudioProjectStore(store, queue, ioDispatcher)
     val liveSettings = StudioLiveSessions()
+    private val metadata = StudioMetadataPublisher(store)
     private val admission =
         StudioSubmitAdmission(
             store,
@@ -127,13 +129,24 @@ internal class StudioApplyCoordinator(
     ): Submission<ApplyExecution> =
         queue.withLock {
             settlePrior(null, operation)?.let { return@withLock it }
-            val loaded = withContext(ioDispatcher) { store.load() }
+            val loaded = withContext(ioDispatcher) { metadata.load() }
             if (loaded !is StoreLoad.Ready) return@withLock checkNotNull(blockedSubmission(loaded))
             val observed = observe() ?: return@withLock Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
             val plan = planEntitlementChange(loaded.document, observed, operation)
             plan.submitAutomatic { commit ->
-                val qualifies = qualifyEntitlement(loaded.document, commit, observed, observe)
-                execute(null, operation, commit, qualifies)
+                val qualifies = qualifyEntitlement(commit, observed, observe)
+                if (commit.route.owners.isEmpty()) {
+                    withContext(ioDispatcher) {
+                        metadata.write(
+                            commit.lease.documentRevision,
+                            commit.document,
+                            commit.target,
+                            publish = { replace -> qualifies() && publishImmediately(replace) },
+                        ) { accepted -> ApplyExecution(ApplySettlement.Accepted(accepted), failure = null) }
+                    }
+                } else {
+                    Submission.Admitted(execute(null, operation, commit, qualifies))
+                }
             }
         }
 
@@ -156,7 +169,7 @@ internal class StudioApplyCoordinator(
             val plan = planFocusHandoff(loaded.document, previous, latest, operation, limitations)
             plan.submitAutomatic { commit ->
                 val qualifies = qualifyFocus(commit.document, latest, readContext)
-                execute(null, operation, commit, qualifies)
+                Submission.Admitted(execute(null, operation, commit, qualifies))
             }
         }
 
@@ -712,12 +725,12 @@ private fun ApplyFailure?.canRetryRotation(): Boolean =
     }
 
 private suspend fun AcceptancePlan.submitAutomatic(
-    execute: suspend (AcceptancePlan.Commit) -> ApplyExecution,
+    execute: suspend (AcceptancePlan.Commit) -> Submission<ApplyExecution>,
 ): Submission<ApplyExecution> =
     when (this) {
         AcceptancePlan.NoChanges -> Submission.NoChanges
         is AcceptancePlan.Blocked -> Submission.Blocked(reason)
-        is AcceptancePlan.Commit -> Submission.Admitted(execute(this))
+        is AcceptancePlan.Commit -> execute(this)
         is AcceptancePlan.Review -> error("An automatic appearance change has no editable draft")
     }
 

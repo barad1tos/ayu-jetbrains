@@ -1348,20 +1348,61 @@ class StudioApplyCoordinatorTest {
         }
 
     @Test
+    fun `a fresh Marketplace check renews grace without rewriting editor effects`() {
+        val (document, target) = licensedProject()
+        exercise(document) { fixture ->
+            val renewed = entitlementLoss(target).copy(rawLicense = true)
+            val result =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitEntitlement(NEXT) { renewed },
+                ).result
+            val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            val runtime = document.runtime.observeEntitlement(true, renewed.observedAtMs)
+            assertEquals(document.copy(header = accepted.header, runtime = runtime), accepted)
+            assertEquals(document.header.revision + 1, accepted.header.revision)
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+
+            val offline = renewed.copy(rawLicense = false, observedAtMs = renewed.observedAtMs + 1)
+            assertEquals(Submission.NoChanges, fixture.coordinator.submitEntitlement(AFTER) { offline })
+            assertTrue(fixture.events.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a confirmed renewal retains grace when Marketplace goes offline during the native write`() {
+        val (document, target) = licensedProject()
+        val expired = document.copy(runtime = document.runtime.observeEntitlement(false, 200_000_000))
+        exercise(expired) { fixture ->
+            val renewed = entitlementLoss(target).copy(rawLicense = true, observedAtMs = 200_001_000)
+            val offline = renewed.copy(rawLicense = false, observedAtMs = renewed.observedAtMs + 1)
+            val result =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitEntitlement(NEXT) { if (fixture.native) offline else renewed },
+                ).result
+            val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            val runtime = expired.runtime.observeEntitlement(true, renewed.observedAtMs)
+            assertEquals(expired.copy(header = accepted.header, runtime = runtime), accepted)
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+            assertTrue(fixture.native)
+        }
+    }
+
+    @Test
     fun `entitlement loss reconciles the retained project and accepts recovery with the native state`() {
         val (document, target) = licensedProject()
         exercise(document) { fixture ->
-            val loss = entitlementLoss(target)
+            val loss = entitlementLoss(target).copy(limitations = StudioList(emptyList()))
             assertEquals(
                 Submission.NoChanges,
                 fixture.coordinator.submitEntitlement(NEXT) { loss.copy(rawLicense = null) },
             )
             assertEquals(
                 Submission.NoChanges,
-                fixture.coordinator.submitEntitlement(NEXT) { loss.copy(rawLicense = true) },
+                fixture.coordinator.submitEntitlement(NEXT) { loss.copy(rawLicense = true, observedAtMs = 1_000) },
             )
             assertTrue(fixture.events.isEmpty())
 
+            fixture.captureAllOwners = true
             fixture.rejectNextCleanup()
             val execution =
                 assertIs<Submission.Admitted<ApplyExecution>>(
@@ -1373,7 +1414,10 @@ class StudioApplyCoordinatorTest {
             assertEquals(document.header.revision + 1, header.revision)
             val runtime = document.runtime.observeEntitlement(false, loss.observedAtMs)
             assertEquals(document.copy(header = header, runtime = runtime), accepted)
-            assertTrue(fixture.native)
+            assertEquals(
+                listOf(EffectOwner.ACCENT, EffectOwner.SYNTAX, EffectOwner.VCS, EffectOwner.GLOW),
+                fixture.appliedOwners,
+            )
             val pending = assertIs<StoreLoad.Recovering>(fixture.store.load()).journal
             assertEquals(RecoveryPurpose.NativeChange(NEXT, StudioNativeChange.Appearance), pending.recovery.purpose)
             assertEquals(NEXT, pending.applyRecoveryId())
@@ -1906,6 +1950,8 @@ class StudioApplyCoordinatorTest {
         private val files = Faults(faultingFiles)
         val store = StudioAppearanceStore(files)
         val events = mutableListOf<String>()
+        val appliedOwners = mutableListOf<EffectOwner>()
+        var captureAllOwners = false
         var native = false
         var rotationAvailability: RotationAvailabilityObservation? = null
         var preparedRotation: RotationCandidate? = null
@@ -2159,7 +2205,7 @@ class StudioApplyCoordinatorTest {
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     val rotationApply = rotationAvailability != null && effect == EffectOwner.ACCENT
                     if (rotationApply && owner != effect) return null
-                    assertEquals(effect, owner)
+                    if (!captureAllOwners) assertEquals(effect, owner)
                     return nativeOperation(owner, accentHex)
                 }
 
@@ -2200,12 +2246,13 @@ class StudioApplyCoordinatorTest {
                 override suspend fun apply(writes: StudioNativeWrite): Boolean =
                     writes.execute(dispatcher) {
                         val pending = assertIs<StoreLoad.Recovering>(store.load())
-                        assertEquals(receipt, pending.journal.receipts.single())
+                        assertEquals(receipt, pending.journal.receipts.single { it.owner == owner })
                         if (owner == EffectOwner.ACCENT) {
                             preparedRotation = pending.journal.recovery.rotationStep
                             nativeAccentHex = accentHex
                         }
                         events.add("apply")
+                        appliedOwners.add(owner)
                         native = true
                         if (owner == EffectOwner.ACCENT && loseLeaseBeforeCommit) leaseValid = false
                         if (failApply) error("Native mutation failed after changing the value")
