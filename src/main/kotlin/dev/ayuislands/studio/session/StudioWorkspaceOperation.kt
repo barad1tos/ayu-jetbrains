@@ -463,13 +463,15 @@ internal class StudioWorkspaceOperation private constructor(
                                 .map(::ProjectCheckpoint)
                         }.orEmpty()
                 val roots = hideRoot?.let { captureRootDisplay(targets.projects, it) }.orEmpty()
+                val renderers =
+                    if (selection.isCommitRendererSelected) captureCommitRenderers(targets, selection) else emptyMap()
                 val checkpoints =
                     buildList {
                         addAll(editors)
                         addAll(projects)
                         addAll(roots)
-                        if (selection.isCommitRendererSelected) addAll(captureCommitRenderers(targets, selection))
-                        addAll(captureWidths(targets, selection))
+                        addAll(renderers.values.map(::CommitRendererCheckpoint))
+                        addAll(captureWidths(targets, selection, renderers))
                     }
                 if (checkpoints.isEmpty()) return@withContext null
                 val context = ReceiptContext(StudioWorkspaceReceipts.ownerToken(transactionId), process)
@@ -481,16 +483,19 @@ internal class StudioWorkspaceOperation private constructor(
         private fun captureCommitRenderers(
             targets: Targets,
             selection: StudioWorkspaceSelection,
-        ): List<WorkspaceCheckpoint> {
+        ): Map<CommitPanelAutoFitManager, CommitPathRendererOwner.Checkpoint> {
             val paths = selection.settings.paths
             val presentation =
                 CommitPathPresentation.from(selection.settings.commit.mode, paths.mode, paths.minimum, paths.maximum)
-            return targets.commits.mapNotNull { it.preparePathRenderer(presentation)?.let(::CommitRendererCheckpoint) }
+            return targets.commits
+                .mapNotNull { manager -> manager.preparePathRenderer(presentation)?.let { manager to it } }
+                .toMap()
         }
 
         private fun captureWidths(
             targets: Targets,
             selection: StudioWorkspaceSelection,
+            renderers: Map<CommitPanelAutoFitManager, CommitPathRendererOwner.Checkpoint>,
         ): List<WorkspaceCheckpoint> =
             buildList {
                 if (WorkspaceSurface.PROJECT in selection.widths) {
@@ -500,7 +505,7 @@ internal class StudioWorkspaceOperation private constructor(
                 }
                 if (WorkspaceSurface.COMMIT in selection.widths) {
                     targets.commits.mapNotNullTo(this) {
-                        it.prepareDockedWidth(selection.settings.commit)?.let(::DockedWidthCheckpoint)
+                        it.prepareDockedWidth(selection.settings.commit, renderers[it])?.let(::DockedWidthCheckpoint)
                     }
                 }
                 if (WorkspaceSurface.GIT in selection.widths) {

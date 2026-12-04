@@ -79,8 +79,18 @@ class CommitPanelAutoFitManager(
         }
     }
 
-    internal fun prepareDockedWidth(settings: WorkspaceWidth): DockedWidthOwner.Checkpoint? =
-        autoFitter.prepareDockedWidth(settings)
+    internal fun prepareDockedWidth(
+        settings: WorkspaceWidth,
+        renderer: CommitPathRendererOwner.Checkpoint?,
+    ): DockedWidthOwner.Checkpoint? =
+        autoFitter.prepareDockedWidth(settings) { tree ->
+            val planned = renderer?.planned as? CommitPathShorteningRenderer
+            if (planned != null && renderer.tree === tree) {
+                AutoFitCalculator.measureTreeMaxRowWidth(tree, planned.forMeasurement())
+            } else {
+                AutoFitCalculator.measureTreeMaxRowWidth(tree)
+            }
+        }
 
     internal fun preparePathRenderer(presentation: CommitPathPresentation): CommitPathRendererOwner.Checkpoint? =
         pathRenderer.prepare(presentation)

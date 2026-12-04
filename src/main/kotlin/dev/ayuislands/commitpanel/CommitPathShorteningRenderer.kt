@@ -24,7 +24,11 @@ internal class CommitPathShorteningRenderer(
     private val presentation: () -> CommitPathPresentation = Companion::legacyPresentation,
     private val isLockProhibited: () -> Boolean = Companion::isLockProhibited,
     private val canApply: () -> Boolean = { LicenseChecker.isLicensedOrGrace() },
+    private val showTooltips: Boolean = true,
 ) : TreeCellRenderer {
+    fun forMeasurement(): TreeCellRenderer =
+        CommitPathShorteningRenderer(delegate, presentation, isLockProhibited, canApply, showTooltips = false)
+
     override fun getTreeCellRendererComponent(
         tree: JTree,
         value: Any?,
@@ -69,14 +73,14 @@ internal class CommitPathShorteningRenderer(
                 }
                 return fallbackComponent(value)
             }
-        component.clearRendererTooltips()
+        if (showTooltips) component.clearRendererTooltips()
         val textComponent = component.findPathTextComponent() ?: return component
         shortenPathFragment(
             tree = tree,
             component = textComponent,
             fullRowWidth = component.preferredSize.width,
         )
-        if (component is JComponent && component !== textComponent) {
+        if (showTooltips && component is JComponent && component !== textComponent) {
             component.toolTipText = textComponent.toolTipText
         }
         return component
@@ -100,7 +104,7 @@ internal class CommitPathShorteningRenderer(
             return
         }
 
-        component.toolTipText = null
+        if (showTooltips) component.toolTipText = null
         val font =
             component.font
                 ?: tree.font
@@ -144,7 +148,7 @@ internal class CommitPathShorteningRenderer(
         path: PathFragment,
     ) {
         val tooltip = path.text.trim().takeIf { it.isNotEmpty() } ?: return
-        ToolTipManager.sharedInstance().registerComponent(tree)
+        if (showTooltips) ToolTipManager.sharedInstance().registerComponent(tree)
 
         val icon = component.icon
         component.clear()
@@ -157,7 +161,7 @@ internal class CommitPathShorteningRenderer(
             val pathLeaf = path.text.lastPathSegment() ?: tooltip
             component.append(pathLeaf, fragments[path.index].attributes)
         }
-        component.toolTipText = tooltip
+        if (showTooltips) component.toolTipText = tooltip
     }
 
     private fun List<Fragment>.hasPathAnchorBefore(path: PathFragment): Boolean =

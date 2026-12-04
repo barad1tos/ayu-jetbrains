@@ -96,7 +96,10 @@ class ToolWindowAutoFitter(
     }
 
     /** Capture without initializing hidden tool window content or changing persistent preferences. */
-    internal fun prepareDockedWidth(settings: WorkspaceWidth): DockedWidthOwner.Checkpoint? =
+    internal fun prepareDockedWidth(
+        settings: WorkspaceWidth,
+        measureRows: (JTree) -> Int = AutoFitCalculator::measureTreeMaxRowWidth,
+    ): DockedWidthOwner.Checkpoint? =
         dockedWidth.prepare { window ->
             when (PanelWidthMode.fromString(settings.mode)) {
                 PanelWidthMode.DEFAULT -> null
@@ -104,7 +107,7 @@ class ToolWindowAutoFitter(
                 PanelWidthMode.AUTO_FIT ->
                     findTree(window.contentManagerIfCreated)?.let { tree ->
                         AutoFitCalculator.calculateDesiredWidth(
-                            AutoFitCalculator.measureTreeMaxRowWidth(tree),
+                            measureRows(tree),
                             settings.maximum,
                             settings.minimum,
                         )

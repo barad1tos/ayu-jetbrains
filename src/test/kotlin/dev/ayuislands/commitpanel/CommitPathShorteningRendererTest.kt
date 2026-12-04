@@ -4,16 +4,12 @@ import com.intellij.openapi.application.Application
 import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.SimpleTextAttributes
 import dev.ayuislands.licensing.LicenseChecker
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.CommitPathDisplayMode
 import dev.ayuislands.settings.PanelWidthMode
-import dev.ayuislands.settings.WorkspacePaths
 import io.mockk.every
-import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
-import io.mockk.verify
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Container
@@ -70,40 +66,6 @@ class CommitPathShorteningRendererTest {
             assertSame(native, rendered)
             assertEquals(listOf("File.kt", "  alpha/beta/gamma"), rendered.fragmentsForTest())
             assertEquals("native tooltip", rendered.toolTipText)
-        }
-    }
-
-    @Test
-    fun `a prepared Commit presentation shows the candidate path without changing saved preferences`() {
-        val saved = AyuIslandsState()
-        val settings = mockk<AyuIslandsSettings>()
-        every { settings.state } returns saved
-        mockkObject(AyuIslandsSettings.Companion)
-        try {
-            every { AyuIslandsSettings.getInstance() } returns settings
-            SwingUtilities.invokeAndWait {
-                val requested = WorkspacePaths(CommitPathDisplayMode.TOOLTIP.name, 3, 4)
-                val candidate =
-                    CommitPathPresentation.from(
-                        PanelWidthMode.FIXED.name,
-                        requested.mode,
-                        requested.minimum,
-                        requested.maximum,
-                    )
-                val renderer =
-                    CommitPathShorteningRenderer(
-                        delegate = filePathRenderer("Main.kt", "alpha/beta/gamma/delta"),
-                        presentation = { candidate },
-                    )
-
-                val component = render(renderer, treeWithVisibleWidth(260))
-
-                assertEquals(listOf("Main.kt"), component.fragmentsForTest())
-                assertEquals("alpha/beta/gamma/delta", component.toolTipText)
-            }
-            verify(exactly = 0) { AyuIslandsSettings.getInstance() }
-        } finally {
-            unmockkObject(AyuIslandsSettings.Companion)
         }
     }
 

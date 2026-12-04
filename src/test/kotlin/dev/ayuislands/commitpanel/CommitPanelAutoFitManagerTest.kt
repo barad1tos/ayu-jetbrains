@@ -2,6 +2,8 @@ package dev.ayuislands.commitpanel
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.ThreeComponentsSplitter
+import com.intellij.openapi.wm.ToolWindowAnchor
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ToolWindowType
 import com.intellij.openapi.wm.ex.ToolWindowEx
@@ -34,6 +36,8 @@ import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioNativeEvidence
+import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioWorkspaceOperation
 import dev.ayuislands.studio.session.WorkspaceNativeField
 import dev.ayuislands.studio.session.withWorkspaceEffects
@@ -63,6 +67,8 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -76,6 +82,11 @@ class CommitPanelAutoFitManagerTest {
     private lateinit var settingsMock: AyuIslandsSettings
     private lateinit var realState: AyuIslandsState
     private lateinit var connection: MessageBusConnection
+    private val writeNative =
+        StudioNativeWrite { _, write ->
+            write()
+            true
+        }
 
     @BeforeTest
     fun setUp() {
@@ -604,7 +615,8 @@ class CommitPanelAutoFitManagerTest {
             panel.setSize(200, 400)
             setupCommitToolWindow(panel)
 
-            CommitPanelAutoFitManager(project).apply()
+            val manager = CommitPanelAutoFitManager(project)
+            manager.apply()
             assertTrue(tree.cellRenderer is CommitPathShorteningRenderer)
 
             val replacement = DefaultTreeCellRenderer()
@@ -633,6 +645,17 @@ class CommitPanelAutoFitManagerTest {
             )
 
             verify(exactly = 0) { LicenseChecker.isLicensedOrGrace() }
+
+            realState.commitPanelWidthMode = PanelWidthMode.DEFAULT.name
+            tree.cellRenderer = replacement
+            assertSame(replacement, tree.cellRenderer)
+
+            realState.commitPanelWidthMode = PanelWidthMode.FIXED.name
+            manager.apply()
+            every { LicenseChecker.isLicensedOrGrace() } returns false
+            tree.cellRenderer = replacement
+            assertSame(replacement, tree.cellRenderer)
+            manager.dispose()
         }
     }
 
@@ -701,16 +724,16 @@ class CommitPanelAutoFitManagerTest {
     fun `Studio prepares and restores the Commit renderer for a path edit`() =
         withStudioCommitRenderer { tree, leases, _ ->
             val original = tree.cellRenderer
+            val cancelled = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
+            assertFalse(cancelled.apply { _, _ -> false })
+            cancelled.restore(emptyList())
+            assertEquals(RestoreStatus.RESTORED, cancelled.receipts.single().status)
+
             val operation = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
             assertSame(original, tree.cellRenderer)
             val receipt = operation.receipts.single()
             assertEquals(WorkspaceNativeField.COMMIT_RENDERER.name, receipt.identity.field)
-            assertTrue(
-                operation.apply { _, write ->
-                    write()
-                    true
-                },
-            )
+            assertTrue(operation.apply(writeNative))
             assertSame(original, assertIs<CommitPathShorteningRenderer>(tree.cellRenderer).delegate)
             assertEquals(CommitPathDisplayMode.INLINE.name, realState.commitPanelPathDisplayMode)
             operation.restore(emptyList())
@@ -721,14 +744,14 @@ class CommitPanelAutoFitManagerTest {
     @Test
     fun `Studio leaves a replacement renderer untouched when path Apply aborts`() =
         withStudioCommitRenderer(installLegacy = true) { tree, leases, _ ->
-            assertIs<CommitPathShorteningRenderer>(tree.cellRenderer)
+            val stale = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
+            tree.cellRenderer = DefaultTreeCellRenderer()
+            val current = tree.cellRenderer
+            assertFailsWith<IllegalStateException> { stale.apply(writeNative) }
+            stale.restore(emptyList())
+            assertSame(current, tree.cellRenderer)
             val operation = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
-            assertTrue(
-                operation.apply { _, write ->
-                    write()
-                    true
-                },
-            )
+            assertTrue(operation.apply(writeNative))
             val replacement = DefaultTreeCellRenderer()
             tree.cellRenderer = replacement
             operation.restore(emptyList())
@@ -740,12 +763,7 @@ class CommitPanelAutoFitManagerTest {
     fun `accepted Studio renderer keeps its replacement listener until default mode is applied`() =
         withStudioCommitRenderer { tree, leases, _ ->
             val operation = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
-            assertTrue(
-                operation.apply { _, write ->
-                    write()
-                    true
-                },
-            )
+            assertTrue(operation.apply(writeNative))
             operation.accept()
             val replacement = DefaultTreeCellRenderer()
             tree.cellRenderer = replacement
@@ -755,12 +773,7 @@ class CommitPanelAutoFitManagerTest {
                 assertNotNull(
                     leases.acquire(commitPathPlan(PanelWidthMode.DEFAULT)).capture(EffectOwner.WORKSPACE),
                 )
-            assertTrue(
-                disable.apply { _, write ->
-                    write()
-                    true
-                },
-            )
+            assertTrue(disable.apply(writeNative))
             disable.accept()
             val native = DefaultTreeCellRenderer()
             tree.cellRenderer = native
@@ -772,25 +785,59 @@ class CommitPanelAutoFitManagerTest {
     fun `legacy Apply uses current path options after a Studio renderer was accepted`() =
         withStudioCommitRenderer { tree, leases, manager ->
             val path = "alpha/beta/gamma/delta"
-            tree.cellRenderer =
-                TreeCellRenderer { _, _, _, _, _, _, _ ->
-                    SimpleColoredComponent().apply {
-                        append("Main.kt", SimpleTextAttributes.REGULAR_ATTRIBUTES)
-                        append("  $path", SimpleTextAttributes.GRAYED_ATTRIBUTES)
-                    }
-                }
+            tree.cellRenderer = pathRenderer(path)
             val operation = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
-            assertTrue(
-                operation.apply { _, write ->
-                    write()
-                    true
-                },
-            )
+            assertTrue(operation.apply(writeNative))
             operation.accept()
             assertEquals(path, commitPathTooltip(tree))
+            verify(exactly = 0) { AyuIslandsSettings.getInstance() }
 
             manager.apply()
             assertNull(commitPathTooltip(tree))
+        }
+
+    @Test
+    fun `Commit auto fit measures the prepared path renderer before writing either surface`() =
+        withStudioCommitRenderer { tree, leases, _ ->
+            val original = pathRenderer("module/".repeat(16) + "source")
+            tree.cellRenderer = original
+            val splitter =
+                ThreeComponentsSplitter(false, true).apply {
+                    firstComponent = toolWindowEx.component
+                    innerComponent = JPanel()
+                    lastComponent = JPanel()
+                    setSize(1000, 500)
+                    firstSize = 300
+                    doLayout()
+                }
+            every { toolWindowEx.contentManagerIfCreated } returns toolWindowEx.contentManager
+            every { toolWindowEx.anchor } returns ToolWindowAnchor.LEFT
+            every { toolWindowEx.isVisible } returns true
+            every { toolWindowManager.toolWindowIdSet } returns setOf("Commit")
+
+            assertTrue(AutoFitCalculator.measureTreeMaxRowWidth(tree) > AyuIslandsState.DEFAULT_AUTO_FIT_MAX_WIDTH)
+            val mouseListeners = tree.mouseListeners.toList()
+            val lease = leases.acquire(commitPathPlan(PanelWidthMode.AUTO_FIT))
+            val operation = assertNotNull(lease.capture(EffectOwner.WORKSPACE))
+            val width = operation.receipts.single { it.identity.field == WorkspaceNativeField.WIDTH_FIRST_SIZE.name }
+            val expected = AyuIslandsState.DEFAULT_COMMIT_AUTO_FIT_MIN_WIDTH
+            assertEquals(RawValue.Integer(expected), StudioNativeEvidence.readValue(width.lastWritten))
+            assertEquals(300, splitter.firstSize)
+            assertSame(original, tree.cellRenderer)
+            assertEquals(mouseListeners, tree.mouseListeners.toList())
+            assertTrue(operation.apply(writeNative))
+            assertEquals(expected, splitter.firstSize)
+            operation.restore(emptyList())
+            assertEquals(300, splitter.firstSize)
+            assertSame(original, tree.cellRenderer)
+        }
+
+    private fun pathRenderer(path: String): TreeCellRenderer =
+        TreeCellRenderer { _, _, _, _, _, _, _ ->
+            SimpleColoredComponent().apply {
+                append("Main.kt", SimpleTextAttributes.REGULAR_ATTRIBUTES)
+                append("  $path", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+            }
         }
 
     private fun commitPathTooltip(tree: JTree): String? {
@@ -848,20 +895,20 @@ class CommitPanelAutoFitManagerTest {
                 }
             }
         val workspace = paths.copy(records = StudioList(records))
-        val field =
-            if (widthMode == PanelWidthMode.DEFAULT) {
-                WorkspaceSurface.COMMIT.modeField
-            } else {
-                WorkspacePathField.MODE.field
+        val fields =
+            when (widthMode) {
+                PanelWidthMode.DEFAULT -> setOf(WorkspaceSurface.COMMIT.modeField)
+                PanelWidthMode.FIXED -> setOf(WorkspacePathField.MODE.field)
+                PanelWidthMode.AUTO_FIT -> setOf(WorkspaceSurface.COMMIT.modeField, WorkspacePathField.MODE.field)
             }
-        val selected = FieldAddress(records.single { it.key.name == field }.key)
+        val selected = records.filter { it.key.name in fields }.map { FieldAddress(it.key) }
         return AcceptancePlan.Commit(
             target = StudioTarget.Global,
             document = document.copy(shared = document.shared.copy(workspace = workspace)),
             route =
                 StudioEffectRoute(
                     owners = StudioList(listOf(EffectOwner.WORKSPACE)),
-                    workspace = StudioList(listOf(selected)),
+                    workspace = StudioList(selected),
                 ),
             limitations = StudioList(emptyList()),
             native = StudioList(emptyList()),
