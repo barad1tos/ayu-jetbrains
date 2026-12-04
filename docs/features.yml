@@ -519,11 +519,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/settings/PluginsPanel.kt
             - src/main/kotlin/dev/ayuislands/indent
             - src/main/kotlin/dev/ayuislands/accent/elements/BracketScopeRenderer.kt
-          last_verified_sha: "fc5984e0"
+          last_verified_sha: "bf46da56"
           last_verified_date: "2026-10-28"
           content_sha256: "2a0c02b3ed22b7805119676ce17006b30c1aaaf60721c5b937ee4c84419ea18b"
 
-          sources_sha256: "cc78dc940c3877a13011f7814d55c630effadb55ac9278c28536ff0ff803d3f9"
+          sources_sha256: "8c73ad7ed1ff1181116a40f15861fdc3dabeb1c5860eebddd5d4dbd735d63202"
   onboarding:
     title: "Onboarding wizard"
     features:
