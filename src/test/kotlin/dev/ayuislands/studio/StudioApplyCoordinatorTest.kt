@@ -25,6 +25,8 @@ import dev.ayuislands.rotation.RotationTimingPlan
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.planRotationTiming
 import dev.ayuislands.rotation.transitionRotationRuntime
+import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceObservation
@@ -49,6 +51,7 @@ import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectiveContinuation
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioRuntimeState
@@ -93,9 +96,11 @@ import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
+import dev.ayuislands.studio.session.StudioEntitlementObservation
 import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioOwnerOperation
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.applyRecoveryId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1341,6 +1346,80 @@ class StudioApplyCoordinatorTest {
             assertFalse(paused.snapshot.availability.targetValid)
             assertEquals(stable.snapshot.checkpoint, paused.snapshot.checkpoint)
         }
+
+    @Test
+    fun `entitlement loss reconciles the retained project and accepts recovery with the native state`() {
+        val (document, target) = licensedProject()
+        exercise(document) { fixture ->
+            val loss = entitlementLoss(target)
+            assertEquals(
+                Submission.NoChanges,
+                fixture.coordinator.submitEntitlement(NEXT) { loss.copy(rawLicense = null) },
+            )
+            assertEquals(
+                Submission.NoChanges,
+                fixture.coordinator.submitEntitlement(NEXT) { loss.copy(rawLicense = true) },
+            )
+            assertTrue(fixture.events.isEmpty())
+
+            fixture.rejectNextCleanup()
+            val execution =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitEntitlement(NEXT) { loss },
+                ).result
+            val accepted = assertIs<ApplySettlement.AcceptedCleanupPending>(execution.settlement).document
+            assertEquals(LicenseEntitlement.UNLICENSED, accepted.runtime.confirmedEntitlement())
+            val header = accepted.header
+            assertEquals(document.header.revision + 1, header.revision)
+            val runtime = document.runtime.observeEntitlement(false, loss.observedAtMs)
+            assertEquals(document.copy(header = header, runtime = runtime), accepted)
+            assertTrue(fixture.native)
+            val pending = assertIs<StoreLoad.Recovering>(fixture.store.load()).journal
+            assertEquals(RecoveryPurpose.NativeChange(NEXT, StudioNativeChange.Appearance), pending.recovery.purpose)
+            assertEquals(NEXT, pending.applyRecoveryId())
+
+            val settled = requireNotNull(fixture.coordinator.retry(NEXT))
+            assertEquals(ApplySettlement.Accepted(accepted), settled.settlement)
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+        }
+    }
+
+    @Test
+    fun `entitlement observation that changes during the native write keeps the accepted user state`() {
+        val (document, target) = licensedProject()
+        exercise(document) { fixture ->
+            val loss = entitlementLoss(target)
+            val renewed = loss.copy(rawLicense = true)
+            val execution =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitEntitlement(NEXT) { if (fixture.native) renewed else loss },
+                ).result
+            assertEquals(ApplySettlement.NotAccepted, execution.settlement)
+            assertEquals(listOf("acquire", "apply", "restore", "release"), fixture.events)
+            assertFalse(fixture.native)
+            assertEquals(StoreLoad.Ready(document), fixture.store.load())
+        }
+    }
+
+    private fun licensedProject(): Pair<StudioDocument, StudioTarget.Project> {
+        val (document, target) = focusDocument()
+        val runtime = document.runtime.observeEntitlement(true, 1_000L)
+        return document.copy(runtime = runtime) to target
+    }
+
+    private fun entitlementLoss(target: StudioTarget.Project): StudioEntitlementObservation =
+        StudioEntitlementObservation(
+            target = TargetObservation(target, 1, TargetPresence.ACTIVE),
+            capabilityRevision = 1,
+            rawLicense = false,
+            observedAtMs = 200_000_000,
+            limitations =
+                StudioList(
+                    listOf(EffectOwner.ACCENT, EffectOwner.SYNTAX, EffectOwner.VCS).map {
+                        EffectLimitation(it, LimitationReason.UNSUPPORTED_PLATFORM)
+                    },
+                ),
+        )
 
     @Test
     fun `focus hands the retained appointment to the incoming project without changing saved choices`() {
