@@ -221,7 +221,7 @@ object IndentRainbowSync {
                 IrCheckpoint(
                     state = state,
                     isCurrent = { AyuIslandsSettings.getInstance().state === state },
-                    isTarget = { resolved -> resolved.isTarget(currentPaletteAccess()?.identity) },
+                    isTarget = { resolved -> resolved.isTarget(currentIndentRainbowPaletteAccess()?.identity) },
                     retainReceipt = receipts::retain,
                 )
             },
@@ -236,7 +236,9 @@ object IndentRainbowSync {
         )
 
     private fun resolvePalette(): ResolvedIrState? =
-        currentPaletteAccess()?.let { access -> ResolvedIrState(access).also { it.checkpoint = receipts.current } }
+        currentIndentRainbowPaletteAccess()?.let { access ->
+            ResolvedIrState(access).also { it.checkpoint = receipts.current }
+        }
 
     private fun handleApplyRollback(
         state: AyuIslandsState,
@@ -344,7 +346,7 @@ private fun failedOutcome(
     return IntegrationOutcome.Failed(operation, error)
 }
 
-private fun currentPaletteAccess(): IrPaletteAccess? =
+internal fun currentIndentRainbowPaletteAccess(): IrPaletteAccess? =
     ApplicationManager.getApplication().getService(IrPaletteProvider::class.java)?.current()
 
 private fun suspendOwnership(state: AyuIslandsState) {

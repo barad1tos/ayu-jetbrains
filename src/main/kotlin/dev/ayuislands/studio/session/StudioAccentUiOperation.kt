@@ -18,9 +18,11 @@ import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProcessRelation
+import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.PreparedToken
@@ -220,7 +222,7 @@ internal class StudioAccentUiOperation private constructor(
     }
 }
 
-/** Captures one Accent input for the Swing and editor effects owned by Apply. */
+/** Captures the Accent input used by the Swing, editor, and integration effects owned by Apply. */
 internal fun StudioApplyLeases.withAccent(
     nativeDispatcher: CoroutineDispatcher,
     observeInput: (AcceptancePlan.Commit) -> AccentUiInput,
@@ -234,17 +236,20 @@ internal fun StudioApplyLeases.withAccent(
             val delegate = acquireDelegate()
             object : StudioApplyLease by delegate {
                 private var editor: StudioEditorSchemeOperation? = null
+                private var indentRainbow: StudioIndentRainbowCapture? = null
 
-                override suspend fun qualifies(): Boolean = delegate.qualifies() && editor?.qualifies() != false
+                override suspend fun qualifies(): Boolean =
+                    delegate.qualifies() && editor?.qualifies() != false && indentRainbow?.qualifies() != false
 
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.ACCENT) return delegate.capture(owner)
                     val input = withContext(nativeDispatcher) { observeInput(plan) }
                     val transactionId = plan.document.header.transactionId
+                    val process by lazy { observeProcess().getOrThrow() }
                     val defaults =
                         StudioAccentUiOperation.capture(
                             { input },
-                            { observeProcess().getOrThrow() },
+                            { process },
                             transactionId,
                             nativeDispatcher,
                             defaultsOwner,
@@ -258,13 +263,22 @@ internal fun StudioApplyLeases.withAccent(
                                 it,
                             ) { scheme -> prepareAccentEditorPalette(scheme, input) }
                         }
-                    return composeAccent(defaults, editor)
+                    indentRainbow = StudioIndentRainbowCapture.capture(plan, input, nativeDispatcher) { process }
+                    return composeAccent(defaults, editor, indentRainbow?.operation)
+                }
+
+                override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
+                    val runtime = delegate.settledRuntime(candidate)
+                    val palette = indentRainbow ?: return runtime
+                    check(palette.confirmsPalette()) { "The Indent Rainbow palette changed before Apply was accepted" }
+                    return palette.ownership.publish(runtime)
                 }
             }
         },
         reattach = reattach@{ journal, receipts ->
+            val (indentReceipts, accentReceipts) = receipts.partition(StudioIndentRainbowOperation::captures)
             val (editorReceipts, defaultsReceipts) =
-                receipts.partition { StudioEditorSchemeReceipts.includes(StudioEditorSchemeDomain.ACCENT, it) }
+                accentReceipts.partition { StudioEditorSchemeReceipts.includes(StudioEditorSchemeDomain.ACCENT, it) }
             val defaults =
                 if (defaultsReceipts.isEmpty()) {
                     null
@@ -288,7 +302,18 @@ internal fun StudioApplyLeases.withAccent(
                         schemes,
                     )
                 }
-            composeAccent(defaults, editor)
+            val indentRainbow =
+                if (indentReceipts.isEmpty()) {
+                    null
+                } else {
+                    StudioIndentRainbowOperation.reattach(
+                        indentReceipts,
+                        journal.token.transactionId,
+                        observeProcess().getOrNull(),
+                        nativeDispatcher,
+                    )
+                }
+            composeAccent(defaults, editor, indentRainbow)
         },
     )
 
@@ -312,12 +337,11 @@ internal fun prepareAccentEditorPalette(
         }
     }
 
-private fun composeAccent(
-    defaults: StudioOwnerOperation?,
-    editor: StudioOwnerOperation?,
-): StudioOwnerOperation? =
-    when {
-        defaults == null -> editor
-        editor == null -> defaults
-        else -> StudioOwnerOperations(listOf(defaults, editor))
+private fun composeAccent(vararg operations: StudioOwnerOperation?): StudioOwnerOperation? {
+    val groups = operations.filterNotNull()
+    return when (groups.size) {
+        0 -> null
+        1 -> groups.single()
+        else -> StudioOwnerOperations(groups)
     }
+}

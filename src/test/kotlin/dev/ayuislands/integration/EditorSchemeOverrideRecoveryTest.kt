@@ -16,8 +16,10 @@ import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.options.SchemeManager
 import com.intellij.openapi.options.SchemeManagerFactory
 import com.intellij.openapi.options.SchemeProcessor
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.testFramework.ApplicationRule
+import com.intellij.testFramework.replaceService
 import dev.ayuislands.accent.AccentEditorPalette
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
@@ -27,6 +29,12 @@ import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.glow.GlowTabMode
+import dev.ayuislands.indent.FakePaletteType
+import dev.ayuislands.indent.IrHarness
+import dev.ayuislands.indent.IrPalette
+import dev.ayuislands.indent.IrPaletteProvider
+import dev.ayuislands.indent.IrPart
+import dev.ayuislands.integration.IntegrationOwnership
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
@@ -38,6 +46,7 @@ import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
+import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioPluginsToggle
@@ -67,6 +76,7 @@ import dev.ayuislands.studio.session.StudioEditorSchemeFiles
 import dev.ayuislands.studio.session.StudioEditorSchemeOperation
 import dev.ayuislands.studio.session.StudioEditorSchemeTargets
 import dev.ayuislands.studio.session.StudioEditorSchemes
+import dev.ayuislands.studio.session.StudioIndentRainbowOwnership
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
 import dev.ayuislands.studio.session.StudioPluginsEditing
@@ -222,6 +232,329 @@ class EditorSchemeOverrideRecoveryTest {
 
     @Test
     fun studioRollsBothSurfacesBackAfterEditorWriteFails() = verifyCombinedAccent(CombinedAccent.EDITOR_WRITE_FAILURE)
+
+    @Test
+    fun studioAccentApplyWritesAndRestoresTheIndentRainbowPalette() = verifyIndentRainbowRollback()
+
+    @Test
+    fun studioAccentRollbackPreservesAnEditedIndentRainbowPalette() = verifyIndentRainbowRollback("manual palette")
+
+    @Test
+    fun studioRestoresIndentAfterPartialWrite() = verifyIndentRainbowRollback(failAfterWrite = true)
+
+    @Test
+    fun acceptedIndentPaletteSettlesWithoutPlugin() = verifyIndentRestart(CommitResolution.Committed)
+
+    @Test
+    fun interruptedIndentPaletteKeepsManualEdits() = verifyIndentRestart(CommitResolution.NotCommitted)
+
+    @Test
+    fun tornIndentApplyKeepsUnprovenWrites() = verifyIndentRestart(CommitResolution.NotCommitted, torn = true)
+
+    @Test
+    fun indentApplyWaitsForItsOriginalProvider(): Unit =
+        runBlocking {
+            val palette = IrHarness(FakePaletteType.RAINBOW, "original palette", 4)
+            val replacement = IrHarness(FakePaletteType.DEFAULT, "replacement palette", 3)
+            val original = palette.readPalette().palette
+            val untouched = replacement.readPalette().palette
+            val lifetime = Disposer.newDisposable()
+            var active = palette
+            withContext(editorEdt) {
+                ApplicationManager.getApplication().replaceService(
+                    IrPaletteProvider::class.java,
+                    IrPaletteProvider { active },
+                    lifetime,
+                )
+                palette.beforeWrite = { part -> if (part == IrPart.PALETTE) active = replacement }
+            }
+            try {
+                val initial = catalogTestDocument()
+                val candidate = indentEnabledDocument(nextDocument(initial))
+                val directory = temporaryFolder.newFolder("replaced-indent").toPath()
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, initial)
+                        val work = prepare(store, initial, candidate)
+                        val lease = indentLeases(41).acquire(selectIndent(initial, candidate))
+                        val journal = StudioOwnerJournal(store, io)
+                        assertEquals(OwnerApply.LeaseLost, journal.apply(work, lease::qualifies, lease::capture))
+                        assertEquals(FakePaletteType.CUSTOM, palette.type)
+                        assertEquals(original.colorCount, palette.colorCount)
+                        assertEquals(OwnerRollback.Pending, journal.rollback(work))
+                        assertEquals(untouched, replacement.readPalette().palette)
+                        withContext(editorEdt) {
+                            palette.beforeWrite = {}
+                            active = palette
+                        }
+                        assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                        assertEquals(original, palette.readPalette().palette)
+                        assertEquals(untouched, replacement.readPalette().palette)
+                    }
+                }
+            } finally {
+                withContext(editorEdt) { Disposer.dispose(lifetime) }
+            }
+        }
+
+    @Test
+    fun migratedIndentKeepsThePaletteWhenThePluginBecomesAvailable(): Unit =
+        runBlocking {
+            val palette = IrHarness(FakePaletteType.RAINBOW, "existing palette", 4)
+            val original = palette.readPalette().palette
+            val lifetime = Disposer.newDisposable()
+            var installed = false
+            withContext(editorEdt) {
+                ApplicationManager.getApplication().replaceService(
+                    IrPaletteProvider::class.java,
+                    IrPaletteProvider { palette.takeIf { installed } },
+                    lifetime,
+                )
+            }
+            try {
+                val directory = temporaryFolder.newFolder("migrated-indent").toPath()
+                val initial = indentEnabledDocument(catalogTestDocument())
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, initial)
+                        val unavailable = acceptIndent(store, io, initial, nextDocument(initial))
+                        assertEquals(initial.runtime, unavailable.runtime)
+                        withContext(editorEdt) {
+                            installed = true
+                            palette.beforeWrite = { error("An unclaimed palette must keep its settings") }
+                        }
+                        val migrated = acceptIndent(store, io, unavailable, nextDocument(unavailable))
+                        val ownership = StudioIndentRainbowOwnership.read(migrated.runtime)
+                        assertEquals(IntegrationOwnership.SUSPENDED, ownership.ownership)
+                        assertTrue(ownership.migrated)
+                        assertEquals(initial.shared.plugins, migrated.shared.plugins)
+                        assertEquals(original, palette.readPalette().palette)
+                    }
+                }
+            } finally {
+                withContext(editorEdt) { Disposer.dispose(lifetime) }
+            }
+        }
+
+    private fun verifyIndentRestart(
+        decision: CommitResolution,
+        torn: Boolean = false,
+    ): Unit =
+        runBlocking {
+            val palette = IrHarness(FakePaletteType.RAINBOW, "original palette", 4)
+            palette.shouldFailNextPalette = torn
+            val original = palette.readPalette().palette
+            val lifetime = Disposer.newDisposable()
+            var installed = true
+            withContext(editorEdt) {
+                ApplicationManager.getApplication().replaceService(
+                    IrPaletteProvider::class.java,
+                    IrPaletteProvider { palette.takeIf { installed } },
+                    lifetime,
+                )
+            }
+            try {
+                val directory = temporaryFolder.newFolder("restarted-indent").toPath()
+                val initial = catalogTestDocument()
+                val candidate = indentEnabledDocument(nextDocument(initial))
+                val plan = selectIndent(initial, candidate)
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, initial)
+                        val work = prepare(store, initial, candidate)
+                        val lease = indentLeases(41).acquire(plan)
+                        val journal = StudioOwnerJournal(store, io)
+                        val outcome = journal.apply(work, lease::qualifies, lease::capture)
+                        if (torn) {
+                            assertIs<OwnerApply.OwnerFailed>(outcome)
+                        } else {
+                            assertEquals(OwnerApply.Completed, outcome)
+                        }
+                        if (decision == CommitResolution.Committed) {
+                            val runtime = lease.settledRuntime(candidate)
+                            assertIs<CommitResult.Committed>(store.commit(work.journal.token, runtime))
+                        }
+                    }
+                    withContext(editorEdt) {
+                        installed = false
+                        if (decision == CommitResolution.NotCommitted && !torn) palette.palette = "manual after restart"
+                    }
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        val pending = assertIs<StoreLoad.Recovering>(store.load()).journal
+                        val recovery = assertNotNull(indentLeases(42).recover(pending, decision))
+                        val work = StudioOwnerWork(pending, recovery::recover)
+                        val journal = StudioOwnerJournal(store, io)
+                        if (decision == CommitResolution.NotCommitted) {
+                            val surviving = palette.readPalette().palette
+                            assertEquals(OwnerRollback.Pending, journal.rollback(work))
+                            assertEquals(surviving, palette.readPalette().palette)
+                            withContext(editorEdt) { installed = true }
+                        }
+                        if (decision == CommitResolution.Committed) {
+                            assertEquals(OwnerAcceptance.Completed, journal.accept(work))
+                            assertEquals(JournalResult.Acknowledged, store.finishAccepted(pending.token))
+                            assertEquals(FakePaletteType.CUSTOM, palette.type)
+                            withContext(editorEdt) {
+                                installed = true
+                                palette.beforeWrite = { error("An unchanged palette must keep its settings") }
+                            }
+                            val accepted = assertIs<StoreLoad.Ready>(store.load()).document
+                            val applied = palette.readPalette().palette
+                            val refreshed = acceptIndent(store, io, accepted, nextDocument(accepted))
+                            assertEquals(accepted.runtime, refreshed.runtime)
+                            withContext(editorEdt) { palette.beforeWrite = {} }
+                            val retinted = acceptIndent(store, io, refreshed, nextDocument(refreshed), Color.BLUE)
+                            assertNotEquals(applied.palette, palette.palette)
+                            assertEquals(applied.colorCount, palette.colorCount)
+                            assertEquals(original, disableIndent(store, io, retinted, palette))
+                        } else if (torn) {
+                            val surviving = palette.readPalette().palette
+                            assertEquals(FakePaletteType.CUSTOM, palette.type)
+                            assertEquals(OwnerRollback.Pending, journal.rollback(work))
+                            assertEquals(surviving, palette.readPalette().palette)
+                            val receipt = work.journal.receipts.single { it.identity.field == "TYPE" }
+                            assertEquals(RestoreStatus.PENDING, receipt.status)
+                        } else {
+                            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                            assertEquals(JournalResult.Acknowledged, store.finishRollback(pending.token))
+                            assertEquals(original.copy(palette = "manual after restart"), palette.readPalette().palette)
+                        }
+                    }
+                }
+            } finally {
+                withContext(editorEdt) { Disposer.dispose(lifetime) }
+            }
+        }
+
+    private fun verifyIndentRainbowRollback(
+        foreignPalette: String? = null,
+        failAfterWrite: Boolean = false,
+    ): Unit =
+        runBlocking {
+            val lifetime = Disposer.newDisposable()
+            val palette = IrHarness(FakePaletteType.RAINBOW, "original palette", 4)
+            palette.shouldFailNextPalette = failAfterWrite
+            val original = palette.readPalette()
+            withContext(editorEdt) {
+                ApplicationManager.getApplication().replaceService(
+                    IrPaletteProvider::class.java,
+                    IrPaletteProvider { palette },
+                    lifetime,
+                )
+            }
+            try {
+                val initial = catalogTestDocument()
+                val candidate = indentEnabledDocument(nextDocument(initial))
+                val selected = selectIndent(initial, candidate)
+                val directory = temporaryFolder.newFolder("indent-appearance").toPath()
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+                        seed(store, initial)
+                        val work = prepare(store, initial, candidate)
+                        val lease = indentLeases(41).acquire(selected)
+                        val journal = StudioOwnerJournal(store, io)
+                        try {
+                            val outcome = journal.apply(work, lease::qualifies, lease::capture)
+                            if (failAfterWrite) {
+                                val failure = assertIs<OwnerApply.OwnerFailed>(outcome)
+                                assertEquals("palette write rejected after mutation", failure.cause.message)
+                            } else {
+                                assertEquals(OwnerApply.Completed, outcome)
+                                val ownership = StudioIndentRainbowOwnership.read(lease.settledRuntime(candidate))
+                                assertEquals(IntegrationOwnership.OWNED, ownership.ownership)
+                                assertEquals(original.palette, ownership.base)
+                                assertEquals(palette.readPalette().palette, ownership.applied)
+                                if (foreignPalette != null) {
+                                    withContext(editorEdt) { palette.palette = foreignPalette }
+                                    assertFailsWith<IllegalStateException> { lease.settledRuntime(candidate) }
+                                }
+                            }
+                            assertEquals(FakePaletteType.CUSTOM, palette.type)
+                            assertNotEquals(original.palette.palette, palette.palette)
+                        } finally {
+                            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                        }
+                        val expected = original.palette.copy(palette = foreignPalette ?: original.palette.palette)
+                        assertEquals(expected, palette.readPalette().palette)
+                    }
+                }
+            } finally {
+                withContext(editorEdt) { Disposer.dispose(lifetime) }
+            }
+        }
+
+    private suspend fun disableIndent(
+        store: StudioAppearanceStore,
+        io: CoroutineDispatcher,
+        accepted: StudioDocument,
+        palette: IrHarness,
+    ): IrPalette {
+        val preferences = accepted.shared.plugins
+        val toggle = StudioPluginsToggle.INDENT_RAINBOW_INTEGRATION
+        val edits = StudioPluginsEditing.edits(preferences, StudioPluginsEdit.Toggle(toggle, false))
+        val plugins = StudioSharedDraft.project(preferences, edits)
+        val disabled = nextDocument(accepted).copy(shared = accepted.shared.copy(plugins = plugins))
+        val committed = acceptIndent(store, io, accepted, disabled)
+        assertEquals(IntegrationOwnership.UNOWNED, StudioIndentRainbowOwnership.read(committed.runtime).ownership)
+        val unaffected = preferences.records.filterNot { it.key.name == toggle.field }
+        assertEquals(
+            unaffected,
+            committed.shared.plugins.records
+                .filterNot { it.key.name == toggle.field },
+        )
+        return palette.readPalette().palette
+    }
+
+    private suspend fun acceptIndent(
+        store: StudioAppearanceStore,
+        io: CoroutineDispatcher,
+        previous: StudioDocument,
+        candidate: StudioDocument,
+        accent: Color = Color.ORANGE,
+    ): StudioDocument {
+        val work = prepare(store, previous, candidate)
+        val lease = indentLeases(42, accent).acquire(effectPlan(previous, candidate, EffectOwner.ACCENT))
+        val journal = StudioOwnerJournal(store, io)
+        assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+        val runtime = lease.settledRuntime(candidate)
+        val committed = assertIs<CommitResult.Committed>(store.commit(work.journal.token, runtime)).document
+        assertEquals(OwnerAcceptance.Completed, journal.accept(work))
+        assertEquals(JournalResult.Acknowledged, store.finishAccepted(work.journal.token))
+        return committed
+    }
+
+    private fun selectIndent(
+        initial: StudioDocument,
+        candidate: StudioDocument,
+    ): AcceptancePlan.Commit {
+        val plan = effectPlan(initial, candidate, EffectOwner.ACCENT)
+        val integrations = StudioIntegrationSelection(enablesIndentRainbow = true)
+        return plan.copy(route = plan.route.copy(integrations = integrations))
+    }
+
+    private fun indentLeases(
+        pid: Long,
+        accent: Color = Color.ORANGE,
+    ): StudioApplyLeases {
+        val mode = GlowTabMode.OFF
+        val policy = accentUiPolicy(external = true, overrideEnabled = false, chromeAllowed = false, tabMode = mode)
+        val input = AccentUiInput(accent, null, mode, Color.WHITE.rgb, policy)
+        return testLeases().withAccent(editorEdt, { input }, UiDefaultsOwnership(), observeProcess = {
+            Result.success(StudioProcess(pid, Instant.EPOCH))
+        })
+    }
+
+    private fun indentEnabledDocument(document: StudioDocument): StudioDocument {
+        val fields = document.shared.plugins
+        val toggles =
+            listOf(
+                StudioPluginsToggle.INDENT_RAINBOW_INTEGRATION,
+                StudioPluginsToggle.EXTERNAL_ENHANCEMENTS,
+                StudioPluginsToggle.EXTERNAL_INDENT_RAINBOW,
+            )
+        val edits = toggles.flatMap { StudioPluginsEditing.edits(fields, StudioPluginsEdit.Toggle(it, true)) }
+        return document.copy(shared = document.shared.copy(plugins = StudioSharedDraft.project(fields, edits)))
+    }
 
     private enum class CombinedAccent { LIVE, RESTART, SCHEME_UNAVAILABLE, EDITOR_WRITE_FAILURE }
 
