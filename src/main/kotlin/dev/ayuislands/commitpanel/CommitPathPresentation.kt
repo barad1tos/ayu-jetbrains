@@ -26,10 +26,10 @@ internal data class CommitPathPresentation(
     }
 }
 
-internal fun AyuIslandsState.commitPathPresentation(): CommitPathPresentation =
-    CommitPathPresentation.from(
-        commitPanelWidthMode,
-        commitPanelPathDisplayMode,
+internal fun AyuIslandsState.commitPathPresentation(acceptedWidthMode: PanelWidthMode? = null): CommitPathPresentation =
+    CommitPathPresentation(
+        acceptedWidthMode ?: PanelWidthMode.fromString(commitPanelWidthMode),
+        CommitPathDisplayMode.fromString(commitPanelPathDisplayMode),
         commitPanelPathMinHiddenLevels,
         commitPanelPathMaxHiddenLevels,
     )

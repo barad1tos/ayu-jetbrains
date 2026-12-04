@@ -8,6 +8,7 @@ import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentManager
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspaceWidth
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -18,7 +19,9 @@ import java.awt.FlowLayout
 import javax.swing.JPanel
 import javax.swing.JTree
 import javax.swing.SwingUtilities
+import javax.swing.event.TreeExpansionEvent
 import javax.swing.tree.DefaultTreeModel
+import javax.swing.tree.TreePath
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -480,6 +483,38 @@ class ToolWindowAutoFitterTest {
             fitter.flushDebounceForTesting()
 
             verify(exactly = 0) { toolWindowEx.stretchWidth(any()) }
+        }
+    }
+
+    @Test
+    fun `accepted docked auto fit uses its limits on expansion without replaying geometry`() {
+        SwingUtilities.invokeAndWait {
+            mockCalculatorForWidth(280)
+            val tree = JTree()
+            val listeners = tree.treeExpansionListeners.toSet()
+            val panel =
+                JPanel(FlowLayout()).apply {
+                    add(tree)
+                    setSize(200, 400)
+                }
+            val content = mockk<Content> { every { component } returns panel }
+            val contentManager = mockk<ContentManager> { every { contents } returns arrayOf(content) }
+            every { toolWindowManager.getToolWindow("Project") } returns toolWindowEx
+            every { toolWindowEx.contentManagerIfCreated } returns contentManager
+            every { toolWindowEx.contentManager } returns contentManager
+            every { toolWindowEx.component } returns panel
+            every { toolWindowEx.type } returns ToolWindowType.DOCKED
+            val fitter = ToolWindowAutoFitter(project, "Project", 100)
+
+            fitter.acceptWidth(WorkspaceWidth(PanelWidthMode.AUTO_FIT.name, minimum = 355, maximum = 500, fixed = 200))
+            verify(exactly = 0) { toolWindowEx.contentManager }
+            verify(exactly = 0) { toolWindowEx.stretchWidth(any()) }
+
+            val listener = tree.treeExpansionListeners.single { it !in listeners }
+            listener.treeExpanded(TreeExpansionEvent(tree, TreePath(tree.model.root)))
+            fitter.flushDebounceForTesting()
+            verify(exactly = 1) { toolWindowEx.stretchWidth(155) }
+            fitter.removeExpansionListener()
         }
     }
 

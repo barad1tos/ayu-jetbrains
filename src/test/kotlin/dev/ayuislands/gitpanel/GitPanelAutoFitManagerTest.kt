@@ -587,6 +587,30 @@ class GitPanelAutoFitManagerTest {
     }
 
     @Test
+    fun `accepted Git auto fit reacts to expansion with accepted limits`() {
+        SwingUtilities.invokeAndWait {
+            every { LicenseChecker.isLicensedOrGrace() } returns true
+            val fixture = createAutoFitFixture()
+            val listeners = fixture.tree.treeExpansionListeners.toSet()
+            realState.gitPanelWidthMode = PanelWidthMode.DEFAULT.name
+            every { AutoFitCalculator.measureTreeMaxRowWidth(fixture.tree) } returns 480
+            fixture.splitter.proportion = 0.62f
+            val settings = WorkspaceWidth(PanelWidthMode.AUTO_FIT.name, minimum = 200, maximum = 420, fixed = 300)
+
+            fixture.manager.acceptWidth(settings)
+            assertEquals(0.62f, fixture.splitter.proportion)
+
+            val listener = fixture.tree.treeExpansionListeners.single { it !in listeners }
+            listener.treeExpanded(TreeExpansionEvent(fixture.tree, TreePath(fixture.tree.model.root)))
+            fixture.manager.flushDebounceForTesting()
+            assertEquals(1.0f - 0.42f, fixture.splitter.proportion)
+            assertEquals(PanelWidthMode.DEFAULT.name, realState.gitPanelWidthMode)
+            assertEquals(500, realState.gitPanelAutoFitMaxWidth)
+            fixture.manager.dispose()
+        }
+    }
+
+    @Test
     fun `manual divider movement stays protected until Apply settles`() {
         SwingUtilities.invokeAndWait {
             every { LicenseChecker.isLicensedOrGrace() } returns true

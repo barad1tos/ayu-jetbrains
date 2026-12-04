@@ -31,6 +31,7 @@ class ToolWindowAutoFitter(
     private var expansionTree: JTree? = null
     private var retryTimer: Timer? = null
     private var isApplying = false
+    private var acceptedWidth: WorkspaceWidth? = null
     private val dockedWidth = DockedWidthOwner(::currentWidthWindow) { !isApplying && canApply() }
 
     // Defensive idempotence: fingerprint of the last successfully-measured tree shape.
@@ -42,7 +43,7 @@ class ToolWindowAutoFitter(
     private var lastFingerprint: Int? = null
     private val debounceTimer =
         Timer(DEBOUNCE_DELAY_MS) {
-            if (canApply()) applyAutoFitWidth(maxWidthProvider())
+            if (canApply()) fitAfterExpansion()
         }.apply { isRepeats = false }
 
     /** Lambda to get the current max width from settings (called at fit time, not init time). */
@@ -68,7 +69,7 @@ class ToolWindowAutoFitter(
                 AutoFitCalculator.calculateDesiredWidth(
                     maxRowWidth,
                     maxWidth,
-                    minWidthProvider(),
+                    acceptedWidth?.minimum ?: minWidthProvider(),
                 )
             // Fingerprint guard: when tree content is unchanged AND the resulting width
             // would only differ by jitter, skip the stretchWidth call. Prevents stray
@@ -210,26 +211,49 @@ class ToolWindowAutoFitter(
         }
     }
 
+    internal fun acceptedMode(): PanelWidthMode? = acceptedWidth?.let { PanelWidthMode.fromString(it.mode) }
+
+    internal fun applyAcceptedWidth(): Boolean {
+        val settings = acceptedWidth ?: return false
+        applyWidthMode(PanelWidthMode.fromString(settings.mode), settings.maximum, settings.fixed)
+        return true
+    }
+
+    internal fun acceptWidth(settings: WorkspaceWidth) {
+        acceptedWidth = settings
+        debounceTimer.stop()
+        if (acceptedMode() == PanelWidthMode.AUTO_FIT && canApply()) {
+            findTree(currentWidthWindow()?.contentManagerIfCreated)?.let(::bindExpansionListener)
+        } else {
+            removeExpansionListener()
+        }
+    }
+
+    internal fun clearAcceptedWidth() {
+        acceptedWidth = null
+    }
+
     fun installExpansionListener() {
         if (!canApply()) return
-        findTreeWithRetry { tree ->
-            if (!canApply()) return@findTreeWithRetry
-            if (expansionTree === tree && expansionListener != null) return@findTreeWithRetry
+        findTreeWithRetry(onFound = ::bindExpansionListener)
+    }
 
-            removeExpansionListener()
-            expansionTree = tree
-            expansionListener =
-                object : TreeExpansionListener {
-                    override fun treeExpanded(event: TreeExpansionEvent) {
-                        scheduleAutoFit()
-                    }
+    private fun bindExpansionListener(tree: JTree) {
+        if (!canApply() || expansionTree === tree && expansionListener != null) return
 
-                    override fun treeCollapsed(event: TreeExpansionEvent) {
-                        scheduleAutoFit()
-                    }
+        removeExpansionListener()
+        expansionTree = tree
+        expansionListener =
+            object : TreeExpansionListener {
+                override fun treeExpanded(event: TreeExpansionEvent) {
+                    scheduleAutoFit()
                 }
-            tree.addTreeExpansionListener(expansionListener)
-        }
+
+                override fun treeCollapsed(event: TreeExpansionEvent) {
+                    scheduleAutoFit()
+                }
+            }
+        tree.addTreeExpansionListener(expansionListener)
     }
 
     fun removeExpansionListener() {
@@ -264,8 +288,12 @@ class ToolWindowAutoFitter(
         val hadPending = debounceTimer.isRunning
         debounceTimer.stop()
         if (hadPending) {
-            applyAutoFitWidth(maxWidthProvider())
+            fitAfterExpansion()
         }
+    }
+
+    private fun fitAfterExpansion() {
+        applyAutoFitWidth(acceptedWidth?.maximum ?: maxWidthProvider())
     }
 
     private fun findTreeWithRetry(
