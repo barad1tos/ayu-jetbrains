@@ -1,8 +1,11 @@
 package dev.ayuislands.studio
 
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ExternalAccentSource
 import dev.ayuislands.indent.IndentPreset
+import dev.ayuislands.indent.IrPalette
+import dev.ayuislands.integration.IntegrationOwnership
 import dev.ayuislands.studio.model.AcceptanceChoices
 import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.FieldOrigin
@@ -21,13 +24,108 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.SystemAccentPolicy
+import dev.ayuislands.studio.session.StudioIndentRainbowOwnership
 import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioSharedMerge
+import dev.ayuislands.studio.session.indentRainbowPalette
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StudioPluginsEditingTest {
+    @Test
+    fun `Indent Rainbow palette follows the variant and explicit external permissions`() {
+        val global = "irIntegrationEnabled"
+        val external = "externalThemeEnhancementsEnabled"
+        val indent = "externalThemeIndentRainbowEnabled"
+        val accent = "34ABCD"
+        val selected =
+            fields(
+                global to boolean(true),
+                external to boolean(false),
+                indent to boolean(false),
+                "indentPresetName" to text("CUSTOM"),
+                "indentCustomAlpha" to RawValue.Integer(96),
+                "irErrorHighlightEnabled" to boolean(true),
+            )
+        val preferences = StudioPluginsEditing.settings(selected)
+        assertNull(preferences.indentRainbowPalette(accent, null))
+        val ayu = assertNotNull(preferences.indentRainbowPalette(accent, AyuVariant.DARK))
+        assertEquals("CUSTOM", ayu.type)
+        assertEquals(11, ayu.colorCount)
+        assertEquals("60F26D78", ayu.palette?.substringBefore(", "))
+        val externalEnabled =
+            assertChanges(
+                selected,
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS, true),
+                external to boolean(true),
+            )
+        assertNull(StudioPluginsEditing.settings(externalEnabled).indentRainbowPalette(accent, null))
+        val allowed =
+            assertChanges(
+                externalEnabled,
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_INDENT_RAINBOW, true),
+                indent to boolean(true),
+            )
+        val vendor = assertNotNull(StudioPluginsEditing.settings(allowed).indentRainbowPalette(accent, null))
+        assertEquals("60F27983", vendor.palette?.substringBefore(", "))
+        val disabled =
+            assertChanges(
+                allowed,
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.INDENT_RAINBOW_INTEGRATION, false),
+                global to boolean(false),
+            )
+        assertNull(StudioPluginsEditing.settings(disabled).indentRainbowPalette(accent, AyuVariant.DARK))
+    }
+
+    @Test
+    fun `legacy Indent Rainbow choices survive until an explicit enable`() {
+        val original = IrPalette("RAINBOW", "user's palette", 5)
+        val applied = IrPalette("CUSTOM", "Studio palette", 11)
+        val legacy = StudioIndentRainbowOwnership(false, IntegrationOwnership.UNOWNED, null, null)
+        val suspended = assertNotNull(legacy.plan(original, applied, explicitEnable = false))
+        assertNull(suspended.palette)
+        assertEquals(IntegrationOwnership.SUSPENDED, suspended.ownership.ownership)
+        assertNull(suspended.ownership.plan(original, applied, explicitEnable = false))
+        assertNull(suspended.ownership.plan(original, requested = null, explicitEnable = false))
+
+        val enabled = assertNotNull(suspended.ownership.plan(original, applied, explicitEnable = true))
+        assertEquals(applied, enabled.palette)
+        val expected = StudioIndentRainbowOwnership(true, IntegrationOwnership.OWNED, original, applied)
+        assertEquals(expected, enabled.ownership)
+        val edited = applied.copy(palette = "changed outside Ayu")
+        val preserved = assertNotNull(enabled.ownership.plan(edited, applied, explicitEnable = false))
+        assertNull(preserved.palette)
+        assertEquals(IntegrationOwnership.SUSPENDED, preserved.ownership.ownership)
+        assertEquals(original, preserved.ownership.base)
+    }
+
+    @Test
+    fun `reapplying and disabling Indent Rainbow retain the exact original claim`() {
+        val initial = catalogTestDocument().runtime
+        val original = IrPalette("RAINBOW", null, 5)
+        val before = IrPalette("CUSTOM", "Studio palette", 11)
+        val desired = before.copy(palette = "new accent")
+        val owned = StudioIndentRainbowOwnership(true, IntegrationOwnership.OWNED, original, before)
+        val updated = assertNotNull(owned.plan(before, desired, explicitEnable = false))
+        assertEquals(original, updated.ownership.base)
+        assertEquals(desired, updated.ownership.applied)
+        val saved = updated.ownership.publish(initial)
+        assertEquals(updated.ownership, StudioIndentRainbowOwnership.read(saved))
+        assertEquals(initial.legacy.records.map { it.key }, saved.legacy.records.map { it.key })
+        val released = assertNotNull(updated.ownership.plan(desired, requested = null, explicitEnable = false))
+        assertEquals(original, released.palette)
+        assertEquals(IntegrationOwnership.UNOWNED, released.ownership.ownership)
+        assertEquals(released.ownership, StudioIndentRainbowOwnership.read(released.ownership.publish(saved)))
+
+        val pending = owned.copy(ownership = IntegrationOwnership.RECOVERY_PENDING)
+        assertFailsWith<IllegalStateException> { pending.plan(before, desired, explicitEnable = false) }
+        assertFailsWith<IllegalStateException> { owned.copy(base = null).plan(before, null, explicitEnable = false) }
+    }
+
     @Test
     fun `each Plugins toggle stages just its own field and preserves disabled preferences`() {
         val original = fields()

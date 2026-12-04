@@ -84,20 +84,14 @@ object IndentRainbowSync {
 
         val resolved = resolvePalette() ?: return IntegrationOutcome.Skipped
         val enumValue =
-            resolved.typeValue("CUSTOM")
+            resolved.typeValue(CUSTOM_PALETTE_TYPE)
                 ?: return schemaFailure(state, SYNC_FAILED, "CUSTOM palette enum is unavailable")
 
-        val alpha = IndentPreset.effectiveAlpha(state.indentPresetName, state.indentCustomAlpha)
-        val colorStrings =
-            palette.toColorStrings(
-                alpha,
-                highlightErrors = state.irErrorHighlightEnabled,
-            )
         val target =
-            IrPalette(
-                type = enumValue.name,
-                palette = colorStrings.joinToString(", "),
-                colorCount = colorStrings.size,
+            palette.customPalette(
+                preset = state.indentPresetName,
+                customAlpha = state.indentCustomAlpha,
+                highlightErrors = state.irErrorHighlightEnabled,
             )
         return applyResolvedPalette(
             state = state,

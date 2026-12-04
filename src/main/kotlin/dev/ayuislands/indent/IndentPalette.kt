@@ -8,11 +8,21 @@ private const val PAD_CHAR = '0'
 private const val INDENT_COUNT = 6
 private const val MIN_ALPHA = 1
 private const val MAX_ALPHA = 255
+internal const val CUSTOM_PALETTE_TYPE = "CUSTOM"
 
 data class IndentPalette(
     val errorColor: String,
     val accentColor: String,
 ) {
+    internal fun customPalette(
+        preset: String?,
+        customAlpha: Int,
+        highlightErrors: Boolean,
+    ): IrPalette {
+        val colors = toColorStrings(IndentPreset.effectiveAlpha(preset, customAlpha), highlightErrors)
+        return IrPalette(CUSTOM_PALETTE_TYPE, colors.joinToString(", "), colors.size)
+    }
+
     fun toColorStrings(
         alpha: Int,
         highlightErrors: Boolean = true,
