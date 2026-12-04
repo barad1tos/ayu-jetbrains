@@ -1,15 +1,11 @@
 package dev.ayuislands.accent
 
-import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.util.xmlb.XmlSerializer
-import com.nasller.codeglance.config.CodeGlanceConfig
 import com.nasller.codeglance.config.CodeGlanceConfigService
-import dev.ayuislands.AyuPlugin
 import dev.ayuislands.integration.IntegrationOutcome
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
@@ -19,6 +15,8 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import java.util.concurrent.CancellationException
 import javax.swing.SwingUtilities
 import kotlin.test.AfterTest
@@ -36,7 +34,7 @@ class CodeGlanceCheckpointTest {
     private val application = mockk<Application>(relaxed = true)
     private val settings = mockk<AyuIslandsSettings>(relaxed = true)
     private val state = AyuIslandsState()
-    private val service = CodeGlanceConfigService()
+    private val service = TestCgpService()
     private val viewport = service.getState()
 
     @BeforeTest
@@ -48,24 +46,50 @@ class CodeGlanceCheckpointTest {
         every { settings.state } returns state
         mockkObject(LicenseChecker)
         every { LicenseChecker.isLicensedOrGrace() } returns true
-        mockkObject(AyuPlugin)
-        val plugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        every { AyuPlugin.findLoadedPlugin(any()) } returns plugin
-        every { plugin.pluginClassLoader } returns service.javaClass.classLoader
-        every { application.getService(CodeGlanceConfigService::class.java) } returns service
+        service.install(application)
         state.cgpIntegrationEnabled = true
         state.isCgpOwnershipMigrated = true
         viewport.setViewportColor("123456")
         viewport.setViewportBorderColor("654321")
         viewport.setViewportBorderThickness(3)
-        CodeGlanceProIntegration.resetReflectionCache()
     }
 
     @AfterTest
     fun tearDown() {
         resetIntegrationReceipts(CodeGlanceProIntegration)
-        CodeGlanceProIntegration.resetReflectionCache()
         unmockkAll()
+    }
+
+    @Test
+    fun `public adapter reads and restores the real vendor viewport`() {
+        val adapter = CodeGlanceProPlugin()
+        every { application.getService(CodeGlanceConfigService::class.java) } returns null
+        assertNull(adapter.current())
+        val job = Job()
+        try {
+            val vendor = CodeGlanceConfigService(CoroutineScope(job))
+            every { application.getService(CodeGlanceConfigService::class.java) } returns vendor
+            val native = checkNotNull(adapter.current())
+            val config = vendor.state
+            val access = CgpAccess(native)
+            val original = access.readViewport()
+            val accent = CgpViewport("AABBCC", "DDEEFF", 3)
+
+            access.writeViewport(accent)
+
+            assertSame(vendor, native.service)
+            assertSame(config, native.config)
+            assertTrue(access.isTarget(adapter.current()))
+            assertEquals(accent, access.readViewport())
+            assertEquals(accent.color, config.viewportColor)
+            assertEquals(accent.border, config.viewportBorderColor)
+            assertEquals(accent.thickness, config.viewportBorderThickness)
+
+            access.writeViewport(original)
+            assertEquals(original, access.readViewport())
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test
@@ -146,8 +170,13 @@ class CodeGlanceCheckpointTest {
     fun `replacement service is fenced without rebinding or touching either viewport`() {
         withScope { scope ->
             assertIs<IntegrationOutcome.Applied>(CodeGlanceProIntegration.syncCodeGlanceProViewport("#112233"))
-            val replacement = CodeGlanceConfigService()
-            every { application.getService(CodeGlanceConfigService::class.java) } returns replacement
+            val replacement = TestCgpService()
+            val sharedConfig =
+                object : CgpViewportAccess by viewport {
+                    override val service = replacement
+                }
+            every { application.getService(CgpViewportProvider::class.java) } returns
+                CgpViewportProvider { sharedConfig }
             scope.restore()
 
             assertViewport(viewport, "112233", "112233", 1)
@@ -160,7 +189,7 @@ class CodeGlanceCheckpointTest {
     fun `replacement config in the same service is fenced through the existing state getter`() {
         withScope { scope ->
             assertIs<IntegrationOutcome.Applied>(CodeGlanceProIntegration.syncCodeGlanceProViewport("#112233"))
-            val replacement = CodeGlanceConfig()
+            val replacement = TestCgpViewport(service)
             mockkObject(service)
             every { service.getState() } returns replacement
             scope.restore()
@@ -266,14 +295,13 @@ class CodeGlanceCheckpointTest {
 
         val reloaded = XmlSerializer.deserialize(XmlSerializer.serialize(state), AyuIslandsState::class.java)
         resetIntegrationReceipts(CodeGlanceProIntegration)
-        CodeGlanceProIntegration.resetReflectionCache()
         every { settings.state } returns reloaded
-        val restarted = CodeGlanceConfigService()
+        val restarted = TestCgpService()
         val restoredViewport = restarted.getState()
         restoredViewport.setViewportColor(viewport.viewportColor)
         restoredViewport.setViewportBorderColor(viewport.viewportBorderColor)
         restoredViewport.setViewportBorderThickness(viewport.viewportBorderThickness)
-        every { application.getService(CodeGlanceConfigService::class.java) } returns restarted
+        restarted.install(application)
 
         assertIs<IntegrationOutcome.Restored>(CodeGlanceProIntegration.restoreOwnedState())
         assertViewport(restoredViewport, "123456", "654321", 3)
@@ -344,14 +372,13 @@ class CodeGlanceCheckpointTest {
 
         val reloaded = XmlSerializer.deserialize(XmlSerializer.serialize(state), AyuIslandsState::class.java)
         resetIntegrationReceipts(CodeGlanceProIntegration)
-        CodeGlanceProIntegration.resetReflectionCache()
         every { settings.state } returns reloaded
-        val restarted = CodeGlanceConfigService()
+        val restarted = TestCgpService()
         val restoredViewport = restarted.getState()
         restoredViewport.setViewportColor(viewport.viewportColor)
         restoredViewport.setViewportBorderColor(viewport.viewportBorderColor)
         restoredViewport.setViewportBorderThickness(viewport.viewportBorderThickness)
-        every { application.getService(CodeGlanceConfigService::class.java) } returns restarted
+        restarted.install(application)
 
         val outcome = CodeGlanceProIntegration.restoreOwnedState()
         assertViewport(restoredViewport, "123456", "foreign border", 3)
@@ -416,14 +443,13 @@ class CodeGlanceCheckpointTest {
 
     @Test
     fun `resolution cancellation leaves plugin availability retryable`() {
-        val plugin = AyuPlugin.findLoadedPlugin(PluginId.getId("com.nasller.CodeGlancePro"))
         val cancelled = ProcessCanceledException()
-        every { AyuPlugin.findLoadedPlugin(any()) } throws cancelled
+        every { application.getService(CgpViewportProvider::class.java) } throws cancelled
         assertSame(
             cancelled,
             assertFailsWith<ProcessCanceledException> { CodeGlanceProIntegration.syncCodeGlanceProViewport("#112233") },
         )
-        every { AyuPlugin.findLoadedPlugin(any()) } returns plugin
+        service.install(application)
         assertIs<IntegrationOutcome.Applied>(CodeGlanceProIntegration.syncCodeGlanceProViewport("#112233"))
         assertViewport(viewport, "112233", "112233", 1)
     }
@@ -441,7 +467,7 @@ class CodeGlanceCheckpointTest {
     }
 
     private fun assertViewport(
-        config: CodeGlanceConfig,
+        config: TestCgpViewport,
         color: String,
         border: String,
         thickness: Int,

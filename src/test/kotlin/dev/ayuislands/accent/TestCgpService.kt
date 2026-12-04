@@ -1,13 +1,36 @@
-package com.nasller.codeglance.config
+package dev.ayuislands.accent
 
-class CodeGlanceConfigService {
-    private val state = CodeGlanceConfig()
+import com.intellij.openapi.application.Application
+import io.mockk.every
 
-    fun getState(): CodeGlanceConfig = state
+internal class TestCgpService {
+    private val state = TestCgpViewport(this)
+
+    fun getState(): TestCgpViewport = state
+
+    fun install(application: Application) {
+        every { application.getService(CgpViewportProvider::class.java) } returns CgpViewportProvider(::getState)
+    }
 }
 
-@Suppress("unused") // Called reflectively by CodeGlanceProIntegration.
-class CodeGlanceConfig {
+internal class TestCgpViewport(
+    override val service: TestCgpService,
+) : CgpViewportAccess {
+    override val config: TestCgpViewport get() = this
+
+    override fun readViewport(): CgpViewport = CgpViewport(viewportColor, viewportBorderColor, viewportBorderThickness)
+
+    override fun writePart(
+        part: CgpPart,
+        target: CgpViewport,
+    ) {
+        when (part) {
+            CgpPart.COLOR -> setViewportColor(target.color)
+            CgpPart.BORDER -> setViewportBorderColor(target.border)
+            CgpPart.THICKNESS -> setViewportBorderThickness(target.thickness)
+        }
+    }
+
     var shouldRejectNextBorder = false
     var shouldRejectNextThicknessAndRollbackBorder = false
     private var shouldRejectRollbackBorder = false

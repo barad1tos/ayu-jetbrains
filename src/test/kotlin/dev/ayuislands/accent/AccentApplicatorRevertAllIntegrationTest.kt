@@ -1,6 +1,5 @@
 package dev.ayuislands.accent
 
-import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.colors.EditorColorsManager
@@ -11,8 +10,6 @@ import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.util.messages.MessageBus
-import com.nasller.codeglance.config.CodeGlanceConfigService
-import dev.ayuislands.AyuPlugin
 import dev.ayuislands.indent.IndentRainbowSync
 import dev.ayuislands.integration.IntegrationOutcome
 import dev.ayuislands.integration.IntegrationOwnership
@@ -101,10 +98,6 @@ class AccentApplicatorRevertAllIntegrationTest {
         // failure that exits the worker mid-test. The class-level teardown is
         // the safety net.
         AccentApplicator.resetCodeGlanceProRevertHookForTests()
-        // Reflection-path tests stash mocks into [CodeGlanceProIntegration]'s
-        // private reflection cache. Without this reset, a test failure could
-        // leave pinned mocks visible to a subsequent test in the same worker JVM.
-        CodeGlanceProIntegration.resetReflectionCache()
         restoreOriginalEpName()
         unmockkAll()
         clearAllMocks()
@@ -560,17 +553,16 @@ class AccentApplicatorRevertAllIntegrationTest {
     @Test
     fun `transient CodeGlance Pro resolution failure preserves owned recovery`() {
         seedOwnedCgp()
-        mockkObject(AyuPlugin)
-        val brokenPlugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        every { AyuPlugin.findLoadedPlugin(any()) } returns brokenPlugin
-        every { brokenPlugin.pluginClassLoader } returns MissingCgpClassLoader
+        val unavailable = IllegalStateException("Service unavailable")
+        every { mockApplication.getService(CgpViewportProvider::class.java) } returns
+            CgpViewportProvider { throw unavailable }
 
         val failed = CodeGlanceProIntegration.restoreOwnedState()
 
-        assertTrue(failed is IntegrationOutcome.Failed)
+        assertSame(unavailable, assertIs<IntegrationOutcome.Failed>(failed).error)
         assertEquals(IntegrationOwnership.OWNED.name, state.cgpOwnership)
 
-        val cgpService = installCgpService(shouldResetCache = false)
+        val cgpService = installCgpService()
         val viewport = cgpService.getState()
         viewport.setViewportColor("00FF00")
         viewport.setViewportBorderColor("A0A0A0")
@@ -665,7 +657,7 @@ class AccentApplicatorRevertAllIntegrationTest {
         viewport.setViewportColor("00FF00")
         viewport.setViewportBorderColor("A0A0A0")
         viewport.setViewportBorderThickness(0)
-        every { mockApplication.getService(CodeGlanceConfigService::class.java) } returns null
+        every { mockApplication.getService(CgpViewportProvider::class.java) } returns null
 
         assertEquals(IntegrationOutcome.Skipped, CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6"))
         assertEquals(IntegrationOwnership.UNOWNED.name, state.cgpOwnership)
@@ -715,70 +707,7 @@ class AccentApplicatorRevertAllIntegrationTest {
         )
     }
 
-    @Test
-    fun `syncCodeGlanceProViewport resolveCgpMethods catches ReflectiveOperationException when CGP class missing`() {
-        // Pattern B isolation: drives the `ReflectiveOperationException` catch.
-        // When the CGP plugin reports a classloader but `Class.forName` cannot
-        // locate `com.nasller.codeglance.config.CodeGlanceConfigService` (the
-        // test classpath has no CGP), `Class.forName` throws
-        // `ClassNotFoundException`. The catch must swallow with a WARN —
-        // a propagated exception would break theme apply for users without
-        // CGP installed but with a stale plugin entry.
-        //
-        // Reflection cache is reset in `@AfterTest` via
-        // `CodeGlanceProIntegration.resetReflectionCache()`, otherwise the
-        // `cgpMethodsResolved = true` flag set on entry would leak into
-        // the next test.
-        CodeGlanceProIntegration.resetReflectionCache()
-        mockkObject(AyuPlugin)
-        val mockPlugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        every { AyuPlugin.findLoadedPlugin(any()) } returns mockPlugin
-        // Use a loader that behaves like a stale CGP plugin descriptor: the
-        // plugin is present, but the service class is absent.
-        every { mockPlugin.pluginClassLoader } returns MissingCgpClassLoader
-
-        val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6")
-
-        assertTrue(outcome is IntegrationOutcome.Failed)
-        assertEquals(IntegrationOwnership.UNOWNED.name, state.cgpOwnership)
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport resolveCgpMethods catches RuntimeException when classloader misbehaves`() {
-        // Pattern B isolation: drives the `RuntimeException` catch.
-        // A classloader subclass that throws `IllegalStateException` from
-        // `loadClass` exercises the second catch — covers a CGP plugin in a
-        // weird state (corrupt jar, security manager rejection) where the
-        // first catch's `ReflectiveOperationException` does NOT match.
-        //
-        // Reflection cache is reset in `@AfterTest` via
-        // `CodeGlanceProIntegration.resetReflectionCache()`.
-        CodeGlanceProIntegration.resetReflectionCache()
-        mockkObject(AyuPlugin)
-        val mockPlugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        every { AyuPlugin.findLoadedPlugin(any()) } returns mockPlugin
-        every { mockPlugin.pluginClassLoader } returns BrokenClassLoader
-
-        // No throw expected. `IllegalStateException` is a `RuntimeException`,
-        // not a `ReflectiveOperationException` — the second catch handles it.
-        val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#5CCFE6")
-
-        assertTrue(outcome is IntegrationOutcome.Failed)
-        assertEquals(IntegrationOwnership.UNOWNED.name, state.cgpOwnership)
-    }
-
-    private fun installCgpService(shouldResetCache: Boolean = true): CodeGlanceConfigService {
-        val service = CodeGlanceConfigService()
-        mockkObject(AyuPlugin)
-        val plugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        every { AyuPlugin.findLoadedPlugin(any()) } returns plugin
-        every { plugin.pluginClassLoader } returns service.javaClass.classLoader
-        every { mockApplication.getService(CodeGlanceConfigService::class.java) } returns service
-        if (shouldResetCache) {
-            CodeGlanceProIntegration.resetReflectionCache()
-        }
-        return service
-    }
+    private fun installCgpService(): TestCgpService = TestCgpService().also { it.install(mockApplication) }
 
     private fun seedOwnedCgp() {
         state.cgpOwnership = IntegrationOwnership.OWNED.name
@@ -831,36 +760,5 @@ class AccentApplicatorRevertAllIntegrationTest {
         val unsafe = unsafeField.get(null) as sun.misc.Unsafe
         val offset = unsafe.staticFieldOffset(field)
         unsafe.putObject(field.declaringClass, offset, value)
-    }
-
-    /**
-     * Test-only `ClassLoader` whose `loadClass` throws plain
-     * [IllegalStateException] (a [RuntimeException]) instead of
-     * [ClassNotFoundException]. Used to exercise the broader
-     * `RuntimeException` catch in `CodeGlanceProIntegration.resolveCgpMethods` — covers
-     * the case where a CGP plugin's classloader is in a corrupt state
-     * (security manager rejection, broken jar, native-load failure) where
-     * the first `ReflectiveOperationException` catch does NOT match.
-     *
-     * Object-scoped (no per-test instance state) so the same loader can be
-     * reused across tests without interfering with [unmockkAll] in
-     * `@AfterTest`.
-     */
-    private object BrokenClassLoader : ClassLoader() {
-        override fun loadClass(name: String?): Class<*> =
-            error(
-                "BrokenClassLoader rejects loadClass for '$name' — " +
-                    "exercises the resolveCgpMethods RuntimeException catch.",
-            )
-    }
-
-    private object MissingCgpClassLoader :
-        ClassLoader(AccentApplicatorRevertAllIntegrationTest::class.java.classLoader) {
-        override fun loadClass(name: String?): Class<*> {
-            if (name == "com.nasller.codeglance.config.CodeGlanceConfigService") {
-                throw ClassNotFoundException(name)
-            }
-            return super.loadClass(name)
-        }
     }
 }

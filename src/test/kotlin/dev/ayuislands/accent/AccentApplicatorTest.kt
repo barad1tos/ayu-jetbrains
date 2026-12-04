@@ -1,6 +1,5 @@
 package dev.ayuislands.accent
 
-import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.editor.colors.ColorKey
@@ -47,7 +46,6 @@ import org.junit.jupiter.api.BeforeAll
 import java.awt.Color
 import java.awt.Window
 import java.awt.event.WindowEvent
-import java.lang.reflect.Method
 import java.util.Properties
 import java.util.concurrent.CancellationException
 import javax.swing.JPanel
@@ -135,6 +133,7 @@ class AccentApplicatorTest {
         every { Window.getWindows() } returns emptyArray()
 
         every { AyuPlugin.findLoadedPlugin(any()) } returns null
+        every { mockApplication.getService(CgpViewportProvider::class.java) } returns null
 
         // Per-project notify plumbing: revertAll iterates ProjectManager.openProjects
         // and calls ComponentTreeRefresher.notifyOnly per usable project. Unit tests
@@ -151,9 +150,6 @@ class AccentApplicatorTest {
             dev.ayuislands.ui.ComponentTreeRefresher
                 .notifyOnly(any())
         } returns Unit
-
-        // Reset CGP cached state before each test
-        resetCodeGlanceProState()
     }
 
     @AfterTest
@@ -204,19 +200,11 @@ class AccentApplicatorTest {
         invokePrivate("repaintAllWindows", windows)
     }
 
-    /** Routes the one private CodeGlance method to its owning object. */
-    private fun ownerForName(name: String): Any =
-        if (name == CODE_GLANCE_METHOD_RESOLUTION) {
-            CodeGlanceProIntegration
-        } else {
-            AccentApplicator
-        }
-
     private fun invokePrivate(
         methodName: String,
         vararg args: Any?,
     ) {
-        val owner = ownerForName(methodName)
+        val owner = AccentApplicator
         val method =
             owner.javaClass.declaredMethods
                 .first { it.name == methodName && it.parameterCount == args.size }
@@ -649,7 +637,7 @@ class AccentApplicatorTest {
         val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#FFCC66")
 
         assertEquals(IntegrationOutcome.Skipped, outcome)
-        verify(exactly = 0) { AyuPlugin.findLoadedPlugin(any()) }
+        verify(exactly = 0) { mockApplication.getService(CgpViewportProvider::class.java) }
     }
 
     @Test
@@ -659,7 +647,7 @@ class AccentApplicatorTest {
         val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#FFCC66")
 
         assertEquals(IntegrationOutcome.Skipped, outcome)
-        verify(exactly = 1) { AyuPlugin.findLoadedPlugin(any()) }
+        verify(exactly = 1) { mockApplication.getService(CgpViewportProvider::class.java) }
     }
 
     // applyAlwaysOnEditorKeys detailed checks
@@ -857,27 +845,6 @@ class AccentApplicatorTest {
         verify { UIManager.put("EditorTabs.underlinedTabBackground", null) }
     }
 
-    // CodeGlance Pro method resolution.
-
-    @Test
-    fun `CodeGlance Pro method resolution checks plugin when cache is empty`() {
-        resetCodeGlanceProState()
-
-        invokePrivate(CODE_GLANCE_METHOD_RESOLUTION)
-
-        verify(exactly = 1) { AyuPlugin.findLoadedPlugin(any()) }
-    }
-
-    @Test
-    fun `CodeGlance Pro method resolution is idempotent after first call`() {
-        resetCodeGlanceProState()
-
-        invokePrivate(CODE_GLANCE_METHOD_RESOLUTION)
-        invokePrivate(CODE_GLANCE_METHOD_RESOLUTION)
-
-        verify(exactly = 1) { AyuPlugin.findLoadedPlugin(any()) }
-    }
-
     // neutralizeOrRevert: all AyuVariant entries
 
     @Test
@@ -887,29 +854,6 @@ class AccentApplicatorTest {
             neutralizeOrRevert(element, variant)
             verify { element.applyNeutral(variant) }
         }
-    }
-
-    // CodeGlance Pro method resolution: additional scenarios.
-
-    @Test
-    fun `CodeGlance Pro method resolution skips when already resolved`() {
-        seedCodeGlanceMethods(Any(), mockk(relaxed = true), Any())
-
-        invokePrivate(CODE_GLANCE_METHOD_RESOLUTION)
-
-        verify(exactly = 0) { AyuPlugin.findLoadedPlugin(any()) }
-    }
-
-    @Test
-    fun `CodeGlance Pro method resolution returns when plugin classloader is null`() {
-        val mockPlugin = mockk<IdeaPluginDescriptor>(relaxed = true)
-        every { AyuPlugin.findLoadedPlugin(any()) } returns mockPlugin
-        every { mockPlugin.pluginClassLoader } returns null
-
-        invokePrivate(CODE_GLANCE_METHOD_RESOLUTION)
-
-        verify(exactly = 1) { AyuPlugin.findLoadedPlugin(any()) }
-        verify(exactly = 1) { mockPlugin.pluginClassLoader }
     }
 
     // Field constant verification
@@ -2197,59 +2141,6 @@ class AccentApplicatorTest {
         return element
     }
 
-    private fun seedCodeGlanceMethods(
-        service: Any,
-        getState: Method,
-        config: Any,
-    ): CodeGlanceProIntegration.CgpViewportMethods {
-        val viewport = viewportMethods(config)
-        CodeGlanceProIntegration.seedReflectionMethods(
-            CodeGlanceProIntegration.CgpMethods(
-                service = service,
-                getState = getState,
-                viewport = viewport,
-            ),
-        )
-        return viewport
-    }
-
-    private fun viewportMethods(config: Any): CodeGlanceProIntegration.CgpViewportMethods {
-        val viewport =
-            CodeGlanceProIntegration.CgpViewportMethods(
-                getColor = mockk(relaxed = true),
-                getBorder = mockk(relaxed = true),
-                getThickness = mockk(relaxed = true),
-                setColor = mockk(relaxed = true),
-                setBorder = mockk(relaxed = true),
-                setThickness = mockk(relaxed = true),
-            )
-        every { viewport.getColor.invoke(config) } returns "123456"
-        every { viewport.getBorder.invoke(config) } returns "654321"
-        every { viewport.getThickness.invoke(config) } returns 2
-        return viewport
-    }
-
-    // Tests for syncCodeGlanceProViewport full flow
-
-    @Test
-    fun `syncCodeGlanceProViewport full flow with all methods resolved`() {
-        state.cgpIntegrationEnabled = true
-
-        val mockConfig = Any()
-        val mockService = Any()
-        val mockGetState = mockk<Method>(relaxed = true)
-        val viewport = seedCodeGlanceMethods(mockService, mockGetState, mockConfig)
-
-        every { mockGetState.invoke(any()) } returns mockConfig
-        val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#FFCC66")
-
-        assertEquals(IntegrationOutcome.Applied, outcome)
-        verify { mockGetState.invoke(mockService) }
-        verify { viewport.setColor.invoke(mockConfig, ACCENT_HEX_STRIPPED) }
-        verify { viewport.setBorder.invoke(mockConfig, ACCENT_HEX_STRIPPED) }
-        verify { viewport.setThickness.invoke(mockConfig, 1) }
-    }
-
     @Test
     fun `syncCodeGlanceProViewport unlicensed reverts a persisted enabled integration`() {
         state.cgpIntegrationEnabled = true
@@ -2262,89 +2153,19 @@ class AccentApplicatorTest {
         state.cgpAppliedThickness = 1
         every { LicenseChecker.isLicensedOrGrace() } returns false
 
-        val mockConfig = Any()
-        val mockService = Any()
-        val mockGetState = mockk<Method>(relaxed = true)
-        val viewport = seedCodeGlanceMethods(mockService, mockGetState, mockConfig)
-        every { mockGetState.invoke(any()) } returns mockConfig
-        every { viewport.getColor.invoke(mockConfig) } returns ACCENT_HEX_STRIPPED
-        every { viewport.getBorder.invoke(mockConfig) } returns ACCENT_HEX_STRIPPED
-        every { viewport.getThickness.invoke(mockConfig) } returns 1
+        val service = TestCgpService().also { it.install(mockApplication) }
+        val viewport = service.getState()
+        viewport.setViewportColor(ACCENT_HEX_STRIPPED)
+        viewport.setViewportBorderColor(ACCENT_HEX_STRIPPED)
+        viewport.setViewportBorderThickness(1)
 
         val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#FFCC66")
 
         assertEquals(IntegrationOutcome.Restored, outcome)
-        verify { viewport.setColor.invoke(mockConfig, "123456") }
-        verify { viewport.setBorder.invoke(mockConfig, "654321") }
-        verify { viewport.setThickness.invoke(mockConfig, 2) }
+        assertEquals("123456", viewport.viewportColor)
+        assertEquals("654321", viewport.viewportBorderColor)
+        assertEquals(2, viewport.viewportBorderThickness)
         assertTrue(state.cgpIntegrationEnabled)
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport strips hash prefix from accent hex`() {
-        state.cgpIntegrationEnabled = true
-
-        val mockConfig = Any()
-        val mockService = Any()
-        val mockGetState = mockk<Method>(relaxed = true)
-        val viewport = seedCodeGlanceMethods(mockService, mockGetState, mockConfig)
-
-        every { mockGetState.invoke(any()) } returns mockConfig
-        val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#E6B450")
-
-        assertEquals(IntegrationOutcome.Applied, outcome)
-        verify { viewport.setColor.invoke(mockConfig, "E6B450") }
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport returns early when getState returns null config`() {
-        state.cgpIntegrationEnabled = true
-
-        val mockService = Any()
-        val mockGetState = mockk<Method>(relaxed = true)
-        val viewport = seedCodeGlanceMethods(mockService, mockGetState, Any())
-
-        every { mockGetState.invoke(any()) } returns null
-
-        val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#FFCC66")
-
-        assertEquals(IntegrationOutcome.Skipped, outcome)
-        verify(exactly = 0) { viewport.setColor.invoke(any(), any()) }
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport catches InvocationTargetException`() {
-        state.cgpIntegrationEnabled = true
-
-        val mockConfig = Any()
-        val mockService = Any()
-        val mockGetState = mockk<Method>(relaxed = true)
-        val viewport = seedCodeGlanceMethods(mockService, mockGetState, mockConfig)
-
-        every { mockGetState.invoke(any()) } returns mockConfig
-        every { viewport.setColor.invoke(any(), any()) } throws
-            java.lang.reflect.InvocationTargetException(RuntimeException("inner"))
-
-        val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#FFCC66")
-
-        assertTrue(outcome is IntegrationOutcome.Failed)
-    }
-
-    @Test
-    fun `syncCodeGlanceProViewport catches RuntimeException`() {
-        state.cgpIntegrationEnabled = true
-
-        val mockConfig = Any()
-        val mockService = Any()
-        val mockGetState = mockk<Method>(relaxed = true)
-        val viewport = seedCodeGlanceMethods(mockService, mockGetState, mockConfig)
-
-        every { mockGetState.invoke(any()) } returns mockConfig
-        every { viewport.setColor.invoke(any(), any()) } throws RuntimeException("CGP exploded")
-
-        val outcome = CodeGlanceProIntegration.syncCodeGlanceProViewport("#FFCC66")
-
-        assertTrue(outcome is IntegrationOutcome.Failed)
     }
 
     // Helpers
@@ -2365,7 +2186,7 @@ class AccentApplicatorTest {
 
     /**
      * Restores the original EP_NAME field value after mocking.
-     * Called during CodeGlance Pro state reset or in tearDown.
+     * Restored in tearDown.
      */
     private var originalEpName: ExtensionPointName<AccentElement>? = null
 
@@ -2656,15 +2477,6 @@ class AccentApplicatorTest {
         }
     }
 
-    private fun resetCodeGlanceProState() {
-        // Use the typed `CodeGlanceProIntegration.resetReflectionCache`
-        // helper instead of hand-rolled raw-reflection writes. A field loop
-        // that iterated five field names as raw strings would silently leave
-        // stale state in the next test on rename. The helper lives next to
-        // the fields it resets — a Kotlin rename refactors both at once.
-        CodeGlanceProIntegration.resetReflectionCache()
-    }
-
     private fun createExternalChromeElement(isEnabled: Boolean = true): AbstractChromeElement =
         object : AbstractChromeElement() {
             override val id = AccentElementId.PANEL_BORDER
@@ -2725,8 +2537,6 @@ class AccentApplicatorTest {
     private companion object {
         private const val ACCENT_HEX_STRIPPED = "FFCC66"
         private const val EXTERNAL_CHROME_TEST_KEY = "Ayu.Test.externalChrome"
-        private const val CODE_GLANCE_METHOD_RESOLUTION =
-            "resolve" + "C" + "g" + "p" + "Methods"
 
         // Keep bytecode instrumentation for the class; each test still gets fresh
         // fixture instances, stubs, and call history through `setUp`/`tearDown`.

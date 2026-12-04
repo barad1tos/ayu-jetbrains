@@ -1,1 +1,7 @@
-<idea-plugin/>
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService
+                serviceInterface="dev.ayuislands.accent.CgpViewportProvider"
+                serviceImplementation="dev.ayuislands.accent.CodeGlanceProPlugin"/>
+    </extensions>
+</idea-plugin>
