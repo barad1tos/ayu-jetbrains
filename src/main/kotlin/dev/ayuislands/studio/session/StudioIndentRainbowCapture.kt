@@ -13,9 +13,6 @@ import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioProcess
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
-import java.util.Locale
-
-private const val RGB_MASK = 0xFFFFFF
 
 /** The accepted ownership projection and the native palette it is based on. */
 internal class StudioIndentRainbowCapture private constructor(
@@ -55,8 +52,7 @@ internal class StudioIndentRainbowCapture private constructor(
                     val before = access.readPalette()
                     val requested =
                         if (available) {
-                            val accent = "%06X".format(Locale.ROOT, input.accent.rgb and RGB_MASK)
-                            preferences.indentRainbowPalette(accent, AyuVariant.detect())
+                            preferences.indentRainbowPalette(input.accent.studioAccentHex(), AyuVariant.detect())
                         } else {
                             null
                         }

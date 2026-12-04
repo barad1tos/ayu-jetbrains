@@ -32,6 +32,9 @@ import dev.ayuislands.theme.EditorSchemeOwner
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.awt.Color
+import java.util.Locale
+
+internal fun Color.studioAccentHex(): String = "%02X%02X%02X".format(Locale.ROOT, red, green, blue)
 
 /** Retains the existing native UI-defaults owner until the outer Accent transaction settles. */
 internal class StudioAccentUiOperation private constructor(
@@ -237,9 +240,13 @@ internal fun StudioApplyLeases.withAccent(
             object : StudioApplyLease by delegate {
                 private var editor: StudioEditorSchemeOperation? = null
                 private var indentRainbow: StudioIndentRainbowCapture? = null
+                private var codeGlance: StudioCodeGlanceCapture? = null
 
                 override suspend fun qualifies(): Boolean =
-                    delegate.qualifies() && editor?.qualifies() != false && indentRainbow?.qualifies() != false
+                    delegate.qualifies() &&
+                        editor?.qualifies() != false &&
+                        indentRainbow?.qualifies() != false &&
+                        codeGlance?.qualifies() != false
 
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.ACCENT) return delegate.capture(owner)
@@ -264,19 +271,32 @@ internal fun StudioApplyLeases.withAccent(
                             ) { scheme -> prepareAccentEditorPalette(scheme, input) }
                         }
                     indentRainbow = StudioIndentRainbowCapture.capture(plan, input, nativeDispatcher) { process }
-                    return composeAccent(defaults, editor).withIndependentRollback(indentRainbow?.operation)
+                    codeGlance = StudioCodeGlanceCapture.capture(plan, input, nativeDispatcher) { process }
+                    return composeAccent(defaults, editor)
+                        .withIndependentRollback(indentRainbow?.operation)
+                        .withIndependentRollback(codeGlance?.operation)
                 }
 
                 override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
                     val runtime = delegate.settledRuntime(candidate)
-                    val palette = indentRainbow ?: return runtime
-                    check(palette.confirmsPalette()) { "The Indent Rainbow palette changed before Apply was accepted" }
-                    return palette.ownership.publish(runtime)
+                    val palette = indentRainbow
+                    val integrated =
+                        if (palette == null) {
+                            runtime
+                        } else {
+                            check(palette.confirmsPalette()) {
+                                "The Indent Rainbow palette changed before Apply was accepted"
+                            }
+                            palette.ownership.publish(runtime)
+                        }
+                    val explicitEnable = plan.route.integrations.enablesCodeGlance
+                    return StudioCodeGlanceCapture.settle(codeGlance, integrated, explicitEnable)
                 }
             }
         },
         reattach = reattach@{ journal, receipts ->
-            val (indentReceipts, accentReceipts) = receipts.partition(StudioIndentRainbowOperation::captures)
+            val (viewportReceipts, otherReceipts) = receipts.partition(StudioCodeGlanceCapture::captures)
+            val (indentReceipts, accentReceipts) = otherReceipts.partition(StudioIndentRainbowOperation::captures)
             val (editorReceipts, defaultsReceipts) =
                 accentReceipts.partition { StudioEditorSchemeReceipts.includes(StudioEditorSchemeDomain.ACCENT, it) }
             val defaults =
@@ -313,7 +333,13 @@ internal fun StudioApplyLeases.withAccent(
                         nativeDispatcher,
                     )
                 }
-            composeAccent(defaults, editor).withIndependentRollback(indentRainbow)
+            val viewport =
+                StudioCodeGlanceCapture.reattach(
+                    viewportReceipts,
+                    journal.token.transactionId,
+                    nativeDispatcher,
+                ) { observeProcess().getOrNull() }
+            composeAccent(defaults, editor).withIndependentRollback(indentRainbow).withIndependentRollback(viewport)
         },
     )
 

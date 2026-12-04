@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.accent.combineUiFailures
+import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.persistence.PortableReceipt
 
@@ -24,12 +26,23 @@ internal class StudioOwnerOperations(
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation {
         var pending = false
         var required = false
+        var failure: Throwable? = null
         for (group in groups.asReversed()) {
-            val continuation = group.restore(blocked)
+            val continuation =
+                try {
+                    group.restore(blocked)
+                } catch (problem: RuntimeException) {
+                    problem.rethrowIfCancelled()
+                    if (!restoreIndependently) throw problem
+                    failure = combineUiFailures(failure, problem)
+                    continue
+                }
             if (!restoreIndependently && continuation != RestoreContinuation.COMPLETE) return continuation
             pending = pending || continuation == RestoreContinuation.PENDING
             required = required || continuation == RestoreContinuation.REQUIRED
         }
+        // A sibling may need its restored evidence acknowledged before the next group can proceed.
+        if (!required) failure?.let { throw it }
         return when {
             required -> RestoreContinuation.REQUIRED
             pending -> RestoreContinuation.PENDING
