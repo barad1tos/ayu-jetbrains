@@ -1,0 +1,59 @@
+package dev.ayuislands.studio.runtime
+
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.util.Key
+import com.intellij.util.concurrency.annotations.RequiresEdt
+import dev.ayuislands.accent.AccentApplicator
+import dev.ayuislands.accent.AccentResolver
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.CoroutineContext
+
+/** Reads a live project instance without putting platform state into the accepted document. */
+internal class StudioPlatformTargets(
+    private val nativeContext: CoroutineContext,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val openProjects: () -> List<Project> = { ProjectManager.getInstance().openProjects.asList() },
+    private val focusedProject: () -> Project? = AccentApplicator::resolveFocusedProject,
+) {
+    suspend fun observe(target: StudioTarget): TargetObservation =
+        when (target) {
+            StudioTarget.Global -> TargetObservation(target, NO_PROJECT_GENERATION, TargetPresence.ACTIVE)
+            is StudioTarget.Project -> observeProject(target)
+        }
+
+    private suspend fun observeProject(target: StudioTarget.Project): TargetObservation {
+        val unavailable = TargetObservation(target, NO_PROJECT_GENERATION, TargetPresence.UNAVAILABLE)
+        val projects = withContext(nativeContext) { openProjects().filter { !it.isDefault && !it.isDisposed } }
+        val project =
+            withContext(ioDispatcher) {
+                projects.singleOrNull { AccentResolver.projectKey(it) == target.key.value }
+            }
+        if (project == null) return unavailable
+        return withContext(nativeContext) {
+            if (project.isDisposed || openProjects().none { it === project }) {
+                unavailable
+            } else {
+                val presence = if (focusedProject() === project) TargetPresence.ACTIVE else TargetPresence.INACTIVE
+                TargetObservation(target, generation(project), presence)
+            }
+        }
+    }
+
+    @RequiresEdt
+    private fun generation(project: Project): Long =
+        project.getUserData(PROJECT_GENERATION) ?: nextGeneration.incrementAndGet().also {
+            project.putUserData(PROJECT_GENERATION, it)
+        }
+
+    private companion object {
+        const val NO_PROJECT_GENERATION = 0L
+        val PROJECT_GENERATION = Key.create<Long>("AyuIslands.Studio.ProjectGeneration")
+        val nextGeneration = AtomicLong()
+    }
+}
