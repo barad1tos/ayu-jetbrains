@@ -1,6 +1,8 @@
 package dev.ayuislands.studio
 
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.PathManager
+import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
@@ -14,7 +16,10 @@ import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.withSystemAppearance
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.nio.file.Path
 import java.util.UUID
 
@@ -36,7 +41,11 @@ internal fun createStudioPlatformApplication(
             val context = ApplyContext(AcceptanceObservation(AuthorityStatus.READY, target), StudioList(emptyList()))
             ApplyInputs(context, observeEffects(request, document))
         },
-        applyLeases = applyLeases,
+        applyLeases =
+            applyLeases.withSystemAppearance(
+                nativeContext = { Dispatchers.EDT },
+                observeAppearance = { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } },
+            ),
         transactionId = { UUID.randomUUID().toString() },
         startupTarget = startupTarget,
     )

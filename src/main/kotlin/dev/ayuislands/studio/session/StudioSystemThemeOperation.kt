@@ -11,12 +11,12 @@ import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.PreparedToken
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /** Retains the exact theme and Swing LAF identities through Apply and its rollback. */
 internal class StudioSystemThemeOperation(
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val host: StudioThemeHost,
     private val before: StudioThemeState,
     private val requested: AyuTheme,
@@ -28,10 +28,10 @@ internal class StudioSystemThemeOperation(
     override val receipts: List<PortableReceipt>
         get() = listOf(receipt)
 
-    suspend fun qualifies(): Boolean = withContext(nativeDispatcher) { host.observe().matchesTheme(written ?: before) }
+    suspend fun qualifies(): Boolean = withContext(nativeContext) { host.observe().matchesTheme(written ?: before) }
 
     override suspend fun applyPrerequisite(writes: StudioNativeWrite): Boolean =
-        writes.execute(nativeDispatcher) {
+        writes.execute(nativeContext) {
             val current = host.observe()
             check(requested in host.installed()) { "Requested native theme is no longer installed" }
             try {
@@ -50,7 +50,7 @@ internal class StudioSystemThemeOperation(
     override suspend fun apply(writes: StudioNativeWrite): Boolean = true
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             if (StudioReceiptPolicy.isTerminal(receipt)) return@withContext RestoreContinuation.COMPLETE
             val current = host.observe()
             val owned = restored ?: written
@@ -88,7 +88,7 @@ internal class StudioSystemThemeOperation(
 }
 
 internal class StudioSystemThemeRecovery private constructor(
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val host: StudioThemeHost,
     private val evidence: StudioSystemThemeReceipt,
     private var receipt: PortableReceipt,
@@ -99,7 +99,7 @@ internal class StudioSystemThemeRecovery private constructor(
     override suspend fun apply(writes: StudioNativeWrite): Boolean = error("Cannot reapply a recovered native theme")
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             if (StudioReceiptPolicy.isTerminal(receipt)) return@withContext RestoreContinuation.COMPLETE
             receipt = receipt.copy(status = restoreSelection())
             RestoreContinuation.COMPLETE
@@ -126,7 +126,7 @@ internal class StudioSystemThemeRecovery private constructor(
         fun reattach(
             token: PreparedToken,
             receipt: PortableReceipt,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             host: StudioThemeHost,
             currentProcess: StudioProcess?,
         ): StudioOwnerOperation? {
@@ -136,7 +136,7 @@ internal class StudioSystemThemeRecovery private constructor(
             ) {
                 return null
             }
-            return StudioSystemThemeRecovery(nativeDispatcher, host, evidence, receipt)
+            return StudioSystemThemeRecovery(nativeContext, host, evidence, receipt)
         }
     }
 }
