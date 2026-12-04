@@ -23,7 +23,6 @@ import dev.ayuislands.projectview.RootPathLease
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.WorkspacePanelEvent
-import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.model.AcceptanceLease
@@ -1111,11 +1110,11 @@ class EditorScrollbarManagerTest {
         exerciseJournaledScrollbars(JournalOutcome.PROJECT_LEASE_LOST, listOf(WorkspaceToggle.PROJECT_ROOT_PATH))
 
     @Test
-    fun `Workspace Apply rejects an unresolved Commit renderer before acquiring targets`() =
+    fun `Workspace Apply rejects an unsupported legacy field before acquiring targets`() =
         runBlocking {
             val candidate = catalogTestDocument()
             val fields = candidate.shared.workspace.records
-            val names = listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR.field, WorkspaceSurface.COMMIT.modeField)
+            val names = listOf(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR.field, "autoFitCommitPanelWidth")
             val addresses = names.map { name -> FieldAddress(fields.single { it.key.name == name }.key) }
             val nativeDispatcher = Executor { SwingUtilities.invokeLater(it) }.asCoroutineDispatcher()
             val leases =

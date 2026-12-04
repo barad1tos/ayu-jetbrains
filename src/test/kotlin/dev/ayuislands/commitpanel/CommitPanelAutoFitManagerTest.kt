@@ -7,6 +7,8 @@ import com.intellij.openapi.wm.ToolWindowType
 import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener.ToolWindowManagerEventType
+import com.intellij.ui.SimpleColoredComponent
+import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentManager
 import com.intellij.util.messages.MessageBus
@@ -14,7 +16,27 @@ import com.intellij.util.messages.MessageBusConnection
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.CommitPathDisplayMode
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspacePathField
+import dev.ayuislands.settings.WorkspaceSurface
+import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.model.AcceptanceLease
+import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
+import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioEffectRoute
+import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.RestoreStatus
+import dev.ayuislands.studio.session.StudioApplyLease
+import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioWorkspaceOperation
+import dev.ayuislands.studio.session.WorkspaceNativeField
+import dev.ayuislands.studio.session.withWorkspaceEffects
 import dev.ayuislands.toolwindow.AutoFitCalculator
 import io.mockk.clearMocks
 import io.mockk.every
@@ -24,16 +46,26 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.awt.FlowLayout
+import java.time.Instant
+import java.util.concurrent.Executor
 import javax.swing.JPanel
 import javax.swing.JTree
 import javax.swing.SwingUtilities
 import javax.swing.event.TreeExpansionEvent
 import javax.swing.tree.DefaultTreeCellRenderer
+import javax.swing.tree.TreeCellRenderer
 import javax.swing.tree.TreePath
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -663,6 +695,180 @@ class CommitPanelAutoFitManagerTest {
             verify(exactly = 0) { LicenseChecker.isLicensedOrGrace() }
             manager.dispose()
         }
+    }
+
+    @Test
+    fun `Studio prepares and restores the Commit renderer for a path edit`() =
+        withStudioCommitRenderer { tree, leases, _ ->
+            val original = tree.cellRenderer
+            val operation = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
+            assertSame(original, tree.cellRenderer)
+            val receipt = operation.receipts.single()
+            assertEquals(WorkspaceNativeField.COMMIT_RENDERER.name, receipt.identity.field)
+            assertTrue(
+                operation.apply { _, write ->
+                    write()
+                    true
+                },
+            )
+            assertSame(original, assertIs<CommitPathShorteningRenderer>(tree.cellRenderer).delegate)
+            assertEquals(CommitPathDisplayMode.INLINE.name, realState.commitPanelPathDisplayMode)
+            operation.restore(emptyList())
+            assertSame(original, tree.cellRenderer)
+            assertEquals(RestoreStatus.RESTORED, operation.receipts.single().status)
+        }
+
+    @Test
+    fun `Studio leaves a replacement renderer untouched when path Apply aborts`() =
+        withStudioCommitRenderer(installLegacy = true) { tree, leases, _ ->
+            assertIs<CommitPathShorteningRenderer>(tree.cellRenderer)
+            val operation = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
+            assertTrue(
+                operation.apply { _, write ->
+                    write()
+                    true
+                },
+            )
+            val replacement = DefaultTreeCellRenderer()
+            tree.cellRenderer = replacement
+            operation.restore(emptyList())
+            assertSame(replacement, tree.cellRenderer)
+            assertEquals(RestoreStatus.FOREIGN, operation.receipts.single().status)
+        }
+
+    @Test
+    fun `accepted Studio renderer keeps its replacement listener until default mode is applied`() =
+        withStudioCommitRenderer { tree, leases, _ ->
+            val operation = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
+            assertTrue(
+                operation.apply { _, write ->
+                    write()
+                    true
+                },
+            )
+            operation.accept()
+            val replacement = DefaultTreeCellRenderer()
+            tree.cellRenderer = replacement
+            assertSame(replacement, assertIs<CommitPathShorteningRenderer>(tree.cellRenderer).delegate)
+
+            val disable =
+                assertNotNull(
+                    leases.acquire(commitPathPlan(PanelWidthMode.DEFAULT)).capture(EffectOwner.WORKSPACE),
+                )
+            assertTrue(
+                disable.apply { _, write ->
+                    write()
+                    true
+                },
+            )
+            disable.accept()
+            val native = DefaultTreeCellRenderer()
+            tree.cellRenderer = native
+            assertSame(native, tree.cellRenderer)
+            assertEquals(PanelWidthMode.FIXED.name, realState.commitPanelWidthMode)
+        }
+
+    @Test
+    fun `legacy Apply uses current path options after a Studio renderer was accepted`() =
+        withStudioCommitRenderer { tree, leases, manager ->
+            val path = "alpha/beta/gamma/delta"
+            tree.cellRenderer =
+                TreeCellRenderer { _, _, _, _, _, _, _ ->
+                    SimpleColoredComponent().apply {
+                        append("Main.kt", SimpleTextAttributes.REGULAR_ATTRIBUTES)
+                        append("  $path", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    }
+                }
+            val operation = assertNotNull(leases.acquire(commitPathPlan()).capture(EffectOwner.WORKSPACE))
+            assertTrue(
+                operation.apply { _, write ->
+                    write()
+                    true
+                },
+            )
+            operation.accept()
+            assertEquals(path, commitPathTooltip(tree))
+
+            manager.apply()
+            assertNull(commitPathTooltip(tree))
+        }
+
+    private fun commitPathTooltip(tree: JTree): String? {
+        val component =
+            tree.cellRenderer.getTreeCellRendererComponent(tree, tree.model.root, false, false, true, 0, false)
+        return assertIs<SimpleColoredComponent>(component).toolTipText
+    }
+
+    private fun withStudioCommitRenderer(
+        installLegacy: Boolean = false,
+        exercise: suspend (JTree, StudioApplyLeases, CommitPanelAutoFitManager) -> Unit,
+    ) {
+        runBlocking {
+            val dispatcher = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher()
+            withContext(dispatcher) {
+                every { LicenseChecker.isLicensedOrGrace() } returns true
+                realState.commitPanelWidthMode = PanelWidthMode.FIXED.name
+                realState.commitPanelPathDisplayMode = CommitPathDisplayMode.INLINE.name
+
+                val tree = JTree()
+                setupCommitToolWindow(JPanel(FlowLayout()).apply { add(tree) })
+                val manager = CommitPanelAutoFitManager(project)
+                val baseLease = mockk<StudioApplyLease>()
+                val leases =
+                    StudioApplyLeases(acquire = { baseLease }, recover = { _, _ -> null })
+                        .withWorkspaceEffects(
+                            nativeDispatcher = dispatcher,
+                            observeTargets = {
+                                StudioWorkspaceOperation.Targets(emptyList(), emptyList(), commits = listOf(manager))
+                            },
+                            isLicensed = { true },
+                            observeProcess = { Result.success(StudioProcess(21, Instant.ofEpochSecond(100))) },
+                        )
+                try {
+                    if (installLegacy) manager.apply()
+                    exercise(tree, leases, manager)
+                } finally {
+                    manager.dispose()
+                }
+            }
+        }
+    }
+
+    private fun commitPathPlan(widthMode: PanelWidthMode = PanelWidthMode.FIXED): AcceptancePlan.Commit {
+        val document = catalogTestDocument()
+        val paths = document.shared.workspace
+        val records =
+            paths.records.map { field ->
+                when (field.key.name) {
+                    WorkspaceSurface.COMMIT.modeField -> field.copy(value = RawValue.Text(widthMode.name))
+                    WorkspacePathField.MODE.field ->
+                        field.copy(value = RawValue.Text(CommitPathDisplayMode.TOOLTIP.name))
+
+                    else -> field
+                }
+            }
+        val workspace = paths.copy(records = StudioList(records))
+        val field =
+            if (widthMode == PanelWidthMode.DEFAULT) {
+                WorkspaceSurface.COMMIT.modeField
+            } else {
+                WorkspacePathField.MODE.field
+            }
+        val selected = FieldAddress(records.single { it.key.name == field }.key)
+        return AcceptancePlan.Commit(
+            target = StudioTarget.Global,
+            document = document.copy(shared = document.shared.copy(workspace = workspace)),
+            route =
+                StudioEffectRoute(
+                    owners = StudioList(listOf(EffectOwner.WORKSPACE)),
+                    workspace = StudioList(listOf(selected)),
+                ),
+            limitations = StudioList(emptyList()),
+            native = StudioList(emptyList()),
+            lease = AcceptanceLease(document.header.revision, 0, 0),
+            rotation = null,
+            trigger = AcceptanceTrigger.USER_APPLY,
+        )
     }
 
     private fun setupCommitToolWindow(component: JPanel) {

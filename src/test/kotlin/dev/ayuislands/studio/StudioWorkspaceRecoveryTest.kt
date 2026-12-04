@@ -91,8 +91,9 @@ class StudioWorkspaceRecoveryTest {
         val scrollbar = receipt(WorkspaceNativeField.EDITOR_SIZE, 1)
         val leftWidth = receipt(WorkspaceNativeField.WIDTH_FIRST_SIZE, 2)
         val rightWidth = receipt(WorkspaceNativeField.WIDTH_LAST_SIZE, 3)
+        val commitRenderer = receipt(WorkspaceNativeField.COMMIT_RENDERER, 4)
         val native = RegistryFixture()
-        prepare(listOf(root, renderer, scrollbar, leftWidth, rightWidth))
+        prepare(listOf(root, renderer, scrollbar, leftWidth, rightWidth, commitRenderer))
 
         recover(native) { journal, work, store ->
             assertEquals(OwnerRollback.Settled, journal.rollback(work))
@@ -104,6 +105,7 @@ class StudioWorkspaceRecoveryTest {
                     scrollbar.copy(status = RestoreStatus.RESTORED),
                     leftWidth.copy(status = RestoreStatus.KEPT_AFTER_RESTART),
                     rightWidth.copy(status = RestoreStatus.KEPT_AFTER_RESTART),
+                    commitRenderer.copy(status = RestoreStatus.RESTORED),
                 ),
                 settled,
             )

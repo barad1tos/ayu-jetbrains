@@ -100,6 +100,7 @@ internal class StudioWorkspaceRecovery private constructor(
                 WorkspaceNativeField.PROJECT_SCROLLBAR_POLICY.name,
                 WorkspaceNativeField.PROJECT_SCROLLBAR_BASELINE.name,
                 WorkspaceNativeField.PROJECT_RENDERER.name,
+                WorkspaceNativeField.COMMIT_RENDERER.name,
                 WorkspaceNativeField.WIDTH_FIRST_SIZE.name,
                 WorkspaceNativeField.WIDTH_LAST_SIZE.name,
                 WorkspaceNativeField.GIT_PROPORTION.name,

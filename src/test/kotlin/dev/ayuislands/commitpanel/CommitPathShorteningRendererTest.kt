@@ -4,12 +4,16 @@ import com.intellij.openapi.application.Application
 import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.SimpleTextAttributes
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.CommitPathDisplayMode
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.WorkspacePaths
 import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import io.mockk.verify
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Container
@@ -70,6 +74,40 @@ class CommitPathShorteningRendererTest {
     }
 
     @Test
+    fun `a prepared Commit presentation shows the candidate path without changing saved preferences`() {
+        val saved = AyuIslandsState()
+        val settings = mockk<AyuIslandsSettings>()
+        every { settings.state } returns saved
+        mockkObject(AyuIslandsSettings.Companion)
+        try {
+            every { AyuIslandsSettings.getInstance() } returns settings
+            SwingUtilities.invokeAndWait {
+                val requested = WorkspacePaths(CommitPathDisplayMode.TOOLTIP.name, 3, 4)
+                val candidate =
+                    CommitPathPresentation.from(
+                        PanelWidthMode.FIXED.name,
+                        requested.mode,
+                        requested.minimum,
+                        requested.maximum,
+                    )
+                val renderer =
+                    CommitPathShorteningRenderer(
+                        delegate = filePathRenderer("Main.kt", "alpha/beta/gamma/delta"),
+                        presentation = { candidate },
+                    )
+
+                val component = render(renderer, treeWithVisibleWidth(260))
+
+                assertEquals(listOf("Main.kt"), component.fragmentsForTest())
+                assertEquals("alpha/beta/gamma/delta", component.toolTipText)
+            }
+            verify(exactly = 0) { AyuIslandsSettings.getInstance() }
+        } finally {
+            unmockkObject(AyuIslandsSettings.Companion)
+        }
+    }
+
+    @Test
     fun `renderer shortens only the path fragment when commit width is managed`() {
         SwingUtilities.invokeAndWait {
             val state =
@@ -85,7 +123,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "AddProjectMappingDialog.kt",
                             path = "alpha/beta/gamma/delta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(260))
@@ -112,7 +150,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "AddProjectMappingDialog.kt",
                             path = "alpha/beta/gamma/delta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(120))
@@ -134,13 +172,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = { _, _, _, _, _, _, _ -> label },
-                    stateProvider = {
-                        AyuIslandsState().apply {
-                            commitPanelWidthMode = PanelWidthMode.FIXED.name
-                            commitPanelPathMinHiddenLevels = 2
-                            commitPanelPathMaxHiddenLevels = 2
-                        }
-                    },
+                    presentation = { error("Unsupported delegates do not need path settings") },
                 )
 
             val rendered = renderComponent(renderer, treeWithVisibleWidth(120))
@@ -166,7 +198,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "LongEnoughFileName.kt",
                             path = "alpha/beta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -194,7 +226,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "AddProjectMappingDialog.kt",
                             path = "alpha/beta/gamma/delta/epsilon/zeta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(160))
@@ -223,7 +255,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "CommitPanelAutoFitManager.kt",
                             path = SAMPLE_SOURCE_PATH,
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -252,7 +284,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "CommitPanelAutoFitManager.kt",
                             path = SAMPLE_SOURCE_PATH,
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -281,7 +313,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "CommitPanelAutoFitManager.kt",
                             path = SAMPLE_SOURCE_PATH,
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -306,7 +338,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "proguard-rules.pro",
                             path = "ayu-jetbrains",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -329,7 +361,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = pathOnlyRenderer(),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -367,7 +399,7 @@ class CommitPathShorteningRendererTest {
                             }
                             reusedComponent
                         },
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
             val tree = treeWithVisibleWidth(1000)
 
@@ -403,7 +435,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = pathOnlyRenderer(),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(1000))
@@ -429,7 +461,7 @@ class CommitPathShorteningRendererTest {
                         nestedFilePathRenderer(
                             path = "alpha/beta/gamma/delta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = renderComponent(renderer, treeWithVisibleWidth(1000)) as JPanel
@@ -455,7 +487,7 @@ class CommitPathShorteningRendererTest {
                         nestedFilePathRenderer(
                             path = "alpha/beta/gamma/delta/epsilon/zeta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = renderComponent(renderer, treeWithVisibleWidth(160))
@@ -485,7 +517,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "AddProjectMappingDialog.kt",
                             path = "alpha/beta/gamma/delta/epsilon/zeta",
                         ),
-                    stateProvider = { state },
+                    presentation = { state.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeRejectingRowBounds())
@@ -598,7 +630,7 @@ class CommitPathShorteningRendererTest {
                                 append("delegate", SimpleTextAttributes.REGULAR_ATTRIBUTES)
                             }
                         },
-                    stateProvider = { AyuIslandsState() },
+                    presentation = { AyuIslandsState().commitPathPresentation() },
                     isLockProhibited = { true },
                 )
 
@@ -615,7 +647,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = { _, _, _, _, _, _, _ -> throw FakeLockAccessDisallowed() },
-                    stateProvider = { AyuIslandsState() },
+                    presentation = { AyuIslandsState().commitPathPresentation() },
                     isLockProhibited = { false },
                 )
 
@@ -634,7 +666,7 @@ class CommitPathShorteningRendererTest {
                         { _, _, _, _, _, _, _ ->
                             throw IllegalStateException("render failed", FakeLockAccessDisallowed())
                         },
-                    stateProvider = { AyuIslandsState() },
+                    presentation = { AyuIslandsState().commitPathPresentation() },
                     isLockProhibited = { false },
                 )
 
@@ -650,7 +682,7 @@ class CommitPathShorteningRendererTest {
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate = { _, _, _, _, _, _, _ -> throw IllegalStateException("boom") },
-                    stateProvider = { AyuIslandsState() },
+                    presentation = { AyuIslandsState().commitPathPresentation() },
                     isLockProhibited = { false },
                 )
 
