@@ -482,13 +482,17 @@ class WorkspacePanel : SettingsParticipant {
         applyWidthState(gitWidth, state.gitWidthTarget())
 
         if (displayChanged || projectWidthChanged) {
-            dispatchToOpenProjects { ProjectViewScrollbarManager.getInstance(it).apply() }
+            dispatchToOpenProjects {
+                ProjectViewScrollbarManager.getInstance(it).applyLegacySettings(projectWidthChanged)
+            }
         }
         if (commitWidthChanged || commitPathChanged) {
-            dispatchToOpenProjects { CommitPanelAutoFitManager.getInstance(it).apply() }
+            dispatchToOpenProjects {
+                CommitPanelAutoFitManager.getInstance(it).applyLegacySettings(commitWidthChanged)
+            }
         }
         if (gitWidthChanged) {
-            dispatchToOpenProjects { GitPanelAutoFitManager.getInstance(it).apply() }
+            dispatchToOpenProjects { GitPanelAutoFitManager.getInstance(it).applyLegacySettings() }
         }
         if (editorChanged) {
             dispatchToOpenProjects { EditorScrollbarManager.getInstance(it).apply() }

@@ -3,7 +3,14 @@ package dev.ayuislands.settings
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.util.Condition
+import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.ui.content.Content
+import com.intellij.ui.content.ContentManager
+import dev.ayuislands.gitpanel.GitPanelAutoFitManager
 import dev.ayuislands.licensing.LicenseChecker
 import io.mockk.every
 import io.mockk.mockk
@@ -17,6 +24,7 @@ import javax.swing.JComboBox
 import javax.swing.JEditorPane
 import javax.swing.JLabel
 import javax.swing.JSpinner
+import javax.swing.JTree
 import javax.swing.SwingUtilities
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -361,6 +369,67 @@ class WorkspacePanelTest {
                 .toSet()
 
         assertEquals(1, modeComboWidths.size, "Workspace mode combos must keep min/max columns aligned")
+    }
+
+    @Test
+    fun `explicit legacy Git width Apply takes effect after a Studio choice`() {
+        SwingUtilities.invokeAndWait {
+            state.workspaceGitPanelExpanded = true
+            state.commitPanelWidthMode = PanelWidthMode.DEFAULT.name
+            state.gitPanelWidthMode = PanelWidthMode.FIXED.name
+            val project = mockk<Project>(relaxed = true)
+            every { ProjectManager.getInstance().openProjects } returns arrayOf(project)
+            val application = ApplicationManager.getApplication()
+            every { application.invokeLater(any<Runnable>(), any<Condition<*>>()) } answers {
+                firstArg<Runnable>().run()
+            }
+            val tree = JTree()
+            val before = tree.treeExpansionListeners.toSet()
+            val git = gitManagerFor(project, tree)
+            try {
+                git.acceptWidth(WorkspaceWidth(PanelWidthMode.AUTO_FIT.name, minimum = 220, maximum = 440, fixed = 300))
+                assertEquals(before.size + 1, tree.treeExpansionListeners.size)
+
+                val workspace = WorkspacePanel()
+                val panel =
+                    com.intellij.ui.dsl.builder
+                        .panel { workspace.buildPanel(this@panel) }
+                val gitMode =
+                    components(panel, JComboBox::class.java)
+                        .single { it.selectedItem == PanelWidthMode.FIXED }
+                gitMode.selectedItem = PanelWidthMode.DEFAULT
+                workspace.apply()
+
+                assertEquals(PanelWidthMode.DEFAULT.name, state.gitPanelWidthMode)
+                assertEquals(before, tree.treeExpansionListeners.toSet())
+            } finally {
+                git.dispose()
+            }
+        }
+    }
+
+    private fun gitManagerFor(
+        project: Project,
+        tree: JTree,
+    ): GitPanelAutoFitManager {
+        mockkStatic(ToolWindowManager::class)
+        val toolWindows = mockk<ToolWindowManager>()
+        every { ToolWindowManager.getInstance(project) } returns toolWindows
+        val logTab =
+            mockk<Content> {
+                every { tabName } returns "Log"
+                every { component } returns tree
+            }
+        val tabs = mockk<ContentManager> { every { contents } returns arrayOf(logTab) }
+        val toolWindow =
+            mockk<ToolWindow> {
+                every { contentManagerIfCreated } returns tabs
+                every { contentManager } returns tabs
+            }
+        every { toolWindows.getToolWindow("Version Control") } returns toolWindow
+        val git = GitPanelAutoFitManager(project)
+        every { project.getService(GitPanelAutoFitManager::class.java) } returns git
+        return git
     }
 
     @Test

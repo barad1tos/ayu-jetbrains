@@ -22,6 +22,7 @@ import dev.ayuislands.settings.CommitPathDisplayMode
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspacePathField
 import dev.ayuislands.settings.WorkspaceSurface
+import dev.ayuislands.settings.WorkspaceWidth
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
@@ -782,7 +783,7 @@ class CommitPanelAutoFitManagerTest {
         }
 
     @Test
-    fun `legacy Apply uses current path options after a Studio renderer was accepted`() =
+    fun `legacy path Apply uses current options and preserves accepted Commit width`() =
         withStudioCommitRenderer { tree, leases, manager ->
             val path = "alpha/beta/gamma/delta"
             tree.cellRenderer = pathRenderer(path)
@@ -792,8 +793,42 @@ class CommitPanelAutoFitManagerTest {
             assertEquals(path, commitPathTooltip(tree))
             verify(exactly = 0) { AyuIslandsSettings.getInstance() }
 
-            manager.apply()
+            val baseline = tree.treeExpansionListeners.toSet()
+            every { toolWindowEx.contentManagerIfCreated } returns toolWindowEx.contentManager
+            manager.acceptWidth(WorkspaceWidth(PanelWidthMode.AUTO_FIT.name, minimum = 250, maximum = 360, fixed = 300))
+            val installed = tree.treeExpansionListeners.toSet()
+            assertEquals(baseline.size + 1, installed.size)
+
+            manager.applyLegacySettings(widthChanged = false)
             assertNull(commitPathTooltip(tree))
+            assertEquals(installed, tree.treeExpansionListeners.toSet())
+        }
+
+    @Test
+    fun `accepted Default stops Commit auto fit when there is no docked width write`() =
+        withStudioCommitRenderer { tree, leases, manager ->
+            val before = tree.treeExpansionListeners.toSet()
+            realState.commitPanelWidthMode = PanelWidthMode.AUTO_FIT.name
+            manager.apply()
+            val installed = tree.treeExpansionListeners.toSet()
+            assertEquals(before.size + 1, installed.size)
+
+            val plan = commitPathPlan(PanelWidthMode.DEFAULT)
+            val cancelled = leases.acquire(plan)
+            cancelled.release(null)
+            assertEquals(installed, tree.treeExpansionListeners.toSet())
+
+            val lease = leases.acquire(plan)
+            val operation = assertNotNull(lease.capture(EffectOwner.WORKSPACE))
+            val receipt = operation.receipts.single()
+            assertEquals(WorkspaceNativeField.COMMIT_RENDERER.name, receipt.identity.field)
+            assertTrue(operation.apply(writeNative))
+            operation.accept()
+            assertEquals(installed, tree.treeExpansionListeners.toSet())
+            lease.release(plan.document)
+
+            assertEquals(before, tree.treeExpansionListeners.toSet())
+            assertEquals(PanelWidthMode.AUTO_FIT.name, realState.commitPanelWidthMode)
         }
 
     @Test
@@ -860,7 +895,7 @@ class CommitPanelAutoFitManagerTest {
                 val tree = JTree()
                 setupCommitToolWindow(JPanel(FlowLayout()).apply { add(tree) })
                 val manager = CommitPanelAutoFitManager(project)
-                val baseLease = mockk<StudioApplyLease>()
+                val baseLease = mockk<StudioApplyLease>(relaxUnitFun = true)
                 val leases =
                     StudioApplyLeases(acquire = { baseLease }, recover = { _, _ -> null })
                         .withWorkspaceEffects(

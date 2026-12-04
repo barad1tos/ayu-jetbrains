@@ -47,6 +47,7 @@ class CommitPanelAutoFitManager(
     }
 
     private fun applyIfWidthManaged() {
+        if (autoFitter.applyAcceptedWidth()) return
         val mode =
             PanelWidthMode.fromString(
                 AyuIslandsSettings.getInstance().state.commitPanelWidthMode,
@@ -61,6 +62,7 @@ class CommitPanelAutoFitManager(
             autoFitter.removeExpansionListener()
             return
         }
+        if (autoFitter.applyAcceptedWidth()) return
         val state = AyuIslandsSettings.getInstance().state
         val mode = PanelWidthMode.fromString(state.commitPanelWidthMode)
         pathRenderer.applyLegacy(mode, licensed = true)
@@ -94,6 +96,17 @@ class CommitPanelAutoFitManager(
 
     internal fun preparePathRenderer(presentation: CommitPathPresentation): CommitPathRendererOwner.Checkpoint? =
         pathRenderer.prepare(presentation)
+
+    internal fun acceptWidth(settings: WorkspaceWidth) = autoFitter.acceptWidth(settings)
+
+    internal fun applyLegacySettings(widthChanged: Boolean) {
+        if (widthChanged) autoFitter.clearAcceptedWidth()
+        val acceptedMode = autoFitter.acceptedMode()
+        if (acceptedMode != null && LicenseChecker.isLicensedOrGrace()) {
+            pathRenderer.applyLegacy(acceptedMode, licensed = true)
+        }
+        apply()
+    }
 
     companion object {
         private const val TOOL_WINDOW_ID = "Commit"

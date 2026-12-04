@@ -11,6 +11,7 @@ import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentManager
 import com.intellij.util.messages.MessageBus
 import dev.ayuislands.commitpanel.CommitPanelAutoFitManager
+import dev.ayuislands.gitpanel.GitPanelAutoFitManager
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootPathLease
@@ -355,6 +356,64 @@ class DockedToolWindowWidthTest {
     @Test
     fun `Workspace journals the Project width and preserves a later manual resize`() =
         verifyJournaledWidth(WorkspaceSurface.PROJECT)
+
+    @Test
+    fun `Workspace acceptance updates only selected width managers`() =
+        runBlocking {
+            val base = catalogTestDocument()
+            val fields = base.shared.workspace
+            val selected = listOf(WorkspaceSurface.PROJECT, WorkspaceSurface.GIT)
+            val edits =
+                selected.map { surface ->
+                    val event = WorkspacePanelEvent.Mode(surface, PanelWidthMode.FIXED)
+                    StudioWorkspaceEditing.edits(fields, event).single().after
+                }
+            val workspace = edits.fold(fields) { working, edit -> working.replacing(edit) }
+            val document = base.copy(shared = base.shared.copy(workspace = workspace))
+            val route =
+                StudioEffectRoute(
+                    owners = StudioList(listOf(EffectOwner.WORKSPACE)),
+                    workspace = StudioList(edits.map { FieldAddress(it.key) }),
+                )
+            val plan =
+                AcceptancePlan.Commit(
+                    StudioTarget.Global,
+                    document,
+                    route,
+                    StudioList(emptyList()),
+                    StudioList(emptyList()),
+                    AcceptanceLease(0, 0, 0),
+                    rotation = null,
+                    trigger = AcceptanceTrigger.USER_APPLY,
+                )
+            val projectManager = mockk<ProjectViewScrollbarManager>(relaxUnitFun = true)
+            val commitManager = mockk<CommitPanelAutoFitManager>(relaxUnitFun = true)
+            val gitManager = mockk<GitPanelAutoFitManager>(relaxUnitFun = true)
+            val targets =
+                StudioWorkspaceOperation.Targets(
+                    editors = emptyList(),
+                    projects = listOf(projectManager),
+                    commits = listOf(commitManager),
+                    git = listOf(gitManager),
+                )
+            val baseLease = mockk<StudioApplyLease>(relaxUnitFun = true)
+            val leases =
+                StudioApplyLeases(acquire = { baseLease }, recover = { _, _ -> null }).withWorkspaceEffects(
+                    nativeDispatcher = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher(),
+                    observeTargets = { targets },
+                    isLicensed = { true },
+                    observeProcess = { Result.success(StudioProcess(521, Instant.EPOCH)) },
+                )
+            leases.acquire(plan).release(null)
+            verify(exactly = 0) { projectManager.acceptWidth(any()) }
+            verify(exactly = 0) { gitManager.acceptWidth(any()) }
+
+            leases.acquire(plan).release(document)
+            val settings = StudioWorkspaceEditing.settings(workspace)
+            verify(exactly = 1) { projectManager.acceptWidth(settings.project) }
+            verify(exactly = 1) { gitManager.acceptWidth(settings.git) }
+            verify(exactly = 0) { commitManager.acceptWidth(any()) }
+        }
 
     private fun verifyJournaledWidth(surface: WorkspaceSurface) {
         val bus = mockk<MessageBus>(relaxed = true)

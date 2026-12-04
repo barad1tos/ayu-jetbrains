@@ -104,7 +104,7 @@ class ProjectViewScrollbarManager private constructor(
 
     private fun applyIfAnyProjectFeatureManaged() {
         val state = AyuIslandsSettings.getInstance().state
-        val widthMode = PanelWidthMode.fromString(state.projectPanelWidthMode)
+        val widthMode = autoFitter.acceptedMode() ?: PanelWidthMode.fromString(state.projectPanelWidthMode)
         val allFeaturesDisabled =
             !state.hideProjectRootPath &&
                 !state.hideProjectViewHScrollbar
@@ -150,7 +150,17 @@ class ProjectViewScrollbarManager private constructor(
     internal fun prepareDockedWidth(settings: WorkspaceWidth): DockedWidthOwner.Checkpoint? =
         if (disposed) null else autoFitter.prepareDockedWidth(settings)
 
+    internal fun acceptWidth(settings: WorkspaceWidth) {
+        if (!disposed && !project.isDisposed) autoFitter.acceptWidth(settings)
+    }
+
+    internal fun applyLegacySettings(widthChanged: Boolean) {
+        if (widthChanged) autoFitter.clearAcceptedWidth()
+        apply()
+    }
+
     private fun manageAutoFit() {
+        if (autoFitter.applyAcceptedWidth()) return
         val state = AyuIslandsSettings.getInstance().state
         when (PanelWidthMode.fromString(state.projectPanelWidthMode)) {
             PanelWidthMode.DEFAULT -> autoFitter.removeExpansionListener()

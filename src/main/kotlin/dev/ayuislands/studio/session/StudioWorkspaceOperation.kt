@@ -19,11 +19,13 @@ import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootPathLease
 import dev.ayuislands.projectview.RootPathRecoveryPlan
 import dev.ayuislands.settings.WorkspacePathField
+import dev.ayuislands.settings.WorkspaceSettings
 import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
@@ -566,6 +568,15 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
                         nativeDispatcher,
                     )
                 }
+
+                override suspend fun release(accepted: StudioDocument?) {
+                    delegate.release(accepted)
+                    if (accepted == null || selection.widths.isEmpty()) return
+                    val settings = StudioWorkspaceEditing.settings(accepted.shared.workspace)
+                    withContext(nativeDispatcher) {
+                        observeTargets(plan).acceptWidths(selection.widths, settings)
+                    }
+                }
             }
         },
         reattach = { journal, receipts ->
@@ -578,6 +589,20 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
             )
         },
     )
+
+private fun StudioWorkspaceOperation.Targets.acceptWidths(
+    surfaces: Set<WorkspaceSurface>,
+    settings: WorkspaceSettings,
+) {
+    for (surface in surfaces) {
+        val width = settings.width(surface)
+        when (surface) {
+            WorkspaceSurface.PROJECT -> projects.forEach { it.acceptWidth(width) }
+            WorkspaceSurface.COMMIT -> commits.forEach { it.acceptWidth(width) }
+            WorkspaceSurface.GIT -> git.forEach { it.acceptWidth(width) }
+        }
+    }
+}
 
 private fun isSupportedField(name: String): Boolean =
     name in supportedToggleFields ||
