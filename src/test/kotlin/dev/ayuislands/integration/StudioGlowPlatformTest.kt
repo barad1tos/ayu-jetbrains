@@ -14,6 +14,7 @@ import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.glow.GlowRuntimeInput
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.settings.GlowSettings
+import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioBootstrapResult
@@ -24,6 +25,7 @@ import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.GlowDependency
 import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioGlowEdit
@@ -35,6 +37,7 @@ import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.persistence.StudioProjectStore
 import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.persistence.openStudioFiles
@@ -66,6 +69,7 @@ import java.awt.Color
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JPanel
 import javax.swing.JRootPane
@@ -73,6 +77,7 @@ import kotlin.io.path.createDirectory
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 
 class StudioGlowPlatformTest : BasePlatformTestCase() {
     override fun runInDispatchThread(): Boolean = false
@@ -136,17 +141,16 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     val previousFocus = manager.acceptedFocusSource
                     var mounted: GlowGlassPane? = null
                     val entitlement = AtomicReference(if (startupLoss) LicenseEntitlement.UNKNOWN else confirmed)
-                    val application =
-                        createStudioPlatformApplication(
-                            storage = StudioPlatformStorage(io, config),
-                            observeEffects = { _, _ -> EffectObservation(capabilityRevision = 0) },
-                            observeEntitlement = entitlement::get,
-                            applyLeases =
-                                StudioApplyLeases(
-                                    acquire = { glowLease(scenario, entitlement) },
-                                    recover = { _, _ -> null },
-                                ),
+                    val hiddenDuringApply = AtomicBoolean()
+                    val openApplication =
+                        glowApplication(
+                            StudioPlatformStorage(io, config),
+                            scenario,
+                            entitlement,
+                            { mounted },
+                            hiddenDuringApply,
                         )
+                    val application = openApplication()
                     try {
                         mounted = if (startupLoss) withContext(Dispatchers.EDT) { mountLicensedPane(manager) } else null
                         val ready = assertIs<StudioApplicationState.Ready>(application.start())
@@ -164,6 +168,15 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                         val pane = withContext(Dispatchers.EDT) { mountPane(settings, manager) }
                         mounted = pane
                         verifyLiveApply(scenario, selected, ready, pane, entitlement)
+                        if (scenario == Scenario.ACCEPT || selected != null) {
+                            val sharedRollback = hiddenDuringApply.takeIf { selected != null }
+                            verifyExternalGlowDisable(ready, manager, pane, sharedRollback)
+                        }
+                        if (selected != null) {
+                            val saved = checkNotNull(ready.document)
+                            application.close()
+                            verifyProjectRestart(openApplication, selected, saved, manager)
+                        }
                     } finally {
                         try {
                             application.close()
@@ -181,6 +194,41 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 config.toFile().deleteRecursively()
             }
         }
+
+    private fun glowApplication(
+        storage: StudioPlatformStorage,
+        scenario: Scenario,
+        entitlement: AtomicReference<LicenseEntitlement>,
+        pane: () -> GlowGlassPane?,
+        hiddenDuringApply: AtomicBoolean,
+    ): () -> StudioApplication {
+        var interruptedShared = false
+        val leases =
+            StudioApplyLeases(
+                acquire = { plan ->
+                    val interrupt =
+                        scenario == Scenario.PROJECT &&
+                            !interruptedShared &&
+                            GlowDependency.AVAILABILITY in plan.route.glow.dependencies
+                    if (interrupt) interruptedShared = true
+                    glowLease(scenario, entitlement) {
+                        if (interrupt) {
+                            hiddenDuringApply.set(withContext(Dispatchers.EDT) { pane()?.isVisible == false })
+                        }
+                        !interrupt
+                    }
+                },
+                recover = { _, _ -> null },
+            )
+        return {
+            createStudioPlatformApplication(
+                storage,
+                { _, _ -> EffectObservation(capabilityRevision = 0) },
+                entitlement::get,
+                leases,
+            )
+        }
+    }
 
     private suspend fun verifyLiveApply(
         scenario: Scenario,
@@ -233,7 +281,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     execution.settlement,
                     execution.failure.toString(),
                 )
-                assertTrue(checkNotNull(ready.document).sessions.any { it.id == "glow" })
+                val saved = checkNotNull(ready.document).sessions.single { it.id == "glow" }
+                val retained = saved.work.drafts.single()
+                val retainedGlow = StudioGlowProjection.settings(retained.appearance)
+                assertEquals(intensity, retainedGlow.intensity.getValue(retainedGlow.style))
                 before.intensity
             }
         withContext(Dispatchers.EDT) {
@@ -250,8 +301,41 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             assertEquals(expectedIntensity, pane.captureAppearance().intensity)
             assertEquals(scenario != Scenario.LOSE_LICENSE, pane.parent != null)
         }
-        if (scenario == Scenario.ACCEPT) verifyExternalGlowDisable(ready, manager)
         if (selected != null) verifyGlobalGlowKeepsProjectPane(ready, pane, expectedIntensity)
+    }
+
+    private suspend fun verifyProjectRestart(
+        openApplication: () -> StudioApplication,
+        selected: TargetObservation,
+        saved: StudioDocument,
+        manager: GlowOverlayManager,
+    ) {
+        val global = StudioGlowProjection.settings(saved.currents.global.appearance)
+        val settings = checkNotNull(StudioLegacyProjection.project(saved, selected.target)).settings.glowSettings()
+        val projectIntensity = settings.intensity.getValue(settings.style)
+        val pane =
+            withContext(Dispatchers.EDT) {
+                manager.acceptedGlowSource = { GlowRuntimeInput(global, externalAllowed = false) { true } }
+                manager.acceptedFocusSource = { null }
+                mountPane(global, manager).also { assertNotEquals(projectIntensity, it.captureAppearance().intensity) }
+            }
+        val application = openApplication()
+        try {
+            val reopened = assertIs<StudioApplicationState.Ready>(application.start())
+            assertEquals(saved.currents, checkNotNull(reopened.document).currents)
+            withContext(Dispatchers.EDT) {
+                assertEquals(settings, manager.acceptedGlowSource()?.settings)
+                assertEquals(projectIntensity, manager.acceptedFocusSource()?.intensity)
+                assertNotNull(pane.parent)
+                assertEquals(projectIntensity, pane.captureAppearance().intensity)
+            }
+        } finally {
+            try {
+                application.close()
+            } finally {
+                withContext(Dispatchers.EDT) { unmountPane(manager, pane) }
+            }
+        }
     }
 
     private fun mountLicensedPane(manager: GlowOverlayManager): GlowGlassPane {
@@ -361,15 +445,44 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
     private suspend fun verifyExternalGlowDisable(
         ready: StudioApplicationState.Ready,
         manager: GlowOverlayManager,
+        pane: GlowGlassPane,
+        hiddenDuringApply: AtomicBoolean?,
     ) {
         every { AyuVariant.detect() } returns null
-        withContext(Dispatchers.EDT) { assertTrue(checkNotNull(manager.acceptedFocusSource()).enabled) }
+        val (appearance, parent, settings) =
+            withContext(Dispatchers.EDT) {
+                assertTrue(checkNotNull(manager.acceptedFocusSource()).enabled)
+                Triple(pane.captureAppearance(), pane.parent, checkNotNull(manager.acceptedGlowSource()).settings)
+            }
         val document = checkNotNull(ready.document)
         val edit = StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_GLOW, false)
         val intents = StudioPluginsEditing.edits(document.shared.plugins, edit)
-        val result = submit(ready, document, "plugins") { it.copy(shared = intents) }
-        assertIs<ApplySettlement.Accepted>(result.settlement, result.failure.toString())
-        withContext(Dispatchers.EDT) { assertFalse(checkNotNull(manager.acceptedFocusSource()).enabled) }
+        if (hiddenDuringApply != null) {
+            val interrupted = submit(ready, document, "plugins") { it.copy(shared = intents) }
+            assertIs<ApplySettlement.NotAccepted>(interrupted.settlement, interrupted.failure.toString())
+            assertTrue(hiddenDuringApply.get())
+            val restored = checkNotNull(ready.document)
+            assertEquals(document.currents, restored.currents)
+            assertEquals(document.shared.plugins, restored.shared.plugins)
+            withContext(Dispatchers.EDT) {
+                val source = checkNotNull(manager.acceptedGlowSource())
+                assertTrue(source.externalAllowed)
+                assertEquals(settings, source.settings)
+                assertSame(parent, pane.parent)
+                assertEquals(appearance, pane.captureAppearance())
+            }
+        }
+        val result = submit(ready, checkNotNull(ready.document), "plugins") { it.copy(shared = intents) }
+        val accepted = assertIs<ApplySettlement.Accepted>(result.settlement, result.failure.toString())
+        assertEquals(document.currents, accepted.document.currents)
+        withContext(Dispatchers.EDT) {
+            val source = checkNotNull(manager.acceptedGlowSource())
+            assertFalse(source.externalAllowed)
+            assertEquals(settings, source.settings)
+            assertFalse(checkNotNull(manager.acceptedFocusSource()).enabled)
+            manager.updateGlow()
+            assertNull(pane.parent)
+        }
 
         mockkStatic(::resolveActiveProject)
         mockkObject(AccentResolver)
@@ -396,16 +509,19 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         edit: (SessionWork) -> SessionWork,
     ): ApplyExecution {
         val scope = target?.target ?: StudioTarget.Global
-        val session = checkNotNull(StudioSessionRecords.current(document, scope, sessionId, DraftId("edit")))
+        val session =
+            document.sessions.singleOrNull { it.id == sessionId && it.target == scope }
+                ?: checkNotNull(StudioSessionRecords.current(document, scope, sessionId, DraftId("edit")))
         val edited = session.copy(work = edit(session.work))
         val request = ApplyRequest(edited, targetGeneration = target?.generation ?: 0)
         val submitted = ready.coordinator.submit(request, UUID.randomUUID())
-        return assertIs<Submission.Admitted<ApplyExecution>>(submitted).result
+        return assertIs<Submission.Admitted<ApplyExecution>>(submitted, submitted.toString()).result
     }
 
     private fun glowLease(
         scenario: Scenario,
         entitlement: AtomicReference<LicenseEntitlement>,
+        confirm: suspend () -> Boolean,
     ): StudioApplyLease =
         object : StudioApplyLease {
             private var qualified = true
@@ -416,7 +532,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
 
             override suspend fun settledRuntime(candidate: StudioDocument) =
                 candidate.runtime.also {
-                    qualified = scenario != Scenario.INTERRUPT
+                    qualified = scenario != Scenario.INTERRUPT && confirm()
                     if (scenario == Scenario.LOSE_LICENSE) entitlement.set(LicenseEntitlement.UNLICENSED)
                 }
 

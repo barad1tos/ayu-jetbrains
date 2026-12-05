@@ -3,7 +3,10 @@ package dev.ayuislands.studio.session
 import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.GlowDependency
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioGlowSelection
+import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioTarget
 import kotlinx.coroutines.withContext
@@ -25,6 +28,8 @@ internal class StudioGlowApplyLease(
         val accents: StudioGlowPlanning.Accents,
         val available: Boolean,
         val scope: Scope,
+        val paneOwner: StudioTarget? = null,
+        val focusOwner: StudioTarget? = null,
     )
 
     enum class Scope { PANES_AND_FOCUS, FOCUS_ONLY }
@@ -38,38 +43,10 @@ internal class StudioGlowApplyLease(
     override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
         if (owner != EffectOwner.GLOW) return delegate.capture(owner)
         if (qualification?.hasNativeTargets == false) return null
-        val current = checkNotNull(StudioTargets.current(plan.document, plan.target))
-        val settings = StudioGlowProjection.settings(current.appearance)
-        val selection = plan.route.glow
         return withContext(nativeContext) {
             capturedTargets = observeTargets()
-            val targets =
-                capturedTargets.map { target ->
-                    when (target.scope) {
-                        Scope.PANES_AND_FOCUS ->
-                            StudioGlowPlanning.target(
-                                target.manager,
-                                selection,
-                                settings,
-                                target.accents,
-                                target.available,
-                            )
-
-                        Scope.FOCUS_ONLY ->
-                            StudioGlowTarget(
-                                target.manager,
-                                focusEdit =
-                                    StudioGlowPlanning.focusEdit(
-                                        selection,
-                                        settings,
-                                        target.accents.focus,
-                                        target.available,
-                                    ),
-                            )
-                    }
-                }
             StudioGlowOperation.capture(
-                targets,
+                capturedTargets.map(::planGlow),
                 holds,
                 process,
                 plan.document.header.transactionId,
@@ -78,14 +55,47 @@ internal class StudioGlowApplyLease(
         }
     }
 
+    private fun planGlow(target: Target): StudioGlowTarget {
+        val focusOwner = target.focusOwner ?: plan.target
+        val focus =
+            StudioGlowPlanning.focusEdit(
+                plan.glowSelection(focusOwner),
+                settings(focusOwner),
+                target.accents.focus,
+                target.available,
+            )
+        if (target.scope == Scope.FOCUS_ONLY) return StudioGlowTarget(target.manager, focusEdit = focus)
+
+        val paneOwner = target.paneOwner ?: plan.target
+        val planned =
+            StudioGlowPlanning.target(
+                target.manager,
+                plan.glowSelection(paneOwner),
+                settings(paneOwner),
+                target.accents,
+                target.available,
+            )
+        return planned.copy(focusEdit = focus)
+    }
+
+    private fun settings(target: StudioTarget) =
+        StudioGlowProjection.settings(checkNotNull(StudioTargets.current(plan.document, target)).appearance)
+
     override suspend fun release(accepted: StudioDocument?) {
         withContext(nativeContext) { holds.release { refresh(it, accepted) } }
         delegate.release(accepted)
-        if (accepted != null && qualification?.hasNativeTargets == true) {
-            qualification.publish(accepted, capturedTargets)
-        }
+        if (accepted != null) qualification?.publish?.invoke(accepted, capturedTargets)
     }
 }
+
+/** Shared availability changes own dependent effects, while an override keeps its appearance fields. */
+internal fun AcceptancePlan.Commit.glowSelection(target: StudioTarget): StudioGlowSelection =
+    if (target == this.target) {
+        route.glow
+    } else {
+        val dependencies = (route.glow.dependencies + GlowDependency.AVAILABILITY).distinct()
+        StudioGlowSelection(dependencies = StudioList(dependencies))
+    }
 
 /** Checks availability for the admitted attempt and publishes the effects retained by that same attempt. */
 internal class StudioGlowQualification(
