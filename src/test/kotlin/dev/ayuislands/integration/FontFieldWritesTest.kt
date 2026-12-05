@@ -2,15 +2,19 @@ package dev.ayuislands.integration
 
 import com.intellij.notification.Notification
 import com.intellij.notification.Notifications
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.editor.colors.EditorColorsListener
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.FontPreferences
 import com.intellij.openapi.editor.colors.ModifiableFontPreferences
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.testFramework.ApplicationRule
+import com.intellij.testFramework.replaceService
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.font.FontData
@@ -29,7 +33,10 @@ import dev.ayuislands.font.FontSnapshot
 import dev.ayuislands.font.FontSurface
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
@@ -51,6 +58,7 @@ import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
@@ -106,6 +114,7 @@ import dev.ayuislands.studio.session.planProjectOpen
 import dev.ayuislands.studio.session.withFont
 import dev.ayuislands.studio.session.withGlow
 import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.Dispatchers
@@ -125,6 +134,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -137,6 +147,122 @@ class FontFieldWritesTest {
     val directory = TemporaryFolder()
 
     private val fontEdt = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher()
+
+    @Test
+    fun platformApplySetsEditorFontAndKeepsConsole() = verifyPlatformFontApply(shouldCommit = true)
+
+    @Test
+    fun platformApplyRefreshesRestoredEditorFont() = verifyPlatformFontApply(shouldCommit = false)
+
+    private fun verifyPlatformFontApply(shouldCommit: Boolean): Unit =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val fontSize = 18f
+            val request =
+                studioPresetRequest(initial, applyToConsole = false, fontSize = fontSize)
+                    .copy(targetGeneration = 0)
+            val config = directory.newFolder().toPath()
+            val scheme = withContext(Dispatchers.EDT) { scheme().also { it.name = "Studio Font" } }
+            val initialSize = withContext(Dispatchers.EDT) { scheme.editorFontSize2D }
+            val console = withContext(Dispatchers.EDT) { FontSurface.CONSOLE.captureExact(scheme) }
+            val manager = ApplicationManager.getApplication()
+            val services = Disposer.newDisposable()
+            val publishedSizes = mutableListOf<Float>()
+            try {
+                withContext(Dispatchers.EDT) {
+                    manager.replaceService(EditorColorsManager::class.java, platformFontSchemes(scheme), services)
+                    manager.messageBus.connect(services).subscribe(
+                        EditorColorsManager.TOPIC,
+                        EditorColorsListener {
+                            assertTrue(manager.isDispatchThread)
+                            publishedSizes.add(scheme.editorFontSize2D)
+                        },
+                    )
+                }
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    val path = config.resolve("ayu-islands/studio")
+                    withContext(io) {
+                        assertTrue(FontDetector.isFamilyInstalled("Monospaced"))
+                        StudioAppearanceStore(openStudioFiles(path)).use { initializeStudioStore(it, initial) }
+                    }
+                    var autosaved: StudioDocument? = null
+                    val platform =
+                        createStudioPlatformApplication(
+                            storage = StudioPlatformStorage(io, config),
+                            observeEffects = { pending, document ->
+                                autosaved = document
+                                fontEffects(pending)
+                            },
+                            observeEntitlement = { LicenseEntitlement.UNKNOWN },
+                            applyLeases = platformFontLeases(shouldCommit),
+                        )
+                    val execution =
+                        try {
+                            val ready = assertIs<StudioApplicationState.Ready>(platform.start())
+                            val submission = ready.coordinator.submit(request, UUID.randomUUID())
+                            assertIs<Submission.Admitted<ApplyExecution>>(submission).result
+                        } finally {
+                            platform.close()
+                        }
+                    val expected =
+                        if (shouldCommit) {
+                            assertIs<ApplySettlement.Accepted>(
+                                execution.settlement,
+                                execution.failure.toString(),
+                            ).document
+                        } else {
+                            assertIs<ApplySettlement.NotAccepted>(execution.settlement)
+                            val failure = assertIs<ApplyFailure.Native>(execution.failure)
+                            assertEquals("Stop before durable acceptance", failure.cause.message)
+                            assertNotNull(autosaved).also {
+                                assertEquals(initial.header.revision + 1, it.header.revision)
+                                assertEquals(request.session, it.sessions.single())
+                            }
+                        }
+                    val expectedSize = if (shouldCommit) fontSize else initialSize
+                    withContext(Dispatchers.EDT) {
+                        assertEquals(if (shouldCommit) "Monospaced" else "Dialog", scheme.editorFontName)
+                        assertEquals(expectedSize, scheme.editorFontSize2D)
+                        assertEquals(console, FontSurface.CONSOLE.captureExact(scheme))
+                        assertEquals(listOf(expectedSize), publishedSizes)
+                    }
+                    withContext(io) {
+                        StudioAppearanceStore(openStudioFiles(path)).use { store ->
+                            assertEquals(StoreLoad.Ready(expected), store.load())
+                        }
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.EDT) { Disposer.dispose(services) }
+            }
+        }
+
+    private fun platformFontLeases(shouldCommit: Boolean): StudioApplyLeases =
+        StudioApplyLeases(
+            acquire = {
+                object : StudioApplyLease by noNativeFontLease {
+                    override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
+                        check(shouldCommit) { "Stop before durable acceptance" }
+                        return candidate.runtime
+                    }
+                }
+            },
+            recover = { _, _ -> null },
+        )
+
+    private fun platformFontSchemes(scheme: EditorColorsScheme): EditorColorsManager =
+        mockk {
+            every { globalScheme } returns scheme
+            every { getScheme(scheme.name) } returns scheme
+            every { activeVisibleScheme } answers {
+                assertTrue(ApplicationManager.getApplication().isDispatchThread)
+                scheme
+            }
+            every { allSchemes } answers {
+                assertTrue(ApplicationManager.getApplication().isDispatchThread)
+                arrayOf(scheme)
+            }
+        }
 
     @Test
     fun capturesRawFamilySizes() {
@@ -533,7 +659,7 @@ class FontFieldWritesTest {
             val leases =
                 StudioApplyLeases(acquire = { error("Recovery must not apply Font") }, recover = { _, _ -> null })
                     .withFont(
-                        nativeDispatcher = fontEdt,
+                        nativeContext = fontEdt,
                         resolveFamily = { error("Recovery must not choose a Font family") },
                         observeActive = { error("Recovery must not select the active scheme") },
                         observeSchemes = { FontSchemeCensus(arrayOf(reloaded)) },
@@ -1743,9 +1869,6 @@ class FontFieldWritesTest {
                             queue.withLock { withContext(io) { drafts.save(record, "font-draft-${record.id}") } }
                         },
                         observe = { apply, _ ->
-                            val work = apply.session.work
-                            val draft = work.drafts.single()
-                            val font = FontObservation(draft.appearance.font, FontAvailability.AVAILABLE)
                             ApplyInputs(
                                 ApplyContext(
                                     AcceptanceObservation(
@@ -1754,7 +1877,7 @@ class FontFieldWritesTest {
                                     ),
                                     StudioList(emptyList()),
                                 ),
-                                EffectObservation(1, font),
+                                fontEffects(apply),
                             )
                         },
                         leases = studioFontLeases(observeActive, observeSchemes = observeSchemes),
@@ -1763,6 +1886,12 @@ class FontFieldWritesTest {
                 return assertIs<Submission.Admitted<ApplyExecution>>(submission).result
             }
         }
+    }
+
+    private fun fontEffects(request: ApplyRequest): EffectObservation {
+        val work = request.session.work
+        val draft = work.drafts.single()
+        return EffectObservation(1, FontObservation(draft.appearance.font, FontAvailability.AVAILABLE))
     }
 
     private fun studioFontLeases(
@@ -1776,7 +1905,7 @@ class FontFieldWritesTest {
             acquire = { noNativeFontLease },
             recover = { _, _ -> error("Apply must settle the live Font owner") },
         ).withFont(
-            nativeDispatcher = fontEdt,
+            nativeContext = fontEdt,
             resolveFamily = resolveFamily,
             observeActive = observeActive,
             observeSchemes = observeSchemes,

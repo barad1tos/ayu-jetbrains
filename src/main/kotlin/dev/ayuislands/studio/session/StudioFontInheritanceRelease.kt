@@ -13,9 +13,9 @@ import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 /** Reinstates application-font inheritance when a managed editor preset is disabled. */
 internal class StudioFontInheritanceRelease private constructor(
@@ -23,7 +23,7 @@ internal class StudioFontInheritanceRelease private constructor(
     val origin: StudioProcess,
     private var receipt: PortableReceipt,
     private var rollback: PortableReceipt?,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val observeSchemes: () -> FontSchemeCensus,
 ) : StudioOwnerOperation {
     private val before = FontSnapshot.Explicit(StudioFontValueCodec.decode(receipt.before))
@@ -33,7 +33,7 @@ internal class StudioFontInheritanceRelease private constructor(
     override val receipts: List<PortableReceipt> get() = listOfNotNull(receipt, rollback)
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
-        writes.execute(nativeDispatcher) {
+        writes.execute(nativeContext) {
             val scheme = checkNotNull(captured)
             check(resolveScheme() === scheme && EDITOR.captureExact(scheme) == before) {
                 "The managed editor font changed before release"
@@ -45,7 +45,7 @@ internal class StudioFontInheritanceRelease private constructor(
         }
 
     override suspend fun prepareRestore(blocked: List<PortableReceipt>) =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             prepared = null
             if (StudioReceiptPolicy.isTerminal(receipt) || StudioFontFieldReceipts.isBlocked(receipt, blocked)) {
                 return@withContext
@@ -75,7 +75,7 @@ internal class StudioFontInheritanceRelease private constructor(
         }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             val target = prepared ?: return@withContext RestoreContinuation.COMPLETE
             prepared = null
             val scheme = target.scheme
@@ -130,7 +130,7 @@ internal class StudioFontInheritanceRelease private constructor(
             target: StudioFontSchemeTarget,
             transaction: UUID,
             before: FontSnapshot.Explicit,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             observeSchemes: () -> FontSchemeCensus,
         ): StudioFontInheritanceRelease {
             val id = target.id.toString()
@@ -144,14 +144,14 @@ internal class StudioFontInheritanceRelease private constructor(
                     lastWritten = StudioNativeEvidence.envelope(origin, RawValue.Null),
                     status = RestoreStatus.PENDING,
                 )
-            return StudioFontInheritanceRelease(target.scheme, origin, receipt, null, nativeDispatcher, observeSchemes)
+            return StudioFontInheritanceRelease(target.scheme, origin, receipt, null, nativeContext, observeSchemes)
         }
 
         fun reattach(
             receipt: PortableReceipt,
             rollback: PortableReceipt?,
             transaction: UUID,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             observeSchemes: () -> FontSchemeCensus,
         ): StudioFontInheritanceRelease {
             val identity = receipt.identity
@@ -168,7 +168,7 @@ internal class StudioFontInheritanceRelease private constructor(
                 StudioFontValueCodec.decode(rollback.before)
             }
             val origin = StudioNativeEvidence.readProcess(receipt.lastWritten)
-            return StudioFontInheritanceRelease(null, origin, receipt, rollback, nativeDispatcher, observeSchemes)
+            return StudioFontInheritanceRelease(null, origin, receipt, rollback, nativeContext, observeSchemes)
         }
     }
 }

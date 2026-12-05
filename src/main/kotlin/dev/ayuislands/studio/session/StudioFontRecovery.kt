@@ -12,14 +12,14 @@ import dev.ayuislands.studio.model.StudioProcessRelation
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 /** Restores recorded explicit font groups from a previous IDE process. */
 internal class StudioFontRecovery private constructor(
     private val groups: List<RecoveryGroup>,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val observeSchemes: () -> FontSchemeCensus,
 ) : StudioOwnerOperation {
     override val receipts: List<PortableReceipt> get() = groups.flatMap(RecoveryGroup::receipts)
@@ -27,12 +27,12 @@ internal class StudioFontRecovery private constructor(
     override suspend fun apply(writes: StudioNativeWrite): Boolean = error("Cannot apply during Font recovery")
 
     override suspend fun prepareRestore(blocked: List<PortableReceipt>) =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             for (group in groups.asReversed()) group.prepareRestore(observeSchemes(), blocked)
         }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             for (group in groups.asReversed()) group.restore(observeSchemes())
             RestoreContinuation.COMPLETE
         }
@@ -127,7 +127,7 @@ internal class StudioFontRecovery private constructor(
             operation: UUID,
             receipts: List<PortableReceipt>,
             currentProcess: StudioProcess?,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             observeSchemes: () -> FontSchemeCensus,
         ): StudioOwnerOperation? {
             if (receipts.isEmpty()) return null
@@ -155,7 +155,7 @@ internal class StudioFontRecovery private constructor(
                     StudioFontInheritance.reattach(
                         settleUnstarted(it, enrollmentPending),
                         operation,
-                        nativeDispatcher,
+                        nativeContext,
                         observeSchemes,
                     )
                 }
@@ -177,7 +177,7 @@ internal class StudioFontRecovery private constructor(
                             receipt,
                             rollback,
                             operation,
-                            nativeDispatcher,
+                            nativeContext,
                             observeSchemes,
                         )
                     receipt.identity.resource to release
@@ -197,17 +197,17 @@ internal class StudioFontRecovery private constructor(
                 val operations =
                     resources.flatMap { resource ->
                         val fields =
-                            groupsByScheme[resource]?.let { StudioFontRecovery(it, nativeDispatcher, observeSchemes) }
+                            groupsByScheme[resource]?.let { StudioFontRecovery(it, nativeContext, observeSchemes) }
                         listOfNotNull(fields, releases[resource])
                     }
                 return StudioOwnerOperations(operations)
             }
-            val fieldRecovery = StudioFontRecovery(groups, nativeDispatcher, observeSchemes)
+            val fieldRecovery = StudioFontRecovery(groups, nativeContext, observeSchemes)
             val native = mode?.followedBy(fieldRecovery) ?: fieldRecovery
             return if (enrollment == null) {
                 native
             } else {
-                StudioFontSchemeEnrollment.reattach(enrollment, native, nativeDispatcher, observeSchemes)
+                StudioFontSchemeEnrollment.reattach(enrollment, native, nativeContext, observeSchemes)
             }
         }
 

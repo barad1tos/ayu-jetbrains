@@ -3,6 +3,7 @@ package dev.ayuislands.font
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
@@ -59,7 +60,7 @@ class FontDetectorTest {
     fun `detectAll returns true for CUSTOM regardless of installation`() {
         FontDetector.invalidateCache()
         val result = FontDetector.detectAll()
-        assertTrue(result[FontPreset.CUSTOM] == true, "CUSTOM should always be true (not curated)")
+        assertEquals(true, result[FontPreset.CUSTOM], "CUSTOM should always be true (not curated)")
     }
 
     // ---- isInstalled ----
@@ -77,7 +78,7 @@ class FontDetectorTest {
      * may or may not be installed locally.
      */
     private fun findUninstalledPreset(): FontPreset? {
-        val environment = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+        val environment = GraphicsEnvironment.getLocalGraphicsEnvironment()
         val systemFonts = environment.availableFontFamilyNames.map { it.lowercase() }.toSet()
         return FontPreset.entries.firstOrNull { preset ->
             preset.isCurated && preset.fontAliases.none { systemFonts.contains(it.lowercase()) }
@@ -110,7 +111,7 @@ class FontDetectorTest {
         FontDetector.invalidateCache()
         val aliasToRecord = preset.fontAliases.first()
         val state =
-            dev.ayuislands.settings.AyuIslandsState().apply {
+            AyuIslandsState().apply {
                 installedFonts.add(aliasToRecord)
             }
         val settings = AyuIslandsSettings().apply { loadState(state) }
@@ -141,14 +142,28 @@ class FontDetectorTest {
         }
     }
 
+    @Test
+    fun resolveFamilyRetriesUnavailableFontInventory() {
+        val preset = FontPreset.WHISPER
+        val family = preset.fontAliases.first()
+        val available = mockk<GraphicsEnvironment>()
+        every { available.availableFontFamilyNames } returns arrayOf(family)
+        mockkStatic(GraphicsEnvironment::class)
+        FontDetector.invalidateCache()
+        val unavailable = IllegalStateException("Font inventory offline")
+        every { GraphicsEnvironment.getLocalGraphicsEnvironment() } throws unavailable andThen available
+
+        assertNull(FontDetector.resolveFamily(preset))
+        assertEquals(expected = family, actual = FontDetector.resolveFamily(preset))
+    }
+
     // ---- listMonospaceFonts ----
 
     @Test
     fun `listMonospaceFonts returns sorted list`() {
         FontDetector.invalidateCache()
         val fonts = FontDetector.listMonospaceFonts()
-        val sorted = fonts.sorted()
-        assertEquals(sorted, fonts, "Monospace font list should be sorted alphabetically")
+        assertEquals(expected = fonts.sorted(), actual = fonts, message = "Monospace font list should be sorted")
     }
 
     @Test
@@ -212,7 +227,7 @@ class FontDetectorTest {
         every { AyuIslandsSettings.getInstance() } returns settings
 
         mockkStatic(GraphicsEnvironment::class)
-        val ge = io.mockk.mockk<GraphicsEnvironment>()
+        val ge = mockk<GraphicsEnvironment>()
         every { GraphicsEnvironment.getLocalGraphicsEnvironment() } returns ge
         every { ge.availableFontFamilyNames } returns availableFonts
         FontDetector.invalidateCache()

@@ -4,8 +4,8 @@ import dev.ayuislands.font.FontOwnershipRecord
 import dev.ayuislands.font.FontSchemeCensus
 import dev.ayuislands.font.FontSnapshot
 import dev.ayuislands.font.FontSurface
-import kotlinx.coroutines.CoroutineDispatcher
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 internal data class StudioFontSchemeChanges(
     val target: StudioFontSchemeTarget,
@@ -23,7 +23,7 @@ internal data class StudioFontDisable(
 internal fun captureStudioFontDisable(
     ownership: StudioFontOwnership,
     transaction: UUID,
-    nativeDispatcher: CoroutineDispatcher,
+    nativeContext: CoroutineContext,
     observeSchemes: () -> FontSchemeCensus,
 ): StudioFontDisable? {
     val captured = mutableListOf<StudioFontSchemeChanges>()
@@ -34,7 +34,7 @@ internal fun captureStudioFontDisable(
         if (releases.isEmpty()) continue
         val fields = releases.values.mapNotNull(StudioFontReleasePlan::fields)
         val fieldOperation =
-            StudioFontFieldOperation.captureObserved(transaction, target, fields, nativeDispatcher, observeSchemes)
+            StudioFontFieldOperation.captureObserved(transaction, target, fields, nativeContext, observeSchemes)
         if (fieldOperation != null) operations.add(fieldOperation)
         val editorBefore = releases[FontSurface.EDITOR]?.inheritedEditorBefore
         if (editorBefore != null) {
@@ -43,7 +43,7 @@ internal fun captureStudioFontDisable(
                     target,
                     transaction,
                     editorBefore,
-                    nativeDispatcher,
+                    nativeContext,
                     observeSchemes,
                 )
             operations.add(release)

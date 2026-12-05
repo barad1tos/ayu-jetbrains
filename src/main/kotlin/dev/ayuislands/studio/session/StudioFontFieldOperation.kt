@@ -12,9 +12,9 @@ import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 internal data class StudioFontFieldTarget(
     val surface: FontSurface,
@@ -32,7 +32,7 @@ internal class StudioFontFieldOperation private constructor(
     private val schemeId: UUID,
     private val scheme: EditorColorsScheme,
     private val groups: List<PreparedGroup>,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val observeSchemes: () -> FontSchemeCensus,
 ) : StudioOwnerOperation {
     override val receipts: List<PortableReceipt> get() = groups.map(PreparedGroup::receipt)
@@ -40,7 +40,7 @@ internal class StudioFontFieldOperation private constructor(
     override suspend fun apply(writes: StudioNativeWrite): Boolean {
         for (group in groups) {
             val applied =
-                writes.execute(nativeDispatcher) {
+                writes.execute(nativeContext) {
                     check(ownsScheme()) { "Prepared Font scheme changed before Apply" }
                     group.apply()
                 }
@@ -50,7 +50,7 @@ internal class StudioFontFieldOperation private constructor(
     }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             for (group in groups.asReversed()) {
                 if (StudioReceiptPolicy.isTerminal(group.receipt)) continue
                 if (group.checkpoint.hasAttemptedWrite &&
@@ -99,14 +99,14 @@ internal class StudioFontFieldOperation private constructor(
             operation: UUID,
             schemeId: UUID,
             targets: List<StudioFontFieldTarget>,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             observeSchemes: () -> FontSchemeCensus = { FontSchemeCensus(EditorColorsManager.getInstance().allSchemes) },
         ): StudioFontFieldOperation? =
-            withContext(nativeDispatcher) {
+            withContext(nativeContext) {
                 val scheme =
                     checkNotNull(observeSchemes().uniqueScheme(schemeId.toString())) { "Font scheme is unavailable" }
                 val target = StudioFontSchemeTarget(schemeId, scheme)
-                captureObserved(operation, target, targets, nativeDispatcher, observeSchemes)
+                captureObserved(operation, target, targets, nativeContext, observeSchemes)
             }
 
         /** Capture on the EDT after the active scheme has been resolved, including before first enrollment. */
@@ -114,7 +114,7 @@ internal class StudioFontFieldOperation private constructor(
             operation: UUID,
             target: StudioFontSchemeTarget,
             targets: List<StudioFontFieldTarget>,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             observeSchemes: () -> FontSchemeCensus,
         ): StudioFontFieldOperation? {
             if (targets.isEmpty()) return null
@@ -123,7 +123,7 @@ internal class StudioFontFieldOperation private constructor(
             val (schemeId, scheme) = target
             val groups = targets.flatMap { prepareTarget(scheme, schemeId, operation, it, origin) }
             if (groups.isEmpty()) return null
-            return StudioFontFieldOperation(schemeId, scheme, groups, nativeDispatcher, observeSchemes)
+            return StudioFontFieldOperation(schemeId, scheme, groups, nativeContext, observeSchemes)
         }
 
         private fun prepareTarget(

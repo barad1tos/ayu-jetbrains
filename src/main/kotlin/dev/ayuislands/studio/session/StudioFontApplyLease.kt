@@ -19,17 +19,17 @@ import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioRuntimeState
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.coroutines.CoroutineContext
 
 /** Captures native Font changes and verifies their ownership before publishing them. */
 internal class StudioFontApplyLease(
     private val delegate: StudioApplyLease,
     private val plan: AcceptancePlan.Commit,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val resolveFamily: suspend (FontSettings) -> String?,
-    private val observeActive: () -> EditorColorsScheme,
+    private val observeActive: () -> EditorColorsScheme?,
     private val observeSchemes: () -> FontSchemeCensus,
 ) : StudioApplyLease by delegate {
     private data class PreparedFont(
@@ -47,7 +47,7 @@ internal class StudioFontApplyLease(
     override suspend fun qualifies(): Boolean {
         if (!delegate.qualifies()) return false
         val activeScheme = prepared?.activeScheme ?: return true
-        return withContext(nativeDispatcher) { observeActive() === activeScheme }
+        return withContext(nativeContext) { observeActive() === activeScheme }
     }
 
     override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
@@ -62,13 +62,14 @@ internal class StudioFontApplyLease(
         val family = resolveFamily(settings)
         if (family.isNullOrBlank() && origin == FontApplyOrigin.AUTOMATIC) return null
         check(!family.isNullOrBlank()) { "The accepted Font family is unavailable" }
-        return withContext(nativeDispatcher) { capturePreset(settings.copy(fontFamily = family), origin) }
+        return withContext(nativeContext) { capturePreset(settings.copy(fontFamily = family), origin) }
+            ?.refreshFontSchemeOnSettlement(nativeContext)
     }
 
     override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
         val runtime = delegate.settledRuntime(candidate)
         val font = prepared ?: return runtime
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             val census = observeSchemes()
             for ((target, _, expectedFonts) in font.schemes) {
                 val (id, scheme) = target
@@ -97,16 +98,16 @@ internal class StudioFontApplyLease(
     private suspend fun captureDisabled(owner: EffectOwner): StudioOwnerOperation? {
         if (!isFontEdit) return delegate.capture(owner)
         val release =
-            withContext(nativeDispatcher) {
+            withContext(nativeContext) {
                 captureStudioFontDisable(
                     StudioFontOwnership(plan.document.runtime),
                     UUID.fromString(plan.document.header.transactionId),
-                    nativeDispatcher,
+                    nativeContext,
                     observeSchemes,
                 )
             } ?: return delegate.capture(owner)
         prepared = PreparedFont(null, release.schemes)
-        return release.operation
+        return release.operation?.refreshFontSchemeOnSettlement(nativeContext)
     }
 
     private val isFontEdit: Boolean
@@ -117,6 +118,8 @@ internal class StudioFontApplyLease(
         origin: FontApplyOrigin,
     ): StudioOwnerOperation? {
         val scheme = observeActive()
+        if (scheme == null && origin == FontApplyOrigin.AUTOMATIC) return null
+        checkNotNull(scheme) { "The active Font scheme is unavailable" }
         val ownership = StudioFontOwnership(plan.document.runtime)
         val selected = selectScheme(scheme, ownership, origin) ?: return null
         val target = selected.target
@@ -132,17 +135,17 @@ internal class StudioFontApplyLease(
                 operation,
                 target,
                 preset.targets,
-                nativeDispatcher,
+                nativeContext,
                 observeSchemes,
             )
         val native =
             preset.editorOverride?.let {
                 StudioFontInheritance
-                    .capture(target, operation, it, nativeDispatcher, observeSchemes)
+                    .capture(target, operation, it, nativeContext, observeSchemes)
                     .followedBy(fields)
             } ?: fields
         val enrollment = selected.enrollment ?: return native
-        return StudioFontSchemeEnrollment(enrollment, target.id, operation, native, nativeDispatcher, observeSchemes)
+        return StudioFontSchemeEnrollment(enrollment, target.id, operation, native, nativeContext, observeSchemes)
     }
 
     private fun StudioFontPresetPlan.changesFor(target: StudioFontSchemeTarget): StudioFontSchemeChanges {
@@ -197,9 +200,9 @@ internal class StudioFontApplyLease(
 
 /** Uses the same scheme census for native Font capture and restart recovery. */
 internal fun StudioApplyLeases.withFont(
-    nativeDispatcher: CoroutineDispatcher,
+    nativeContext: CoroutineContext,
     resolveFamily: suspend (FontSettings) -> String?,
-    observeActive: () -> EditorColorsScheme,
+    observeActive: () -> EditorColorsScheme?,
     observeSchemes: () -> FontSchemeCensus,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
 ): StudioApplyLeases =
@@ -209,7 +212,7 @@ internal fun StudioApplyLeases.withFont(
             StudioFontApplyLease(
                 acquireDelegate(),
                 plan,
-                nativeDispatcher,
+                nativeContext,
                 resolveFamily,
                 observeActive,
                 observeSchemes,
@@ -217,12 +220,8 @@ internal fun StudioApplyLeases.withFont(
         },
         reattach = { journal, receipts ->
             val operation = checkNotNull(journal.applyRecoveryId())
-            StudioFontRecovery.reattach(
-                operation,
-                receipts,
-                observeProcess().getOrNull(),
-                nativeDispatcher,
-                observeSchemes,
-            )
+            StudioFontRecovery
+                .reattach(operation, receipts, observeProcess().getOrNull(), nativeContext, observeSchemes)
+                ?.refreshFontSchemeOnSettlement(nativeContext)
         },
     )
