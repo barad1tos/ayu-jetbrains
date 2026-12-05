@@ -4,6 +4,7 @@ import com.intellij.notification.Notification
 import com.intellij.notification.Notifications
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.editor.colors.EditorColorsListener
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.FontPreferences
@@ -57,6 +58,7 @@ import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
@@ -132,6 +134,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -146,18 +149,35 @@ class FontFieldWritesTest {
     private val fontEdt = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher()
 
     @Test
-    fun platformApplySetsEditorFontAndKeepsConsole(): Unit =
+    fun platformApplySetsEditorFontAndKeepsConsole() = verifyPlatformFontApply(shouldCommit = true)
+
+    @Test
+    fun platformApplyRefreshesRestoredEditorFont() = verifyPlatformFontApply(shouldCommit = false)
+
+    private fun verifyPlatformFontApply(shouldCommit: Boolean): Unit =
         runBlocking {
             val initial = catalogTestDocument()
             val fontSize = 18f
+            val request =
+                studioPresetRequest(initial, applyToConsole = false, fontSize = fontSize)
+                    .copy(targetGeneration = 0)
             val config = directory.newFolder().toPath()
-            val scheme = withContext(Dispatchers.EDT) { scheme() }
+            val scheme = withContext(Dispatchers.EDT) { scheme().also { it.name = "Studio Font" } }
+            val initialSize = withContext(Dispatchers.EDT) { scheme.editorFontSize2D }
             val console = withContext(Dispatchers.EDT) { FontSurface.CONSOLE.captureExact(scheme) }
             val manager = ApplicationManager.getApplication()
             val services = Disposer.newDisposable()
+            val publishedSizes = mutableListOf<Float>()
             try {
                 withContext(Dispatchers.EDT) {
                     manager.replaceService(EditorColorsManager::class.java, platformFontSchemes(scheme), services)
+                    manager.messageBus.connect(services).subscribe(
+                        EditorColorsManager.TOPIC,
+                        EditorColorsListener {
+                            assertTrue(manager.isDispatchThread)
+                            publishedSizes.add(scheme.editorFontSize2D)
+                        },
+                    )
                 }
                 Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
                     val path = config.resolve("ayu-islands/studio")
@@ -165,37 +185,50 @@ class FontFieldWritesTest {
                         assertTrue(FontDetector.isFamilyInstalled("Monospaced"))
                         StudioAppearanceStore(openStudioFiles(path)).use { initializeStudioStore(it, initial) }
                     }
+                    var autosaved: StudioDocument? = null
                     val platform =
                         createStudioPlatformApplication(
                             storage = StudioPlatformStorage(io, config),
-                            observeEffects = { request, _ -> fontEffects(request) },
+                            observeEffects = { pending, document ->
+                                autosaved = document
+                                fontEffects(pending)
+                            },
                             observeEntitlement = { LicenseEntitlement.UNKNOWN },
-                            applyLeases =
-                                StudioApplyLeases(acquire = { noNativeFontLease }, recover = { _, _ -> null }),
+                            applyLeases = platformFontLeases(shouldCommit),
                         )
-                    val accepted =
+                    val execution =
                         try {
                             val ready = assertIs<StudioApplicationState.Ready>(platform.start())
-                            val request =
-                                studioPresetRequest(initial, applyToConsole = false, fontSize = fontSize)
-                                    .copy(targetGeneration = 0)
                             val submission = ready.coordinator.submit(request, UUID.randomUUID())
-                            val execution = assertIs<Submission.Admitted<ApplyExecution>>(submission).result
+                            assertIs<Submission.Admitted<ApplyExecution>>(submission).result
+                        } finally {
+                            platform.close()
+                        }
+                    val expected =
+                        if (shouldCommit) {
                             assertIs<ApplySettlement.Accepted>(
                                 execution.settlement,
                                 execution.failure.toString(),
                             ).document
-                        } finally {
-                            platform.close()
+                        } else {
+                            assertIs<ApplySettlement.NotAccepted>(execution.settlement)
+                            val failure = assertIs<ApplyFailure.Native>(execution.failure)
+                            assertEquals("Stop before durable acceptance", failure.cause.message)
+                            assertNotNull(autosaved).also {
+                                assertEquals(initial.header.revision + 1, it.header.revision)
+                                assertEquals(request.session, it.sessions.single())
+                            }
                         }
+                    val expectedSize = if (shouldCommit) fontSize else initialSize
                     withContext(Dispatchers.EDT) {
-                        assertEquals("Monospaced", scheme.editorFontName)
-                        assertEquals(fontSize, scheme.editorFontSize2D)
+                        assertEquals(if (shouldCommit) "Monospaced" else "Dialog", scheme.editorFontName)
+                        assertEquals(expectedSize, scheme.editorFontSize2D)
                         assertEquals(console, FontSurface.CONSOLE.captureExact(scheme))
+                        assertEquals(listOf(expectedSize), publishedSizes)
                     }
                     withContext(io) {
                         StudioAppearanceStore(openStudioFiles(path)).use { store ->
-                            assertEquals(StoreLoad.Ready(accepted), store.load())
+                            assertEquals(StoreLoad.Ready(expected), store.load())
                         }
                     }
                 }
@@ -204,8 +237,23 @@ class FontFieldWritesTest {
             }
         }
 
+    private fun platformFontLeases(shouldCommit: Boolean): StudioApplyLeases =
+        StudioApplyLeases(
+            acquire = {
+                object : StudioApplyLease by noNativeFontLease {
+                    override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
+                        check(shouldCommit) { "Stop before durable acceptance" }
+                        return candidate.runtime
+                    }
+                }
+            },
+            recover = { _, _ -> null },
+        )
+
     private fun platformFontSchemes(scheme: EditorColorsScheme): EditorColorsManager =
         mockk {
+            every { globalScheme } returns scheme
+            every { getScheme(scheme.name) } returns scheme
             every { activeVisibleScheme } answers {
                 assertTrue(ApplicationManager.getApplication().isDispatchThread)
                 scheme

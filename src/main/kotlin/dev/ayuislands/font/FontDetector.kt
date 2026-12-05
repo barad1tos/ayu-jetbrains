@@ -7,6 +7,7 @@ import java.awt.Font
 import java.awt.GraphicsEnvironment
 import java.awt.font.FontRenderContext
 import java.io.File
+import java.util.concurrent.CancellationException
 import kotlin.math.abs
 
 /**
@@ -35,8 +36,16 @@ object FontDetector {
     @Synchronized
     private fun installedFonts(): Set<String> {
         cache?.let { return it }
-        val environment = GraphicsEnvironment.getLocalGraphicsEnvironment()
-        val names = environment.availableFontFamilyNames.mapTo(mutableSetOf()) { it.lowercase() }
+        val names =
+            try {
+                val environment = GraphicsEnvironment.getLocalGraphicsEnvironment()
+                environment.availableFontFamilyNames.mapTo(mutableSetOf()) { it.lowercase() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: RuntimeException) {
+                LOG.warn("Could not read the installed font families", failure)
+                return emptySet()
+            }
         cache = names
         return names
     }
@@ -68,26 +77,9 @@ object FontDetector {
      * the wrong answer when the user has an alias installed or when the
      * JVM cache lags a freshly-installed font.
      *
-     * Wrapped in try/catch because `installedFonts()` calls
-     * `GraphicsEnvironment.getLocalGraphicsEnvironment()` which can throw
-     * `HeadlessException` (server JVMs, headless test harnesses) or
-     * `InternalError` (macOS font cache corruption — well-documented AWT
-     * failure mode). A throw here would propagate into the panel-build
-     * closure and reproduce the issue #164 "Loading…" freeze with a
-     * different exception class. Returning false on throw is the safe
-     * default — the preview shows "Install X to preview" rather than
-     * freezing the panel; the stack trace lands in idea.log.
+     * A temporarily unavailable JVM font inventory is retried on the next lookup.
      */
-    fun isFamilyInstalled(family: String): Boolean =
-        try {
-            installedFonts().contains(family.lowercase())
-        } catch (e: java.awt.HeadlessException) {
-            LOG.warn("isFamilyInstalled: headless environment, treating '$family' as not installed", e)
-            false
-        } catch (e: RuntimeException) {
-            LOG.warn("isFamilyInstalled: GraphicsEnvironment query failed for '$family'", e)
-            false
-        }
+    fun isFamilyInstalled(family: String): Boolean = installedFonts().contains(family.lowercase())
 
     /**
      * Check if any alias of the preset's font is installed on the system OR has been
@@ -98,7 +90,7 @@ object FontDetector {
      * the JVM occasionally lags here, especially on the first IDE launch after install.
      */
     fun isInstalled(preset: FontPreset): Boolean {
-        if (preset.fontAliases.any { installedFonts().contains(it.lowercase()) }) return true
+        if (resolveFamily(preset) != null) return true
         val recorded: Set<String> =
             try {
                 AyuIslandsSettings
@@ -133,7 +125,7 @@ object FontDetector {
      * (`File.exists()`) are re-evaluated on each call. In practice this is
      * fast (typical installs have fewer than 10 files) and
      * [FontPresetPanel][dev.ayuislands.settings.FontPresetPanel] calls
-     * [status] only once per refresh cycle inside [updateFontMissing].
+     * [status] only once per refresh cycle.
      *
      * **Runtime note (macOS):** on JBR 25 / macOS, deleting a font file from
      * `~/Library/Fonts` does NOT propagate to `availableFontFamilyNames` within
@@ -174,10 +166,12 @@ object FontDetector {
     }
 
     /** Return the actual installed font family name (first matching alias), or null. */
-    fun resolveFamily(preset: FontPreset): String? =
-        preset.fontAliases.firstOrNull {
-            installedFonts().contains(it.lowercase())
-        }
+    fun resolveFamily(preset: FontPreset): String? {
+        val aliases = preset.fontAliases
+        if (aliases.isEmpty()) return null
+        val names = installedFonts()
+        return aliases.firstOrNull { it.lowercase() in names }
+    }
 
     /** Clear the cached font list so the next check re-queries the system. */
     fun invalidateCache() {

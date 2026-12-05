@@ -63,6 +63,7 @@ internal class StudioFontApplyLease(
         if (family.isNullOrBlank() && origin == FontApplyOrigin.AUTOMATIC) return null
         check(!family.isNullOrBlank()) { "The accepted Font family is unavailable" }
         return withContext(nativeContext) { capturePreset(settings.copy(fontFamily = family), origin) }
+            ?.refreshFontSchemeOnSettlement(nativeContext)
     }
 
     override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
@@ -106,7 +107,7 @@ internal class StudioFontApplyLease(
                 )
             } ?: return delegate.capture(owner)
         prepared = PreparedFont(null, release.schemes)
-        return release.operation
+        return release.operation?.refreshFontSchemeOnSettlement(nativeContext)
     }
 
     private val isFontEdit: Boolean
@@ -219,12 +220,8 @@ internal fun StudioApplyLeases.withFont(
         },
         reattach = { journal, receipts ->
             val operation = checkNotNull(journal.applyRecoveryId())
-            StudioFontRecovery.reattach(
-                operation,
-                receipts,
-                observeProcess().getOrNull(),
-                nativeContext,
-                observeSchemes,
-            )
+            StudioFontRecovery
+                .reattach(operation, receipts, observeProcess().getOrNull(), nativeContext, observeSchemes)
+                ?.refreshFontSchemeOnSettlement(nativeContext)
         },
     )
