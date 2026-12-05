@@ -10,13 +10,13 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /** Retains same-process focus checkpoints; the outer Apply lease owns and releases all callback holds. */
 internal class StudioGlowFocusOperation private constructor(
     private val checkpoints: List<FocusWrite>,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
 ) : StudioOwnerOperation {
     private class FocusWrite(
         val checkpoint: GlowFocusListener.Checkpoint,
@@ -58,10 +58,10 @@ internal class StudioGlowFocusOperation private constructor(
         private set
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             try {
                 for (focus in checkpoints) {
-                    if (!writes.execute(nativeDispatcher, focus.checkpoint::apply)) return@withContext false
+                    if (!writes.execute(nativeContext, focus.checkpoint::apply)) return@withContext false
                 }
                 true
             } finally {
@@ -78,7 +78,7 @@ internal class StudioGlowFocusOperation private constructor(
     }
 
     override suspend fun accept() =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             try {
                 settleGlowActions(checkpoints) { it.checkpoint.accept() }
             } finally {
@@ -87,7 +87,7 @@ internal class StudioGlowFocusOperation private constructor(
         }
 
     private suspend fun onNativeReverse(action: (FocusWrite) -> Unit) =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             try {
                 settleGlowActions(checkpoints.asReversed(), action)
             } finally {
@@ -105,10 +105,10 @@ internal class StudioGlowFocusOperation private constructor(
             holds: List<FocusRingManager.CallbackHold>,
             process: StudioProcess,
             transactionId: String,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             transform: (FocusRingManager.CallbackHold, GlowFocusAppearance) -> GlowFocusAppearance,
         ): StudioGlowFocusOperation? =
-            withContext(nativeDispatcher) {
+            withContext(nativeContext) {
                 val captured = captureGlowFocus(holds, transform)
                 if (captured.isEmpty()) return@withContext null
                 val ownerToken = "glow-focus/$transactionId"
@@ -121,7 +121,7 @@ internal class StudioGlowFocusOperation private constructor(
                         val records = evidence.capture(tokens.token(listener), component, checkpoint.record)
                         FocusWrite(checkpoint, records, evidence)
                     }
-                StudioGlowFocusOperation(writes, nativeDispatcher)
+                StudioGlowFocusOperation(writes, nativeContext)
             }
     }
 }

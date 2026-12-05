@@ -42,7 +42,7 @@ internal fun StudioApplyLeases.withSyntax(
                 editor,
             )
         },
-        publishAccepted = { document, target ->
+        publishAccepted = { document, target, _ ->
             withContext(nativeContext) {
                 val entitlement = observeEntitlement()
                 if (entitlement == LicenseEntitlement.UNKNOWN) return@withContext

@@ -45,7 +45,8 @@ internal fun createStudioPlatformApplication(
                     nativeContext = { Dispatchers.EDT },
                     observeAppearance = { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } },
                 ).withPlatformEditorEffects(ioDispatcher, observeEntitlement, storage.editorSchemes)
-                .withPlatformWorkspaceEffects(observeEntitlement),
+                .withPlatformWorkspaceEffects(observeEntitlement)
+                .withPlatformGlowEffects(targets, observeEntitlement),
         transactionId = { UUID.randomUUID().toString() },
     )
 }
