@@ -2,6 +2,7 @@ package dev.ayuislands.studio
 
 import com.intellij.openapi.application.EDT
 import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.glow.GlowRuntimeInput
@@ -69,7 +70,7 @@ private suspend fun qualifyGlow(
     val initial = entitlement()
     return StudioGlowQualification(
         hasNativeTargets = hasNativeTargets,
-        isCurrent = { !hasNativeTargets || initial != LicenseEntitlement.UNKNOWN && entitlement() == initial },
+        isCurrent = { !hasNativeTargets || (initial != LicenseEntitlement.UNKNOWN && entitlement() == initial) },
         publish = { document, captured ->
             val publishedEntitlement =
                 if (confirmedChange != null) entitlement else liveGlowEntitlement(initial, observeEntitlement)
@@ -101,19 +102,24 @@ private fun retainGlowFocus(
     val glow = settings.glowSettings()
     val accent = target.accents.focus ?: manager.acceptedFocusSource()?.color ?: return
     if (StudioGlowPlanning.focusEdit(plan.glowSelection(owner), glow, accent, target.available) == null) return
-    manager.retainFocus(settings, accent, entitlement)
+    manager.retainFocus(settings, accent, target.focusAccentSource, entitlement)
 }
 
 private fun GlowOverlayManager.retainFocus(
     settings: AyuSettingsView,
-    accent: Color,
+    accent: Color?,
+    accentSource: ((AccentContext) -> AccentHex?)?,
     entitlement: () -> LicenseEntitlement,
 ) {
     val externalAllowed = settings.allowsExternalGlow()
-    val focus = settings.glowSettings().focusAppearance(accent)
+    val glow = settings.glowSettings()
     acceptedFocusSource = {
         val context = AccentContext.detect { externalAllowed }
-        focus.copy(enabled = focus.enabled && context != null && entitlement() == LicenseEntitlement.LICENSED)
+        val refreshed = context?.let { accentSource?.invoke(it) }?.toColor()
+        (refreshed ?: accent)?.let { color ->
+            val focus = glow.focusAppearance(color)
+            focus.copy(enabled = focus.enabled && context != null && entitlement() == LicenseEntitlement.LICENSED)
+        }
     }
 }
 
@@ -132,14 +138,15 @@ private suspend fun publishGlow(
         val active = resolveActiveProject()
         val focused = openProjects.singleOrNull { it.project === active }
         val licensed = entitlement == LicenseEntitlement.LICENSED
+        val participants = (published + listOfNotNull(focused)).distinct()
+        val palettes = participants.associateWith { accent.colors(document, it, licensed) }
         for (observed in published) {
             val project = observed.project
             if (project.isDisposed) continue
             val settings = appearanceSettings(document, observed.effectiveTarget(document))
-            val context = AccentContext.detect(settings::allowsExternalGlow)
-            val color = context?.let { accent.color(document, observed, it, licensed) }
+            val palette = palettes.getValue(observed)
             val input =
-                GlowRuntimeInput(settings.glowSettings(), settings.allowsExternalGlow(), color) {
+                GlowRuntimeInput(settings.glowSettings(), settings.allowsExternalGlow(), palette) {
                     observeEntitlement() == LicenseEntitlement.LICENSED
                 }
             val manager = GlowOverlayManager.getInstance(project)
@@ -147,13 +154,10 @@ private suspend fun publishGlow(
             if (selectedTarget == null || manager.acceptedFocusSource() == null) {
                 val focusProject = focused ?: observed
                 val focusSettings = appearanceSettings(document, focusProject.effectiveTarget(document))
-                val focusColor =
-                    if (focusProject == observed) {
-                        color
-                    } else {
-                        context?.let { accent.color(document, focusProject, it, licensed) }
-                    }
-                if (focusColor != null) manager.retainFocus(focusSettings, focusColor.toColor(), observeEntitlement)
+                val focusPalette = palettes.getValue(focusProject)
+                val focusContext = AccentContext.detect(focusSettings::allowsExternalGlow)
+                val focusColor = focusContext?.let(focusPalette)?.toColor() ?: manager.acceptedFocusSource()?.color
+                manager.retainFocus(focusSettings, focusColor, focusPalette, observeEntitlement)
             }
             manager.updateGlow()
         }
@@ -169,7 +173,9 @@ internal fun AcceptancePlan.Commit.confirmedEntitlementChange(): LicenseEntitlem
     document.runtime.confirmedEntitlement().takeIf { trigger == AcceptanceTrigger.ENTITLEMENT_CHANGE }
 
 internal fun AcceptancePlan.Commit.affectsAllProjects(): Boolean =
-    trigger == AcceptanceTrigger.ENTITLEMENT_CHANGE || GlowDependency.AVAILABILITY in route.glow.dependencies
+    trigger == AcceptanceTrigger.ENTITLEMENT_CHANGE ||
+        GlowDependency.AVAILABILITY in route.glow.dependencies ||
+        route.glow.affectsPeerAccents
 
 internal fun AyuSettingsView.allowsExternalGlow(): Boolean =
     externalThemeEnhancementsEnabled && externalThemeGlowEnabled

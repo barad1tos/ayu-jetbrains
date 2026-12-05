@@ -14,7 +14,7 @@ import java.awt.Color
 internal data class GlowRuntimeInput(
     val settings: GlowSettings,
     val externalAllowed: Boolean,
-    val accent: AccentHex? = null,
+    val accent: ((AccentContext) -> AccentHex?)? = null,
     val isLicensed: () -> Boolean,
 )
 
@@ -67,12 +67,13 @@ internal class GlowRenderInput(
     val settings: GlowSettings,
     val externalAllowed: Boolean,
     private val cachedAccent: AccentHex? = null,
-    private val acceptedAccent: AccentHex? = null,
+    private val acceptedAccent: ((AccentContext) -> AccentHex?)? = null,
 ) {
     fun accentHex(
+        context: AccentContext,
         requested: AccentHex?,
         fallback: () -> String,
-    ): String = acceptedAccent?.value ?: requested?.value ?: cachedAccent?.value ?: fallback()
+    ): String = acceptedAccent?.invoke(context)?.value ?: requested?.value ?: cachedAccent?.value ?: fallback()
 }
 
 internal fun GlowSettings.isIslandEnabled(id: String): Boolean =

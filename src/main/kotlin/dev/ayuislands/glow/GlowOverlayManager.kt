@@ -505,7 +505,7 @@ class GlowOverlayManager(
                 return
             }
         if (isExternalGlowBlocked(context, render, "initializeFocusRingGlow")) return
-        val accentHex = render.accentHex(null) { AccentResolver.resolve(project, context) }
+        val accentHex = render.accentHex(context, null) { AccentResolver.resolve(project, context) }
         val accent = safeDecodeColor(accentHex)
         val focus = settings.focusAppearance(accent)
 
@@ -608,7 +608,7 @@ class GlowOverlayManager(
                 return
             }
         if (isExternalGlowBlocked(context, render, "attachOverlay($id)")) return
-        val accentHex = render.accentHex(null) { AccentResolver.resolve(project, context) }
+        val accentHex = render.accentHex(context, null) { AccentResolver.resolve(project, context) }
         val style = settings.style
         val appearance =
             GlowPaneAppearance(
@@ -815,7 +815,7 @@ class GlowOverlayManager(
             }
         }
 
-        val accentHex = render.accentHex(appliedAccent) { AccentResolver.resolve(project, context) }
+        val accentHex = render.accentHex(context, appliedAccent) { AccentResolver.resolve(project, context) }
         val accent = safeDecodeColor(accentHex)
         val style = settings.style
         val config = settings.waveformConfig()

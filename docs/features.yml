@@ -332,11 +332,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/settings/GlowGroupPanel.kt
             - src/main/kotlin/dev/ayuislands/settings/AyuIslandsEffectsPanel.kt
             - src/main/kotlin/dev/ayuislands/glow
-          last_verified_sha: "2ade31dc"
+          last_verified_sha: "d30d279e"
           last_verified_date: "2026-08-28"
           content_sha256: "3ef51add4539d9c82ce6ad559bce68f6d88fb97606986910ea9b9d13da64fef5"
 
-          sources_sha256: "f7426ba874360a068d01cf438129bd57dd31b4615ad9e87af7476bd7ab6da6c2"
+          sources_sha256: "e54d2c6ea8b99cf67418b5189811d0802486c91124ef5ea64aad8c7b3ac2a831"
       - id: glow-waveform
         title: "ECG waveform glow"
         keyword: "Glow"

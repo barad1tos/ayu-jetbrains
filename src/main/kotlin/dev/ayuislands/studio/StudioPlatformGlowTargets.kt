@@ -26,15 +26,15 @@ internal suspend fun observeGlowTargets(
     val entitlement = plan.confirmedEntitlementChange() ?: observeEntitlement()
     check(entitlement != LicenseEntitlement.UNKNOWN) { "Glow entitlement is unavailable" }
     val settings = appearanceSettings(plan.document, plan.target)
-    val context =
-        if (entitlement == LicenseEntitlement.LICENSED) AccentContext.detect(settings::allowsExternalGlow) else null
+    val licensed = entitlement == LicenseEntitlement.LICENSED
+    val context = if (licensed) AccentContext.detect(settings::allowsExternalGlow) else null
     val active = resolveActiveProject()
     val focused = projects.singleOrNull { it.project === active }
     val participants = if (focused in selected) projects else selected
-
-    suspend fun OpenProject.resolveColor() = context?.let { accent.color(plan.document, this, it, licensed = true) }
-
-    val focusAccent = focused?.resolveColor()
+    val paletteTargets = (selected + listOfNotNull(focused)).distinct()
+    val colors = paletteTargets.associateWith { accent.colors(plan.document, it, licensed) }
+    val focusPalette = colors[focused]
+    val focusAccent = context?.let { focusPalette?.invoke(it) }
     return participants.mapNotNull { observed ->
         val manager =
             observed.project
@@ -42,12 +42,8 @@ internal suspend fun observeGlowTargets(
                 ?.getServiceIfCreated(GlowOverlayManager::class.java)
                 ?: return@mapNotNull null
         val selectedProject = observed in selected
-        val paneAccent =
-            when {
-                observed == focused -> focusAccent
-                selectedProject -> observed.resolveColor()
-                else -> null
-            }
+        val panePalette = colors[observed]
+        val paneAccent = context?.let { panePalette?.invoke(it) }
         StudioGlowApplyLease.Target(
             manager,
             StudioGlowPlanning.Accents(paneAccent?.toColor(), (focusAccent ?: paneAccent)?.toColor()),
@@ -55,6 +51,7 @@ internal suspend fun observeGlowTargets(
             if (selectedProject) Scope.PANES_AND_FOCUS else Scope.FOCUS_ONLY,
             paneOwner = observed.effectiveTarget(plan.document),
             focusOwner = (focused ?: observed).effectiveTarget(plan.document),
+            focusAccentSource = focusPalette ?: panePalette,
         )
     }
 }

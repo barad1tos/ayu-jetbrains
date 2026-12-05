@@ -12,6 +12,7 @@ import dev.ayuislands.accent.AccentResolutionRequest
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.SystemAccentProvider
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.glow.GlowTabMode
@@ -51,7 +52,7 @@ internal class StudioPlatformAccent(
         val context = AccentContext.detect { settings.externalThemeEnhancementsEnabled }
         val input =
             context?.let { currentContext ->
-                val selected = color(plan.document, project, currentContext, licensed)
+                val selected = colors(plan.document, project, licensed)(currentContext)
                 val accent = checkNotNull(selected) { "Invalid configured Accent color" }
                 paletteInput(currentContext, settings, accent, licensed)
             }
@@ -79,72 +80,84 @@ internal class StudioPlatformAccent(
             StudioTarget.Global -> null
         }
 
-    suspend fun color(
+    suspend fun colors(
         document: StudioDocument,
         project: OpenProject?,
-        context: AccentContext,
         licensed: Boolean,
-    ): AccentHex? {
+    ): (AccentContext) -> AccentHex? {
         val target = project?.effectiveTarget(document) ?: StudioTarget.Global
-        val retained = StudioAccentContinuationPolicy.retainedColor(document, target, context.variant)
-        return retained ?: resolveColor(document, target, context, project?.project, licensed)
-    }
-
-    private suspend fun resolveColor(
-        document: StudioDocument,
-        target: StudioTarget,
-        context: AccentContext,
-        project: Project?,
-        licensed: Boolean,
-    ): AccentHex? {
         val settings = appearanceSettings(document, target)
-
-        suspend fun mappedAccent(policy: AccentHexPolicy) =
-            withContext(ioDispatcher) {
-                val request =
-                    AccentResolutionRequest(
-                        view = StudioMappingsSnapshot(document.shared.mappings, emptyList()),
-                        lookup = AccentDetectorLookup.WarmingLookup,
-                        policy = policy,
-                        isLicensed = { licensed },
-                    )
-                AccentResolutionChainBuilder.overrideWinner(project, request)
+        val current = checkNotNull(StudioTargets.current(document, target))
+        val mappings = observeMappings(document, project?.project, licensed)
+        val followsSystem = settings.effectiveFollowSystemAccent()
+        val systemColor =
+            if (followsSystem && mappings.native == null) {
+                withContext(ioDispatcher) { AccentHex.of(SystemAccentProvider.resolve()) }
+            } else {
+                null
             }
-        return when (context) {
-            is AccentContext.Ayu -> {
-                val mapped = mappedAccent(AccentHexPolicy.LENIENT)
-                if (mapped == null) {
-                    ayuFallback(document, target, settings, context.ayuVariant)
-                } else {
-                    AccentHex.of(mapped.hex)
+        val owner = RuntimeOwner(target, current.revision)
+        val output = document.runtime.rotation?.output
+        val rotation = output?.takeIf { !followsSystem && it.owner == owner }
+        val mappedColor = AccentHex.of(mappings.native?.hex)
+        val nativeColors =
+            AyuVariant.entries.associateWith { variant ->
+                val retained = StudioAccentContinuationPolicy.retainedColor(document, target, variant)
+                when {
+                    retained != null -> retained
+                    mappings.native != null -> mappedColor
+                    systemColor != null -> systemColor
+                    else -> {
+                        val rotated = rotation?.takeIf { it.variant == variant }
+                        AccentHex.of(rotated?.hex) ?: StudioAccentEditing.sample(current.appearance, variant)
+                    }
                 }
             }
-
-            AccentContext.External -> {
-                val accent =
-                    AccentResolver.resolveExternal(settings.externalThemeAccentSource, settings.externalThemeAccent) {
-                        mappedAccent(AccentHexPolicy.STRICT)
-                    }
-                AccentHex.require(accent.hex)
+        val retainedExternal = StudioAccentContinuationPolicy.retainedColor(document, target, null)
+        val externalSource = settings.externalThemeAccentSource
+        val externalFallback = settings.externalThemeAccent
+        return { context ->
+            when (context) {
+                is AccentContext.Ayu -> nativeColors.getValue(context.ayuVariant)
+                AccentContext.External ->
+                    retainedExternal ?: AccentHex.of(
+                        AccentResolver.resolveExternal(externalSource, externalFallback) { mappings.external }.hex,
+                    )
             }
         }
     }
 
-    private suspend fun ayuFallback(
+    private suspend fun observeMappings(
         document: StudioDocument,
-        target: StudioTarget,
-        settings: AyuSettingsView,
-        variant: AyuVariant,
-    ): AccentHex {
-        val current = checkNotNull(StudioTargets.current(document, target))
-        if (settings.effectiveFollowSystemAccent()) {
-            val accent = withContext(ioDispatcher) { AccentHex.of(SystemAccentProvider.resolve()) }
-            return accent ?: StudioAccentEditing.sample(current.appearance, variant)
+        project: Project?,
+        licensed: Boolean,
+    ): Mappings {
+        if (project == null || !licensed) return Mappings(null, null)
+        return withContext(ioDispatcher) {
+            val view = StudioMappingsSnapshot(document.shared.mappings, emptyList())
+
+            fun winner(policy: AccentHexPolicy): ResolvedAccent? {
+                val request =
+                    AccentResolutionRequest(
+                        view = view,
+                        lookup = AccentDetectorLookup.WarmingLookup,
+                        policy = policy,
+                        isLicensed = { true },
+                    )
+                return AccentResolutionChainBuilder.overrideWinner(project, request)
+            }
+
+            val native = winner(AccentHexPolicy.LENIENT)
+            val external =
+                if (native != null && AccentHex.of(native.hex) == null) winner(AccentHexPolicy.STRICT) else native
+            Mappings(native, external)
         }
-        val output = document.runtime.rotation?.output
-        val rotated = output?.takeIf { it.owner == RuntimeOwner(target, current.revision) && it.variant == variant }
-        return AccentHex.of(rotated?.hex) ?: StudioAccentEditing.sample(current.appearance, variant)
     }
+
+    private data class Mappings(
+        val native: ResolvedAccent?,
+        val external: ResolvedAccent?,
+    )
 }
 
 private fun paletteInput(
