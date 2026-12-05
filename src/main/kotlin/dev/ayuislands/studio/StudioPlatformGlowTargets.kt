@@ -33,14 +33,15 @@ internal suspend fun observeGlowTargets(
     val available = entitlement == LicenseEntitlement.LICENSED && context != null
     return LicenseChecker.withConfirmedEntitlement(entitlement) {
         val active = resolveActiveProject()
-        val focused = selected.singleOrNull { it.project === active }
+        val focused = projects.singleOrNull { it.project === active }
+        val focusSelected = focused in selected
         val focusAccent = focused?.glowAccent(context)
         projects.mapNotNull { observed ->
             val project = observed.project
             if (project.isDisposed) return@mapNotNull null
             val manager = project.getServiceIfCreated(GlowOverlayManager::class.java) ?: return@mapNotNull null
             val selectedProject = observed in selected
-            if (!selectedProject && focused == null) return@mapNotNull null
+            if (!selectedProject && !focusSelected) return@mapNotNull null
             val paneAccent = observed.paneAccent(selectedProject, focused, focusAccent, context)
             StudioGlowApplyLease.Target(
                 manager,

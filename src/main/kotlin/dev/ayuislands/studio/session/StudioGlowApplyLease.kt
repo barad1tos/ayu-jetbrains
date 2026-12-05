@@ -2,6 +2,7 @@ package dev.ayuislands.studio.session
 
 import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.GlowDependency
 import dev.ayuislands.studio.model.StudioDocument
@@ -9,6 +10,7 @@ import dev.ayuislands.studio.model.StudioGlowSelection
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 
@@ -93,8 +95,14 @@ internal fun AcceptancePlan.Commit.glowSelection(target: StudioTarget): StudioGl
     if (target == this.target) {
         route.glow
     } else {
-        val dependencies = (route.glow.dependencies + GlowDependency.AVAILABILITY).distinct()
-        StudioGlowSelection(dependencies = StudioList(dependencies))
+        val dependencies = route.glow.dependencies
+        val shared =
+            if (trigger == AcceptanceTrigger.ENTITLEMENT_CHANGE) {
+                StudioList((dependencies + GlowDependency.AVAILABILITY).distinct())
+            } else {
+                dependencies
+            }
+        StudioGlowSelection(dependencies = shared)
     }
 
 /** Checks availability for the admitted attempt and publishes the effects retained by that same attempt. */
@@ -106,7 +114,7 @@ internal class StudioGlowQualification(
 
 internal class StudioGlowPublication(
     val qualify: suspend (AcceptancePlan.Commit) -> StudioGlowQualification,
-    val restore: suspend (StudioDocument, StudioTarget) -> Unit,
+    val restore: suspend (StudioDocument, StudioTarget, RecoveryPurpose?) -> Unit,
 )
 
 /** Routes live Glow capture and restart recovery through the same owner binding. */

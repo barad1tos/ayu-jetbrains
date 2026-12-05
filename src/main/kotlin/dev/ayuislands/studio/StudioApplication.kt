@@ -3,6 +3,7 @@ package dev.ayuislands.studio
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StoreDataException
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
@@ -85,11 +86,12 @@ internal class StudioApplication(
     private suspend fun loadAndPublish(): StudioApplicationState {
         state = StudioApplicationState.Loading
         val loaded = withContext(ioDispatcher) { loadStore() }
-        val result = if (loaded is StudioBootstrapResult.Recovering) recoverApply(loaded) else loaded
+        val (result, acceptedPurpose) =
+            if (loaded is StudioBootstrapResult.Recovering) recoverApply(loaded) else RecoveredStartup(loaded)
         val next =
             when (result) {
                 is StudioBootstrapResult.Ready -> {
-                    applyLeases.restoreAccepted(result.document, startupTarget(result.document))
+                    applyLeases.restoreAccepted(result.document, startupTarget(result.document), acceptedPurpose)
                     val owner = checkNotNull(store)
                     StudioApplicationState.Ready(
                         owner,
@@ -103,14 +105,21 @@ internal class StudioApplication(
         return next
     }
 
-    private suspend fun recoverApply(pending: StudioBootstrapResult.Recovering): StudioBootstrapResult {
-        val operation = pending.state.journal.applyRecoveryId() ?: return pending
+    private suspend fun recoverApply(pending: StudioBootstrapResult.Recovering): RecoveredStartup {
+        val journal = pending.state.journal
+        val operation = journal.applyRecoveryId() ?: return RecoveredStartup(pending)
         val coordinator = retainedCoordinator()
         val settlement = coordinator.retry(operation)?.settlement
-        if (settlement !is ApplySettlement.Finished) return pending
+        if (settlement !is ApplySettlement.Finished) return RecoveredStartup(pending)
         coordinator.acknowledge(operation)
-        return withContext(ioDispatcher) { loadStore() }
+        val acceptedPurpose = journal.recovery.purpose.takeIf { settlement is ApplySettlement.Accepted }
+        return RecoveredStartup(withContext(ioDispatcher) { loadStore() }, acceptedPurpose)
     }
+
+    private data class RecoveredStartup(
+        val result: StudioBootstrapResult,
+        val acceptedPurpose: RecoveryPurpose? = null,
+    )
 
     private fun retainedCoordinator(): StudioApplyCoordinator {
         applyCoordinator?.let { return it }

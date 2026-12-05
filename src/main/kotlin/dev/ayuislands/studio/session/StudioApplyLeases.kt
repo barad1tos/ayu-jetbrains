@@ -8,9 +8,10 @@ import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.PendingJournal
 import dev.ayuislands.studio.persistence.PortableReceipt
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 
 private typealias ReattachOwner = suspend (PendingJournal, StudioList<PortableReceipt>) -> StudioOwnerOperation?
-private typealias PublishAccepted = suspend (StudioDocument, StudioTarget) -> Unit
+private typealias PublishAccepted = suspend (StudioDocument, StudioTarget, RecoveryPurpose?) -> Unit
 
 /** Acquires native owners for the selected route and reattaches them from one journal. */
 internal class StudioApplyLeases private constructor(
@@ -57,8 +58,9 @@ internal class StudioApplyLeases private constructor(
     suspend fun restoreAccepted(
         document: StudioDocument,
         target: StudioTarget,
+        purpose: RecoveryPurpose? = null,
     ) {
-        nativeOwners.values.forEach { it.publishAccepted?.invoke(document, target) }
+        nativeOwners.values.forEach { it.publishAccepted?.invoke(document, target, purpose) }
     }
 
     private fun publishOnAcceptance(
@@ -69,7 +71,7 @@ internal class StudioApplyLeases private constructor(
         object : StudioApplyLease by lease {
             override suspend fun release(accepted: StudioDocument?) {
                 lease.release(accepted)
-                if (accepted != null) publishAccepted(accepted, target)
+                if (accepted != null) publishAccepted(accepted, target, null)
             }
         }
 
@@ -94,7 +96,10 @@ internal class StudioApplyLeases private constructor(
             override suspend fun release(accepted: StudioDocument?) {
                 delegate?.release(accepted)
                 if (accepted != null) {
-                    owners.forEach { nativeOwners[it]?.publishAccepted?.invoke(accepted, journal.recovery.target) }
+                    val recovery = journal.recovery
+                    for (owner in owners) {
+                        nativeOwners[owner]?.publishAccepted?.invoke(accepted, recovery.target, recovery.purpose)
+                    }
                 }
             }
         }

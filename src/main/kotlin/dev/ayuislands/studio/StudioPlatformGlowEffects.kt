@@ -15,8 +15,10 @@ import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.GlowDependency
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.AyuSettingsView
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.session.StudioApplyLeases
@@ -41,8 +43,16 @@ internal fun StudioApplyLeases.withPlatformGlowEffects(
         publication =
             StudioGlowPublication(
                 qualify = { plan -> qualifyGlow(plan, targets, observeEntitlement) },
-                restore = { document, target ->
-                    val entitlement = liveGlowEntitlement(document.runtime.confirmedEntitlement(), observeEntitlement)
+                restore = { document, target, purpose ->
+                    val confirmed = document.runtime.confirmedEntitlement()
+                    val entitlementRecovery =
+                        purpose is RecoveryPurpose.NativeChange && purpose.change == StudioNativeChange.Appearance
+                    val entitlement =
+                        if (entitlementRecovery) {
+                            { confirmed }
+                        } else {
+                            liveGlowEntitlement(confirmed, observeEntitlement)
+                        }
                     publishGlow(document, target, targets, entitlement, includeOverrides = true)
                 },
             ),

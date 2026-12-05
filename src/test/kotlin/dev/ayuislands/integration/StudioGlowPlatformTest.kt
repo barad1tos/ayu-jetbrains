@@ -1,6 +1,7 @@
 package dev.ayuislands.integration
 
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.project.Project
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentResolver
@@ -21,11 +22,17 @@ import dev.ayuislands.studio.StudioBootstrapResult
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.model.AcceptanceObservation
+import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
+import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.GlowDependency
+import dev.ayuislands.studio.model.LimitationReason
 import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioGlowEdit
@@ -36,6 +43,7 @@ import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.observeGlowTargets
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.persistence.StudioProjectStore
@@ -44,6 +52,8 @@ import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.SettlementProblem
+import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioEntitlementObservation
@@ -54,7 +64,9 @@ import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.glowSelection
 import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkObject
@@ -92,6 +104,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
 
     fun testConfirmedLicenseLossOverridesStaleLiveLicense() = verifyGlow(Scenario.CONFIRMED_LOSS)
 
+    fun testRestartFinishesConfirmedLicenseLossDespiteStaleLiveLicense() = verifyGlow(Scenario.RESTART_CONFIRMED_LOSS)
+
     fun testStartupUsesLastConfirmedLicenseLoss() = verifyGlow(Scenario.STARTUP_LOSS)
 
     fun testProjectGlowDoesNotChangeTheGlobalAppearance() {
@@ -110,6 +124,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         LOSE_LICENSE,
         LICENSE_ALREADY_LOST,
         CONFIRMED_LOSS,
+        RESTART_CONFIRMED_LOSS,
         PROJECT,
         STARTUP_LOSS,
     }
@@ -165,6 +180,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                             assertTrue(settings.enabled)
                             return@use
                         }
+                        if (scenario == Scenario.RESTART_CONFIRMED_LOSS) {
+                            verifyInterruptedLoss(ready, application, openApplication, manager)
+                            return@use
+                        }
                         val pane = withContext(Dispatchers.EDT) { mountPane(settings, manager) }
                         mounted = pane
                         verifyLiveApply(scenario, selected, ready, pane, entitlement)
@@ -174,6 +193,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                         }
                         if (selected != null) {
                             val saved = checkNotNull(ready.document)
+                            verifyGlobalGlowKeepsActiveFocus(saved, selected.target, io)
                             application.close()
                             verifyProjectRestart(openApplication, selected, saved, manager)
                         }
@@ -338,6 +358,49 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         }
     }
 
+    private suspend fun verifyGlobalGlowKeepsActiveFocus(
+        saved: StudioDocument,
+        activeTarget: StudioTarget,
+        io: CoroutineDispatcher,
+    ) {
+        val peer = mockk<Project>(relaxed = true)
+        val peerManager = mockk<GlowOverlayManager>()
+        every { peer.basePath } returns "/studio-glow-peer"
+        every { peer.getServiceIfCreated(GlowOverlayManager::class.java) } returns peerManager
+        val targets = StudioPlatformTargets(ioDispatcher = io, openProjects = { listOf(project, peer) })
+        val global = TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE)
+        val session = checkNotNull(StudioSessionRecords.current(saved, global.target, "peer-focus", DraftId("edit")))
+        val settings = StudioGlowProjection.settings(saved.currents.global.appearance)
+        val intensity = if (settings.intensity.getValue(settings.style) == 74) 61 else 74
+        val draft = StudioGlowEditing.edit(session.work.drafts.single(), StudioGlowEdit.Intensity(intensity))
+        val request = ApplyRequest(session.copy(work = session.work.copy(drafts = StudioList(listOf(draft)))), 0)
+        val context = ApplyContext(AcceptanceObservation(AuthorityStatus.READY, global), StudioList(emptyList()))
+        val effects = EffectObservation(capabilityRevision = 0)
+        val plan =
+            assertIs<AcceptancePlan.Commit>(
+                StudioAcceptancePlanner.plan(request, saved, context, effects, UUID.randomUUID()),
+            )
+
+        mockkStatic(::resolveActiveProject)
+        mockkObject(AccentResolver)
+        try {
+            every { resolveActiveProject() } returns project
+            every { AccentResolver.resolve(peer, any<AccentContext>()) } returns "#FFCD66"
+            val capture =
+                withContext(Dispatchers.EDT) {
+                    observeGlowTargets(plan, targets) { LicenseEntitlement.LICENSED }
+                }.single()
+            assertSame(peerManager, capture.manager)
+            assertEquals(StudioTarget.Global, capture.paneOwner)
+            assertEquals("The active project still owns the shared focus border", activeTarget, capture.focusOwner)
+            assertTrue(plan.glowSelection(activeTarget).fields.isEmpty())
+            assertTrue(plan.glowSelection(activeTarget).dependencies.isEmpty())
+        } finally {
+            unmockkObject(AccentResolver)
+            unmockkStatic(::resolveActiveProject)
+        }
+    }
+
     private fun mountLicensedPane(manager: GlowOverlayManager): GlowGlassPane {
         val settings = GlowSettings(enabled = true).withPresetValues(GlowPreset.WHISPER)
         manager.acceptedGlowSource = { GlowRuntimeInput(settings, externalAllowed = true) { true } }
@@ -424,22 +487,60 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         manager: GlowOverlayManager,
         pane: GlowGlassPane,
     ) {
-        val loss =
-            StudioEntitlementObservation(
-                TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE),
-                capabilityRevision = 0,
-                rawLicense = false,
-                observedAtMs = 200_000_000,
-                limitations = StudioList(emptyList()),
-            )
-        val result = ready.coordinator.submitEntitlement(UUID.randomUUID()) { loss }
-        val execution = assertIs<Submission.Admitted<ApplyExecution>>(result).result
+        val execution = submitConfirmedLoss(ready)
         val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
         assertEquals(LicenseEntitlement.UNLICENSED, accepted.document.runtime.confirmedEntitlement())
         withContext(Dispatchers.EDT) {
             assertFalse(checkNotNull(manager.acceptedGlowSource()).isLicensed())
             assertNull(pane.parent)
         }
+    }
+
+    private suspend fun verifyInterruptedLoss(
+        ready: StudioApplicationState.Ready,
+        application: StudioApplication,
+        reopen: () -> StudioApplication,
+        manager: GlowOverlayManager,
+    ) {
+        val unsupported =
+            EffectOwner.entries.filter { it != EffectOwner.GLOW }.map {
+                EffectLimitation(it, LimitationReason.UNSUPPORTED_PLATFORM)
+            }
+        val execution = submitConfirmedLoss(ready, StudioList(unsupported))
+        val pending = assertIs<ApplySettlement.AcceptedCleanupPending>(execution.settlement)
+        assertIs<SettlementProblem.Release>(pending.problem)
+        assertEquals(LicenseEntitlement.UNLICENSED, pending.document.runtime.confirmedEntitlement())
+        application.close()
+
+        val restarted = reopen()
+        try {
+            val state = assertIs<StudioApplicationState.Ready>(restarted.start())
+            val saved = checkNotNull(state.document)
+            assertEquals(LicenseEntitlement.UNLICENSED, saved.runtime.confirmedEntitlement())
+            withContext(Dispatchers.EDT) {
+                val output = checkNotNull(manager.acceptedGlowSource())
+                assertTrue(output.settings.enabled)
+                assertFalse("Recovery published Glow from a stale license observation", output.isLicensed())
+            }
+        } finally {
+            restarted.close()
+        }
+    }
+
+    private suspend fun submitConfirmedLoss(
+        ready: StudioApplicationState.Ready,
+        limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
+    ): ApplyExecution {
+        val loss =
+            StudioEntitlementObservation(
+                TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE),
+                capabilityRevision = 0,
+                rawLicense = false,
+                observedAtMs = 200_000_000,
+                limitations = limitations,
+            )
+        val result = ready.coordinator.submitEntitlement(UUID.randomUUID()) { loss }
+        return assertIs<Submission.Admitted<ApplyExecution>>(result).result
     }
 
     private suspend fun verifyExternalGlowDisable(
@@ -536,6 +637,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     if (scenario == Scenario.LOSE_LICENSE) entitlement.set(LicenseEntitlement.UNLICENSED)
                 }
 
-            override suspend fun release(accepted: StudioDocument?) = Unit
+            override suspend fun release(accepted: StudioDocument?) {
+                check(accepted == null || scenario != Scenario.RESTART_CONFIRMED_LOSS) {
+                    "Interrupted after the entitlement commit"
+                }
+            }
         }
 }
