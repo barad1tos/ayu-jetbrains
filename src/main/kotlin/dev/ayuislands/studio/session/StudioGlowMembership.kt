@@ -14,14 +14,14 @@ import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.awt.Color
+import kotlin.coroutines.CoroutineContext
 
 /** Journals native pane membership separately from playback and appearance. */
 internal class StudioGlowMembership private constructor(
     private val changes: List<Change>,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
 ) : StudioOwnerOperation {
     data class Request(
         val selection: StudioGlowMembershipPlanning.Selection,
@@ -44,9 +44,9 @@ internal class StudioGlowMembership private constructor(
             )
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             changes.all { (overlay, hold) ->
-                writes.execute(nativeDispatcher) {
+                writes.execute(nativeContext) {
                     hold.pausePlayback()
                     overlay.apply()
                 }
@@ -54,7 +54,7 @@ internal class StudioGlowMembership private constructor(
         }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             settleGlowActions(changes.asReversed()) { (overlay, _, original) ->
                 overlay.restore(blockedGlowFields(mapOf(overlay.id to original), blocked).isNotEmpty())
             }
@@ -62,7 +62,7 @@ internal class StudioGlowMembership private constructor(
         }
 
     override suspend fun accept() =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             settleGlowActions(changes) { it.overlay.accept() }
         }
 
@@ -72,7 +72,7 @@ internal class StudioGlowMembership private constructor(
             holds: StudioGlowHolds,
             process: StudioProcess,
             transactionId: String,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
         ): StudioGlowMembership? {
             val owner = "glow-membership/$transactionId"
             val tokens = StudioNativeTokens(owner)
@@ -84,7 +84,7 @@ internal class StudioGlowMembership private constructor(
                         Change(overlay, hold, receipt(overlay, owner, process, tokens))
                     }
                 }
-            return changes.takeIf { it.isNotEmpty() }?.let { StudioGlowMembership(it, nativeDispatcher) }
+            return changes.takeIf { it.isNotEmpty() }?.let { StudioGlowMembership(it, nativeContext) }
         }
 
         private fun prepareChanges(

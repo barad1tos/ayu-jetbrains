@@ -6,8 +6,8 @@ import dev.ayuislands.glow.GlowPaneAppearance
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.PortableReceipt
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /** A manager can participate in shared focus without an edit to its panes. */
 internal data class StudioGlowTarget(
@@ -47,10 +47,10 @@ internal class StudioGlowOperation private constructor(
             holds: StudioGlowHolds,
             process: StudioProcess,
             transactionId: String,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
         ): StudioGlowOperation? =
-            withContext(nativeDispatcher) {
-                val panes = StudioGlowPaneOperation.capture(targets, holds, process, transactionId, nativeDispatcher)
+            withContext(nativeContext) {
+                val panes = StudioGlowPaneOperation.capture(targets, holds, process, transactionId, nativeContext)
                 val focus =
                     if (targets.any { it.focusEdit != null }) {
                         val participants = targets.associateBy { holds.hold(it.manager).focusCallbacks }
@@ -58,14 +58,14 @@ internal class StudioGlowOperation private constructor(
                             participants.keys.toList(),
                             process,
                             transactionId,
-                            nativeDispatcher,
+                            nativeContext,
                         ) { hold, actual ->
                             participants.getValue(hold).focusEdit?.invoke(actual) ?: actual
                         }
                     } else {
                         null
                     }
-                val membership = StudioGlowMembership.capture(targets, holds, process, transactionId, nativeDispatcher)
+                val membership = StudioGlowMembership.capture(targets, holds, process, transactionId, nativeContext)
                 val surfaces = listOfNotNull(panes, focus, membership)
                 surfaces.takeIf { it.isNotEmpty() }?.let(::StudioGlowOperation)
             }

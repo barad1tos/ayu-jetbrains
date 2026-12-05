@@ -893,7 +893,7 @@ class StudioApplyRestartTest {
         observeProcess: () -> StudioProcess?,
     ): StudioApplyLeases =
         leases.withGlow(
-            nativeDispatcher = dispatcher,
+            nativeContext = dispatcher,
             observeTargets = { error("Recovery must not observe live Glow targets") },
             refresh = { _, _ -> error("Recovery must not refresh a lost widget") },
             observeProcess = {
