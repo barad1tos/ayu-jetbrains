@@ -25,7 +25,6 @@ import dev.ayuislands.glow.waveform.RouteEvent
 import dev.ayuislands.glow.waveform.WaveformConfig
 import dev.ayuislands.glow.waveform.WaveformEdge
 import dev.ayuislands.glow.waveform.WaveformMovement
-import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.GlowSettings
 import java.awt.Color
@@ -199,6 +198,8 @@ class GlowOverlayManager(
             runtime.readAccepted = value
         }
 
+    internal var acceptedFocusSource: () -> GlowFocusAppearance? = { null }
+
     internal inner class UpdateHold {
         private val hold = updates.hold()
         private var pausedTimers: List<GlowPlaybackTimer>? = null
@@ -340,15 +341,16 @@ class GlowOverlayManager(
 
     fun initialize() {
         if (!updates.admit()) return
-        if (!LicenseChecker.isLicensedOrGrace()) return
+        val accepted = runtime.readAccepted()
+        if (!runtime.isLicensed(accepted)) return
 
-        val render = runtime.render()
+        val render = runtime.render(accepted)
         if (!render.settings.enabled) {
             log.info("Glow disabled, skipping overlay initialization")
             return
         }
 
-        val context = AccentContext.detect()
+        val context = runtime.context(accepted)
         if (context == null) {
             log.info("No accent context detected, skipping glow initialization")
             return
@@ -367,6 +369,10 @@ class GlowOverlayManager(
             log.info("GlowOverlayManager re-initialized for project: ${project.name}")
             return
         }
+        connect()
+    }
+
+    private fun connect() {
         messageBusConnected = true
 
         subscribeToMessageBus()
@@ -378,7 +384,12 @@ class GlowOverlayManager(
             }
         }
 
-        installFocusTracker()
+        if (!disposed) {
+            focusChangeListener = PropertyChangeListener { updates.queue { refreshActiveGlow() } }
+            KeyboardFocusManager
+                .getCurrentKeyboardFocusManager()
+                .addPropertyChangeListener("permanentFocusOwner", focusChangeListener)
+        }
         updates.queue {
             attachVisibleToolWindowOverlays()
             attachEditorOverlayIfNeeded()
@@ -453,15 +464,6 @@ class GlowOverlayManager(
             )
     }
 
-    private fun installFocusTracker() {
-        if (disposed) return
-        focusChangeListener =
-            PropertyChangeListener { updates.queue { refreshActiveGlow() } }
-        KeyboardFocusManager
-            .getCurrentKeyboardFocusManager()
-            .addPropertyChangeListener("permanentFocusOwner", focusChangeListener)
-    }
-
     private fun refreshActiveGlow() {
         val focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().permanentFocusOwner
         val newActiveId =
@@ -483,7 +485,13 @@ class GlowOverlayManager(
     }
 
     private fun initializeFocusRingGlow() {
-        val render = runtime.render()
+        val accepted = runtime.readAccepted()
+        if (!runtime.isLicensed(accepted)) return
+        acceptedFocusSource()?.let { focus ->
+            if (focus.enabled) focusRingManager.initializeFocusRingGlow(focus.color, focus.style, focus.intensity)
+            return
+        }
+        val render = runtime.render(accepted)
         val settings = render.settings
         if (!settings.focusRing) return
 
@@ -492,17 +500,16 @@ class GlowOverlayManager(
         // "focus ring glow stopped working after theme tweak" hands us logs
         // with no breadcrumb of which guard fired.
         val context =
-            AccentContext.detect() ?: run {
+            runtime.context(accepted) ?: run {
                 log.debug("AccentContext.detect() returned null in initializeFocusRingGlow, skipping focus-ring glow")
                 return
             }
         if (isExternalGlowBlocked(context, render, "initializeFocusRingGlow")) return
         val accentHex = render.accentHex(null) { AccentResolver.resolve(project, context) }
-        val style = settings.style
         val accent = safeDecodeColor(accentHex)
-        val intensity = settings.intensity.getValue(style)
+        val focus = settings.focusAppearance(accent)
 
-        focusRingManager.initializeFocusRingGlow(accent, style, intensity)
+        focusRingManager.initializeFocusRingGlow(focus.color, focus.style, focus.intensity)
     }
 
     private fun updateOverlayBounds(
@@ -580,10 +587,12 @@ class GlowOverlayManager(
         host: JComponent,
         isEditorOverlay: Boolean = false,
     ) {
-        if (disposed || !LicenseChecker.isLicensedOrGrace()) return
+        if (disposed) return
+        val accepted = runtime.readAccepted()
+        if (!runtime.isLicensed(accepted)) return
         if (overlays.containsKey(id)) return
         if (host.width == 0 || host.height == 0) return
-        val render = runtime.render()
+        val render = runtime.render(accepted)
         val settings = render.settings
         if (!settings.enabled) return
 
@@ -594,7 +603,7 @@ class GlowOverlayManager(
         // (tool-window state change, editor selection); a silent skip when no accent
         // context is active leaves the overlay un-attached without any trace in idea.log.
         val context =
-            AccentContext.detect() ?: run {
+            runtime.context(accepted) ?: run {
                 log.debug("AccentContext.detect() returned null in attachOverlay($id), skipping overlay attach")
                 return
             }
@@ -777,28 +786,26 @@ class GlowOverlayManager(
 
     fun updateGlow(appliedAccent: AccentHex? = null) {
         if (!updates.admit()) return
-        if (!LicenseChecker.isLicensedOrGrace()) {
-            removeAllOverlays()
+        val accepted = runtime.readAccepted()
+        if (!runtime.isLicensed(accepted)) {
+            removeOverlays()
             return
         }
-        val context = AccentContext.detect()
+        val acceptedFocus = acceptedFocusSource()
+        val context = runtime.context(accepted)
         if (context == null) {
-            removeAllOverlays()
+            removeOverlays(acceptedFocus)
             return
         }
 
-        val render = runtime.render()
+        val render = runtime.render(accepted)
         val settings = render.settings
-        if (!settings.enabled) {
-            removeAllOverlays()
-            return
-        }
-        if (context == AccentContext.External && !render.externalAllowed) {
-            removeAllOverlays()
+        if (!settings.enabled || (context == AccentContext.External && !render.externalAllowed)) {
+            removeOverlays(acceptedFocus)
             return
         }
         if (!messageBusConnected) {
-            initialize()
+            connect()
         }
         if (overlays.isEmpty()) {
             updates.queue {
@@ -816,8 +823,7 @@ class GlowOverlayManager(
         updateOverlayStyles(settings, accent, config)
         repaintProjectTabs(project)
 
-        val intensity = settings.intensity.getValue(style)
-        focusRingManager.updateFocusRingGlow(accent, style, intensity, settings.focusRing)
+        focusRingManager.updateFocusRingGlow(acceptedFocus ?: settings.focusAppearance(accent))
 
         updateRouteLifecycle(settings, config)
 
@@ -901,7 +907,7 @@ class GlowOverlayManager(
         }
     }
 
-    private fun removeAllOverlays() {
+    private fun removeOverlays(retainedFocus: GlowFocusAppearance? = null) {
         routeController.dispose()
         animator?.let { Disposer.dispose(it) }
         animator = null
@@ -910,8 +916,12 @@ class GlowOverlayManager(
         }
         overlays.clear()
         activeGlowId = null
-        focusRingManager.removeFocusListeners()
-        log.info("All glow overlays removed")
+        if (retainedFocus == null) {
+            focusRingManager.removeFocusListeners()
+            log.info("All glow overlays removed")
+        } else {
+            focusRingManager.updateFocusRingGlow(retainedFocus)
+        }
     }
 
     override fun dispose() {
@@ -933,11 +943,14 @@ class GlowOverlayManager(
         focusChangeListener = null
 
         SwingUtilities.invokeLater {
-            removeAllOverlays()
+            removeOverlays()
             focusRingManager.dispose()
         }
     }
 }
+
+private fun FocusRingManager.updateFocusRingGlow(focus: GlowFocusAppearance) =
+    updateFocusRingGlow(focus.color, focus.style, focus.intensity, focus.enabled)
 
 private fun findOverlayId(
     component: Component,

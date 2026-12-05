@@ -38,11 +38,13 @@ import java.awt.Color
 import java.awt.EventQueue
 import java.awt.KeyboardFocusManager
 import java.awt.Rectangle
+import java.awt.Window
 import java.awt.event.ComponentAdapter
 import java.awt.event.HierarchyBoundsAdapter
 import java.util.ArrayDeque
 import javax.swing.JPanel
 import javax.swing.JRootPane
+import javax.swing.JTextField
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.test.AfterTest
@@ -50,6 +52,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -105,6 +108,65 @@ class GlowOverlayManagerPublicLifecycleTest {
             assertSameIdentityOrder(childrenBefore, fixture.host.components.toList())
             assertEquals(stateXmlBefore, environment.stateXml())
         }
+    }
+
+    @Test
+    fun `peer refresh keeps the accepted focus ring independent of pane visibility`() {
+        environment.onEdt {
+            val fixture = environment.hostFixture()
+            val peer = environment.createManager(fixture)
+            val field =
+                object : JTextField() {
+                    var focused = false
+
+                    override fun hasFocus(): Boolean = focused
+                }.apply { focused = true }
+            val window = mockk<Window>()
+            every { window.components } returns arrayOf(JPanel().apply { add(field) })
+            mockkStatic(Window::class)
+            try {
+                every { Window.getWindows() } returns arrayOf(window)
+                environment.state.glowFocusRing = true
+                peer.initialize()
+                environment.drainUiCallbacks()
+                val pane = fixture.singleOverlay()
+                val paneAppearance = pane.captureAppearance()
+                val focus = GlowFocusAppearance(Color.MAGENTA, GlowStyle.SHARP_NEON, 74)
+                peer.acceptedFocusSource = { focus }
+
+                peer.updateGlow()
+                assertSame(pane, fixture.singleOverlay())
+                assertEquals(paneAppearance, pane.captureAppearance())
+                assertFocusAppearance(field, focus)
+
+                environment.state.glowEnabled = false
+                peer.updateGlow()
+                environment.drainUiCallbacks()
+                assertTrue(fixture.overlays().isEmpty())
+                assertFocusAppearance(field, focus)
+
+                every { AyuVariant.detect() } returns null
+                peer.updateGlow()
+                assertTrue(fixture.overlays().isEmpty())
+                assertFocusAppearance(field, focus)
+
+                every { LicenseChecker.isLicensedOrGrace() } returns false
+                peer.updateGlow()
+                assertFalse(field.border is GlowFocusBorder)
+                assertTrue(field.focusListeners.none { it is GlowFocusListener })
+            } finally {
+                unmockkStatic(Window::class)
+            }
+        }
+    }
+
+    private fun assertFocusAppearance(
+        field: JTextField,
+        expected: GlowFocusAppearance,
+    ) {
+        assertIs<GlowFocusBorder>(field.border)
+        val listener = field.focusListeners.filterIsInstance<GlowFocusListener>().single()
+        assertTrue(listener.currentAppearance.matches(expected), "Observed ${listener.currentAppearance}")
     }
 
     @Test
@@ -224,12 +286,13 @@ class GlowOverlayManagerPublicLifecycleTest {
                             islandToggles = mapOf("Project" to true),
                         ),
                     externalAllowed = false,
-                    accent = AccentHex.require("#FFA659"),
+                    isLicensed = { true },
                 )
 
-            manager.updateGlow(AccentHex.require("#5CCFE6"))
+            manager.updateGlow(AccentHex.require("#FFA659"))
             environment.drainUiCallbacks()
             assertAcceptedPane(first.singleOverlay())
+            every { AccentResolver.resolve(any(), any<AccentContext>()) } returns "#FFA659"
 
             first.root.contentPane.remove(first.host)
             second.contentPane.add(first.host)
@@ -241,6 +304,7 @@ class GlowOverlayManagerPublicLifecycleTest {
             assertAcceptedPane(second.singleOverlay())
 
             accepted = null
+            every { AccentResolver.resolve(any(), any<AccentContext>()) } returns "#5CCFE6"
             manager.updateGlow()
             environment.drainUiCallbacks()
             assertConfiguredPane(second.singleOverlay(), Rectangle(20, 30, 300, 200))
@@ -270,7 +334,11 @@ class GlowOverlayManagerPublicLifecycleTest {
                         GlowIsland.entries.map(GlowIsland::id),
                     ).copy(animation = GlowAnimation.NONE)
                 manager.acceptedGlowSource = {
-                    GlowRuntimeInput(settings, externalAllowed = false, accent = AccentHex.require("#FFA659"))
+                    GlowRuntimeInput(
+                        settings,
+                        externalAllowed = false,
+                        isLicensed = { true },
+                    )
                 }
                 manager.updateGlow()
                 environment.drainUiCallbacks()
@@ -283,6 +351,74 @@ class GlowOverlayManagerPublicLifecycleTest {
             }
         } finally {
             unmockkConstructor(GlowAnimator::class)
+        }
+    }
+
+    @Test
+    fun `accepted license loss removes panes even when the legacy license is valid`() {
+        assertPaneRemoval { it.copy(isLicensed = { false }) }
+    }
+
+    @Test
+    fun `accepted external opt out removes panes even when legacy settings allow them`() {
+        assertPaneRemoval(legacyOptedIn = false) { it.copy(externalAllowed = false) }
+    }
+
+    @Test
+    fun `refresh uses a single accepted Glow input`() {
+        environment.onEdt {
+            val fixture = environment.hostFixture()
+            val manager = environment.createManager(fixture)
+            manager.initialize()
+            environment.drainUiCallbacks()
+            val pane = fixture.singleOverlay()
+            val settings =
+                loadGlowSettings(environment.state, GlowPreset.WHISPER.name, GlowIsland.entries.map(GlowIsland::id))
+            val disabled = GlowRuntimeInput(settings.copy(enabled = false), externalAllowed = false) { true }
+            val enabled =
+                GlowRuntimeInput(settings, externalAllowed = false) {
+                    manager.acceptedGlowSource = { disabled }
+                    true
+                }
+            manager.acceptedGlowSource = { enabled }
+
+            manager.updateGlow()
+            assertSame(pane, fixture.overlays().singleOrNull())
+
+            manager.updateGlow()
+            assertNull(pane.parent)
+        }
+    }
+
+    private fun assertPaneRemoval(
+        legacyOptedIn: Boolean = true,
+        disallow: (GlowRuntimeInput) -> GlowRuntimeInput,
+    ) {
+        environment.onEdt {
+            every { AyuVariant.detect() } returns null
+            environment.state.externalThemeEnhancementsEnabled = legacyOptedIn
+            environment.state.externalThemeGlowEnabled = true
+            val settings =
+                loadGlowSettings(environment.state, GlowPreset.WHISPER.name, GlowIsland.entries.map(GlowIsland::id))
+            val allowed = GlowRuntimeInput(settings, externalAllowed = true, isLicensed = { true })
+            var accepted = allowed
+            val fixture = environment.hostFixture()
+            val manager = environment.createManager(fixture)
+            manager.acceptedGlowSource = { accepted }
+            manager.initialize()
+            environment.drainUiCallbacks()
+            assertEquals(1, fixture.overlays().size, "Accepted eligibility should permit the overlay")
+            val pane = fixture.singleOverlay()
+
+            environment.state.externalThemeEnhancementsEnabled = true
+            val savedPreferences = environment.stateXml()
+            accepted = disallow(allowed)
+            manager.updateGlow()
+            assertNull(pane.parent)
+            environment.publishSetLayout()
+            environment.drainUiCallbacks()
+            assertTrue(fixture.overlays().isEmpty())
+            assertEquals(savedPreferences, environment.stateXml())
         }
     }
 

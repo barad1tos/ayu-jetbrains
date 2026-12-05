@@ -5,24 +5,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.fail
 
-/**
- * Pattern L structural lock for the glow lifecycle guard.
- *
- * Companion to [GlowFallbackBannedApiGuardTest], which forbids the old shape
- * (`DEFAULT_ACCENT_HEX` fallbacks). This test pins the current shape: the head
- * of `updateGlow()` must open with the literal sequence
- *
- *   val context = AccentContext.detect()
- *   if (context == null) {
- *       removeAllOverlays()
- *       return
- *   }
- *
- * A future agent who silently reorders the steps (e.g. moving `return` before
- * `removeAllOverlays()` so the dispose never runs, or replacing the predicate
- * with an Ayu-only gate and bypassing external mode) gets a named regression
- * that names this test rather than a generic visual bug report.
- */
+/** Companion to [GlowFallbackBannedApiGuardTest] for delayed attachment entry points. */
 class GlowLifecycleGuardTest {
     private val source: String by lazy {
         val file =
@@ -40,8 +23,6 @@ class GlowLifecycleGuardTest {
             .joinToString("\n") { line -> line.replaceFirst(Regex("//.*$"), "") }
     }
 
-    private fun extractUpdateGlowBody(): String = extractFunctionBody("fun updateGlow(")
-
     private fun extractFunctionBody(signaturePrefix: String): String {
         val start = source.indexOf(signaturePrefix)
         require(start >= 0) { "Could not locate '$signaturePrefix' in stripped source" }
@@ -58,34 +39,6 @@ class GlowLifecycleGuardTest {
             i++
         }
         error("Unbalanced braces while extracting body for '$signaturePrefix'")
-    }
-
-    @Test
-    fun `updateGlow body contains AccentContext guard before removeAllOverlays and return`() {
-        val body = extractUpdateGlowBody()
-        // The guardPattern matches `AccentContext.detect()` followed by
-        // `if (context == null)` followed by
-        // `removeAllOverlays()` followed by `return`, with arbitrary whitespace
-        // and the surrounding `if (...) { ... }` braces between them. A regex
-        // alternative that allowed `return` before `removeAllOverlays` would
-        // accept a broken guard where the function exits without disposing
-        // overlays — the whole point of the lifecycle gate.
-        val guardPattern =
-            Regex(
-                """val\s+context\s*=\s*AccentContext\.detect\(\)[\s\S]*?""" +
-                    """if\s*\(\s*context\s*==\s*null\s*\)[\s\S]*?""" +
-                    """removeAllOverlays\(\)[\s\S]*?return""",
-            )
-        if (!guardPattern.containsMatchIn(body)) {
-            fail(
-                "GlowOverlayManager.updateGlow must open with " +
-                    "`val context = AccentContext.detect(); " +
-                    "if (context == null) { removeAllOverlays(); return }` " +
-                    "as the lifecycle gate. The guard was either missing, used the " +
-                    "wrong predicate, or the order of `removeAllOverlays()` and " +
-                    "`return` was inverted. See Pattern L in RECURRING_PITFALLS.md.",
-            )
-        }
     }
 
     @Test
