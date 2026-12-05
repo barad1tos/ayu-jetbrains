@@ -115,13 +115,21 @@ private fun GlowOverlayManager.retainFocus(
     val glow = settings.glowSettings()
     acceptedFocusSource = {
         val context = AccentContext.detect { externalAllowed }
-        val refreshed = context?.let { accentSource?.invoke(it) }?.toColor()
+        val refreshed = context?.let { activeGlowAccent(it) ?: accentSource?.invoke(it) }?.toColor()
         (refreshed ?: accent)?.let { color ->
             val focus = glow.focusAppearance(color)
             focus.copy(enabled = focus.enabled && context != null && entitlement() == LicenseEntitlement.LICENSED)
         }
     }
 }
+
+private fun activeGlowAccent(context: AccentContext): AccentHex? =
+    resolveActiveProject()
+        ?.getServiceIfCreated(GlowOverlayManager::class.java)
+        ?.acceptedGlowSource
+        ?.invoke()
+        ?.accent
+        ?.invoke(context)
 
 private suspend fun publishGlow(
     document: StudioDocument,

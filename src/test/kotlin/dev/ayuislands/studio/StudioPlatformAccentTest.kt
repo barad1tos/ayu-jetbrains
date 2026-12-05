@@ -6,9 +6,12 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentApplicator
+import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ExternalAccentSource
+import dev.ayuislands.accent.ProjectLanguageDetector
+import dev.ayuislands.accent.ProjectLanguageVerdict
 import dev.ayuislands.accent.SystemAccentProvider
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationOutput
@@ -125,6 +128,40 @@ class StudioPlatformAccentTest {
             assertEquals(Color(0x73D0FF), accent.observe(plan(candidate)).palette?.accent)
             entitlement = LicenseEntitlement.UNLICENSED
             assertEquals(Color(0x73D0FF), accent.observe(projectPlan).palette?.accent)
+        }
+
+    @Test
+    fun `accepted palette follows a changed language verdict without another Apply`() =
+        runBlocking {
+            val path = File(System.getProperty("java.io.tmpdir"), "studio-accent-rescan").canonicalPath
+            val project = mockk<Project>(relaxed = true)
+            every { project.basePath } returns path
+            val openProject = StudioPlatformTargets.OpenProject(project, StudioTarget.Project(StudioProjectKey(path)))
+            val initial = catalogTestDocument()
+            val mappings = initial.shared.mappings
+            val kotlinAccent = AccentHex.unsafeOf("#F28779")
+            val pythonAccent = AccentHex.unsafeOf("#95E6CB")
+            val first = StudioOverrideEdit.Put(StudioPinKind.LANGUAGE, "Kotlin", kotlinAccent)
+            val second = StudioOverrideEdit.Put(StudioPinKind.LANGUAGE, "Python", pythonAccent)
+            val edits = StudioOverrideEdits.edit(mappings, StudioList(emptyList()), first)
+            val pins = StudioOverrideEdits.edit(mappings, edits, second)
+            val shared = initial.shared.copy(mappings = StudioSharedDraft.project(mappings, pins))
+            val accepted = initial.copy(shared = shared)
+            var verdict: ProjectLanguageVerdict? = ProjectLanguageVerdict.Detected("Kotlin", weights = null)
+            mockkObject(ProjectLanguageDetector)
+            every { ProjectLanguageDetector.verdict(project, warmCache = true) } answers {
+                verdict ?: ProjectLanguageVerdict.Cold
+            }
+            every { ProjectLanguageDetector.cachedVerdict(path) } answers { verdict }
+            val palette = accent.colors(accepted, openProject, licensed = true)
+            val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+            assertEquals(kotlinAccent, palette(context))
+
+            verdict = null
+            assertEquals(kotlinAccent, palette(context))
+
+            verdict = ProjectLanguageVerdict.Detected("Python", weights = null)
+            assertEquals(pythonAccent, palette(context))
         }
 
     @Test

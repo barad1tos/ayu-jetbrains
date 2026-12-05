@@ -490,19 +490,20 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         val leases =
             StudioApplyLeases({ glowLease(Scenario.ACCEPT, entitlement) { true } }, { _, _ -> null })
                 .withPlatformGlowEffects(targets, accent, entitlement::get)
-        verifyPeerPalettePublication(opened, mappingPlan, leases, peerManager, pin)
+        verifyPeerPalettePublication(opened, mappingPlan, leases, peer, pin)
     }
 
     private suspend fun verifyPeerPalettePublication(
         opened: StudioDocument,
         plan: AcceptancePlan.Commit,
         leases: StudioApplyLeases,
-        peerManager: GlowOverlayManager,
+        peer: Project,
         pin: AccentHex,
     ) {
         val mirage = AccentContext.Ayu(AyuVariant.MIRAGE)
 
         withContext(Dispatchers.EDT) {
+            val peerManager = GlowOverlayManager.getInstance(peer)
             val hold = peerManager.holdUpdates()
             every { AyuVariant.detect() } returns null
             try {
@@ -518,7 +519,14 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 val accepted = checkNotNull(peerManager.acceptedGlowSource())
                 assertEquals(pin, accepted.accent?.invoke(mirage))
                 assertEquals(before.settings, accepted.settings)
+                assertNotEquals(pin.toColor(), peerManager.acceptedFocusSource()?.color)
+
+                every { resolveActiveProject() } returns peer
+
+                assertEquals(pin.toColor(), peerManager.acceptedFocusSource()?.color)
+                assertEquals(pin.toColor(), GlowOverlayManager.getInstance(project).acceptedFocusSource()?.color)
             } finally {
+                every { resolveActiveProject() } returns project
                 every { AyuVariant.detect() } returns AyuVariant.MIRAGE
                 hold.release()
             }

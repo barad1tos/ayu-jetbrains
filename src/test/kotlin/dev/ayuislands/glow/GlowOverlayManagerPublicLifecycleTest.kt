@@ -13,10 +13,15 @@ import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import com.intellij.util.messages.MessageBus
 import com.intellij.util.messages.MessageBusConnection
 import com.intellij.util.xmlb.XmlSerializer
+import dev.ayuislands.accent.AccentChangeListener
+import dev.ayuislands.accent.AccentChangedTopic
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ProjectLanguageDetectionListener
+import dev.ayuislands.accent.ScanOutcome
+import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
@@ -124,6 +129,7 @@ class GlowOverlayManagerPublicLifecycleTest {
             val window = mockk<Window>()
             every { window.components } returns arrayOf(JPanel().apply { add(field) })
             mockkStatic(Window::class)
+            mockkStatic(::resolveActiveProject)
             try {
                 every { Window.getWindows() } returns arrayOf(window)
                 environment.state.glowFocusRing = true
@@ -138,6 +144,27 @@ class GlowOverlayManagerPublicLifecycleTest {
                 assertSame(pane, fixture.singleOverlay())
                 assertEquals(paneAppearance, pane.captureAppearance())
                 assertFocusAppearance(field, focus)
+
+                val active = mockk<Project>()
+                val settings =
+                    loadGlowSettings(environment.state, GlowPreset.WHISPER.name, GlowIsland.entries.map(GlowIsland::id))
+                val accepted =
+                    GlowRuntimeInput(
+                        settings,
+                        externalAllowed = false,
+                        accent = { AccentHex.require("#5CCFE6") },
+                    ) { true }
+                val focused = focus.copy(color = Color(0x95E6CB))
+                every { resolveActiveProject() } returns active
+                peer.acceptedGlowSource = { accepted }
+                peer.acceptedFocusSource = { focused }
+
+                environment.publishAccentChange(active, AccentHex.require("#FFA659"))
+
+                assertEquals(paneAppearance, pane.captureAppearance())
+                assertFocusAppearance(field, focused)
+                peer.acceptedGlowSource = { null }
+                peer.acceptedFocusSource = { focus }
 
                 environment.state.glowEnabled = false
                 peer.updateGlow()
@@ -155,6 +182,7 @@ class GlowOverlayManagerPublicLifecycleTest {
                 assertFalse(field.border is GlowFocusBorder)
                 assertTrue(field.focusListeners.none { it is GlowFocusListener })
             } finally {
+                unmockkStatic(::resolveActiveProject)
                 unmockkStatic(Window::class)
             }
         }
@@ -310,6 +338,31 @@ class GlowOverlayManagerPublicLifecycleTest {
             assertConfiguredPane(second.singleOverlay(), Rectangle(20, 30, 300, 200))
             assertFalse(second.singleOverlay().isWaveform)
             assertEquals(legacyXml, environment.stateXml())
+        }
+    }
+
+    @Test
+    fun `accepted Glow refreshes its mounted pane when the language scan resolves`() {
+        environment.onEdt {
+            val fixture = environment.hostFixture()
+            val manager = environment.createManager(fixture)
+            val settings =
+                loadGlowSettings(environment.state, GlowPreset.WHISPER.name, GlowIsland.entries.map(GlowIsland::id))
+            var palette = AccentHex.require("#FFA659")
+            manager.acceptedGlowSource =
+                { GlowRuntimeInput(settings, externalAllowed = false, accent = { palette }) { true } }
+            manager.initialize()
+            environment.drainUiCallbacks()
+            val pane = fixture.singleOverlay()
+            assertEquals(palette.toColor(), pane.glowColor)
+
+            palette = AccentHex.require("#95E6CB")
+            environment.publishLanguageScan(ScanOutcome.Unavailable)
+            assertEquals(Color(0xFFA659), pane.glowColor)
+
+            environment.publishLanguageScan(ScanOutcome.Detected("python"))
+            assertSame(pane, fixture.singleOverlay())
+            assertEquals(palette.toColor(), pane.glowColor)
         }
     }
 
@@ -550,6 +603,8 @@ private class PublicLifecycleEnvironment(
     private val focusManager = mockk<KeyboardFocusManager>(relaxed = true)
     private val managedManagers = mutableListOf<GlowOverlayManager>()
     private var currentState = configuredState()
+    private var accentListener: AccentChangeListener? = null
+    private var languageListener: ProjectLanguageDetectionListener? = null
     private var toolWindowListener: ToolWindowManagerListener? = null
     private var toolWindowManager: ToolWindowManager? = null
 
@@ -607,6 +662,8 @@ private class PublicLifecycleEnvironment(
         val manager = mockk<ToolWindowManager>(relaxed = true)
         val toolWindow = mockk<ToolWindow>(relaxed = true)
         val listenerSlot = slot<ToolWindowManagerListener>()
+        val languageSlot = slot<ProjectLanguageDetectionListener>()
+        val accentSlot = slot<AccentChangeListener>()
 
         every { project.isDisposed } returns false
         every { project.isDefault } returns false
@@ -617,6 +674,16 @@ private class PublicLifecycleEnvironment(
             projectConnection.subscribe(ToolWindowManagerListener.TOPIC, capture(listenerSlot))
         } answers {
             toolWindowListener = listenerSlot.captured
+        }
+        every {
+            projectConnection.subscribe(ProjectLanguageDetectionListener.TOPIC, capture(languageSlot))
+        } answers {
+            languageListener = languageSlot.captured
+        }
+        every {
+            projectConnection.subscribe(AccentChangedTopic.TOPIC, capture(accentSlot))
+        } answers {
+            accentListener = accentSlot.captured
         }
         every { project.getService(ToolWindowManager::class.java) } returns manager
         every { project.getService(FileEditorManager::class.java) } returns editorManager
@@ -636,6 +703,17 @@ private class PublicLifecycleEnvironment(
         val listener = requireNotNull(toolWindowListener)
         val manager = requireNotNull(toolWindowManager)
         listener.stateChanged(manager, ToolWindowManagerListener.ToolWindowManagerEventType.SetLayout)
+    }
+
+    fun publishLanguageScan(outcome: ScanOutcome) {
+        requireNotNull(languageListener).scanCompleted(outcome)
+    }
+
+    fun publishAccentChange(
+        project: Project,
+        color: AccentHex,
+    ) {
+        requireNotNull(accentListener).accentChanged(project, color, AccentResolver.Source.GLOBAL)
     }
 
     fun stateXml(): String = JDOMUtil.writeElement(XmlSerializer.serialize(currentState))
