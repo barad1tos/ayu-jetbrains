@@ -6,11 +6,14 @@ import dev.ayuislands.font.FontDetector
 import dev.ayuislands.font.FontSchemeCensus
 import dev.ayuislands.font.FontSettings
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioEditorSchemeFiles
 import dev.ayuislands.studio.session.StudioEditorSchemeTargets
 import dev.ayuislands.studio.session.StudioEditorSchemes
+import dev.ayuislands.studio.session.withAccent
 import dev.ayuislands.studio.session.withFont
 import dev.ayuislands.studio.session.withSyntax
 import dev.ayuislands.studio.session.withVcs
@@ -23,6 +26,7 @@ internal fun StudioApplyLeases.withPlatformEditorEffects(
     ioDispatcher: CoroutineDispatcher,
     observeEntitlement: () -> LicenseEntitlement,
     files: StudioEditorSchemeFiles,
+    observeAccent: suspend (AcceptancePlan.Commit) -> StudioAccentObservation,
 ): StudioApplyLeases {
     val observeActive = { EditorColorsManager.getInstance().activeVisibleScheme }
     val observeRegistered = { EditorColorsManager.getInstance().allSchemes }
@@ -42,6 +46,7 @@ internal fun StudioApplyLeases.withPlatformEditorEffects(
         observeSchemes = { FontSchemeCensus(observeRegistered()) },
     ).withSyntax(nativeContext, editor, observeEntitlement)
         .withVcs(nativeContext, editor, observeEntitlement = observeEntitlement)
+        .withAccent(nativeContext, observeAccent, editorSchemes = editor)
 }
 
 private fun installedFamily(settings: FontSettings): String? =

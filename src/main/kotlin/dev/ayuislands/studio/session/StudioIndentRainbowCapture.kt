@@ -1,6 +1,5 @@
 package dev.ayuislands.studio.session
 
-import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.indent.CurrentIrPalette
 import dev.ayuislands.indent.IrPalette
@@ -11,8 +10,8 @@ import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioProcess
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /** The accepted ownership projection and the native palette it is based on. */
 internal class StudioIndentRainbowCapture private constructor(
@@ -20,7 +19,7 @@ internal class StudioIndentRainbowCapture private constructor(
     val ownership: StudioIndentRainbowOwnership,
     private val access: IrPaletteAccess,
     private val expected: IrPalette,
-    private val dispatcher: CoroutineDispatcher,
+    private val dispatcher: CoroutineContext,
 ) {
     suspend fun qualifies(): Boolean =
         withContext(dispatcher) { currentIndentRainbowPaletteAccess()?.identity === access.identity }
@@ -34,8 +33,8 @@ internal class StudioIndentRainbowCapture private constructor(
     companion object {
         suspend fun capture(
             plan: AcceptancePlan.Commit,
-            input: AccentUiInput,
-            dispatcher: CoroutineDispatcher,
+            accentHex: String?,
+            dispatcher: CoroutineContext,
             observeProcess: () -> StudioProcess,
         ): StudioIndentRainbowCapture? {
             val preferences = StudioPluginsEditing.settings(plan.document.shared.plugins)
@@ -51,8 +50,8 @@ internal class StudioIndentRainbowCapture private constructor(
                     val access = currentIndentRainbowPaletteAccess() ?: return@withContext null
                     val before = access.readPalette()
                     val requested =
-                        if (available) {
-                            preferences.indentRainbowPalette(input.accent.studioAccentHex(), AyuVariant.detect())
+                        if (available && accentHex != null) {
+                            preferences.indentRainbowPalette(accentHex, AyuVariant.detect())
                         } else {
                             null
                         }
