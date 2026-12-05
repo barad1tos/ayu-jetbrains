@@ -1,6 +1,5 @@
 package dev.ayuislands.studio.session
 
-import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.CgpAccess
 import dev.ayuislands.accent.CgpPart
@@ -15,8 +14,8 @@ import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.persistence.NativeValue
 import dev.ayuislands.studio.persistence.PortableReceipt
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /** Retains the observed viewport until its ownership can be published with Apply. */
 internal class StudioCodeGlanceCapture private constructor(
@@ -24,7 +23,7 @@ internal class StudioCodeGlanceCapture private constructor(
     private val claim: StudioIntegrationClaim<CgpViewport>,
     private val access: CgpAccess,
     private val expected: CgpViewport,
-    private val dispatcher: CoroutineDispatcher,
+    private val dispatcher: CoroutineContext,
 ) {
     suspend fun qualifies(): Boolean = withContext(dispatcher) { access.isTarget(currentCodeGlanceViewport()) }
 
@@ -54,8 +53,8 @@ internal class StudioCodeGlanceCapture private constructor(
 
         suspend fun capture(
             plan: AcceptancePlan.Commit,
-            input: AccentUiInput,
-            dispatcher: CoroutineDispatcher,
+            accentHex: String?,
+            dispatcher: CoroutineContext,
             observeProcess: () -> StudioProcess,
         ): StudioCodeGlanceCapture? {
             val preferences = StudioPluginsEditing.settings(plan.document.shared.plugins)
@@ -73,8 +72,8 @@ internal class StudioCodeGlanceCapture private constructor(
                     val access = currentCodeGlanceViewport()?.let(::CgpAccess) ?: return@withContext null
                     val current = access.readViewport()
                     val requested =
-                        if (available) {
-                            preferences.codeGlanceViewport(input.accent.studioAccentHex(), AyuVariant.detect() == null)
+                        if (available && accentHex != null) {
+                            preferences.codeGlanceViewport(accentHex, AyuVariant.detect() == null)
                         } else {
                             null
                         }
@@ -101,7 +100,7 @@ internal class StudioCodeGlanceCapture private constructor(
         fun reattach(
             receipts: List<PortableReceipt>,
             transaction: String,
-            dispatcher: CoroutineDispatcher,
+            dispatcher: CoroutineContext,
             observeProcess: () -> StudioProcess?,
         ): StudioOwnerOperation? {
             if (receipts.isEmpty()) return null
@@ -116,7 +115,7 @@ internal class StudioCodeGlanceCapture private constructor(
 
         private fun nativeTarget(
             access: CgpAccess,
-            dispatcher: CoroutineDispatcher,
+            dispatcher: CoroutineContext,
         ): StudioIntegrationTarget<CgpPart, CgpViewport> =
             StudioIntegrationTarget(
                 dispatcher = dispatcher,

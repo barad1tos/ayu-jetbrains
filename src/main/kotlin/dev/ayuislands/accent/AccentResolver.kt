@@ -3,7 +3,6 @@ package dev.ayuislands.accent
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
 import org.jetbrains.annotations.TestOnly
 import java.awt.Color
 import java.io.File
@@ -165,17 +164,23 @@ object AccentResolver {
 
     private fun resolveExternal(project: Project?): ResolvedAccent {
         val state = AyuIslandsSettings.getInstance().state
-        if (ExternalAccentSource.fromName(state.externalThemeAccentSource) == ExternalAccentSource.MANUAL) {
-            return storedExternalAccent(state)
+        return resolveExternal(state.externalThemeAccentSource, state.externalThemeAccent) {
+            val request = AccentResolutionRequest.liveResolve(AccentHexPolicy.STRICT)
+            AccentResolutionChainBuilder.overrideWinner(project, request)
         }
+    }
 
-        AccentResolutionChainBuilder
-            .overrideWinner(project, AccentResolutionRequest.liveResolve(AccentHexPolicy.STRICT))
-            ?.let { return it }
+    internal inline fun resolveExternal(
+        source: String?,
+        fallback: String?,
+        overrideWinner: () -> ResolvedAccent?,
+    ): ResolvedAccent {
+        if (ExternalAccentSource.fromName(source) == ExternalAccentSource.MANUAL) return storedExternalAccent(fallback)
+        overrideWinner()?.let { return it }
         uiColorAccent(MATERIAL_ACCENT_KEY, Source.MATERIAL_THEME)?.let { return it }
         uiColorAccent(COMPONENT_ACCENT_KEY, Source.IDE_ACCENT)?.let { return it }
         uiColorAccent(ACTIONS_BLUE_KEY, Source.IDE_ACCENT)?.let { return it }
-        return storedExternalAccent(state)
+        return storedExternalAccent(fallback)
     }
 
     private fun uiColorAccent(
@@ -335,7 +340,7 @@ internal data class ResolvedAccent(
     val hex: String,
 )
 
-private fun storedExternalAccent(state: AyuIslandsState): ResolvedAccent {
-    val hex = AccentHex.of(state.externalThemeAccent)?.value ?: AyuVariant.MIRAGE.defaultAccent
+private fun storedExternalAccent(raw: String?): ResolvedAccent {
+    val hex = AccentHex.of(raw)?.value ?: AyuVariant.MIRAGE.defaultAccent
     return ResolvedAccent(AccentResolver.Source.EXTERNAL_ACCENT, hex)
 }

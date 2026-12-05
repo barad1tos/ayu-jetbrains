@@ -123,6 +123,7 @@ internal object StudioApplyPreflight {
                     },
                 ),
             shouldReclassifyLanguage = reclassify,
+            affectsPeerAccents = EffectOwner.ACCENT !in blocked && selection.affectsPeerAccents,
         )
     }
 

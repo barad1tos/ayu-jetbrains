@@ -1,12 +1,20 @@
 package dev.ayuislands.integration
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.replaceService
 import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
+import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.accent.resolveActiveProject
+import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.glow.GlowGlassPane
 import dev.ayuislands.glow.GlowIsland
 import dev.ayuislands.glow.GlowOverlayAddition
@@ -19,6 +27,7 @@ import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioBootstrapResult
+import dev.ayuislands.studio.StudioPlatformAccent
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.fields.confirmedEntitlement
@@ -34,12 +43,16 @@ import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.GlowDependency
 import dev.ayuislands.studio.model.LimitationReason
 import dev.ayuislands.studio.model.SessionWork
+import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioGlowEdit
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioOverrideEdit
+import dev.ayuislands.studio.model.StudioPinKind
 import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -53,18 +66,22 @@ import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.SettlementProblem
+import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioEntitlementObservation
+import dev.ayuislands.studio.session.StudioGlowApplyLease
 import dev.ayuislands.studio.session.StudioGlowEditing
 import dev.ayuislands.studio.session.StudioGlowPanePlanning
 import dev.ayuislands.studio.session.StudioGlowProjection
+import dev.ayuislands.studio.session.StudioOverrideEdits
 import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowSelection
+import dev.ayuislands.studio.withPlatformGlowEffects
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -85,6 +102,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JPanel
 import javax.swing.JRootPane
+import javax.swing.UIManager
 import kotlin.io.path.createDirectory
 import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
@@ -132,11 +150,29 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
     private fun verifyGlow(scenario: Scenario): Unit =
         runBlocking {
             val config = createTempDirectory("ayu-studio-glow")
+            val nativeLifetime = Disposer.newDisposable()
+            val originalDefaults =
+                withContext(Dispatchers.EDT) {
+                    val defaults = UIManager.getDefaults()
+                    AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+                }
             val startupLoss = scenario == Scenario.STARTUP_LOSS
             val confirmed = if (startupLoss) LicenseEntitlement.UNLICENSED else LicenseEntitlement.LICENSED
             mockkObject(AyuVariant.Companion)
             try {
                 every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+                withContext(Dispatchers.EDT) {
+                    val application = ApplicationManager.getApplication()
+                    val original = EditorColorsManager.getInstance()
+                    val manager =
+                        mockk<EditorColorsManager> {
+                            every { activeVisibleScheme } answers { original.activeVisibleScheme }
+                            every { globalScheme } answers { original.globalScheme }
+                            every { allSchemes } returns emptyArray()
+                            every { getScheme(any()) } returns null
+                        }
+                    application.replaceService(EditorColorsManager::class.java, manager, nativeLifetime)
+                }
                 config.resolve("options").createDirectory().resolve("ayuIslands.xml").writeText(
                     """
                     <application>
@@ -189,11 +225,11 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                         verifyLiveApply(scenario, selected, ready, pane, entitlement)
                         if (scenario == Scenario.ACCEPT || selected != null) {
                             val sharedRollback = hiddenDuringApply.takeIf { selected != null }
-                            verifyExternalGlowDisable(ready, manager, pane, sharedRollback)
+                            verifyExternalGlowDisable(ready, manager, pane, sharedRollback, selected)
                         }
                         if (selected != null) {
                             val saved = checkNotNull(ready.document)
-                            verifyGlobalGlowKeepsActiveFocus(saved, selected.target, io)
+                            verifySharedGlowReachesPeer(saved, selected.target, io)
                             application.close()
                             verifyProjectRestart(openApplication, selected, saved, manager)
                         }
@@ -210,6 +246,11 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     }
                 }
             } finally {
+                withContext(Dispatchers.EDT) {
+                    Disposer.dispose(nativeLifetime)
+                    uiDefaultsOwner.restore(AccentUiKeys.colors)
+                    originalDefaults.forEach(UIManager::put)
+                }
                 unmockkObject(AyuVariant.Companion)
                 config.toFile().deleteRecursively()
             }
@@ -322,6 +363,41 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             assertEquals(scenario != Scenario.LOSE_LICENSE, pane.parent != null)
         }
         if (selected != null) verifyGlobalGlowKeepsProjectPane(ready, pane, expectedIntensity)
+        if (scenario == Scenario.ACCEPT) verifyAccentApply(ready, manager, pane)
+    }
+
+    private suspend fun verifyAccentApply(
+        ready: StudioApplicationState.Ready,
+        manager: GlowOverlayManager,
+        pane: GlowGlassPane,
+    ) {
+        val accent = AccentHex.unsafeOf("#FF55AD")
+        val darkAccent = AccentHex.unsafeOf("#95E6CB")
+        val execution =
+            submit(ready, checkNotNull(ready.document), "glow-accent") { work ->
+                val mirage = StudioAccentEditing.choose(work.drafts.single(), AyuVariant.MIRAGE, accent)
+                val draft = StudioAccentEditing.choose(mirage, AyuVariant.DARK, darkAccent)
+                work.copy(drafts = StudioList(listOf(draft)))
+            }
+        assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
+        withContext(Dispatchers.EDT) {
+            val expected = accent.toColor()
+            assertEquals(expected, pane.captureAppearance().color)
+            assertEquals(expected, manager.acceptedFocusSource()?.color)
+            manager.updateGlow(AccentHex.unsafeOf("#73D0FF"))
+            assertEquals(expected, pane.captureAppearance().color)
+            assertEquals(expected, manager.acceptedFocusSource()?.color)
+        }
+        every { AyuVariant.detect() } returns AyuVariant.DARK
+        try {
+            withContext(Dispatchers.EDT) {
+                manager.updateGlow(AccentHex.unsafeOf(AyuVariant.DARK.defaultAccent))
+                assertEquals(darkAccent.toColor(), pane.captureAppearance().color)
+                assertEquals(darkAccent.toColor(), manager.acceptedFocusSource()?.color)
+            }
+        } finally {
+            every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+        }
     }
 
     private suspend fun verifyProjectRestart(
@@ -358,46 +434,94 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         }
     }
 
-    private suspend fun verifyGlobalGlowKeepsActiveFocus(
+    private suspend fun verifySharedGlowReachesPeer(
         saved: StudioDocument,
         activeTarget: StudioTarget,
         io: CoroutineDispatcher,
     ) {
         val peer = mockk<Project>(relaxed = true)
-        val peerManager = mockk<GlowOverlayManager>()
+        val peerManager = GlowOverlayManager(peer)
+        Disposer.register(testRootDisposable, peerManager)
         every { peer.basePath } returns "/studio-glow-peer"
         every { peer.getServiceIfCreated(GlowOverlayManager::class.java) } returns peerManager
+        every { peer.getService(GlowOverlayManager::class.java) } returns peerManager
         val targets = StudioPlatformTargets(ioDispatcher = io, openProjects = { listOf(project, peer) })
-        val global = TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE)
-        val session = checkNotNull(StudioSessionRecords.current(saved, global.target, "peer-focus", DraftId("edit")))
-        val settings = StudioGlowProjection.settings(saved.currents.global.appearance)
-        val intensity = if (settings.intensity.getValue(settings.style) == 74) 61 else 74
-        val draft = StudioGlowEditing.edit(session.work.drafts.single(), StudioGlowEdit.Intensity(intensity))
-        val request = ApplyRequest(session.copy(work = session.work.copy(drafts = StudioList(listOf(draft)))), 0)
-        val context = ApplyContext(AcceptanceObservation(AuthorityStatus.READY, global), StudioList(emptyList()))
-        val effects = EffectObservation(capabilityRevision = 0)
-        val plan =
-            assertIs<AcceptancePlan.Commit>(
-                StudioAcceptancePlanner.plan(request, saved, context, effects, UUID.randomUUID()),
-            )
+        val active = targets.observe(activeTarget)
+        val session = checkNotNull(StudioSessionRecords.current(saved, activeTarget, "shared-glow", DraftId("edit")))
+        val edit = StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_GLOW, enabled = true)
+        val availability = StudioPluginsEditing.edits(saved.shared.plugins, edit)
+        val peerPath = withContext(io) { checkNotNull(AccentResolver.projectKey(peer)) }
+        val peerKey = StudioProjectKey(peerPath)
+        val peerTarget = StudioTarget.Project(peerKey)
+        val peerCurrent = StudioProjectRecord(peerKey, "Peer", saved.currents.global)
+        val currents = saved.currents.copy(projects = StudioList(saved.currents.projects + peerCurrent))
+        val opened = saved.copy(currents = currents)
+        val pin = AccentHex.unsafeOf("#95E6CB")
+        val mapping = StudioOverrideEdit.Put(StudioPinKind.PROJECT, peerPath, pin)
+        val mappingIntents = StudioOverrideEdits.edit(saved.shared.mappings, StudioList(emptyList()), mapping)
+        val accent = StudioPlatformAccent(targets, io) { LicenseEntitlement.LICENSED }
 
-        mockkStatic(::resolveActiveProject)
-        mockkObject(AccentResolver)
-        try {
-            every { resolveActiveProject() } returns project
-            every { AccentResolver.resolve(peer, any<AccentContext>()) } returns "#FFCD66"
-            val capture =
-                withContext(Dispatchers.EDT) {
-                    observeGlowTargets(plan, targets) { LicenseEntitlement.LICENSED }
-                }.single()
-            assertSame(peerManager, capture.manager)
-            assertEquals(StudioTarget.Global, capture.paneOwner)
-            assertEquals("The active project still owns the shared focus border", activeTarget, capture.focusOwner)
-            assertTrue(plan.glowSelection(activeTarget).fields.isEmpty())
-            assertTrue(plan.glowSelection(activeTarget).dependencies.isEmpty())
-        } finally {
-            unmockkObject(AccentResolver)
-            unmockkStatic(::resolveActiveProject)
+        fun planShared(intents: StudioList<SharedIntent>): AcceptancePlan.Commit {
+            val request = ApplyRequest(session.copy(work = session.work.copy(shared = intents)), active.generation)
+            val context = ApplyContext(AcceptanceObservation(AuthorityStatus.READY, active), StudioList(emptyList()))
+            val effects = EffectObservation(capabilityRevision = 0)
+            val plan =
+                assertIs<AcceptancePlan.Commit>(
+                    StudioAcceptancePlanner.plan(request, opened, context, effects, UUID.randomUUID()),
+                )
+            assertTrue(plan.glowSelection(peerTarget).fields.isEmpty())
+            return plan
+        }
+
+        suspend fun capture(plan: AcceptancePlan.Commit): StudioGlowApplyLease.Target =
+            withContext(Dispatchers.EDT) {
+                observeGlowTargets(plan, targets, accent) { LicenseEntitlement.LICENSED }
+            }.single { it.manager === peerManager }
+
+        val availabilityTarget = capture(planShared(availability))
+        assertEquals(StudioGlowApplyLease.Scope.PANES_AND_FOCUS, availabilityTarget.scope)
+        assertEquals(peerTarget, availabilityTarget.paneOwner)
+        assertEquals(activeTarget, availabilityTarget.focusOwner)
+        val mappingPlan = planShared(mappingIntents)
+        val mappingTarget = capture(mappingPlan)
+        assertEquals(StudioGlowApplyLease.Scope.PANES_AND_FOCUS, mappingTarget.scope)
+        assertEquals(pin.toColor(), mappingTarget.accents.pane)
+        val entitlement = AtomicReference(LicenseEntitlement.LICENSED)
+        val leases =
+            StudioApplyLeases({ glowLease(Scenario.ACCEPT, entitlement) { true } }, { _, _ -> null })
+                .withPlatformGlowEffects(targets, accent, entitlement::get)
+        verifyPeerPalettePublication(opened, mappingPlan, leases, peerManager, pin)
+    }
+
+    private suspend fun verifyPeerPalettePublication(
+        opened: StudioDocument,
+        plan: AcceptancePlan.Commit,
+        leases: StudioApplyLeases,
+        peerManager: GlowOverlayManager,
+        pin: AccentHex,
+    ) {
+        val mirage = AccentContext.Ayu(AyuVariant.MIRAGE)
+
+        withContext(Dispatchers.EDT) {
+            val hold = peerManager.holdUpdates()
+            every { AyuVariant.detect() } returns null
+            try {
+                leases.restoreAccepted(opened, plan.target)
+                assertNull(peerManager.acceptedFocusSource())
+                every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+                assertNotNull(peerManager.acceptedFocusSource())
+                val before = checkNotNull(peerManager.acceptedGlowSource())
+                assertNotEquals(pin, before.accent?.invoke(mirage))
+
+                leases.acquire(plan).release(plan.document)
+
+                val accepted = checkNotNull(peerManager.acceptedGlowSource())
+                assertEquals(pin, accepted.accent?.invoke(mirage))
+                assertEquals(before.settings, accepted.settings)
+            } finally {
+                every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+                hold.release()
+            }
         }
     }
 
@@ -470,13 +594,19 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         val globalIntensity = settings.intensity.getValue(settings.style)
         val intensity = listOf(61, 74, 88).first { it != globalIntensity && it != projectIntensity }
         val edit = StudioGlowEdit.Intensity(intensity)
+        val accent = AccentHex.unsafeOf("#FF55AD")
+        val button = "Button.default.startBackground"
+        val previousAccent = withContext(Dispatchers.EDT) { UIManager.getColor(button) }
         val result =
             submit(ready, document, "global") { work ->
-                work.copy(drafts = StudioList(listOf(StudioGlowEditing.edit(work.drafts.single(), edit))))
+                val glow = StudioGlowEditing.edit(work.drafts.single(), edit)
+                val draft = StudioAccentEditing.choose(glow, AyuVariant.MIRAGE, accent)
+                work.copy(drafts = StudioList(listOf(draft)))
             }
         val accepted = assertIs<ApplySettlement.Accepted>(result.settlement, result.failure.toString())
         assertEquals(document.currents.projects, accepted.document.currents.projects)
         withContext(Dispatchers.EDT) {
+            kotlin.test.assertEquals(expected = previousAccent, actual = UIManager.getColor(button))
             assertNotNull(pane.parent)
             assertEquals(projectIntensity, pane.captureAppearance().intensity)
         }
@@ -548,10 +678,13 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         manager: GlowOverlayManager,
         pane: GlowGlassPane,
         hiddenDuringApply: AtomicBoolean?,
+        target: TargetObservation?,
     ) {
+        val nativeFocus = withContext(Dispatchers.EDT) { checkNotNull(manager.acceptedFocusSource()) }
         every { AyuVariant.detect() } returns null
         val (appearance, parent, settings) =
             withContext(Dispatchers.EDT) {
+                manager.updateGlow()
                 assertTrue(checkNotNull(manager.acceptedFocusSource()).enabled)
                 Triple(pane.captureAppearance(), pane.parent, checkNotNull(manager.acceptedGlowSource()).settings)
             }
@@ -559,7 +692,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         val edit = StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_GLOW, false)
         val intents = StudioPluginsEditing.edits(document.shared.plugins, edit)
         if (hiddenDuringApply != null) {
-            val interrupted = submit(ready, document, "plugins") { it.copy(shared = intents) }
+            val interrupted = submit(ready, document, "plugins", target) { it.copy(shared = intents) }
             assertIs<ApplySettlement.NotAccepted>(interrupted.settlement, interrupted.failure.toString())
             assertTrue(hiddenDuringApply.get())
             val restored = checkNotNull(ready.document)
@@ -573,7 +706,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 assertEquals(appearance, pane.captureAppearance())
             }
         }
-        val result = submit(ready, checkNotNull(ready.document), "plugins") { it.copy(shared = intents) }
+        val result = submit(ready, checkNotNull(ready.document), "plugins", target) { it.copy(shared = intents) }
         val accepted = assertIs<ApplySettlement.Accepted>(result.settlement, result.failure.toString())
         assertEquals(document.currents, accepted.document.currents)
         withContext(Dispatchers.EDT) {
@@ -585,20 +718,11 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             assertNull(pane.parent)
         }
 
-        mockkStatic(::resolveActiveProject)
-        mockkObject(AccentResolver)
-        try {
-            every { resolveActiveProject() } returns project
-            every { AccentResolver.resolve(project, any<AccentContext>()) } returns "#FFA659"
-            every { AyuVariant.detect() } returns AyuVariant.MIRAGE
-            withContext(Dispatchers.EDT) {
-                manager.updateGlow()
-                val focus = checkNotNull(manager.acceptedFocusSource())
-                assertEquals(true to Color(0xFFA659), focus.enabled to focus.color)
-            }
-        } finally {
-            unmockkObject(AccentResolver)
-            unmockkStatic(::resolveActiveProject)
+        every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+        withContext(Dispatchers.EDT) {
+            manager.updateGlow()
+            val focus = checkNotNull(manager.acceptedFocusSource())
+            assertEquals(nativeFocus, focus)
         }
     }
 

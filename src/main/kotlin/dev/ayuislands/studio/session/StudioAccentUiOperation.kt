@@ -29,17 +29,17 @@ import dev.ayuislands.studio.persistence.PreparedToken
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.theme.EditorSchemeOverrides
 import dev.ayuislands.theme.EditorSchemeOwner
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.awt.Color
 import java.util.Locale
+import kotlin.coroutines.CoroutineContext
 
 internal fun Color.studioAccentHex(): String = "%02X%02X%02X".format(Locale.ROOT, red, green, blue)
 
 /** Retains the existing native UI-defaults owner until the outer Accent transaction settles. */
 internal class StudioAccentUiOperation private constructor(
     private val defaultsWrites: List<PreparedOverride>,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeDispatcher: CoroutineContext,
     prepared: List<PortableReceipt>,
 ) : StudioOwnerOperation {
     override var receipts: StudioList<PortableReceipt> = StudioList(prepared)
@@ -115,16 +115,16 @@ internal class StudioAccentUiOperation private constructor(
         private const val UI_DEFAULTS = "accent-ui-defaults"
 
         suspend fun capture(
-            observeInput: () -> AccentUiInput,
+            observeInput: () -> AccentUiInput?,
             observeProcess: () -> StudioProcess,
             transactionId: String,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeDispatcher: CoroutineContext,
             owner: UiDefaultsOwnership,
         ): StudioAccentUiOperation? {
             val writes =
                 withContext(nativeDispatcher) {
                     val target = UiDefaultsTarget()
-                    val palette = accentUiPalette(observeInput())
+                    val palette = observeInput()?.let(::accentUiPalette).orEmpty()
                     AccentUiKeys.colors.sortedBy(palette::containsKey).mapNotNull { key ->
                         val color = palette[key]?.let { JBColor(Color(it, true), Color(it, true)) }
                         val requested = if (key in palette) UiOverrideValue(color) else null
@@ -225,10 +225,15 @@ internal class StudioAccentUiOperation private constructor(
     }
 }
 
+internal class StudioAccentObservation(
+    val palette: AccentUiInput?,
+    val isCurrent: () -> Boolean = { true },
+)
+
 /** Captures the Accent input used by the Swing, editor, and integration effects owned by Apply. */
 internal fun StudioApplyLeases.withAccent(
-    nativeDispatcher: CoroutineDispatcher,
-    observeInput: (AcceptancePlan.Commit) -> AccentUiInput,
+    nativeDispatcher: CoroutineContext,
+    observeInput: suspend (AcceptancePlan.Commit) -> StudioAccentObservation,
     defaultsOwner: UiDefaultsOwnership = uiDefaultsOwner,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
     editorSchemes: StudioEditorSchemes? = null,
@@ -239,18 +244,26 @@ internal fun StudioApplyLeases.withAccent(
             val delegate = acquireDelegate()
             object : StudioApplyLease by delegate {
                 private var editor: StudioEditorSchemeOperation? = null
+                private var observation: StudioAccentObservation? = null
                 private var indentRainbow: StudioIndentRainbowCapture? = null
                 private var codeGlance: StudioCodeGlanceCapture? = null
 
                 override suspend fun qualifies(): Boolean =
                     delegate.qualifies() &&
+                        withContext(nativeDispatcher) { observation?.isCurrent?.invoke() != false } &&
                         editor?.qualifies() != false &&
                         indentRainbow?.qualifies() != false &&
                         codeGlance?.qualifies() != false
 
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.ACCENT) return delegate.capture(owner)
-                    val input = withContext(nativeDispatcher) { observeInput(plan) }
+                    val input =
+                        withContext(nativeDispatcher) {
+                            val observed = observeInput(plan)
+                            check(observed.isCurrent()) { "IDE focus, theme, or licence changed during Accent Apply" }
+                            observation = observed
+                            observed.palette
+                        }
                     val transactionId = plan.document.header.transactionId
                     val process by lazy { observeProcess().getOrThrow() }
                     val defaults =
@@ -268,10 +281,17 @@ internal fun StudioApplyLeases.withAccent(
                                 transactionId,
                                 nativeDispatcher,
                                 it,
-                            ) { scheme -> prepareAccentEditorPalette(scheme, input) }
+                            ) { scheme ->
+                                if (input == null) {
+                                    EditorSchemeOverrides.Recovery.prepareRestore(scheme, EditorSchemeOwner.AlwaysOn)
+                                } else {
+                                    prepareAccentEditorPalette(scheme, input)
+                                }
+                            }
                         }
-                    indentRainbow = StudioIndentRainbowCapture.capture(plan, input, nativeDispatcher) { process }
-                    codeGlance = StudioCodeGlanceCapture.capture(plan, input, nativeDispatcher) { process }
+                    val accentHex = input?.accent?.studioAccentHex()
+                    indentRainbow = StudioIndentRainbowCapture.capture(plan, accentHex, nativeDispatcher) { process }
+                    codeGlance = StudioCodeGlanceCapture.capture(plan, accentHex, nativeDispatcher) { process }
                     return composeAccent(defaults, editor)
                         .withIndependentRollback(indentRainbow?.operation)
                         .withIndependentRollback(codeGlance?.operation)

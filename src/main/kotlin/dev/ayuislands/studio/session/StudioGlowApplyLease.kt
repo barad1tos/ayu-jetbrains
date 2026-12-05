@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
@@ -32,6 +34,7 @@ internal class StudioGlowApplyLease(
         val scope: Scope,
         val paneOwner: StudioTarget? = null,
         val focusOwner: StudioTarget? = null,
+        val focusAccentSource: ((AccentContext) -> AccentHex?)? = null,
     )
 
     enum class Scope { PANES_AND_FOCUS, FOCUS_ONLY }

@@ -118,6 +118,7 @@ import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
+import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioAccentUiOperation
 import dev.ayuislands.studio.session.StudioApplyCoordinator
@@ -3402,7 +3403,7 @@ internal object StudioAccentSettingsScenarios {
                         val variant = checkNotNull(AyuVariant.fromThemeName(activeTheme.name))
                         val input = accentInput(plan.document, null, plan.target, variant)
                         val policy = uiPolicy
-                        if (policy == null) input else input.copy(policy = policy)
+                        StudioAccentObservation(if (policy == null) input else input.copy(policy = policy))
                     },
                     defaultsOwner = defaultsOwner,
                     observeProcess = { observeProcess() },

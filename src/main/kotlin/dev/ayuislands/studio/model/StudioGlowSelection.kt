@@ -5,6 +5,7 @@ internal data class StudioGlowSelection(
     val fields: StudioList<FieldAddress> = StudioList(emptyList()),
     val dependencies: StudioList<GlowDependency> = StudioList(emptyList()),
     val shouldReclassifyLanguage: Boolean = false,
+    val affectsPeerAccents: Boolean = false,
 ) {
     fun selectedSettingKeys(): Set<LegacyFieldKey> =
         fields

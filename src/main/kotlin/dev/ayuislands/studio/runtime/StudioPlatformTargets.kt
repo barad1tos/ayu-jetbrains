@@ -55,9 +55,16 @@ internal class StudioPlatformTargets(
             project.getUserData(PROJECT_GENERATION) == generation &&
             openProjects().any { it === project }
 
+    @RequiresEdt
+    fun isFocused(project: Project?): Boolean = focusedProject() === project
+
     suspend fun observe(target: StudioTarget): TargetObservation =
         when (target) {
-            StudioTarget.Global -> TargetObservation(target, NO_PROJECT_GENERATION, TargetPresence.ACTIVE)
+            StudioTarget.Global ->
+                withContext(nativeContext ?: Dispatchers.EDT) {
+                    val presence = if (isFocused(null)) TargetPresence.ACTIVE else TargetPresence.INACTIVE
+                    TargetObservation(target, NO_PROJECT_GENERATION, presence)
+                }
             is StudioTarget.Project -> observeProject(target)
         }
 
@@ -69,7 +76,7 @@ internal class StudioPlatformTargets(
             if (project.isDisposed || openProjects().none { it === project }) {
                 unavailable
             } else {
-                val presence = if (focusedProject() === project) TargetPresence.ACTIVE else TargetPresence.INACTIVE
+                val presence = if (isFocused(project)) TargetPresence.ACTIVE else TargetPresence.INACTIVE
                 TargetObservation(target, generation(project), presence)
             }
         }

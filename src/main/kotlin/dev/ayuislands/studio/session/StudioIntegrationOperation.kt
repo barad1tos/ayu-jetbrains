@@ -10,12 +10,12 @@ import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy.isTerminal
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /** The vendor access retained for a single target, with no preference or journal writes. */
 internal class StudioIntegrationTarget<Part, Snapshot>(
-    val dispatcher: CoroutineDispatcher,
+    val dispatcher: CoroutineContext,
     val isCurrent: () -> Boolean,
     val read: () -> Snapshot,
     val write: (Part, Snapshot) -> Unit,
@@ -198,7 +198,7 @@ internal class StudioIntegrationReceipts<Part : Enum<Part>>(
         receipts: List<PortableReceipt>,
         transaction: String,
         currentProcess: StudioProcess?,
-        dispatcher: CoroutineDispatcher,
+        dispatcher: CoroutineContext,
         resolve: (List<PortableReceipt>) -> StudioOwnerOperation?,
     ): StudioOwnerOperation {
         val fields = receipts.map { it.identity.field }
@@ -245,7 +245,7 @@ internal class StudioIntegrationReceipts<Part : Enum<Part>>(
 
 private class RestartedIntegration(
     initial: StudioList<PortableReceipt>,
-    private val dispatcher: CoroutineDispatcher,
+    private val dispatcher: CoroutineContext,
     private val resolve: (List<PortableReceipt>) -> StudioOwnerOperation?,
 ) : StudioOwnerOperation {
     override var receipts = initial
