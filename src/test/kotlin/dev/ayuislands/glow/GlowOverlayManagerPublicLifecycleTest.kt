@@ -149,6 +149,11 @@ class GlowOverlayManagerPublicLifecycleTest {
                 peer.updateGlow()
                 assertTrue(fixture.overlays().isEmpty())
                 assertFocusAppearance(field, focus)
+
+                every { LicenseChecker.isLicensedOrGrace() } returns false
+                peer.updateGlow()
+                assertFalse(field.border is GlowFocusBorder)
+                assertTrue(field.focusListeners.none { it is GlowFocusListener })
             } finally {
                 unmockkStatic(Window::class)
             }
@@ -346,6 +351,74 @@ class GlowOverlayManagerPublicLifecycleTest {
             }
         } finally {
             unmockkConstructor(GlowAnimator::class)
+        }
+    }
+
+    @Test
+    fun `accepted license loss removes panes even when the legacy license is valid`() {
+        assertPaneRemoval { it.copy(isLicensed = { false }) }
+    }
+
+    @Test
+    fun `accepted external opt out removes panes even when legacy settings allow them`() {
+        assertPaneRemoval(legacyOptedIn = false) { it.copy(externalAllowed = false) }
+    }
+
+    @Test
+    fun `refresh uses a single accepted Glow input`() {
+        environment.onEdt {
+            val fixture = environment.hostFixture()
+            val manager = environment.createManager(fixture)
+            manager.initialize()
+            environment.drainUiCallbacks()
+            val pane = fixture.singleOverlay()
+            val settings =
+                loadGlowSettings(environment.state, GlowPreset.WHISPER.name, GlowIsland.entries.map(GlowIsland::id))
+            val disabled = GlowRuntimeInput(settings.copy(enabled = false), externalAllowed = false) { true }
+            val enabled =
+                GlowRuntimeInput(settings, externalAllowed = false) {
+                    manager.acceptedGlowSource = { disabled }
+                    true
+                }
+            manager.acceptedGlowSource = { enabled }
+
+            manager.updateGlow()
+            assertSame(pane, fixture.overlays().singleOrNull())
+
+            manager.updateGlow()
+            assertNull(pane.parent)
+        }
+    }
+
+    private fun assertPaneRemoval(
+        legacyOptedIn: Boolean = true,
+        disallow: (GlowRuntimeInput) -> GlowRuntimeInput,
+    ) {
+        environment.onEdt {
+            every { AyuVariant.detect() } returns null
+            environment.state.externalThemeEnhancementsEnabled = legacyOptedIn
+            environment.state.externalThemeGlowEnabled = true
+            val settings =
+                loadGlowSettings(environment.state, GlowPreset.WHISPER.name, GlowIsland.entries.map(GlowIsland::id))
+            val allowed = GlowRuntimeInput(settings, externalAllowed = true, isLicensed = { true })
+            var accepted = allowed
+            val fixture = environment.hostFixture()
+            val manager = environment.createManager(fixture)
+            manager.acceptedGlowSource = { accepted }
+            manager.initialize()
+            environment.drainUiCallbacks()
+            assertEquals(1, fixture.overlays().size, "Accepted eligibility should permit the overlay")
+            val pane = fixture.singleOverlay()
+
+            environment.state.externalThemeEnhancementsEnabled = true
+            val savedPreferences = environment.stateXml()
+            accepted = disallow(allowed)
+            manager.updateGlow()
+            assertNull(pane.parent)
+            environment.publishSetLayout()
+            environment.drainUiCallbacks()
+            assertTrue(fixture.overlays().isEmpty())
+            assertEquals(savedPreferences, environment.stateXml())
         }
     }
 

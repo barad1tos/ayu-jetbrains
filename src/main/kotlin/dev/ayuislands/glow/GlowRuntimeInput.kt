@@ -23,17 +23,16 @@ internal class GlowRuntimeSource(
     @Volatile
     var readAccepted: () -> GlowRuntimeInput? = { null }
 
-    fun isLicensed(): Boolean = readAccepted()?.isLicensed?.invoke() ?: LicenseChecker.isLicensedOrGrace()
+    fun isLicensed(accepted: GlowRuntimeInput?): Boolean =
+        accepted?.isLicensed?.invoke() ?: LicenseChecker.isLicensedOrGrace()
 
-    fun context(): AccentContext? {
-        val accepted = readAccepted() ?: return AccentContext.detect()
+    fun context(accepted: GlowRuntimeInput?): AccentContext? {
+        if (accepted == null) return AccentContext.detect()
         return AccentContext.detect { accepted.externalAllowed }
     }
 
-    fun render(): GlowRenderInput {
-        readAccepted()?.let { accepted ->
-            return GlowRenderInput(accepted.settings, accepted.externalAllowed)
-        }
+    fun render(accepted: GlowRuntimeInput? = readAccepted()): GlowRenderInput {
+        if (accepted != null) return GlowRenderInput(accepted.settings, accepted.externalAllowed)
         val legacy = legacyState()
         val settings = loadGlowSettings(legacy, legacy.glowPreset ?: GlowPreset.WHISPER.name, islandIds)
         return GlowRenderInput(settings, legacy.isExternalGlowAllowed(), cachedAccent = legacy.trustedCachedAccent())

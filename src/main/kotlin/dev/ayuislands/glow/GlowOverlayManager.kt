@@ -341,15 +341,16 @@ class GlowOverlayManager(
 
     fun initialize() {
         if (!updates.admit()) return
-        if (!runtime.isLicensed()) return
+        val accepted = runtime.readAccepted()
+        if (!runtime.isLicensed(accepted)) return
 
-        val render = runtime.render()
+        val render = runtime.render(accepted)
         if (!render.settings.enabled) {
             log.info("Glow disabled, skipping overlay initialization")
             return
         }
 
-        val context = runtime.context()
+        val context = runtime.context(accepted)
         if (context == null) {
             log.info("No accent context detected, skipping glow initialization")
             return
@@ -368,6 +369,10 @@ class GlowOverlayManager(
             log.info("GlowOverlayManager re-initialized for project: ${project.name}")
             return
         }
+        connect()
+    }
+
+    private fun connect() {
         messageBusConnected = true
 
         subscribeToMessageBus()
@@ -379,7 +384,12 @@ class GlowOverlayManager(
             }
         }
 
-        installFocusTracker()
+        if (!disposed) {
+            focusChangeListener = PropertyChangeListener { updates.queue { refreshActiveGlow() } }
+            KeyboardFocusManager
+                .getCurrentKeyboardFocusManager()
+                .addPropertyChangeListener("permanentFocusOwner", focusChangeListener)
+        }
         updates.queue {
             attachVisibleToolWindowOverlays()
             attachEditorOverlayIfNeeded()
@@ -454,15 +464,6 @@ class GlowOverlayManager(
             )
     }
 
-    private fun installFocusTracker() {
-        if (disposed) return
-        focusChangeListener =
-            PropertyChangeListener { updates.queue { refreshActiveGlow() } }
-        KeyboardFocusManager
-            .getCurrentKeyboardFocusManager()
-            .addPropertyChangeListener("permanentFocusOwner", focusChangeListener)
-    }
-
     private fun refreshActiveGlow() {
         val focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().permanentFocusOwner
         val newActiveId =
@@ -484,11 +485,13 @@ class GlowOverlayManager(
     }
 
     private fun initializeFocusRingGlow() {
+        val accepted = runtime.readAccepted()
+        if (!runtime.isLicensed(accepted)) return
         acceptedFocusSource()?.let { focus ->
             if (focus.enabled) focusRingManager.initializeFocusRingGlow(focus.color, focus.style, focus.intensity)
             return
         }
-        val render = runtime.render()
+        val render = runtime.render(accepted)
         val settings = render.settings
         if (!settings.focusRing) return
 
@@ -497,7 +500,7 @@ class GlowOverlayManager(
         // "focus ring glow stopped working after theme tweak" hands us logs
         // with no breadcrumb of which guard fired.
         val context =
-            runtime.context() ?: run {
+            runtime.context(accepted) ?: run {
                 log.debug("AccentContext.detect() returned null in initializeFocusRingGlow, skipping focus-ring glow")
                 return
             }
@@ -584,10 +587,12 @@ class GlowOverlayManager(
         host: JComponent,
         isEditorOverlay: Boolean = false,
     ) {
-        if (disposed || !runtime.isLicensed()) return
+        if (disposed) return
+        val accepted = runtime.readAccepted()
+        if (!runtime.isLicensed(accepted)) return
         if (overlays.containsKey(id)) return
         if (host.width == 0 || host.height == 0) return
-        val render = runtime.render()
+        val render = runtime.render(accepted)
         val settings = render.settings
         if (!settings.enabled) return
 
@@ -598,7 +603,7 @@ class GlowOverlayManager(
         // (tool-window state change, editor selection); a silent skip when no accent
         // context is active leaves the overlay un-attached without any trace in idea.log.
         val context =
-            runtime.context() ?: run {
+            runtime.context(accepted) ?: run {
                 log.debug("AccentContext.detect() returned null in attachOverlay($id), skipping overlay attach")
                 return
             }
@@ -781,25 +786,26 @@ class GlowOverlayManager(
 
     fun updateGlow(appliedAccent: AccentHex? = null) {
         if (!updates.admit()) return
-        val acceptedFocus = acceptedFocusSource()
-        if (!runtime.isLicensed()) {
-            removeOverlays(acceptedFocus)
+        val accepted = runtime.readAccepted()
+        if (!runtime.isLicensed(accepted)) {
+            removeOverlays()
             return
         }
-        val context = runtime.context()
+        val acceptedFocus = acceptedFocusSource()
+        val context = runtime.context(accepted)
         if (context == null) {
             removeOverlays(acceptedFocus)
             return
         }
 
-        val render = runtime.render()
+        val render = runtime.render(accepted)
         val settings = render.settings
         if (!settings.enabled || (context == AccentContext.External && !render.externalAllowed)) {
             removeOverlays(acceptedFocus)
             return
         }
         if (!messageBusConnected) {
-            initialize()
+            connect()
         }
         if (overlays.isEmpty()) {
             updates.queue {
