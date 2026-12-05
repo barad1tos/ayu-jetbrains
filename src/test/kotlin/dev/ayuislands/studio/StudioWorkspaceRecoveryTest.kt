@@ -492,9 +492,9 @@ class StudioWorkspaceRecoveryTest {
                         acquire = { error("Recovery must not acquire an Apply lease") },
                         recover = { _, _ -> null },
                     ).withWorkspaceEffects(
-                        nativeDispatcher = edt,
+                        nativeContext = edt,
                         observeTargets = { error("Recovery must not observe open projects") },
-                        isLicensed = { error("Recovery must not check the current license") },
+                        observeEntitlement = { error("Recovery must not check the current license") },
                         observeProcess = {
                             current?.let { Result.success(it) }
                                 ?: Result.failure(IllegalStateException("Process unavailable"))

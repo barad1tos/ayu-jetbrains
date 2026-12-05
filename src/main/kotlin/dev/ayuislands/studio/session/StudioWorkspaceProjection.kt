@@ -15,12 +15,18 @@ internal fun WorkspaceSurface.includesWidthField(name: String): Boolean =
 
 /** Selected native inputs are independent of the complete, unchanged Workspace preference record. */
 internal data class StudioWorkspaceSelection(
+    val requested: WorkspaceSettings,
     val settings: WorkspaceSettings,
     val addresses: StudioList<FieldAddress>,
     val toggles: Set<WorkspaceToggle>,
     val widths: Set<WorkspaceSurface>,
     val isCommitRendererSelected: Boolean,
-)
+) {
+    val updatesEditorVisibility: Boolean
+        get() =
+            WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR in toggles ||
+                WorkspaceToggle.EDITOR_HORIZONTAL_SCROLLBAR in toggles
+}
 
 /** Projects Workspace effects from selected fields without changing the saved preferences. */
 internal object StudioWorkspaceProjection {
@@ -48,6 +54,7 @@ internal object StudioWorkspaceProjection {
         val names = edited.map { it.field.name }.toSet()
         val requested = StudioWorkspaceEditing.settings(fields)
         return StudioWorkspaceSelection(
+            requested,
             if (isLicensed) requested else inactive(requested),
             StudioList(edited),
             WorkspaceToggle.entries.filter { it.field in names }.toSet(),

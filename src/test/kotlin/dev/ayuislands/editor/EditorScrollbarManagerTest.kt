@@ -4,6 +4,7 @@ import com.intellij.ide.projectView.ProjectView
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.event.EditorFactoryEvent
 import com.intellij.openapi.editor.event.EditorFactoryListener
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.project.Project
@@ -17,6 +18,7 @@ import com.intellij.ui.content.ContentManager
 import com.intellij.util.messages.MessageBusConnection
 import dev.ayuislands.accent.AccentApplyPlanRunner
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootFilteringRenderer
 import dev.ayuislands.projectview.RootPathLease
@@ -938,7 +940,7 @@ class EditorScrollbarManagerTest {
                     }
                 every { editorFactory.allEditors } returns arrayOf(editorEx, openedEditor)
                 val event =
-                    mockk<com.intellij.openapi.editor.event.EditorFactoryEvent> {
+                    mockk<EditorFactoryEvent> {
                         every { editor } returns openedEditor
                     }
                 listenerSlot.captured.editorCreated(event)
@@ -978,7 +980,7 @@ class EditorScrollbarManagerTest {
                         every { scrollPane } returns openedPane
                     }
                 val event =
-                    mockk<com.intellij.openapi.editor.event.EditorFactoryEvent> {
+                    mockk<EditorFactoryEvent> {
                         every { editor } returns openedEditor
                     }
                 val openedVertical = ScrollbarObservation(openedPane.verticalScrollBar)
@@ -1138,7 +1140,7 @@ class EditorScrollbarManagerTest {
                 ).withWorkspaceEffects(
                     nativeDispatcher,
                     observeTargets = { error("The scrollbar targets must remain unobserved") },
-                    isLicensed = { true },
+                    observeEntitlement = { LicenseEntitlement.LICENSED },
                     observeProcess = { error("The process must remain unobserved") },
                 )
 
@@ -1293,7 +1295,7 @@ class EditorScrollbarManagerTest {
             StudioApplyLeases(acquire = { upstream }, recover = { _, _ -> null }).withWorkspaceEffects(
                 edt,
                 observeTargets = { targets },
-                isLicensed = { error("Entitlement reconciliation uses the qualified observation") },
+                observeEntitlement = { error("Entitlement reconciliation uses the qualified observation") },
                 observeProcess = { Result.success(StudioProcess(21, Instant.EPOCH)) },
             )
         return StudioApplyCoordinator(
@@ -1420,7 +1422,7 @@ class EditorScrollbarManagerTest {
                             assertTrue(SwingUtilities.isEventDispatchThread())
                             StudioWorkspaceOperation.Targets(listOf(manager), listOfNotNull(projectManager))
                         },
-                        isLicensed = { true },
+                        observeEntitlement = { LicenseEntitlement.LICENSED },
                     ).acquire(applyPlan)
             var nativeAttempts = 0
             val applied =
@@ -1710,12 +1712,41 @@ class EditorScrollbarManagerTest {
     }
 
     @Test
+    fun `legacy Apply replaces accepted scrollbar visibility for current and new editors`() {
+        SwingUtilities.invokeAndWait {
+            val original = Dimension(scrollPane.verticalScrollBar.preferredSize)
+            val manager = createManager()
+            try {
+                manager.acceptVisibility(hideVertical = true, hideHorizontal = null, confirmedLicense = null)
+                manager.apply()
+                assertEquals(Dimension(), scrollPane.verticalScrollBar.preferredSize)
+
+                realState.hideEditorVScrollbar = false
+                manager.applyLegacySettings()
+                assertEquals(original, scrollPane.verticalScrollBar.preferredSize)
+
+                val newPane = JScrollPane()
+                val newSize = Dimension(newPane.verticalScrollBar.preferredSize)
+                val newEditor =
+                    mockk<EditorEx>(relaxed = true) {
+                        every { this@mockk.project } returns this@EditorScrollbarManagerTest.project
+                        every { this@mockk.scrollPane } returns newPane
+                    }
+                listenerSlot.captured.editorCreated(EditorFactoryEvent(editorFactory, newEditor))
+                assertEquals(newSize, newPane.verticalScrollBar.preferredSize)
+            } finally {
+                manager.dispose()
+            }
+        }
+    }
+
+    @Test
     fun `editorCreated listener applies to new editors when licensed`() {
         realState.hideEditorVScrollbar = true
         createManager()
 
         val event =
-            mockk<com.intellij.openapi.editor.event.EditorFactoryEvent>(relaxed = true) {
+            mockk<EditorFactoryEvent>(relaxed = true) {
                 every { editor } returns editorEx
             }
         listenerSlot.captured.editorCreated(event)
@@ -1732,7 +1763,7 @@ class EditorScrollbarManagerTest {
         createManager()
 
         val event =
-            mockk<com.intellij.openapi.editor.event.EditorFactoryEvent>(relaxed = true) {
+            mockk<EditorFactoryEvent>(relaxed = true) {
                 every { editor } returns editorEx
             }
         listenerSlot.captured.editorCreated(event)
@@ -1755,7 +1786,7 @@ class EditorScrollbarManagerTest {
         createManager()
 
         val event =
-            mockk<com.intellij.openapi.editor.event.EditorFactoryEvent>(relaxed = true) {
+            mockk<EditorFactoryEvent>(relaxed = true) {
                 every { editor } returns otherEditor
             }
         listenerSlot.captured.editorCreated(event)

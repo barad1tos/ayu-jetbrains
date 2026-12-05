@@ -16,6 +16,7 @@ import com.intellij.ui.content.ContentManager
 import com.intellij.util.messages.MessageBus
 import com.intellij.util.messages.MessageBusConnection
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.CommitPathDisplayMode
@@ -909,11 +910,11 @@ class CommitPanelAutoFitManagerTest {
                 val leases =
                     StudioApplyLeases(acquire = { baseLease }, recover = { _, _ -> null })
                         .withWorkspaceEffects(
-                            nativeDispatcher = dispatcher,
+                            nativeContext = dispatcher,
                             observeTargets = {
                                 StudioWorkspaceOperation.Targets(emptyList(), emptyList(), commits = listOf(manager))
                             },
-                            isLicensed = { true },
+                            observeEntitlement = { LicenseEntitlement.LICENSED },
                             observeProcess = { Result.success(StudioProcess(21, Instant.ofEpochSecond(100))) },
                         )
                 try {

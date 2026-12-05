@@ -38,6 +38,7 @@ class EditorScrollbarManager(
     /** Scroll panes whose scrollbars have been patched, so we can restore them. */
     private val patchedScrollPanes = WeakHashMap<JScrollPane, PatchedState>()
     private var held: Checkpoint? = null
+    private var acceptedVisibility: Visibility? = null
     private var disposed = false
     private val isAlive: Boolean get() = !disposed && !project.isDisposed
 
@@ -79,14 +80,14 @@ class EditorScrollbarManager(
         val pending = held
         if (pending != null) {
             pending.defer(editor)
-        } else if (LicenseChecker.isLicensedOrGrace()) {
+        } else if (isVisibilityLicensed()) {
             applyToEditor(editor)
         }
     }
 
     fun apply() {
         if (held != null || !isAlive) return
-        val licensed = LicenseChecker.isLicensedOrGrace()
+        val licensed = isVisibilityLicensed()
         for (editor in editors()) {
             if (licensed) {
                 applyToEditor(editor)
@@ -103,9 +104,7 @@ class EditorScrollbarManager(
 
     private fun applyToEditor(editor: EditorEx) {
         val scrollPane = editor.scrollPane
-        val state = AyuIslandsSettings.getInstance().state
-        val hideVertical = state.hideEditorVScrollbar
-        val hideHorizontal = state.hideEditorHScrollbar
+        val (hideVertical, hideHorizontal) = visibility()
 
         if (!hideVertical && !hideHorizontal) {
             restoreEditor(scrollPane)
@@ -118,6 +117,46 @@ class EditorScrollbarManager(
         if (patched.isEmpty()) patchedScrollPanes.remove(scrollPane)
         scrollPane.revalidate()
     }
+
+    internal fun acceptVisibility(
+        hideVertical: Boolean?,
+        hideHorizontal: Boolean?,
+        confirmedLicense: Boolean?,
+    ) {
+        checkEdt()
+        if (isAlive) {
+            val previous = acceptedVisibility
+            acceptedVisibility =
+                Visibility(
+                    hideVertical ?: previous?.hideVertical,
+                    hideHorizontal ?: previous?.hideHorizontal,
+                    confirmedLicense,
+                )
+        }
+    }
+
+    internal fun applyLegacySettings() {
+        acceptedVisibility = null
+        apply()
+    }
+
+    private fun isVisibilityLicensed(): Boolean =
+        acceptedVisibility?.confirmedLicense ?: LicenseChecker.isLicensedOrGrace()
+
+    private fun visibility(): Pair<Boolean, Boolean> {
+        val accepted = acceptedVisibility
+        val vertical = accepted?.hideVertical
+        val horizontal = accepted?.hideHorizontal
+        if (vertical != null && horizontal != null) return vertical to horizontal
+        val state = AyuIslandsSettings.getInstance().state
+        return (vertical ?: state.hideEditorVScrollbar) to (horizontal ?: state.hideEditorHScrollbar)
+    }
+
+    private data class Visibility(
+        val hideVertical: Boolean?,
+        val hideHorizontal: Boolean?,
+        val confirmedLicense: Boolean?,
+    )
 
     private fun applyAxis(
         bar: JScrollBar,
