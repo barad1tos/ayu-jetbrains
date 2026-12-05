@@ -35,8 +35,8 @@ import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.toolwindow.DockedWidthOwner
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 private val editorScrollbarFields = listOf(WorkspaceNativeField.EDITOR_SIZE, WorkspaceNativeField.EDITOR_BASELINE)
 private val projectScrollbarFields =
@@ -53,7 +53,7 @@ private val supportedToggleFields =
 internal class StudioWorkspaceOperation private constructor(
     private val checkpoints: List<WorkspaceCheckpoint>,
     private val tokens: StudioNativeTokens,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     captured: List<PortableReceipt>,
 ) : StudioOwnerOperation {
     override var receipts: StudioList<PortableReceipt> = StudioList(captured)
@@ -67,10 +67,10 @@ internal class StudioWorkspaceOperation private constructor(
     )
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             try {
                 for (checkpoint in checkpoints) {
-                    val applied = checkpoint.apply { write -> writes.execute(nativeDispatcher, write) }
+                    val applied = checkpoint.apply { write -> writes.execute(nativeContext, write) }
                     if (!applied) return@withContext false
                 }
                 true
@@ -80,7 +80,7 @@ internal class StudioWorkspaceOperation private constructor(
         }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             try {
                 var failure: Throwable? = null
                 for (checkpoint in checkpoints.asReversed()) {
@@ -101,7 +101,7 @@ internal class StudioWorkspaceOperation private constructor(
         }
 
     override suspend fun accept() =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             checkpoints.forEach(WorkspaceCheckpoint::commit)
             checkpoints.forEach { it.native.releaseResources() }
         }
@@ -443,7 +443,7 @@ internal class StudioWorkspaceOperation private constructor(
             targets: Targets,
             selection: StudioWorkspaceSelection,
             context: ReceiptContext,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             confirmedLicense: Boolean?,
         ): StudioOwnerOperation? {
             val vertical = selected(selection, WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR)
@@ -451,7 +451,7 @@ internal class StudioWorkspaceOperation private constructor(
             val projectHorizontal = selected(selection, WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR)
             val hideRoot = selected(selection, WorkspaceToggle.PROJECT_ROOT_PATH)
             val hasEditorSelection = vertical != null || horizontal != null
-            return withContext(nativeDispatcher) {
+            return withContext(nativeContext) {
                 val editors =
                     if (!hasEditorSelection) {
                         emptyList()
@@ -481,7 +481,7 @@ internal class StudioWorkspaceOperation private constructor(
                     }
                 if (checkpoints.isEmpty()) return@withContext null
                 val captured = checkpoints.flatMap { it.evidence(context) }
-                StudioWorkspaceOperation(checkpoints, context.tokens, nativeDispatcher, captured)
+                StudioWorkspaceOperation(checkpoints, context.tokens, nativeContext, captured)
             }
         }
 
@@ -553,39 +553,49 @@ internal class StudioWorkspaceOperation private constructor(
 
 /** Places native checkpoints behind Workspace Apply and qualifies recovery from their receipts. */
 internal fun StudioApplyLeases.withWorkspaceEffects(
-    nativeDispatcher: CoroutineDispatcher,
+    nativeContext: CoroutineContext,
     observeTargets: (AcceptancePlan.Commit) -> StudioWorkspaceOperation.Targets,
-    isLicensed: () -> Boolean,
+    observeEntitlement: () -> LicenseEntitlement,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
     restoreRootPath: (RootPathRecoveryPlan) -> Boolean = ProjectViewScrollbarManager::restoreRootPath,
 ): StudioApplyLeases =
     bindNativeOwner(
         EffectOwner.WORKSPACE,
         acquireOwner = { plan, acquireDelegate ->
-            val confirmedLicense =
+            val confirmed =
                 if (plan.trigger == AcceptanceTrigger.ENTITLEMENT_CHANGE) {
-                    plan.document.runtime.confirmedEntitlement() == LicenseEntitlement.LICENSED
+                    plan.document.runtime.confirmedEntitlement()
                 } else {
                     null
                 }
-            val licensed = confirmedLicense ?: isLicensed()
+            val entitlement = confirmed ?: withContext(nativeContext) { observeEntitlement() }
+            val confirmedLicense = confirmed?.let { it == LicenseEntitlement.LICENSED }
             val selection =
-                StudioWorkspaceProjection.resolve(plan.document.shared.workspace, plan.route.workspace, licensed)
+                StudioWorkspaceProjection.resolve(
+                    plan.document.shared.workspace,
+                    plan.route.workspace,
+                    entitlement == LicenseEntitlement.LICENSED,
+                )
             check(selection.addresses.all { isSupportedField(it.field.name) }) {
                 "Workspace Apply requires another native effect"
             }
             val process = observeProcess().getOrThrow()
             val delegate = acquireDelegate()
             object : StudioApplyLease by delegate {
+                override suspend fun qualifies(): Boolean =
+                    entitlement != LicenseEntitlement.UNKNOWN &&
+                        delegate.qualifies() &&
+                        (confirmed != null || withContext(nativeContext) { observeEntitlement() == entitlement })
+
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.WORKSPACE) return delegate.capture(owner)
-                    val targets = withContext(nativeDispatcher) { observeTargets(plan) }
+                    val targets = withContext(nativeContext) { observeTargets(plan) }
                     val context = StudioWorkspaceOperation.ReceiptContext(plan.document.header.transactionId, process)
                     return StudioWorkspaceOperation.capture(
                         targets,
                         selection,
                         context,
-                        nativeDispatcher,
+                        nativeContext,
                         confirmedLicense,
                     )
                 }
@@ -602,7 +612,7 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
                         } else {
                             StudioWorkspaceEditing.settings(accepted.shared.workspace)
                         }
-                    withContext(nativeDispatcher) {
+                    withContext(nativeContext) {
                         val targets = observeTargets(plan)
                         targets.acceptWidths(selection.widths, settings, confirmedLicense)
                         if (visibilitySelected) {
@@ -617,7 +627,7 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
                 journal.token,
                 receipts,
                 observeProcess().getOrNull(),
-                nativeDispatcher,
+                nativeContext,
                 restoreRootPath,
             )
         },

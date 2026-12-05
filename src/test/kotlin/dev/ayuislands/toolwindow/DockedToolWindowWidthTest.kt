@@ -13,6 +13,7 @@ import com.intellij.util.messages.MessageBus
 import dev.ayuislands.commitpanel.CommitPanelAutoFitManager
 import dev.ayuislands.gitpanel.GitPanelAutoFitManager
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootPathLease
 import dev.ayuislands.settings.AyuIslandsSettings
@@ -405,9 +406,9 @@ class DockedToolWindowWidthTest {
             val baseLease = mockk<StudioApplyLease>(relaxUnitFun = true)
             val leases =
                 StudioApplyLeases(acquire = { baseLease }, recover = { _, _ -> null }).withWorkspaceEffects(
-                    nativeDispatcher = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher(),
+                    nativeContext = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher(),
                     observeTargets = { targets },
-                    isLicensed = { true },
+                    observeEntitlement = { LicenseEntitlement.LICENSED },
                     observeProcess = { Result.success(StudioProcess(521, Instant.EPOCH)) },
                 )
             leases.acquire(plan).release(null)
@@ -497,9 +498,9 @@ class DockedToolWindowWidthTest {
             val baseLease = mockk<StudioApplyLease>()
             val leases =
                 StudioApplyLeases(acquire = { baseLease }, recover = { _, _ -> null }).withWorkspaceEffects(
-                    nativeDispatcher = edt,
+                    nativeContext = edt,
                     observeTargets = { targets },
-                    isLicensed = { true },
+                    observeEntitlement = { LicenseEntitlement.LICENSED },
                     observeProcess = { Result.success(StudioProcess(521, Instant.EPOCH)) },
                 )
             val applyPlan =

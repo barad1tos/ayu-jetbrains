@@ -910,7 +910,7 @@ class StudioApplyRestartTest {
         leases.withWorkspaceEffects(
             dispatcher,
             observeTargets = { error("Recovery must not observe live scrollbars") },
-            isLicensed = { error("Recovery must not check the current license") },
+            observeEntitlement = { error("Recovery must not check the current license") },
             observeProcess = { Result.success(observeProcess()) },
         )
 

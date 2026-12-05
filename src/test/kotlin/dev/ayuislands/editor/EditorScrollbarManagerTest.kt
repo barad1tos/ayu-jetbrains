@@ -17,6 +17,7 @@ import com.intellij.ui.content.ContentManager
 import com.intellij.util.messages.MessageBusConnection
 import dev.ayuislands.accent.AccentApplyPlanRunner
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootFilteringRenderer
 import dev.ayuislands.projectview.RootPathLease
@@ -1138,7 +1139,7 @@ class EditorScrollbarManagerTest {
                 ).withWorkspaceEffects(
                     nativeDispatcher,
                     observeTargets = { error("The scrollbar targets must remain unobserved") },
-                    isLicensed = { true },
+                    observeEntitlement = { LicenseEntitlement.LICENSED },
                     observeProcess = { error("The process must remain unobserved") },
                 )
 
@@ -1293,7 +1294,7 @@ class EditorScrollbarManagerTest {
             StudioApplyLeases(acquire = { upstream }, recover = { _, _ -> null }).withWorkspaceEffects(
                 edt,
                 observeTargets = { targets },
-                isLicensed = { error("Entitlement reconciliation uses the qualified observation") },
+                observeEntitlement = { error("Entitlement reconciliation uses the qualified observation") },
                 observeProcess = { Result.success(StudioProcess(21, Instant.EPOCH)) },
             )
         return StudioApplyCoordinator(
@@ -1420,7 +1421,7 @@ class EditorScrollbarManagerTest {
                             assertTrue(SwingUtilities.isEventDispatchThread())
                             StudioWorkspaceOperation.Targets(listOf(manager), listOfNotNull(projectManager))
                         },
-                        isLicensed = { true },
+                        observeEntitlement = { LicenseEntitlement.LICENSED },
                     ).acquire(applyPlan)
             var nativeAttempts = 0
             val applied =

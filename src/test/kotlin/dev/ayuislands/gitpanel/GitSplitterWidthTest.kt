@@ -11,6 +11,7 @@ import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentManager
 import com.intellij.util.messages.MessageBus
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceSurface
@@ -355,9 +356,9 @@ class GitSplitterWidthTest {
             val lease =
                 StudioApplyLeases(acquire = { mockk<StudioApplyLease>() }, recover = { _, _ -> null })
                     .withWorkspaceEffects(
-                        nativeDispatcher = edt,
+                        nativeContext = edt,
                         observeTargets = { targets },
-                        isLicensed = { true },
+                        observeEntitlement = { LicenseEntitlement.LICENSED },
                         observeProcess = { Result.success(StudioProcess(521, Instant.EPOCH)) },
                     ).acquire(
                         AcceptancePlan.Commit(

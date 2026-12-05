@@ -14,15 +14,15 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StudioReceiptPolicy.isTerminal
 import dev.ayuislands.studio.session.StudioNativeEvidence.readProcess
 import dev.ayuislands.studio.session.StudioNativeEvidence.readValue
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /** Restores durable Workspace evidence after the IDE process that wrote it is gone. */
 internal class StudioWorkspaceRecovery private constructor(
     initial: StudioList<PortableReceipt>,
     private val root: RootRestore?,
     private val git: List<GitRestore>,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
     private val restoreRootPath: (RootPathRecoveryPlan) -> Boolean,
 ) : StudioOwnerOperation {
     override var receipts = initial
@@ -33,12 +33,12 @@ internal class StudioWorkspaceRecovery private constructor(
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation {
         for (property in git.asReversed()) {
             if (canRestore(property.receipt, blocked)) {
-                val status = withContext(nativeDispatcher) { restoreGit(property) }
+                val status = withContext(nativeContext) { restoreGit(property) }
                 record(property.receipt.id, status)
             }
         }
         if (root != null && canRestore(root.receipt, blocked)) {
-            if (withContext(nativeDispatcher) { restoreRootPath(root.plan) }) {
+            if (withContext(nativeContext) { restoreRootPath(root.plan) }) {
                 record(root.receipt.id, RestoreStatus.RESTORED)
             }
         }
@@ -110,7 +110,7 @@ internal class StudioWorkspaceRecovery private constructor(
             token: PreparedToken,
             receipts: StudioList<PortableReceipt>,
             currentProcess: StudioProcess?,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
             restoreRootPath: (RootPathRecoveryPlan) -> Boolean,
         ): StudioOwnerOperation? {
             val (roots, others) = receipts.partition { it.identity.field == WorkspaceNativeField.ROOT_PATH.name }
@@ -133,7 +133,7 @@ internal class StudioWorkspaceRecovery private constructor(
             val earlierProcess = StudioProcessPolicy.compare(origin, currentProcess) == StudioProcessRelation.DIFFERENT
             val canRecoverDurable = earlierProcess && (root != null || git.isNotEmpty())
             if (!canRecoverDurable && !recovered.all(::isTerminal)) return null
-            return StudioWorkspaceRecovery(recovered, root, git, nativeDispatcher, restoreRootPath)
+            return StudioWorkspaceRecovery(recovered, root, git, nativeContext, restoreRootPath)
         }
 
         private fun gitRestore(
