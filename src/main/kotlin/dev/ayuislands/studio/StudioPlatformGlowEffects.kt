@@ -3,12 +3,10 @@ package dev.ayuislands.studio
 import com.intellij.openapi.application.EDT
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
-import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.glow.GlowRuntimeInput
 import dev.ayuislands.glow.focusAppearance
-import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptancePlan
@@ -19,7 +17,6 @@ import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.RecoveryPurpose
-import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioGlowApplyLease
@@ -34,16 +31,17 @@ import java.awt.Color
 
 internal fun StudioApplyLeases.withPlatformGlowEffects(
     targets: StudioPlatformTargets,
+    accent: StudioPlatformAccent,
     observeEntitlement: () -> LicenseEntitlement,
 ): StudioApplyLeases =
     withGlow(
         nativeContext = Dispatchers.EDT,
-        observeTargets = { plan -> observeGlowTargets(plan, targets, observeEntitlement) },
+        observeTargets = { plan -> observeGlowTargets(plan, targets, accent, observeEntitlement) },
         refresh = { manager, accepted -> if (accepted == null) manager.updateGlow() },
         publication =
             StudioGlowPublication(
-                qualify = { plan -> qualifyGlow(plan, targets, observeEntitlement) },
-                restore = { document, target, purpose ->
+                qualify = { plan -> qualifyGlow(plan, targets, accent, observeEntitlement) },
+                restore = { document, _, purpose ->
                     val confirmed = document.runtime.confirmedEntitlement()
                     val entitlementRecovery =
                         purpose is RecoveryPurpose.NativeChange && purpose.change == StudioNativeChange.Appearance
@@ -53,7 +51,7 @@ internal fun StudioApplyLeases.withPlatformGlowEffects(
                         } else {
                             liveGlowEntitlement(confirmed, observeEntitlement)
                         }
-                    publishGlow(document, target, targets, entitlement, includeOverrides = true)
+                    publishGlow(document, null, targets, accent, entitlement)
                 },
             ),
     )
@@ -61,6 +59,7 @@ internal fun StudioApplyLeases.withPlatformGlowEffects(
 private suspend fun qualifyGlow(
     plan: AcceptancePlan.Commit,
     targets: StudioPlatformTargets,
+    accent: StudioPlatformAccent,
     observeEntitlement: () -> LicenseEntitlement,
 ): StudioGlowQualification {
     val hasNativeTargets =
@@ -71,7 +70,7 @@ private suspend fun qualifyGlow(
     val initial = entitlement()
     return StudioGlowQualification(
         hasNativeTargets = hasNativeTargets,
-        isCurrent = { !hasNativeTargets || initial != LicenseEntitlement.UNKNOWN && entitlement() == initial },
+        isCurrent = { !hasNativeTargets || (initial != LicenseEntitlement.UNKNOWN && entitlement() == initial) },
         publish = { document, captured ->
             val publishedEntitlement =
                 if (confirmedChange != null) entitlement else liveGlowEntitlement(initial, observeEntitlement)
@@ -82,10 +81,10 @@ private suspend fun qualifyGlow(
             }
             publishGlow(
                 document,
-                plan.target,
+                plan.target.takeUnless { plan.affectsAllProjects() },
                 targets,
+                accent,
                 publishedEntitlement,
-                includeOverrides = plan.affectsAllProjects(),
             )
         },
     )
@@ -99,72 +98,76 @@ private fun retainGlowFocus(
 ) {
     val manager = target.manager
     val owner = target.focusOwner ?: plan.target
-    val settings = glowSettings(document, owner)
+    val settings = appearanceSettings(document, owner)
     val glow = settings.glowSettings()
     val accent = target.accents.focus ?: manager.acceptedFocusSource()?.color ?: return
     if (StudioGlowPlanning.focusEdit(plan.glowSelection(owner), glow, accent, target.available) == null) return
-    manager.retainFocus(settings, accent, entitlement)
+    manager.retainFocus(settings, accent, target.focusAccentSource, entitlement)
 }
 
 private fun GlowOverlayManager.retainFocus(
     settings: AyuSettingsView,
-    accent: Color,
+    accent: Color?,
+    accentSource: ((AccentContext) -> AccentHex?)?,
     entitlement: () -> LicenseEntitlement,
 ) {
     val externalAllowed = settings.allowsExternalGlow()
-    val focus = settings.glowSettings().focusAppearance(accent)
+    val glow = settings.glowSettings()
     acceptedFocusSource = {
         val context = AccentContext.detect { externalAllowed }
-        if (!focus.enabled || context == null || entitlement() != LicenseEntitlement.LICENSED) {
-            focus.copy(enabled = false)
-        } else {
-            val currentAccent =
-                resolveActiveProject()?.let { project ->
-                    LicenseChecker.withConfirmedEntitlement(LicenseEntitlement.LICENSED) {
-                        AccentHex.of(AccentResolver.resolve(project, context))?.toColor()
-                    }
-                }
-            focus.copy(color = currentAccent ?: focus.color)
+        val refreshed = context?.let { activeGlowAccent(it) ?: accentSource?.invoke(it) }?.toColor()
+        (refreshed ?: accent)?.let { color ->
+            val focus = glow.focusAppearance(color)
+            focus.copy(enabled = focus.enabled && context != null && entitlement() == LicenseEntitlement.LICENSED)
         }
     }
 }
 
+private fun activeGlowAccent(context: AccentContext): AccentHex? =
+    resolveActiveProject()
+        ?.getServiceIfCreated(GlowOverlayManager::class.java)
+        ?.acceptedGlowSource
+        ?.invoke()
+        ?.accent
+        ?.invoke(context)
+
 private suspend fun publishGlow(
     document: StudioDocument,
-    target: StudioTarget,
+    selectedTarget: StudioTarget?,
     targets: StudioPlatformTargets,
+    accent: StudioPlatformAccent,
     observeEntitlement: () -> LicenseEntitlement,
-    includeOverrides: Boolean,
 ) {
     withContext(Dispatchers.EDT) {
         val openProjects = targets.openProjectTargets()
-        val published = openProjects.filter { it.ownsGlow(document, target, includeOverrides) }
+        val published = openProjects.filter { selectedTarget == null || it.effectiveTarget(document) == selectedTarget }
         val entitlement = observeEntitlement()
         if (entitlement == LicenseEntitlement.UNKNOWN) return@withContext
         val active = resolveActiveProject()
         val focused = openProjects.singleOrNull { it.project === active }
-        LicenseChecker.withConfirmedEntitlement(entitlement) {
-            for (observed in published) {
-                val project = observed.project
-                if (project.isDisposed) continue
-                val settings = glowSettings(document, observed.effectiveTarget(document))
-                val input =
-                    GlowRuntimeInput(settings.glowSettings(), settings.allowsExternalGlow()) {
-                        observeEntitlement() == LicenseEntitlement.LICENSED
-                    }
-                val manager = GlowOverlayManager.getInstance(project)
-                manager.acceptedGlowSource = { input }
-                if (includeOverrides || manager.acceptedFocusSource() == null) {
-                    val focusProject = focused ?: observed
-                    val focusSettings = glowSettings(document, focusProject.effectiveTarget(document))
-                    val accent =
-                        AccentContext.detect(focusSettings::allowsExternalGlow)?.let { context ->
-                            AccentHex.of(AccentResolver.resolve(focusProject.project, context))?.toColor()
-                        }
-                    if (accent != null) manager.retainFocus(focusSettings, accent, observeEntitlement)
+        val licensed = entitlement == LicenseEntitlement.LICENSED
+        val participants = (published + listOfNotNull(focused)).distinct()
+        val palettes = participants.associateWith { accent.colors(document, it, licensed) }
+        for (observed in published) {
+            val project = observed.project
+            if (project.isDisposed) continue
+            val settings = appearanceSettings(document, observed.effectiveTarget(document))
+            val palette = palettes.getValue(observed)
+            val input =
+                GlowRuntimeInput(settings.glowSettings(), settings.allowsExternalGlow(), palette) {
+                    observeEntitlement() == LicenseEntitlement.LICENSED
                 }
-                manager.updateGlow()
+            val manager = GlowOverlayManager.getInstance(project)
+            manager.acceptedGlowSource = { input }
+            if (selectedTarget == null || manager.acceptedFocusSource() == null) {
+                val focusProject = focused ?: observed
+                val focusSettings = appearanceSettings(document, focusProject.effectiveTarget(document))
+                val focusPalette = palettes.getValue(focusProject)
+                val focusContext = AccentContext.detect(focusSettings::allowsExternalGlow)
+                val focusColor = focusContext?.let(focusPalette)?.toColor() ?: manager.acceptedFocusSource()?.color
+                manager.retainFocus(focusSettings, focusColor, focusPalette, observeEntitlement)
             }
+            manager.updateGlow()
         }
     }
 }
@@ -179,12 +182,8 @@ internal fun AcceptancePlan.Commit.confirmedEntitlementChange(): LicenseEntitlem
 
 internal fun AcceptancePlan.Commit.affectsAllProjects(): Boolean =
     trigger == AcceptanceTrigger.ENTITLEMENT_CHANGE ||
-        (target == StudioTarget.Global && GlowDependency.AVAILABILITY in route.glow.dependencies)
-
-internal fun glowSettings(
-    document: StudioDocument,
-    target: StudioTarget,
-): AyuSettingsView = checkNotNull(StudioLegacyProjection.project(document, target)).settings
+        GlowDependency.AVAILABILITY in route.glow.dependencies ||
+        route.glow.affectsPeerAccents
 
 internal fun AyuSettingsView.allowsExternalGlow(): Boolean =
     externalThemeEnhancementsEnabled && externalThemeGlowEnabled

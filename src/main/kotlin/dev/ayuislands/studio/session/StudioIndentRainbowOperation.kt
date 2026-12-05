@@ -10,7 +10,7 @@ import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.NativeValue
 import dev.ayuislands.studio.persistence.PortableReceipt
-import kotlinx.coroutines.CoroutineDispatcher
+import kotlin.coroutines.CoroutineContext
 
 /** Adapts the native palette and its ordered fields to the Accent integration journal. */
 internal object StudioIndentRainbowOperation {
@@ -22,7 +22,7 @@ internal object StudioIndentRainbowOperation {
         snapshot: IndentPaletteSnapshot,
         origin: StudioProcess,
         transaction: String,
-        dispatcher: CoroutineDispatcher,
+        dispatcher: CoroutineContext,
         desired: IrPalette,
     ): StudioOwnerOperation {
         val (access, before) = snapshot
@@ -35,7 +35,7 @@ internal object StudioIndentRainbowOperation {
         receipts: List<PortableReceipt>,
         transaction: String,
         currentProcess: StudioProcess?,
-        dispatcher: CoroutineDispatcher,
+        dispatcher: CoroutineContext,
     ): StudioOwnerOperation =
         journal.reattach(receipts, transaction, currentProcess, dispatcher) resolve@{ retained ->
             val access = currentIndentRainbowPaletteAccess() ?: return@resolve null
@@ -47,7 +47,7 @@ internal object StudioIndentRainbowOperation {
 
     private fun nativeTarget(
         access: IrPaletteAccess,
-        dispatcher: CoroutineDispatcher,
+        dispatcher: CoroutineContext,
     ): StudioIntegrationTarget<IrPart, CurrentIrPalette> =
         StudioIntegrationTarget(
             dispatcher = dispatcher,

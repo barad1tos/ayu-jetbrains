@@ -12,6 +12,8 @@ import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioGlowSelection
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.session.StudioGlowSelectionPolicy
@@ -69,6 +71,7 @@ class StudioGlowSelectionTest {
         val selected = select(before, after)
         assertTrue(selected.fields.isEmpty())
         assertEquals(listOf(GlowDependency.ACCENT), selected.dependencies.toList())
+        assertFalse(selected.affectsPeerAccents)
         assertEquals(
             StudioGlowSelection(),
             select(before, appearance(before, "chromeTintIntensity", RawValue.Integer(43))),
@@ -83,6 +86,7 @@ class StudioGlowSelectionTest {
         assertEquals(StudioGlowSelection(), select(before, after))
         val following = after.copy(shared = after.shared.copy(systemAccentPolicy = SystemAccentPolicy.BY_PROFILE))
         assertEquals(listOf(GlowDependency.ACCENT), select(after, following).dependencies.toList())
+        assertTrue(select(after, following).affectsPeerAccents)
         val preference =
             following.currents.global.appearance.accent
                 .records
@@ -103,10 +107,25 @@ class StudioGlowSelectionTest {
     }
 
     @Test
+    fun `shared system accent refreshes peers that follow system`() {
+        val initial = catalogTestDocument()
+        val following = appearance(initial, "followSystemAccent", RawValue.BooleanValue(true))
+        val peer = StudioProjectRecord(StudioProjectKey("/peer"), "Peer", following.currents.global)
+        val before = initial.copy(currents = initial.currents.copy(projects = StudioList(listOf(peer))))
+        val after = before.copy(shared = before.shared.copy(systemAccentPolicy = SystemAccentPolicy.FORCE_OFF))
+
+        val selected = select(before, after)
+
+        assertEquals(listOf(GlowDependency.ACCENT), selected.dependencies.toList())
+        assertTrue(selected.affectsPeerAccents)
+    }
+
+    @Test
     fun `external color inputs request color but unrelated integrations do not`() {
         val before = catalogTestDocument()
         val changed = plugins(before, "externalThemeAccent", RawValue.Text("#123456"))
         assertEquals(listOf(GlowDependency.ACCENT), select(before, changed).dependencies.toList())
+        assertTrue(select(before, changed).affectsPeerAccents)
         val integration = plugins(before, "cgpIntegrationEnabled", RawValue.BooleanValue(true))
         assertEquals(StudioGlowSelection(), select(before, integration))
     }
@@ -134,6 +153,7 @@ class StudioGlowSelectionTest {
         val colors = mappings(before, "projectAccents", entries)
         assertEquals(StudioGlowSelection(), select(before, names))
         assertEquals(listOf(GlowDependency.ACCENT), select(before, colors).dependencies.toList())
+        assertTrue(select(before, colors).affectsPeerAccents)
     }
 
     @Test

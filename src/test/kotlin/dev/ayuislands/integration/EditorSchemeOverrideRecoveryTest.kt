@@ -24,6 +24,7 @@ import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentEditorPalette
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
@@ -33,6 +34,7 @@ import dev.ayuislands.accent.TestCgpService
 import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
+import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.indent.FakePaletteType
@@ -81,6 +83,8 @@ import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.OwnerAcceptance
 import dev.ayuislands.studio.session.OwnerApply
 import dev.ayuislands.studio.session.OwnerRollback
+import dev.ayuislands.studio.session.StudioAccentEditing
+import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioApplySettlement
@@ -783,9 +787,12 @@ class EditorSchemeOverrideRecoveryTest {
         val mode = GlowTabMode.OFF
         val policy = accentUiPolicy(external = true, overrideEnabled = false, chromeAllowed = false, tabMode = mode)
         val input = AccentUiInput(accent, null, mode, Color.WHITE.rgb, policy)
-        return testLeases().withAccent(editorEdt, { input }, UiDefaultsOwnership(), observeProcess = {
-            Result.success(StudioProcess(pid, Instant.EPOCH))
-        })
+        return testLeases().withAccent(
+            editorEdt,
+            { StudioAccentObservation(input) },
+            UiDefaultsOwnership(),
+            observeProcess = { Result.success(StudioProcess(pid, Instant.EPOCH)) },
+        )
     }
 
     private fun indentEnabledDocument(document: StudioDocument): StudioDocument {
@@ -940,7 +947,7 @@ class EditorSchemeOverrideRecoveryTest {
     ): StudioApplyLeases =
         testLeases().withAccent(
             editorEdt,
-            { accentInput(Color.ORANGE) },
+            { StudioAccentObservation(accentInput(Color.ORANGE)) },
             UiDefaultsOwnership(),
             observeProcess = {
                 check(!SwingUtilities.isEventDispatchThread())
@@ -1147,6 +1154,105 @@ class EditorSchemeOverrideRecoveryTest {
                 }
             }
         }
+
+    @Test
+    fun platformAccentApplyRestoresBothSurfacesOnAbortAndAcceptsRetry(): Unit =
+        runBlocking {
+            val original = catalogTestDocument()
+            val accent = AccentHex.unsafeOf("#FF55AD")
+            val editorKey = AccentEditorPalette.colorKeys.first()
+            val swingKey = "Button.default.startBackground"
+            val originalDefaults =
+                withContext(Dispatchers.EDT) {
+                    val defaults = UIManager.getDefaults()
+                    val snapshot = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+                    UIManager.put(swingKey, Color.BLUE)
+                    scheme.setColor(editorKey, Color.CYAN)
+                    for ((key, attributes) in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
+                        scheme.setAttributes(key, attributes)
+                    }
+                    snapshot
+                }
+            try {
+                withPlatformSchemeService {
+                    Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                        withContext(io) {
+                            StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio")))
+                                .use { store -> seed(store, original) }
+                        }
+                        var interrupt = true
+                        var entitlement = LicenseEntitlement.LICENSED
+                        var nativeWrites: Pair<Int, Color?>? = null
+                        val application =
+                            createStudioPlatformApplication(
+                                storage = StudioPlatformStorage(io, configDirectory, editorSchemes(scheme, io).files),
+                                observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                                observeEntitlement = { entitlement },
+                                applyLeases =
+                                    testLeases {
+                                        nativeWrites =
+                                            withContext(Dispatchers.EDT) {
+                                                UIManager.getColor(swingKey).rgb to scheme.getColor(editorKey)
+                                            }
+                                        if (interrupt) entitlement = LicenseEntitlement.UNLICENSED
+                                    },
+                            )
+                        try {
+                            val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                            val aborted = applyPlatformAccentDraft(ready, accent)
+                            assertIs<ApplySettlement.NotAccepted>(aborted.settlement)
+                            assertEquals(ApplyFailure.LeaseLost, aborted.failure)
+                            val requested = accent.toColor()
+                            assertEquals(requested.rgb to requested, nativeWrites)
+                            val afterAbort = assertNotNull(ready.document)
+                            assertEquals(original.currents, afterAbort.currents)
+                            val session = afterAbort.sessions.single()
+                            val draft = session.work.drafts.single()
+                            assertEquals(accent, StudioAccentEditing.sample(draft.appearance, AyuVariant.MIRAGE))
+                            withContext(Dispatchers.EDT) {
+                                assertEquals(Color.BLUE.rgb, UIManager.getColor(swingKey).rgb)
+                                assertEquals(Color.CYAN, scheme.getColor(editorKey))
+                            }
+                            assertEquals(Color.CYAN, withContext(io) { readSavedScheme() }.getColor(editorKey))
+
+                            interrupt = false
+                            entitlement = LicenseEntitlement.LICENSED
+                            val accepted = applyPlatformAccentDraft(ready, accent)
+                            assertIs<ApplySettlement.Accepted>(accepted.settlement)
+                            withContext(Dispatchers.EDT) {
+                                assertEquals(requested.rgb, UIManager.getColor(swingKey).rgb)
+                                assertEquals(requested, scheme.getColor(editorKey))
+                            }
+                            assertEquals(requested, withContext(io) { readSavedScheme() }.getColor(editorKey))
+                            val current = assertNotNull(ready.document).currents.global.appearance
+                            assertEquals(accent, StudioAccentEditing.sample(current, AyuVariant.MIRAGE))
+                        } finally {
+                            application.close()
+                        }
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.EDT) {
+                    uiDefaultsOwner.restore(AccentUiKeys.colors)
+                    originalDefaults.forEach(UIManager::put)
+                }
+            }
+        }
+
+    private suspend fun applyPlatformAccentDraft(
+        ready: StudioApplicationState.Ready,
+        accent: AccentHex,
+    ): ApplyExecution {
+        val document = assertNotNull(ready.document)
+        val target = StudioTarget.Global
+        val id = DraftId("platform-accent")
+        val retained = document.sessions.singleOrNull { it.target == target }
+        val session = retained ?: assertNotNull(StudioSessionRecords.current(document, target, "settings", id))
+        val edited = StudioAccentEditing.choose(session.work.drafts.single(), AyuVariant.MIRAGE, accent)
+        val pending = session.copy(work = session.work.copy(drafts = StudioList(listOf(edited))))
+        val submission = ready.coordinator.submit(ApplyRequest(pending, targetGeneration = 0), UUID.randomUUID())
+        return assertIs<Submission.Admitted<ApplyExecution>>(submission).result
+    }
 
     private suspend fun applyPlatformEditorDraft(
         ready: StudioApplicationState.Ready,

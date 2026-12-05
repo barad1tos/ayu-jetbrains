@@ -29,6 +29,7 @@ internal fun createStudioPlatformApplication(
     val ioDispatcher = storage.ioDispatcher
     val configDirectory = storage.directory
     val targets = StudioPlatformTargets(ioDispatcher = ioDispatcher)
+    val accent = StudioPlatformAccent(targets, ioDispatcher, observeEntitlement)
     return StudioApplication(
         openStore = { StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio"))) },
         optionsDirectory = configDirectory.resolve("options"),
@@ -44,9 +45,13 @@ internal fun createStudioPlatformApplication(
                 .withSystemAppearance(
                     nativeContext = { Dispatchers.EDT },
                     observeAppearance = { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } },
-                ).withPlatformEditorEffects(ioDispatcher, observeEntitlement, storage.editorSchemes)
-                .withPlatformWorkspaceEffects(observeEntitlement)
-                .withPlatformGlowEffects(targets, observeEntitlement),
+                ).withPlatformEditorEffects(
+                    ioDispatcher,
+                    observeEntitlement,
+                    storage.editorSchemes,
+                    accent::observe,
+                ).withPlatformWorkspaceEffects(observeEntitlement)
+                .withPlatformGlowEffects(targets, accent, observeEntitlement),
         transactionId = { UUID.randomUUID().toString() },
     )
 }

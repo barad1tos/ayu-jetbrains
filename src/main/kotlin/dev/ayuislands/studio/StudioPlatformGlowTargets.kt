@@ -1,11 +1,8 @@
 package dev.ayuislands.studio
 
 import dev.ayuislands.accent.AccentContext
-import dev.ayuislands.accent.AccentHex
-import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.glow.GlowOverlayManager
-import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.StudioDocument
@@ -16,11 +13,11 @@ import dev.ayuislands.studio.session.StudioGlowApplyLease
 import dev.ayuislands.studio.session.StudioGlowApplyLease.Scope
 import dev.ayuislands.studio.session.StudioGlowPlanning
 import dev.ayuislands.studio.session.StudioTargets
-import java.awt.Color
 
 internal suspend fun observeGlowTargets(
     plan: AcceptancePlan.Commit,
     targets: StudioPlatformTargets,
+    accent: StudioPlatformAccent,
     observeEntitlement: () -> LicenseEntitlement,
 ): List<StudioGlowApplyLease.Target> {
     val projects = targets.openProjectTargets()
@@ -28,47 +25,36 @@ internal suspend fun observeGlowTargets(
     if (selected.isEmpty()) return emptyList()
     val entitlement = plan.confirmedEntitlementChange() ?: observeEntitlement()
     check(entitlement != LicenseEntitlement.UNKNOWN) { "Glow entitlement is unavailable" }
-    val settings = glowSettings(plan.document, plan.target)
-    val context = AccentContext.detect(settings::allowsExternalGlow)
-    val available = entitlement == LicenseEntitlement.LICENSED && context != null
-    return LicenseChecker.withConfirmedEntitlement(entitlement) {
-        val active = resolveActiveProject()
-        val focused = projects.singleOrNull { it.project === active }
-        val focusSelected = focused in selected
-        val focusAccent = focused?.glowAccent(context)
-        projects.mapNotNull { observed ->
-            val project = observed.project
-            if (project.isDisposed) return@mapNotNull null
-            val manager = project.getServiceIfCreated(GlowOverlayManager::class.java) ?: return@mapNotNull null
-            val selectedProject = observed in selected
-            if (!selectedProject && !focusSelected) return@mapNotNull null
-            val paneAccent = observed.paneAccent(selectedProject, focused, focusAccent, context)
-            StudioGlowApplyLease.Target(
-                manager,
-                StudioGlowPlanning.Accents(paneAccent, focusAccent ?: paneAccent),
-                available,
-                if (selectedProject) Scope.PANES_AND_FOCUS else Scope.FOCUS_ONLY,
-                paneOwner = observed.effectiveTarget(plan.document),
-                focusOwner = (focused ?: observed).effectiveTarget(plan.document),
-            )
-        }
+    val settings = appearanceSettings(plan.document, plan.target)
+    val licensed = entitlement == LicenseEntitlement.LICENSED
+    val context = if (licensed) AccentContext.detect(settings::allowsExternalGlow) else null
+    val active = resolveActiveProject()
+    val focused = projects.singleOrNull { it.project === active }
+    val participants = if (focused in selected) projects else selected
+    val paletteTargets = (selected + listOfNotNull(focused)).distinct()
+    val colors = paletteTargets.associateWith { accent.colors(plan.document, it, licensed) }
+    val focusPalette = colors[focused]
+    val focusAccent = context?.let { focusPalette?.invoke(it) }
+    return participants.mapNotNull { observed ->
+        val manager =
+            observed.project
+                .takeUnless { it.isDisposed }
+                ?.getServiceIfCreated(GlowOverlayManager::class.java)
+                ?: return@mapNotNull null
+        val selectedProject = observed in selected
+        val panePalette = colors[observed]
+        val paneAccent = context?.let { panePalette?.invoke(it) }
+        StudioGlowApplyLease.Target(
+            manager,
+            StudioGlowPlanning.Accents(paneAccent?.toColor(), (focusAccent ?: paneAccent)?.toColor()),
+            context != null,
+            if (selectedProject) Scope.PANES_AND_FOCUS else Scope.FOCUS_ONLY,
+            paneOwner = observed.effectiveTarget(plan.document),
+            focusOwner = (focused ?: observed).effectiveTarget(plan.document),
+            focusAccentSource = focusPalette ?: panePalette,
+        )
     }
 }
-
-private fun OpenProject.paneAccent(
-    selected: Boolean,
-    focused: OpenProject?,
-    focusAccent: Color?,
-    context: AccentContext?,
-): Color? =
-    when {
-        this == focused -> focusAccent
-        selected -> glowAccent(context)
-        else -> null
-    }
-
-private fun OpenProject.glowAccent(context: AccentContext?): Color? =
-    context?.let { AccentHex.of(AccentResolver.resolve(project, it))?.toColor() }
 
 private fun selectGlowProjects(
     plan: AcceptancePlan.Commit,

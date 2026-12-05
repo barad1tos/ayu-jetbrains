@@ -1,0 +1,246 @@
+package dev.ayuislands.studio
+
+import com.intellij.ide.impl.ProjectUtil
+import com.intellij.ide.ui.LafManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Key
+import dev.ayuislands.AyuLaf
+import dev.ayuislands.accent.AccentApplicator
+import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ExternalAccentSource
+import dev.ayuislands.accent.ProjectLanguageDetector
+import dev.ayuislands.accent.ProjectLanguageVerdict
+import dev.ayuislands.accent.SystemAccentProvider
+import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.rotation.RotationOutput
+import dev.ayuislands.rotation.RotationRuntimeCheckpoint
+import dev.ayuislands.rotation.RuntimeOwner
+import dev.ayuislands.studio.model.AcceptanceLease
+import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
+import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioEffectRoute
+import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioOverrideEdit
+import dev.ayuislands.studio.model.StudioPinKind
+import dev.ayuislands.studio.model.StudioPluginsEdit
+import dev.ayuislands.studio.model.StudioPluginsToggle
+import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioProjectRecord
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.SystemAccentPolicy
+import dev.ayuislands.studio.runtime.StudioPlatformTargets
+import dev.ayuislands.studio.session.StudioOverrideEdits
+import dev.ayuislands.studio.session.StudioPluginsEditing
+import dev.ayuislands.studio.session.StudioSharedDraft
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.mockkStatic
+import io.mockk.unmockkAll
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import java.awt.Color
+import java.io.File
+import java.util.concurrent.Executors
+import javax.swing.UIManager
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+class StudioPlatformAccentTest {
+    private var theme = "Ayu Mirage"
+    private var entitlement = LicenseEntitlement.LICENSED
+    private var active: Project? = null
+    private val io = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val targets =
+        StudioPlatformTargets(
+            nativeContext = EmptyCoroutineContext,
+            ioDispatcher = io,
+            openProjects = { listOfNotNull(active) },
+        )
+    private val accent = StudioPlatformAccent(targets, io) { entitlement }
+
+    @BeforeTest
+    fun setUp() {
+        mockkStatic(LafManager::class)
+        every { LafManager.getInstance() } returns mockk()
+        mockkObject(AyuLaf)
+        every { AyuLaf.currentThemeName(any()) } answers { theme }
+        mockkStatic(ProjectUtil::class)
+        every { ProjectUtil.getActiveProject() } answers { active }
+        mockkObject(AccentApplicator)
+        every { AccentApplicator.osActiveProjectFrame() } returns null
+    }
+
+    @AfterTest
+    fun tearDown() {
+        io.close()
+        unmockkAll()
+    }
+
+    @Test
+    fun `project pin wins over system color only while entitled`() =
+        runBlocking {
+            val path = File(System.getProperty("java.io.tmpdir"), "studio-accent-project").canonicalPath
+            var generation: Long? = null
+            active =
+                mockk<Project> {
+                    every { basePath } returns path
+                    every { isDefault } returns false
+                    every { isDisposed } returns false
+                    every { getUserData(any<Key<Long>>()) } answers { generation }
+                    every { putUserData(any<Key<Long>>(), any()) } answers { generation = secondArg() }
+                }
+            val key = StudioProjectKey(path)
+            val target = StudioTarget.Project(key)
+            val observation = targets.observe(target)
+            val document = catalogTestDocument()
+            val pin = AccentHex.unsafeOf("#F28779")
+            val edits =
+                StudioOverrideEdits.edit(
+                    document.shared.mappings,
+                    StudioList(emptyList()),
+                    StudioOverrideEdit.Put(StudioPinKind.PROJECT, path, pin),
+                )
+            val project = StudioProjectRecord(key, "Accent project", document.currents.global)
+            val candidate =
+                document.copy(
+                    currents = document.currents.copy(projects = StudioList(listOf(project))),
+                    shared =
+                        document.shared.copy(
+                            mappings = StudioSharedDraft.project(document.shared.mappings, edits),
+                            systemAccentPolicy = SystemAccentPolicy.FORCE_ON,
+                        ),
+                )
+            mockkObject(SystemAccentProvider)
+            every { SystemAccentProvider.resolve() } returns "#73D0FF"
+
+            val projectPlan = plan(candidate, target, observation.generation)
+            assertEquals(pin.toColor(), accent.observe(projectPlan).palette?.accent)
+            assertEquals(Color(0x73D0FF), accent.observe(plan(candidate)).palette?.accent)
+            entitlement = LicenseEntitlement.UNLICENSED
+            assertEquals(Color(0x73D0FF), accent.observe(projectPlan).palette?.accent)
+        }
+
+    @Test
+    fun `accepted palette follows a changed language verdict without another Apply`() =
+        runBlocking {
+            val path = File(System.getProperty("java.io.tmpdir"), "studio-accent-rescan").canonicalPath
+            val project = mockk<Project>(relaxed = true)
+            every { project.basePath } returns path
+            val openProject = StudioPlatformTargets.OpenProject(project, StudioTarget.Project(StudioProjectKey(path)))
+            val initial = catalogTestDocument()
+            val mappings = initial.shared.mappings
+            val kotlinAccent = AccentHex.unsafeOf("#F28779")
+            val pythonAccent = AccentHex.unsafeOf("#95E6CB")
+            val first = StudioOverrideEdit.Put(StudioPinKind.LANGUAGE, "Kotlin", kotlinAccent)
+            val second = StudioOverrideEdit.Put(StudioPinKind.LANGUAGE, "Python", pythonAccent)
+            val edits = StudioOverrideEdits.edit(mappings, StudioList(emptyList()), first)
+            val pins = StudioOverrideEdits.edit(mappings, edits, second)
+            val shared = initial.shared.copy(mappings = StudioSharedDraft.project(mappings, pins))
+            val accepted = initial.copy(shared = shared)
+            var verdict: ProjectLanguageVerdict? = ProjectLanguageVerdict.Detected("Kotlin", weights = null)
+            mockkObject(ProjectLanguageDetector)
+            every { ProjectLanguageDetector.verdict(project, warmCache = true) } answers {
+                verdict ?: ProjectLanguageVerdict.Cold
+            }
+            every { ProjectLanguageDetector.cachedVerdict(path) } answers { verdict }
+            val palette = accent.colors(accepted, openProject, licensed = true)
+            val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+            assertEquals(kotlinAccent, palette(context))
+
+            verdict = null
+            assertEquals(kotlinAccent, palette(context))
+
+            verdict = ProjectLanguageVerdict.Detected("Python", weights = null)
+            assertEquals(pythonAccent, palette(context))
+        }
+
+    @Test
+    fun `rotation color belongs to the accepted Current and variant`() =
+        runBlocking {
+            val document = catalogTestDocument()
+            val owner = RuntimeOwner(StudioTarget.Global, document.currents.global.revision)
+            val output = RotationOutput(owner, AyuVariant.MIRAGE, "#5CCFE6")
+            val runtime = RotationRuntimeCheckpoint(owner, 0, 1, output = output)
+            val candidate = document.copy(runtime = document.runtime.copy(rotation = runtime))
+
+            assertEquals(Color(0x5CCFE6), accent.observe(plan(candidate)).palette?.accent)
+            theme = "Ayu Dark (Islands UI)"
+            assertEquals(Color.decode(AyuVariant.DARK.defaultAccent), accent.observe(plan(candidate)).palette?.accent)
+        }
+
+    @Test
+    fun `external automatic follows the IDE while manual uses the stored color`() =
+        runBlocking {
+            theme = "Darcula"
+            val document = catalogTestDocument()
+            assertNull(accent.observe(plan(document)).palette)
+            val color = AccentHex.unsafeOf("#F27983")
+            val manual =
+                plugins(
+                    document,
+                    StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS, enabled = true),
+                    StudioPluginsEdit.Toggle(StudioPluginsToggle.OVERRIDE_NATIVE_ACCENT, enabled = false),
+                    StudioPluginsEdit.Accent(color),
+                )
+            val external = plugins(manual, StudioPluginsEdit.AccentSource(ExternalAccentSource.AUTOMATIC))
+            val previous = UIManager.put("material.accent", Color.GREEN)
+            try {
+                val automatic = assertNotNull(accent.observe(plan(external)).palette)
+                assertEquals(Color.GREEN, automatic.accent)
+                assertFalse(automatic.policy.overrideNative)
+                assertEquals(color.toColor(), accent.observe(plan(manual)).palette?.accent)
+            } finally {
+                UIManager.put("material.accent", previous)
+            }
+        }
+
+    @Test
+    fun `theme changed during system accent read invalidates the palette`() =
+        runBlocking {
+            val original = catalogTestDocument()
+            val shared = original.shared.copy(systemAccentPolicy = SystemAccentPolicy.FORCE_ON)
+            val document = original.copy(shared = shared)
+            mockkObject(SystemAccentProvider)
+            every { SystemAccentProvider.resolve() } answers {
+                theme = "Darcula"
+                "#73D0FF"
+            }
+            val observed = accent.observe(plan(document))
+            assertFalse(observed.isCurrent())
+        }
+
+    private fun plugins(
+        document: StudioDocument,
+        vararg changes: StudioPluginsEdit,
+    ): StudioDocument {
+        val accepted = document.shared.plugins
+        val edits = changes.flatMap { StudioPluginsEditing.edits(accepted, it) }
+        return document.copy(shared = document.shared.copy(plugins = StudioSharedDraft.project(accepted, edits)))
+    }
+
+    private fun plan(
+        document: StudioDocument,
+        target: StudioTarget = StudioTarget.Global,
+        generation: Long = 0,
+    ): AcceptancePlan.Commit =
+        AcceptancePlan.Commit(
+            target,
+            document,
+            StudioEffectRoute(),
+            StudioList(emptyList()),
+            StudioList(emptyList()),
+            AcceptanceLease(document.header.revision, generation, 1),
+            rotation = null,
+            trigger = AcceptanceTrigger.USER_APPLY,
+        )
+}

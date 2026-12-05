@@ -118,9 +118,10 @@ internal object AccentResolutionChainBuilder {
     fun overrideWinner(
         project: Project?,
         request: AccentResolutionRequest,
+        canonicalProjectKey: String? = null,
     ): ResolvedAccent? {
         val steps = mutableListOf<AccentResolutionStep>()
-        collectOverrideChainSteps(project, steps, request)
+        collectOverrideChainSteps(project, steps, request, canonicalProjectKey)
         val winner = steps.firstOrNull { it.outcome == StepOutcome.WON } ?: return null
         val hex = winner.hex
         if (hex == null) {
@@ -139,6 +140,7 @@ internal object AccentResolutionChainBuilder {
         project: Project?,
         steps: MutableList<AccentResolutionStep>,
         request: AccentResolutionRequest,
+        canonicalProjectKey: String? = null,
     ): ProjectLanguageVerdict? {
         if (!request.isLicensed()) {
             collectPremiumUnavailableSteps(steps, StepOutcome.LICENSE_BLOCKED, DETAIL_LICENSE_BLOCKED)
@@ -154,7 +156,7 @@ internal object AccentResolutionChainBuilder {
             return null
         }
 
-        val projectKey = AccentResolver.projectKey(activeProject)
+        val projectKey = canonicalProjectKey ?: AccentResolver.projectKey(activeProject)
         if (projectKey == null) {
             collectPremiumUnavailableSteps(steps, StepOutcome.NOT_APPLICABLE, DETAIL_NO_PROJECT_KEY)
             return null

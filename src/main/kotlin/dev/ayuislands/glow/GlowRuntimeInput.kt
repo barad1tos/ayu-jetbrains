@@ -14,6 +14,7 @@ import java.awt.Color
 internal data class GlowRuntimeInput(
     val settings: GlowSettings,
     val externalAllowed: Boolean,
+    val accent: ((AccentContext) -> AccentHex?)? = null,
     val isLicensed: () -> Boolean,
 )
 
@@ -32,7 +33,9 @@ internal class GlowRuntimeSource(
     }
 
     fun render(accepted: GlowRuntimeInput? = readAccepted()): GlowRenderInput {
-        if (accepted != null) return GlowRenderInput(accepted.settings, accepted.externalAllowed)
+        if (accepted != null) {
+            return GlowRenderInput(accepted.settings, accepted.externalAllowed, acceptedAccent = accepted.accent)
+        }
         val legacy = legacyState()
         val settings = loadGlowSettings(legacy, legacy.glowPreset ?: GlowPreset.WHISPER.name, islandIds)
         return GlowRenderInput(settings, legacy.isExternalGlowAllowed(), cachedAccent = legacy.trustedCachedAccent())
@@ -64,11 +67,13 @@ internal class GlowRenderInput(
     val settings: GlowSettings,
     val externalAllowed: Boolean,
     private val cachedAccent: AccentHex? = null,
+    private val acceptedAccent: ((AccentContext) -> AccentHex?)? = null,
 ) {
     fun accentHex(
+        context: AccentContext,
         requested: AccentHex?,
         fallback: () -> String,
-    ): String = requested?.value ?: cachedAccent?.value ?: fallback()
+    ): String = acceptedAccent?.invoke(context)?.value ?: requested?.value ?: cachedAccent?.value ?: fallback()
 }
 
 internal fun GlowSettings.isIslandEnabled(id: String): Boolean =

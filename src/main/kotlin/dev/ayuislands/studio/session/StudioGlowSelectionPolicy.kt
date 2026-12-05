@@ -29,6 +29,7 @@ internal object StudioGlowSelectionPolicy {
         val hasFollowChange =
             StudioAccentPolicy.followsSystem(current, before.shared.systemAccentPolicy) !=
                 StudioAccentPolicy.followsSystem(proposed, after.shared.systemAccentPolicy)
+        val hasSharedAccentChange = sharedAccentChanged(before, after)
         val hasColorChange =
             draft.tracking.intent == DraftIntent.FULL_PROFILE ||
                 hasFollowChange ||
@@ -36,8 +37,7 @@ internal object StudioGlowSelectionPolicy {
                 changed(current.accent, proposed.accent, StudioGlowSources.accents) ||
                 reappliesColor(reapplied, after.shared.systemAccentPolicy) ||
                 requestsRotation(current.accent, proposed.accent, draft.tracking.intent) ||
-                changed(before.shared.plugins, after.shared.plugins, StudioGlowSources.plugins) ||
-                changed(before.shared.mappings, after.shared.mappings, StudioGlowSources.mappings)
+                hasSharedAccentChange
         val dependencies = mutableListOf<GlowDependency>()
         if (hasColorChange) dependencies.add(GlowDependency.ACCENT)
         if (hasThemeSwitch || externalAllowed(before.shared.plugins) != externalAllowed(after.shared.plugins)) {
@@ -47,7 +47,33 @@ internal object StudioGlowSelectionPolicy {
             fields,
             StudioList(dependencies),
             StudioAccentPolicy.reclassifiesLanguage(before.shared.mappings, after.shared.mappings),
+            affectsPeerAccents = hasSharedAccentChange,
         )
+    }
+
+    private fun sharedAccentChanged(
+        before: StudioDocument,
+        after: StudioDocument,
+    ): Boolean =
+        sharedSystemAccentChanged(before, after.shared.systemAccentPolicy) ||
+            changed(before.shared.plugins, after.shared.plugins, StudioGlowSources.plugins) ||
+            changed(before.shared.mappings, after.shared.mappings, StudioGlowSources.mappings)
+
+    private fun sharedSystemAccentChanged(
+        before: StudioDocument,
+        policy: SystemAccentPolicy,
+    ): Boolean {
+        val previous = before.shared.systemAccentPolicy
+        if (policy == previous) return false
+        val projects =
+            before.currents.projects
+                .asSequence()
+                .map { it.current }
+        val currents = sequenceOf(before.currents.global) + projects
+        return currents.any { current ->
+            val followedSystem = StudioAccentPolicy.followsSystem(current.appearance, previous)
+            followedSystem != StudioAccentPolicy.followsSystem(current.appearance, policy)
+        }
     }
 
     /** Enabling Follow performs the existing immediate theme sync; disabling it only persists preference. */

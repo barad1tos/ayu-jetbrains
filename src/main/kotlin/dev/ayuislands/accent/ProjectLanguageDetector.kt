@@ -121,7 +121,7 @@ object ProjectLanguageDetector {
         warmCache: Boolean = false,
     ): ProjectLanguageVerdict {
         val key = AccentResolver.projectKey(project) ?: return ProjectLanguageVerdict.Unavailable
-        verdictCache[key]?.let { return it.verdict }
+        cachedVerdict(key)?.let { return it }
         if (!warmCache) return ProjectLanguageVerdict.Cold
         if (isOnEdt()) {
             scheduleBackgroundDetection(project, key)
@@ -129,6 +129,9 @@ object ProjectLanguageDetector {
         }
         return detectAndCache(project, key).verdict
     }
+
+    internal fun cachedVerdict(canonicalProjectKey: String): ProjectLanguageVerdict? =
+        verdictCache[canonicalProjectKey]?.verdict
 
     /**
      * Clear the cached detection for [project]. Called from the project-close

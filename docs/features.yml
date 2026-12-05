@@ -105,11 +105,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/settings/AccentColorPanel.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "39dc2c8e"
+          last_verified_sha: "780bf982"
           last_verified_date: "2026-08-09"
           content_sha256: "4c86c5d855c6dcefd703f647451bac4117397e435b05dd9cae6b9cbc7f479616"
 
-          sources_sha256: "79ca00f91f5c5e3284df15da3f9faccc06ae511a3ee7e01abb714b7b9216a743"
+          sources_sha256: "e532a5e69ba6f039e2db0bd7a76036f81c444938cc7fc94ab276b429ea4a7341"
       - id: accent-scoped-language
         title: "Per-language accent pin"
         keyword: "per-language"
@@ -128,11 +128,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/settings/AccentColorPanel.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "39dc2c8e"
+          last_verified_sha: "780bf982"
           last_verified_date: "2026-08-09"
           content_sha256: "ea83498db84a5cd122dd1d09132d74774c6e24295188b93464fddb0d784bf4e1"
 
-          sources_sha256: "79ca00f91f5c5e3284df15da3f9faccc06ae511a3ee7e01abb714b7b9216a743"
+          sources_sha256: "e532a5e69ba6f039e2db0bd7a76036f81c444938cc7fc94ab276b429ea4a7341"
       - id: accent-language-breakdown
         title: "Live language-proportions breakdown"
         keyword: "language-proportions"
@@ -332,11 +332,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/settings/GlowGroupPanel.kt
             - src/main/kotlin/dev/ayuislands/settings/AyuIslandsEffectsPanel.kt
             - src/main/kotlin/dev/ayuislands/glow
-          last_verified_sha: "2ff41e51"
+          last_verified_sha: "780bf982"
           last_verified_date: "2026-08-28"
           content_sha256: "3ef51add4539d9c82ce6ad559bce68f6d88fb97606986910ea9b9d13da64fef5"
 
-          sources_sha256: "a82b2aafe34d2ba98329ddb85b7398ec15bf5440c5164cef8e1c10a550e3c31e"
+          sources_sha256: "b286da15744d83a7e0d6deecb8207fe1714da105afdb1ffdcc07f20fa3d309ad"
       - id: glow-waveform
         title: "ECG waveform glow"
         keyword: "Glow"
