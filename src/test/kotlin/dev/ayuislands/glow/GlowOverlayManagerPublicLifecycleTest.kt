@@ -38,11 +38,13 @@ import java.awt.Color
 import java.awt.EventQueue
 import java.awt.KeyboardFocusManager
 import java.awt.Rectangle
+import java.awt.Window
 import java.awt.event.ComponentAdapter
 import java.awt.event.HierarchyBoundsAdapter
 import java.util.ArrayDeque
 import javax.swing.JPanel
 import javax.swing.JRootPane
+import javax.swing.JTextField
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.test.AfterTest
@@ -50,6 +52,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -105,6 +108,60 @@ class GlowOverlayManagerPublicLifecycleTest {
             assertSameIdentityOrder(childrenBefore, fixture.host.components.toList())
             assertEquals(stateXmlBefore, environment.stateXml())
         }
+    }
+
+    @Test
+    fun `peer refresh keeps the accepted focus ring independent of pane visibility`() {
+        environment.onEdt {
+            val fixture = environment.hostFixture()
+            val peer = environment.createManager(fixture)
+            val field =
+                object : JTextField() {
+                    var focused = false
+
+                    override fun hasFocus(): Boolean = focused
+                }.apply { focused = true }
+            val window = mockk<Window>()
+            every { window.components } returns arrayOf(JPanel().apply { add(field) })
+            mockkStatic(Window::class)
+            try {
+                every { Window.getWindows() } returns arrayOf(window)
+                environment.state.glowFocusRing = true
+                peer.initialize()
+                environment.drainUiCallbacks()
+                val pane = fixture.singleOverlay()
+                val paneAppearance = pane.captureAppearance()
+                val focus = GlowFocusAppearance(Color.MAGENTA, GlowStyle.SHARP_NEON, 74)
+                peer.acceptedFocusSource = { focus }
+
+                peer.updateGlow()
+                assertSame(pane, fixture.singleOverlay())
+                assertEquals(paneAppearance, pane.captureAppearance())
+                assertFocusAppearance(field, focus)
+
+                environment.state.glowEnabled = false
+                peer.updateGlow()
+                environment.drainUiCallbacks()
+                assertTrue(fixture.overlays().isEmpty())
+                assertFocusAppearance(field, focus)
+
+                every { AyuVariant.detect() } returns null
+                peer.updateGlow()
+                assertTrue(fixture.overlays().isEmpty())
+                assertFocusAppearance(field, focus)
+            } finally {
+                unmockkStatic(Window::class)
+            }
+        }
+    }
+
+    private fun assertFocusAppearance(
+        field: JTextField,
+        expected: GlowFocusAppearance,
+    ) {
+        assertIs<GlowFocusBorder>(field.border)
+        val listener = field.focusListeners.filterIsInstance<GlowFocusListener>().single()
+        assertTrue(listener.currentAppearance.matches(expected), "Observed ${listener.currentAppearance}")
     }
 
     @Test
@@ -225,6 +282,7 @@ class GlowOverlayManagerPublicLifecycleTest {
                         ),
                     externalAllowed = false,
                     accent = AccentHex.require("#FFA659"),
+                    isLicensed = { true },
                 )
 
             manager.updateGlow(AccentHex.require("#5CCFE6"))
@@ -270,7 +328,12 @@ class GlowOverlayManagerPublicLifecycleTest {
                         GlowIsland.entries.map(GlowIsland::id),
                     ).copy(animation = GlowAnimation.NONE)
                 manager.acceptedGlowSource = {
-                    GlowRuntimeInput(settings, externalAllowed = false, accent = AccentHex.require("#FFA659"))
+                    GlowRuntimeInput(
+                        settings,
+                        externalAllowed = false,
+                        accent = AccentHex.require("#FFA659"),
+                        isLicensed = { true },
+                    )
                 }
                 manager.updateGlow()
                 environment.drainUiCallbacks()

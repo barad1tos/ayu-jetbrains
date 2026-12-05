@@ -12,14 +12,14 @@ import kotlin.test.fail
  * (`DEFAULT_ACCENT_HEX` fallbacks). This test pins the current shape: the head
  * of `updateGlow()` must open with the literal sequence
  *
- *   val context = AccentContext.detect()
+ *   val context = runtime.context()
  *   if (context == null) {
- *       removeAllOverlays()
+ *       removeOverlays(acceptedFocus)
  *       return
  *   }
  *
  * A future agent who silently reorders the steps (e.g. moving `return` before
- * `removeAllOverlays()` so the dispose never runs, or replacing the predicate
+ * `removeOverlays(acceptedFocus)` so the dispose never runs, or replacing the predicate
  * with an Ayu-only gate and bypassing external mode) gets a named regression
  * that names this test rather than a generic visual bug report.
  */
@@ -61,28 +61,28 @@ class GlowLifecycleGuardTest {
     }
 
     @Test
-    fun `updateGlow body contains AccentContext guard before removeAllOverlays and return`() {
+    fun `updateGlow removes overlays before returning without an active context`() {
         val body = extractUpdateGlowBody()
-        // The guardPattern matches `AccentContext.detect()` followed by
+        // The guardPattern matches `runtime.context()` followed by
         // `if (context == null)` followed by
-        // `removeAllOverlays()` followed by `return`, with arbitrary whitespace
+        // `removeOverlays(acceptedFocus)` followed by `return`, with arbitrary whitespace
         // and the surrounding `if (...) { ... }` braces between them. A regex
-        // alternative that allowed `return` before `removeAllOverlays` would
+        // alternative that allowed `return` before `removeOverlays` would
         // accept a broken guard where the function exits without disposing
         // overlays — the whole point of the lifecycle gate.
         val guardPattern =
             Regex(
-                """val\s+context\s*=\s*AccentContext\.detect\(\)[\s\S]*?""" +
+                """val\s+context\s*=\s*runtime\.context\(\)[\s\S]*?""" +
                     """if\s*\(\s*context\s*==\s*null\s*\)[\s\S]*?""" +
-                    """removeAllOverlays\(\)[\s\S]*?return""",
+                    """removeOverlays\(acceptedFocus\)[\s\S]*?return""",
             )
         if (!guardPattern.containsMatchIn(body)) {
             fail(
                 "GlowOverlayManager.updateGlow must open with " +
-                    "`val context = AccentContext.detect(); " +
-                    "if (context == null) { removeAllOverlays(); return }` " +
+                    "`val context = runtime.context(); " +
+                    "if (context == null) { removeOverlays(acceptedFocus); return }` " +
                     "as the lifecycle gate. The guard was either missing, used the " +
-                    "wrong predicate, or the order of `removeAllOverlays()` and " +
+                    "wrong predicate, or the order of `removeOverlays(acceptedFocus)` and " +
                     "`return` was inverted. See Pattern L in RECURRING_PITFALLS.md.",
             )
         }

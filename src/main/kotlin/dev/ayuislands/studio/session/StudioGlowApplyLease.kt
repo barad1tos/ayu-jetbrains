@@ -5,17 +5,19 @@ import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioProcess
-import kotlinx.coroutines.CoroutineDispatcher
+import dev.ayuislands.studio.model.StudioTarget
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /** Binds Glow writes to the Apply journal and releases holds using its durable outcome. */
 internal class StudioGlowApplyLease(
     private val delegate: StudioApplyLease,
     private val plan: AcceptancePlan.Commit,
     private val process: StudioProcess,
-    private val nativeDispatcher: CoroutineDispatcher,
-    private val observeTargets: () -> List<Target>,
+    private val nativeContext: CoroutineContext,
+    private val observeTargets: suspend () -> List<Target>,
     private val refresh: (GlowOverlayManager, StudioDocument?) -> Unit,
+    private val qualification: StudioGlowQualification?,
 ) : StudioApplyLease by delegate {
     /** The host supplies the exact managers and already confirmed native Accent and availability. */
     data class Target(
@@ -28,15 +30,21 @@ internal class StudioGlowApplyLease(
     enum class Scope { PANES_AND_FOCUS, FOCUS_ONLY }
 
     private val holds = StudioGlowHolds()
+    private var capturedTargets: List<Target> = emptyList()
+
+    override suspend fun qualifies(): Boolean =
+        delegate.qualifies() && (qualification == null || withContext(nativeContext) { qualification.isCurrent() })
 
     override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
         if (owner != EffectOwner.GLOW) return delegate.capture(owner)
+        if (qualification?.hasNativeTargets == false) return null
         val current = checkNotNull(StudioTargets.current(plan.document, plan.target))
         val settings = StudioGlowProjection.settings(current.appearance)
         val selection = plan.route.glow
-        return withContext(nativeDispatcher) {
+        return withContext(nativeContext) {
+            capturedTargets = observeTargets()
             val targets =
-                observeTargets().map { target ->
+                capturedTargets.map { target ->
                     when (target.scope) {
                         Scope.PANES_AND_FOCUS ->
                             StudioGlowPlanning.target(
@@ -65,23 +73,39 @@ internal class StudioGlowApplyLease(
                 holds,
                 process,
                 plan.document.header.transactionId,
-                nativeDispatcher,
+                nativeContext,
             )
         }
     }
 
     override suspend fun release(accepted: StudioDocument?) {
-        withContext(nativeDispatcher) { holds.release { refresh(it, accepted) } }
+        withContext(nativeContext) { holds.release { refresh(it, accepted) } }
         delegate.release(accepted)
+        if (accepted != null && qualification?.hasNativeTargets == true) {
+            qualification.publish(accepted, capturedTargets)
+        }
     }
 }
 
+/** Checks availability for the admitted attempt and publishes the effects retained by that same attempt. */
+internal class StudioGlowQualification(
+    val hasNativeTargets: Boolean,
+    val isCurrent: () -> Boolean,
+    val publish: suspend (StudioDocument, List<StudioGlowApplyLease.Target>) -> Unit,
+)
+
+internal class StudioGlowPublication(
+    val qualify: suspend (AcceptancePlan.Commit) -> StudioGlowQualification,
+    val restore: suspend (StudioDocument, StudioTarget) -> Unit,
+)
+
 /** Routes live Glow capture and restart recovery through the same owner binding. */
 internal fun StudioApplyLeases.withGlow(
-    nativeDispatcher: CoroutineDispatcher,
-    observeTargets: (AcceptancePlan.Commit) -> List<StudioGlowApplyLease.Target>,
+    nativeContext: CoroutineContext,
+    observeTargets: suspend (AcceptancePlan.Commit) -> List<StudioGlowApplyLease.Target>,
     refresh: (GlowOverlayManager, StudioDocument?) -> Unit,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
+    publication: StudioGlowPublication? = null,
 ): StudioApplyLeases =
     bindNativeOwner(
         EffectOwner.GLOW,
@@ -91,12 +115,15 @@ internal fun StudioApplyLeases.withGlow(
                 acquireDelegate(),
                 plan,
                 process,
-                nativeDispatcher,
+                nativeContext,
                 observeTargets = { observeTargets(plan) },
                 refresh = refresh,
+                qualification = publication?.let { withContext(nativeContext) { it.qualify(plan) } },
             )
         },
         reattach = { journal, receipts ->
             StudioGlowRecovery.reattach(journal.token, receipts, observeProcess().getOrNull())
         },
+        publishAccepted = publication?.restore,
+        publishOnApply = false,
     )

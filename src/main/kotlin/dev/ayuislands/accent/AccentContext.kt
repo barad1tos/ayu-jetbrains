@@ -17,12 +17,16 @@ sealed interface AccentContext {
     }
 
     companion object {
-        fun detect(): AccentContext? {
+        fun detect(): AccentContext? =
+            detect {
+                AyuIslandsSettings.getInstance().state.externalThemeEnhancementsEnabled
+            }
+
+        internal fun detect(externalAllowed: () -> Boolean): AccentContext? {
             val ayuVariant = AyuVariant.detect()
             if (ayuVariant != null) return Ayu(ayuVariant)
 
-            val state = AyuIslandsSettings.getInstance().state
-            return if (state.externalThemeEnhancementsEnabled) External else null
+            return if (externalAllowed()) External else null
         }
 
         /** Returns true for both native Ayu themes and opted-in external theme compatibility. */
