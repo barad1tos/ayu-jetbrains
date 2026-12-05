@@ -10,6 +10,7 @@ import dev.ayuislands.editor.EditorScrollbarManager
 import dev.ayuislands.gitpanel.GitPanelAutoFitManager
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceSurface
@@ -62,6 +63,51 @@ class StudioWorkspacePlatformTest : BasePlatformTestCase() {
 
     fun testApplyKeepsTheEditorUnchangedWhileEntitlementIsUnknown() =
         verifyWorkspaceApply({ LicenseEntitlement.UNKNOWN }, shouldCommit = false)
+
+    fun testApplyPreservesUnselectedLegacyScrollbarAfterRefresh(): Unit =
+        runBlocking {
+            mockkObject(LicenseChecker)
+            try {
+                every { LicenseChecker.isLicensedOrGrace() } returns true
+                withWorkspace({ LicenseEntitlement.LICENSED }) { ready ->
+                    val (manager, pane, previousHorizontal) =
+                        withContext(Dispatchers.EDT) {
+                            myFixture.configureByText("workspace.txt", "Workspace preview")
+                            val scrollbarManager = EditorScrollbarManager.getInstance(project)
+                            val scrollPane = (myFixture.editor as EditorEx).scrollPane
+                            val legacy = AyuIslandsSettings.getInstance().state
+                            val previous = legacy.hideEditorHScrollbar
+                            legacy.hideEditorHScrollbar = true
+                            scrollbarManager.applyLegacySettings()
+                            Triple(scrollbarManager, scrollPane, previous)
+                        }
+                    try {
+                        val workspace = StudioWorkspaceEditing.settings(checkNotNull(ready.document).shared.workspace)
+                        assertFalse(workspace.hideEditorHorizontal)
+                        val execution =
+                            applyEdits(
+                                ready,
+                                WorkspacePanelEvent.Toggle(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, true),
+                            )
+                        assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
+                        withContext(Dispatchers.EDT) {
+                            assertEquals(Dimension(), pane.horizontalScrollBar.preferredSize)
+                            project.messageBus.syncPublisher(ComponentTreeRefreshedTopic.TOPIC).afterRefresh(project)
+                            assertEquals(Dimension(), pane.verticalScrollBar.preferredSize)
+                            assertEquals(Dimension(), pane.horizontalScrollBar.preferredSize)
+                            verifyNewEditor(hidden = true, horizontalHidden = true)
+                        }
+                    } finally {
+                        withContext(Dispatchers.EDT) {
+                            AyuIslandsSettings.getInstance().state.hideEditorHScrollbar = previousHorizontal
+                            manager.applyLegacySettings()
+                        }
+                    }
+                }
+            } finally {
+                unmockkObject(LicenseChecker)
+            }
+        }
 
     fun testApplyKeepsTheEditorUnchangedWhenEntitlementChanges() {
         val entitlement = AtomicReference(LicenseEntitlement.LICENSED)
@@ -187,11 +233,15 @@ class StudioWorkspacePlatformTest : BasePlatformTestCase() {
         return assertIs<Submission.Admitted<ApplyExecution>>(submitted).result
     }
 
-    private fun verifyNewEditor(hidden: Boolean) {
+    private fun verifyNewEditor(
+        hidden: Boolean,
+        horizontalHidden: Boolean = false,
+    ) {
         val factory = EditorFactory.getInstance()
         val editor = factory.createEditor(factory.createDocument("New editor"), project) as EditorEx
         try {
             assertEquals(hidden, editor.scrollPane.verticalScrollBar.preferredSize == Dimension())
+            assertEquals(horizontalHidden, editor.scrollPane.horizontalScrollBar.preferredSize == Dimension())
         } finally {
             factory.releaseEditor(editor)
         }

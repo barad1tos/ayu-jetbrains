@@ -135,14 +135,14 @@ internal class StudioWorkspaceOperation private constructor(
     private class EditorCheckpoint(
         override val native: EditorScrollbarManager.Checkpoint,
         private val manager: EditorScrollbarManager,
-        private val settings: WorkspaceSettings,
+        private val selection: StudioWorkspaceSelection,
         private val confirmedLicense: Boolean?,
     ) : WorkspaceCheckpoint {
         override val fields get() = editorScrollbarFields
 
         override fun commit() {
             native.commit()
-            manager.acceptVisibility(settings, confirmedLicense)
+            manager.acceptSelectedVisibility(selection, selection.requested, confirmedLicense)
         }
 
         override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
@@ -465,7 +465,7 @@ internal class StudioWorkspaceOperation private constructor(
                         targets.editors.mapNotNull { manager ->
                             val checkpoint = manager.capture(vertical, horizontal)
                             checkpoint.takeIf { it.records.isNotEmpty() }?.let {
-                                EditorCheckpoint(it, manager, selection.requested, confirmedLicense)
+                                EditorCheckpoint(it, manager, selection, confirmedLicense)
                             }
                         }
                     }
@@ -629,7 +629,9 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
                             targets.projects.forEach { it.acceptVisibility(settings, confirmedLicense) }
                         }
                         if (selection.updatesEditorVisibility) {
-                            targets.editors.forEach { it.acceptVisibility(settings, confirmedLicense) }
+                            targets.editors.forEach {
+                                it.acceptSelectedVisibility(selection, settings, confirmedLicense)
+                            }
                         }
                     }
                 }
@@ -645,6 +647,16 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
             )
         },
     )
+
+private fun EditorScrollbarManager.acceptSelectedVisibility(
+    selection: StudioWorkspaceSelection,
+    settings: WorkspaceSettings,
+    confirmedLicense: Boolean?,
+) = acceptVisibility(
+    settings.hideEditorVertical.takeIf { WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR in selection.toggles },
+    settings.hideEditorHorizontal.takeIf { WorkspaceToggle.EDITOR_HORIZONTAL_SCROLLBAR in selection.toggles },
+    confirmedLicense,
+)
 
 private fun StudioWorkspaceOperation.Targets.acceptWidths(
     surfaces: Set<WorkspaceSurface>,

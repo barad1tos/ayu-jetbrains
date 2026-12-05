@@ -1715,10 +1715,9 @@ class EditorScrollbarManagerTest {
     fun `legacy Apply replaces accepted scrollbar visibility for current and new editors`() {
         SwingUtilities.invokeAndWait {
             val original = Dimension(scrollPane.verticalScrollBar.preferredSize)
-            val workspace = StudioWorkspaceEditing.settings(catalogTestDocument().shared.workspace)
             val manager = createManager()
             try {
-                manager.acceptVisibility(workspace.copy(hideEditorVertical = true), confirmedLicense = null)
+                manager.acceptVisibility(hideVertical = true, hideHorizontal = null, confirmedLicense = null)
                 manager.apply()
                 assertEquals(Dimension(), scrollPane.verticalScrollBar.preferredSize)
 

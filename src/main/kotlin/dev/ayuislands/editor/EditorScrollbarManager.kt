@@ -14,7 +14,6 @@ import dev.ayuislands.accent.UiDefaultsTarget
 import dev.ayuislands.accent.combineUiFailures
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.WorkspaceSettings
 import dev.ayuislands.ui.ComponentTreeRefreshedListener
 import dev.ayuislands.ui.ComponentTreeRefreshedTopic
 import java.awt.Dimension
@@ -120,13 +119,19 @@ class EditorScrollbarManager(
     }
 
     internal fun acceptVisibility(
-        settings: WorkspaceSettings,
+        hideVertical: Boolean?,
+        hideHorizontal: Boolean?,
         confirmedLicense: Boolean?,
     ) {
         checkEdt()
         if (isAlive) {
+            val previous = acceptedVisibility
             acceptedVisibility =
-                Visibility(settings.hideEditorVertical, settings.hideEditorHorizontal, confirmedLicense)
+                Visibility(
+                    hideVertical ?: previous?.hideVertical,
+                    hideHorizontal ?: previous?.hideHorizontal,
+                    confirmedLicense,
+                )
         }
     }
 
@@ -138,15 +143,18 @@ class EditorScrollbarManager(
     private fun isVisibilityLicensed(): Boolean =
         acceptedVisibility?.confirmedLicense ?: LicenseChecker.isLicensedOrGrace()
 
-    private fun visibility(): Visibility {
-        acceptedVisibility?.let { return it }
+    private fun visibility(): Pair<Boolean, Boolean> {
+        val accepted = acceptedVisibility
+        val vertical = accepted?.hideVertical
+        val horizontal = accepted?.hideHorizontal
+        if (vertical != null && horizontal != null) return vertical to horizontal
         val state = AyuIslandsSettings.getInstance().state
-        return Visibility(state.hideEditorVScrollbar, state.hideEditorHScrollbar, null)
+        return (vertical ?: state.hideEditorVScrollbar) to (horizontal ?: state.hideEditorHScrollbar)
     }
 
     private data class Visibility(
-        val hideVertical: Boolean,
-        val hideHorizontal: Boolean,
+        val hideVertical: Boolean?,
+        val hideHorizontal: Boolean?,
         val confirmedLicense: Boolean?,
     )
 
