@@ -24,7 +24,6 @@ import dev.ayuislands.settings.WorkspaceSettings
 import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.fields.confirmedEntitlement
-import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RawValue
@@ -135,8 +134,16 @@ internal class StudioWorkspaceOperation private constructor(
 
     private class EditorCheckpoint(
         override val native: EditorScrollbarManager.Checkpoint,
+        private val manager: EditorScrollbarManager,
+        private val settings: WorkspaceSettings,
+        private val confirmedLicense: Boolean?,
     ) : WorkspaceCheckpoint {
         override val fields get() = editorScrollbarFields
+
+        override fun commit() {
+            native.commit()
+            manager.acceptVisibility(settings, confirmedLicense)
+        }
 
         override suspend fun apply(write: suspend (() -> Unit) -> Boolean): Boolean =
             when (native.applyQualified { write(it) }) {
@@ -450,16 +457,17 @@ internal class StudioWorkspaceOperation private constructor(
             val horizontal = selected(selection, WorkspaceToggle.EDITOR_HORIZONTAL_SCROLLBAR)
             val projectHorizontal = selected(selection, WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR)
             val hideRoot = selected(selection, WorkspaceToggle.PROJECT_ROOT_PATH)
-            val hasEditorSelection = vertical != null || horizontal != null
             return withContext(nativeContext) {
                 val editors =
-                    if (!hasEditorSelection) {
+                    if (!selection.updatesEditorVisibility) {
                         emptyList()
                     } else {
-                        targets.editors
-                            .map { it.capture(vertical, horizontal) }
-                            .filter { it.records.isNotEmpty() }
-                            .map(::EditorCheckpoint)
+                        targets.editors.mapNotNull { manager ->
+                            val checkpoint = manager.capture(vertical, horizontal)
+                            checkpoint.takeIf { it.records.isNotEmpty() }?.let {
+                                EditorCheckpoint(it, manager, selection.requested, confirmedLicense)
+                            }
+                        }
                     }
                 val projects =
                     projectHorizontal
@@ -554,7 +562,7 @@ internal class StudioWorkspaceOperation private constructor(
 /** Places native checkpoints behind Workspace Apply and qualifies recovery from their receipts. */
 internal fun StudioApplyLeases.withWorkspaceEffects(
     nativeContext: CoroutineContext,
-    observeTargets: (AcceptancePlan.Commit) -> StudioWorkspaceOperation.Targets,
+    observeTargets: (StudioWorkspaceSelection) -> StudioWorkspaceOperation.Targets,
     observeEntitlement: () -> LicenseEntitlement,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
     restoreRootPath: (RootPathRecoveryPlan) -> Boolean = ProjectViewScrollbarManager::restoreRootPath,
@@ -569,12 +577,13 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
                     null
                 }
             val entitlement = confirmed ?: withContext(nativeContext) { observeEntitlement() }
+            val licensed = entitlement == LicenseEntitlement.LICENSED
             val confirmedLicense = confirmed?.let { it == LicenseEntitlement.LICENSED }
             val selection =
                 StudioWorkspaceProjection.resolve(
                     plan.document.shared.workspace,
                     plan.route.workspace,
-                    entitlement == LicenseEntitlement.LICENSED,
+                    licensed,
                 )
             check(selection.addresses.all { isSupportedField(it.field.name) }) {
                 "Workspace Apply requires another native effect"
@@ -589,7 +598,7 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
 
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.WORKSPACE) return delegate.capture(owner)
-                    val targets = withContext(nativeContext) { observeTargets(plan) }
+                    val targets = withContext(nativeContext) { observeTargets(selection) }
                     val context = StudioWorkspaceOperation.ReceiptContext(plan.document.header.transactionId, process)
                     return StudioWorkspaceOperation.capture(
                         targets,
@@ -605,18 +614,22 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
                     val visibilitySelected =
                         WorkspaceToggle.PROJECT_ROOT_PATH in selection.toggles ||
                             WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR in selection.toggles
-                    if (accepted == null || selection.widths.isEmpty() && !visibilitySelected) return
+                    if (accepted == null) return
+                    if (selection.widths.isEmpty() && !visibilitySelected && !selection.updatesEditorVisibility) return
                     val settings =
-                        if (confirmedLicense != null) {
+                        if (confirmed != null) {
                             selection.settings
                         } else {
                             StudioWorkspaceEditing.settings(accepted.shared.workspace)
                         }
                     withContext(nativeContext) {
-                        val targets = observeTargets(plan)
+                        val targets = observeTargets(selection)
                         targets.acceptWidths(selection.widths, settings, confirmedLicense)
                         if (visibilitySelected) {
                             targets.projects.forEach { it.acceptVisibility(settings, confirmedLicense) }
+                        }
+                        if (selection.updatesEditorVisibility) {
+                            targets.editors.forEach { it.acceptVisibility(settings, confirmedLicense) }
                         }
                     }
                 }

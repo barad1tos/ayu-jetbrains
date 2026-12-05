@@ -495,7 +495,7 @@ class WorkspacePanel : SettingsParticipant {
             dispatchToOpenProjects { GitPanelAutoFitManager.getInstance(it).applyLegacySettings() }
         }
         if (editorChanged) {
-            dispatchToOpenProjects { EditorScrollbarManager.getInstance(it).apply() }
+            dispatchToOpenProjects { EditorScrollbarManager.getInstance(it).applyLegacySettings() }
         }
     }
 

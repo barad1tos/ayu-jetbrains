@@ -4,6 +4,7 @@ import com.intellij.ide.projectView.ProjectView
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.event.EditorFactoryEvent
 import com.intellij.openapi.editor.event.EditorFactoryListener
 import com.intellij.openapi.editor.ex.EditorEx
 import com.intellij.openapi.project.Project
@@ -939,7 +940,7 @@ class EditorScrollbarManagerTest {
                     }
                 every { editorFactory.allEditors } returns arrayOf(editorEx, openedEditor)
                 val event =
-                    mockk<com.intellij.openapi.editor.event.EditorFactoryEvent> {
+                    mockk<EditorFactoryEvent> {
                         every { editor } returns openedEditor
                     }
                 listenerSlot.captured.editorCreated(event)
@@ -979,7 +980,7 @@ class EditorScrollbarManagerTest {
                         every { scrollPane } returns openedPane
                     }
                 val event =
-                    mockk<com.intellij.openapi.editor.event.EditorFactoryEvent> {
+                    mockk<EditorFactoryEvent> {
                         every { editor } returns openedEditor
                     }
                 val openedVertical = ScrollbarObservation(openedPane.verticalScrollBar)
@@ -1711,12 +1712,42 @@ class EditorScrollbarManagerTest {
     }
 
     @Test
+    fun `legacy Apply replaces accepted scrollbar visibility for current and new editors`() {
+        SwingUtilities.invokeAndWait {
+            val original = Dimension(scrollPane.verticalScrollBar.preferredSize)
+            val workspace = StudioWorkspaceEditing.settings(catalogTestDocument().shared.workspace)
+            val manager = createManager()
+            try {
+                manager.acceptVisibility(workspace.copy(hideEditorVertical = true), confirmedLicense = null)
+                manager.apply()
+                assertEquals(Dimension(), scrollPane.verticalScrollBar.preferredSize)
+
+                realState.hideEditorVScrollbar = false
+                manager.applyLegacySettings()
+                assertEquals(original, scrollPane.verticalScrollBar.preferredSize)
+
+                val newPane = JScrollPane()
+                val newSize = Dimension(newPane.verticalScrollBar.preferredSize)
+                val newEditor =
+                    mockk<EditorEx>(relaxed = true) {
+                        every { this@mockk.project } returns this@EditorScrollbarManagerTest.project
+                        every { this@mockk.scrollPane } returns newPane
+                    }
+                listenerSlot.captured.editorCreated(EditorFactoryEvent(editorFactory, newEditor))
+                assertEquals(newSize, newPane.verticalScrollBar.preferredSize)
+            } finally {
+                manager.dispose()
+            }
+        }
+    }
+
+    @Test
     fun `editorCreated listener applies to new editors when licensed`() {
         realState.hideEditorVScrollbar = true
         createManager()
 
         val event =
-            mockk<com.intellij.openapi.editor.event.EditorFactoryEvent>(relaxed = true) {
+            mockk<EditorFactoryEvent>(relaxed = true) {
                 every { editor } returns editorEx
             }
         listenerSlot.captured.editorCreated(event)
@@ -1733,7 +1764,7 @@ class EditorScrollbarManagerTest {
         createManager()
 
         val event =
-            mockk<com.intellij.openapi.editor.event.EditorFactoryEvent>(relaxed = true) {
+            mockk<EditorFactoryEvent>(relaxed = true) {
                 every { editor } returns editorEx
             }
         listenerSlot.captured.editorCreated(event)
@@ -1756,7 +1787,7 @@ class EditorScrollbarManagerTest {
         createManager()
 
         val event =
-            mockk<com.intellij.openapi.editor.event.EditorFactoryEvent>(relaxed = true) {
+            mockk<EditorFactoryEvent>(relaxed = true) {
                 every { editor } returns otherEditor
             }
         listenerSlot.captured.editorCreated(event)
