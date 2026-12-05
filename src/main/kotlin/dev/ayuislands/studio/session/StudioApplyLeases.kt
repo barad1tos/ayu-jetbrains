@@ -33,13 +33,14 @@ internal class StudioApplyLeases private constructor(
         acquireOwner: suspend (AcceptancePlan.Commit, suspend () -> StudioApplyLease) -> StudioApplyLease,
         reattach: ReattachOwner,
         publishAccepted: PublishAccepted? = null,
+        publishOnApply: Boolean = true,
     ): StudioApplyLeases {
         check(owner !in nativeOwners) { "Apply owner already bound: $owner" }
         return StudioApplyLeases(
             acquire = { plan ->
                 if (owner in plan.route.owners) {
                     val lease = acquireOwner(plan) { acquire(plan) }
-                    if (publishAccepted == null) {
+                    if (publishAccepted == null || !publishOnApply) {
                         lease
                     } else {
                         publishOnAcceptance(lease, plan.target, publishAccepted)

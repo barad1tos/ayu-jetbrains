@@ -1,17 +1,21 @@
 package dev.ayuislands.glow
 
+import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.glow.waveform.WaveformConfig
 import dev.ayuislands.glow.waveform.forPlayback
+import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.GlowSettings
 import dev.ayuislands.settings.loadGlowSettings
+import java.awt.Color
 
 /** The runtime owner supplies only confirmed appearance and Accent for this manager. */
 internal data class GlowRuntimeInput(
     val settings: GlowSettings,
     val externalAllowed: Boolean,
     val accent: AccentHex,
+    val isLicensed: () -> Boolean,
 )
 
 internal class GlowRuntimeSource(
@@ -19,6 +23,13 @@ internal class GlowRuntimeSource(
 ) {
     @Volatile
     var readAccepted: () -> GlowRuntimeInput? = { null }
+
+    fun isLicensed(): Boolean = readAccepted()?.isLicensed?.invoke() ?: LicenseChecker.isLicensedOrGrace()
+
+    fun context(): AccentContext? {
+        val accepted = readAccepted() ?: return AccentContext.detect()
+        return AccentContext.detect { accepted.externalAllowed }
+    }
 
     fun render(): GlowRenderInput {
         readAccepted()?.let { accepted ->
@@ -65,6 +76,12 @@ internal class GlowRenderInput(
 
 internal fun GlowSettings.isIslandEnabled(id: String): Boolean =
     GlowIsland.fromId(id)?.let { islandToggles[it.id] } == true
+
+internal fun GlowSettings.focusAppearance(
+    accent: Color,
+    available: Boolean = true,
+): GlowFocusAppearance =
+    GlowFocusAppearance(accent, style, intensity.getValue(style), available && enabled && focusRing)
 
 private fun AyuIslandsState.animation(): GlowAnimation =
     GlowAnimation.fromName(glowAnimation ?: GlowAnimation.NONE.name)

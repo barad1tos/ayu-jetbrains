@@ -7,6 +7,7 @@ import com.intellij.openapi.util.Key
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.resolveActiveProject
+import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -23,6 +24,37 @@ internal class StudioPlatformTargets(
     private val openProjects: () -> List<Project> = { ProjectManager.getInstance().openProjects.asList() },
     private val focusedProject: () -> Project? = ::resolveActiveProject,
 ) {
+    data class OpenProject(
+        val project: Project,
+        val target: StudioTarget.Project,
+    )
+
+    suspend fun openProjectTargets(): List<OpenProject> {
+        val context = nativeContext ?: Dispatchers.EDT
+        val projects = withContext(context) { openProjects().filter { !it.isDefault && !it.isDisposed } }
+        val byKey = withContext(ioDispatcher) { projects.groupBy(AccentResolver::projectKey) }
+        return withContext(context) {
+            val live = openProjects()
+            byKey.mapNotNull { (key, matches) ->
+                val project = matches.singleOrNull() ?: return@mapNotNull null
+                if (key == null || project.isDisposed || live.none { it === project }) {
+                    null
+                } else {
+                    OpenProject(project, StudioTarget.Project(StudioProjectKey(key)))
+                }
+            }
+        }
+    }
+
+    @RequiresEdt
+    fun matchesLifetime(
+        project: Project,
+        generation: Long,
+    ): Boolean =
+        !project.isDisposed &&
+            project.getUserData(PROJECT_GENERATION) == generation &&
+            openProjects().any { it === project }
+
     suspend fun observe(target: StudioTarget): TargetObservation =
         when (target) {
             StudioTarget.Global -> TargetObservation(target, NO_PROJECT_GENERATION, TargetPresence.ACTIVE)
@@ -32,12 +64,7 @@ internal class StudioPlatformTargets(
     private suspend fun observeProject(target: StudioTarget.Project): TargetObservation {
         val unavailable = TargetObservation(target, NO_PROJECT_GENERATION, TargetPresence.UNAVAILABLE)
         val context = nativeContext ?: Dispatchers.EDT
-        val projects = withContext(context) { openProjects().filter { !it.isDefault && !it.isDisposed } }
-        val project =
-            withContext(ioDispatcher) {
-                projects.singleOrNull { AccentResolver.projectKey(it) == target.key.value }
-            }
-        if (project == null) return unavailable
+        val project = openProjectTargets().singleOrNull { it.target == target }?.project ?: return unavailable
         return withContext(context) {
             if (project.isDisposed || openProjects().none { it === project }) {
                 unavailable

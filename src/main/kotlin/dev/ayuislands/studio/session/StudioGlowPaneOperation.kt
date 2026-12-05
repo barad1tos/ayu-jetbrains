@@ -7,14 +7,14 @@ import dev.ayuislands.glow.GlowPaneField
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.PortableReceipt
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 
 /** Journals selected pane settings; the enclosing Glow owner manages membership, bounds and playback topology. */
 internal class StudioGlowPaneOperation private constructor(
     private val panes: List<PaneWrite>,
     private val holds: StudioGlowHolds,
-    private val nativeDispatcher: CoroutineDispatcher,
+    private val nativeContext: CoroutineContext,
 ) : StudioOwnerOperation {
     private data class PaneWrite(
         val manager: GlowOverlayManager,
@@ -31,11 +31,11 @@ internal class StudioGlowPaneOperation private constructor(
         private set
 
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             try {
                 for ((manager, checkpoint) in panes) {
                     val applied =
-                        writes.execute(nativeDispatcher) {
+                        writes.execute(nativeContext) {
                             checkpoint.apply {
                                 holds.hold(manager).pausePlayback()
                             }
@@ -49,7 +49,7 @@ internal class StudioGlowPaneOperation private constructor(
         }
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             try {
                 settleGlowActions(panes.asReversed()) { pane ->
                     pane.checkpoint.restore(
@@ -64,7 +64,7 @@ internal class StudioGlowPaneOperation private constructor(
         }
 
     override suspend fun accept() =
-        withContext(nativeDispatcher) {
+        withContext(nativeContext) {
             panes.forEach { it.checkpoint.accept() }
         }
 
@@ -78,9 +78,9 @@ internal class StudioGlowPaneOperation private constructor(
             holds: StudioGlowHolds,
             process: StudioProcess,
             transactionId: String,
-            nativeDispatcher: CoroutineDispatcher,
+            nativeContext: CoroutineContext,
         ): StudioGlowPaneOperation? =
-            withContext(nativeDispatcher) {
+            withContext(nativeContext) {
                 require(targets.map { it.manager }.distinct().size == targets.size)
                 val ownerToken = "glow/$transactionId"
                 val tokens = StudioNativeTokens(ownerToken)
@@ -98,7 +98,7 @@ internal class StudioGlowPaneOperation private constructor(
                             PaneWrite(target.manager, checkpoint, captured)
                         }
                     }
-                panes.takeIf { it.isNotEmpty() }?.let { StudioGlowPaneOperation(it, holds, nativeDispatcher) }
+                panes.takeIf { it.isNotEmpty() }?.let { StudioGlowPaneOperation(it, holds, nativeContext) }
             }
     }
 }

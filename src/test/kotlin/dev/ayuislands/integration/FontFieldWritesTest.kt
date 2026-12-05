@@ -665,7 +665,7 @@ class FontFieldWritesTest {
                         observeSchemes = { FontSchemeCensus(arrayOf(reloaded)) },
                         observeProcess = { Result.success(process) },
                     ).withGlow(
-                        nativeDispatcher = fontEdt,
+                        nativeContext = fontEdt,
                         observeTargets = { error("Recovery must not capture live Glow targets") },
                         refresh = { _, _ -> error("Recovery must not refresh a lost widget") },
                         observeProcess = { Result.success(process) },

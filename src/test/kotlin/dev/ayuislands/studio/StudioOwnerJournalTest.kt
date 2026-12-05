@@ -1634,7 +1634,7 @@ class StudioOwnerJournalTest {
                         acquire = { lease },
                         recover = { _, _ -> error("Apply must settle the live Glow owner") },
                     ).withGlow(
-                        nativeDispatcher = glowEdt,
+                        nativeContext = glowEdt,
                         observeTargets = {
                             listOf(
                                 StudioGlowApplyLease.Target(
