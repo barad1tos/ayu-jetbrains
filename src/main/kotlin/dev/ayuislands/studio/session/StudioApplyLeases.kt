@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
@@ -12,12 +13,14 @@ import dev.ayuislands.studio.persistence.RecoveryPurpose
 
 private typealias ReattachOwner = suspend (PendingJournal, StudioList<PortableReceipt>) -> StudioOwnerOperation?
 private typealias PublishAccepted = suspend (StudioDocument, StudioTarget, RecoveryPurpose?) -> Unit
+private typealias ResolveRotationVariant = suspend (AcceptancePlan.Commit, AyuVariant?) -> AyuVariant?
 
 /** Acquires native owners for the selected route and reattaches them from one journal. */
 internal class StudioApplyLeases private constructor(
     val acquire: suspend (AcceptancePlan.Commit) -> StudioApplyLease,
     private val recoverBase: suspend (PendingJournal, CommitResolution) -> StudioRecoveryLease?,
     private val nativeOwners: Map<EffectOwner, NativeOwner>,
+    val rotationVariant: ResolveRotationVariant,
 ) {
     private data class NativeOwner(
         val reattach: ReattachOwner,
@@ -27,7 +30,10 @@ internal class StudioApplyLeases private constructor(
     constructor(
         acquire: suspend (AcceptancePlan.Commit) -> StudioApplyLease,
         recover: suspend (PendingJournal, CommitResolution) -> StudioRecoveryLease?,
-    ) : this(acquire, recover, emptyMap())
+    ) : this(acquire, recover, emptyMap(), { _, current -> current })
+
+    fun withRotationVariant(resolve: ResolveRotationVariant): StudioApplyLeases =
+        StudioApplyLeases(acquire, recoverBase, nativeOwners, resolve)
 
     fun bindNativeOwner(
         owner: EffectOwner,
@@ -52,6 +58,7 @@ internal class StudioApplyLeases private constructor(
             },
             recoverBase = recoverBase,
             nativeOwners = nativeOwners + (owner to NativeOwner(reattach, publishAccepted)),
+            rotationVariant = rotationVariant,
         )
     }
 

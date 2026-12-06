@@ -33,8 +33,12 @@ internal sealed interface RotationApplyPreparation {
 internal class StudioRotationApply(
     private val wallTime: () -> Long = System::currentTimeMillis,
     private val randomColor: (AyuVariant) -> String = ContrastAwareColorGenerator::generate,
+    private val resolveVariant: suspend (
+        AcceptancePlan.Commit,
+        AyuVariant?,
+    ) -> AyuVariant? = { _, current -> current },
 ) {
-    fun prepare(
+    suspend fun prepare(
         plan: AcceptancePlan.Commit,
         operationId: UUID,
     ): RotationApplyPreparation {
@@ -59,7 +63,8 @@ internal class StudioRotationApply(
             val updated = applyRotationResume(runtime, rotation, before)
             return RotationApplyPreparation.Ready(plan.copy(document = plan.document.copy(runtime = updated)))
         }
-        return prepareStep(plan, rotation, before, rotation.inputs(step.availability.variant), operationId)
+        val variant = resolveVariant(plan, step.availability.variant)
+        return prepareStep(plan, rotation, before, rotation.inputs(variant), operationId)
     }
 
     private fun prepareStep(

@@ -69,7 +69,7 @@ internal class StudioApplyCoordinator(
     observe: suspend (ApplyRequest, StudioDocument) -> ApplyInputs,
     private val leases: StudioApplyLeases,
     private val cancelSettlementTimeout: Duration = 5.seconds,
-    private val rotationApply: StudioRotationApply = StudioRotationApply(),
+    private val rotationApply: StudioRotationApply = StudioRotationApply(resolveVariant = leases.rotationVariant),
 ) {
     val projects = StudioProjectStore(store, queue, ioDispatcher)
     val liveSettings = StudioLiveSessions()

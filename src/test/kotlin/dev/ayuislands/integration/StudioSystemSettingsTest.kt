@@ -7,7 +7,12 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
 import dev.ayuislands.AyuLaf
+import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.SystemAppearanceProvider
+import dev.ayuislands.accent.readRawUiDefault
+import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
@@ -23,6 +28,7 @@ import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
@@ -34,7 +40,10 @@ import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioCatalogStaging
 import dev.ayuislands.studio.session.StudioIdeThemeHost
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
+import dev.ayuislands.studio.session.StudioRotationEditing
 import dev.ayuislands.studio.session.StudioSessionRecords
+import dev.ayuislands.studio.session.StudioThemeEdit
+import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.ui.StudioAccentSettingsScenarios
 import dev.ayuislands.theme.AyuEditorSchemeBinder
@@ -55,6 +64,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import javax.swing.UIManager
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -195,8 +205,9 @@ class StudioSystemSettingsTest {
                 val services = Disposer.newDisposable()
                 registerThemeSchemes(themes)
                 var failBeforeCommit = false
+                var entitlement = LicenseEntitlement.UNLICENSED
                 val application =
-                    platformApplication(directory, io) {
+                    platformApplication(directory, io, { entitlement }) {
                         if (failBeforeCommit) {
                             withContext(Dispatchers.EDT) {
                                 val written = nativeTheme.observe()
@@ -207,6 +218,7 @@ class StudioSystemSettingsTest {
                         }
                     }
                 mockkObject(AyuLaf)
+                mockkObject(SystemAppearanceProvider)
                 try {
                     every { AyuLaf.currentTheme(any()) } answers { themes.observe().theme }
                     every { AyuLaf.installedThemes(any()) } answers { themes.installed() }
@@ -242,14 +254,64 @@ class StudioSystemSettingsTest {
                     assertEquals(after.theme, restored.theme)
                     assertSame(after.scheme, restored.scheme)
                     assertEquals(accepted, ready.document)
+
+                    failBeforeCommit = false
+                    entitlement = LicenseEntitlement.LICENSED
+                    every { AyuLaf.currentThemeName(any()) } answers { assertNotNull(themes.observe().theme).name }
+                    every { SystemAppearanceProvider.resolve() } returns SystemAppearanceProvider.Appearance.LIGHT
+                    verifySystemThemeRotation(ready, accepted, target.generation, nativeTheme, themes)
                 } finally {
                     try {
                         application.close()
                     } finally {
                         withContext(Dispatchers.EDT) { Disposer.dispose(services) }
                         unmockkObject(AyuLaf)
+                        unmockkObject(SystemAppearanceProvider)
                     }
                 }
+            }
+        }
+    }
+
+    private suspend fun verifySystemThemeRotation(
+        ready: StudioApplicationState.Ready,
+        document: StudioDocument,
+        targetGeneration: Long,
+        nativeTheme: StudioIdeThemeHost,
+        themes: StudioTestThemeHost,
+    ) {
+        val current = StudioSessionRecords.current(document, StudioTarget.Global, "system", DraftId("edit"))
+        val session = assertNotNull(current)
+        val work = session.work
+        val rotation = StudioRotationEditing.setEnabled(work.drafts.single(), true)
+        val followAppearance = StudioThemeEdit.FollowAppearance(true)
+        val shared = StudioThemeEditing.edit(document.shared.system, work.shared, followAppearance)
+        val edited = session.copy(work = work.copy(drafts = StudioList(listOf(rotation)), shared = shared))
+        val request = ApplyRequest(edited, targetGeneration)
+        val originalDefaults =
+            withContext(Dispatchers.EDT) {
+                val defaults = UIManager.getDefaults()
+                AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+            }
+        try {
+            val submission = ready.coordinator.submit(request, UUID.randomUUID())
+            val execution = assertIs<Submission.Admitted<ApplyExecution>>(submission).result
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
+            val checkpoint = assertNotNull(accepted.document.runtime.rotation)
+            val output = assertNotNull(checkpoint.output)
+            assertEquals(1L, checkpoint.successfulStepSerial)
+            assertEquals(AyuVariant.LIGHT, output.variant)
+            withContext(Dispatchers.EDT) {
+                assertEquals(themes.light, nativeTheme.observe().theme)
+                assertEquals(
+                    expected = AccentHex.unsafeOf(output.hex).toColor(),
+                    actual = UIManager.getColor("Button.default.startBackground"),
+                )
+            }
+        } finally {
+            withContext(Dispatchers.EDT) {
+                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                originalDefaults.forEach(UIManager::put)
             }
         }
     }
@@ -278,12 +340,13 @@ class StudioSystemSettingsTest {
     private fun platformApplication(
         directory: Path,
         io: CoroutineDispatcher,
+        observeEntitlement: () -> LicenseEntitlement,
         beforeCommit: suspend () -> Unit,
     ): StudioApplication =
         createStudioPlatformApplication(
             storage = StudioPlatformStorage(io, directory),
             observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
-            observeEntitlement = { LicenseEntitlement.UNLICENSED },
+            observeEntitlement = observeEntitlement,
             applyLeases =
                 StudioApplyLeases(
                     acquire = {
