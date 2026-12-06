@@ -18,7 +18,10 @@ import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.applyRecoveryId
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -58,7 +61,7 @@ internal class StudioApplication(
     private val transactions = Mutex()
     private var store: StudioAppearanceStore? = null
     private var applyCoordinator: StudioApplyCoordinator? = null
-    private var rotationRuntime: StudioRuntimeCoordinator? = null
+    private var rotation: RotationSession? = null
     private var state: StudioApplicationState = StudioApplicationState.Loading
 
     suspend fun start(): StudioApplicationState = open(retry = false)
@@ -72,9 +75,9 @@ internal class StudioApplication(
                 state = StudioApplicationState.Closed
                 try {
                     // Rotation settles under the same transaction lock as Apply.
-                    rotationRuntime?.disposeRotation()
+                    rotation?.dispose()
                 } finally {
-                    rotationRuntime = null
+                    rotation = null
                     transactions.withLock {
                         withContext(ioDispatcher) { releaseStore() }
                     }
@@ -89,7 +92,7 @@ internal class StudioApplication(
                 StudioApplicationState.Loading -> loadAndPublish()
                 is StudioApplicationState.Unavailable -> if (retry) loadAndPublish() else previous
                 is StudioApplicationState.Ready -> {
-                    if (retry) rotationRuntime?.refreshRotation()
+                    if (retry) rotation?.runtime?.refreshRotation()
                     previous
                 }
                 StudioApplicationState.Closed -> previous
@@ -107,7 +110,7 @@ internal class StudioApplication(
                     applyLeases.restoreAccepted(result.document, StudioTarget.Global, acceptedPurpose)
                     val owner = checkNotNull(store)
                     val coordinator = retainedCoordinator()
-                    startRotation(coordinator)
+                    startRotation(owner, coordinator)
                     StudioApplicationState.Ready(
                         owner,
                         coordinator,
@@ -120,16 +123,34 @@ internal class StudioApplication(
         return next
     }
 
-    private suspend fun startRotation(coordinator: StudioApplyCoordinator) {
+    private suspend fun startRotation(
+        owner: StudioAppearanceStore,
+        coordinator: StudioApplyCoordinator,
+    ) {
         val bindings = rotationBindings ?: return
         val runtime = coordinator.bindRotation(bindings)
+        val updates =
+            bindings.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                owner.appearanceSettlements.collect { runtime.refreshRotation() }
+            }
+        val session = RotationSession(runtime, updates)
         try {
             runtime.refreshRotation()
-            rotationRuntime = runtime
+            rotation = session
         } finally {
-            if (rotationRuntime !== runtime) {
-                withContext(NonCancellable) { runtime.disposeRotation() }
+            if (rotation !== session) {
+                withContext(NonCancellable) { session.dispose() }
             }
+        }
+    }
+
+    private class RotationSession(
+        val runtime: StudioRuntimeCoordinator,
+        private val updates: Job,
+    ) {
+        suspend fun dispose() {
+            updates.cancel()
+            runtime.disposeRotation()
         }
     }
 
