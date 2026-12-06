@@ -52,6 +52,10 @@ internal class StudioPlatformAccent(
         val project = accentProject(plan)
         val settings = appearanceSettings(plan.document, plan.target)
         val context = AccentContext.detect { settings.externalThemeEnhancementsEnabled }
+        val rotation = plan.rotation?.candidate
+        if (rotation != null && (!licensed || context?.variant != rotation.variant)) {
+            return StudioAccentObservation(null) { false }
+        }
         val input =
             context?.let { currentContext ->
                 val selected = colors(plan.document, project, licensed)(currentContext)

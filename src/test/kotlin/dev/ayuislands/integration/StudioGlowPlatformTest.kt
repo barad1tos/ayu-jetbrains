@@ -78,6 +78,7 @@ import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.StudioOverrideEdits
 import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioProjectOpen
+import dev.ayuislands.studio.session.StudioRotationEditing
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowSelection
@@ -114,6 +115,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
 
     fun testApplyUpdatesExistingNativeGlowPane() = verifyGlow(Scenario.ACCEPT)
 
+    fun testLosingProBeforeCaptureDoesNotAcceptTheRotationStep() = verifyGlow(Scenario.ROTATION_LICENSE_LOSS)
+
     fun testInterruptedApplyRestoresNativeGlowPane() = verifyGlow(Scenario.INTERRUPT)
 
     fun testLicenseLossDuringApplyRestoresNativeGlowPane() = verifyGlow(Scenario.LOSE_LICENSE)
@@ -138,6 +141,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
 
     private enum class Scenario {
         ACCEPT,
+        ROTATION_LICENSE_LOSS,
         INTERRUPT,
         LOSE_LICENSE,
         LICENSE_ALREADY_LOST,
@@ -272,6 +276,9 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                             !interruptedShared &&
                             GlowDependency.AVAILABILITY in plan.route.glow.dependencies
                     if (interrupt) interruptedShared = true
+                    if (scenario == Scenario.ROTATION_LICENSE_LOSS && plan.rotation?.candidate != null) {
+                        entitlement.set(LicenseEntitlement.UNLICENSED)
+                    }
                     glowLease(scenario, entitlement) {
                         if (interrupt) {
                             hiddenDuringApply.set(withContext(Dispatchers.EDT) { pane()?.isVisible == false })
@@ -302,6 +309,16 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         val document = checkNotNull(ready.document)
         if (scenario == Scenario.CONFIRMED_LOSS) {
             verifyConfirmedLoss(ready, manager, pane)
+            return
+        }
+        if (scenario == Scenario.ROTATION_LICENSE_LOSS) {
+            val before = withContext(Dispatchers.EDT) { pane.captureAppearance() }
+            val execution = enableRotation(ready, document)
+            assertIs<ApplySettlement.NotAccepted>(execution.settlement)
+            val after = checkNotNull(ready.document)
+            assertEquals(document.currents, after.currents)
+            assertEquals(document.runtime.rotation, after.runtime.rotation)
+            withContext(Dispatchers.EDT) { assertEquals(before, pane.captureAppearance()) }
             return
         }
         val before = withContext(Dispatchers.EDT) { pane.captureAppearance() }
@@ -363,7 +380,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             assertEquals(scenario != Scenario.LOSE_LICENSE, pane.parent != null)
         }
         if (selected != null) verifyGlobalGlowKeepsProjectPane(ready, pane, expectedIntensity)
-        if (scenario == Scenario.ACCEPT) verifyAccentApply(ready, manager, pane)
+        if (scenario == Scenario.ACCEPT) {
+            verifyAccentApply(ready, manager, pane)
+            verifyRotationEnable(ready, manager, pane)
+        }
     }
 
     private suspend fun verifyAccentApply(
@@ -399,6 +419,40 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             every { AyuVariant.detect() } returns AyuVariant.MIRAGE
         }
     }
+
+    private suspend fun verifyRotationEnable(
+        ready: StudioApplicationState.Ready,
+        manager: GlowOverlayManager,
+        pane: GlowGlassPane,
+    ) {
+        val before = checkNotNull(ready.document)
+        val variant = AyuVariant.MIRAGE
+        val manual = StudioAccentEditing.stored(before.currents.global.appearance, variant)
+        val execution = enableRotation(ready, before)
+        val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString()).document
+        val checkpoint = checkNotNull(accepted.runtime.rotation)
+        val output = checkNotNull(checkpoint.output)
+        val rotated = AccentHex.unsafeOf(output.hex).toColor()
+        assertEquals(1L, checkpoint.successfulStepSerial)
+        assertEquals(variant, output.variant)
+        assertNotEquals(manual, output.hex)
+        assertEquals(manual, StudioAccentEditing.stored(accepted.currents.global.appearance, variant))
+
+        withContext(Dispatchers.EDT) {
+            kotlin.test.assertEquals(expected = rotated, actual = UIManager.getColor("Button.default.startBackground"))
+            assertEquals(rotated, pane.captureAppearance().color)
+            assertEquals(rotated, manager.acceptedFocusSource()?.color)
+        }
+    }
+
+    private suspend fun enableRotation(
+        ready: StudioApplicationState.Ready,
+        document: StudioDocument,
+    ): ApplyExecution =
+        submit(ready, document, "glow-rotation") { work ->
+            val enabled = StudioRotationEditing.setEnabled(work.drafts.single(), true)
+            work.copy(drafts = StudioList(listOf(enabled)))
+        }
 
     private suspend fun verifyProjectRestart(
         openApplication: () -> StudioApplication,

@@ -17,9 +17,11 @@ import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationOutput
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.rotation.RuntimeOwner
+import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
+import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
@@ -31,6 +33,7 @@ import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.SystemAccentPolicy
+import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.session.StudioOverrideEdits
 import dev.ayuislands.studio.session.StudioPluginsEditing
@@ -54,6 +57,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class StudioPlatformAccentTest {
     private var theme = "Ayu Mirage"
@@ -176,6 +180,31 @@ class StudioPlatformAccentTest {
             assertEquals(Color(0x5CCFE6), accent.observe(plan(candidate)).palette?.accent)
             theme = "Ayu Dark (Islands UI)"
             assertEquals(Color.decode(AyuVariant.DARK.defaultAccent), accent.observe(plan(candidate)).palette?.accent)
+        }
+
+    @Test
+    fun `rotation availability uses the active theme and keeps definitive entitlement`() =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val document =
+                initial.copy(
+                    runtime = initial.runtime.observeEntitlement(rawLicense = true, observedAtMs = 100_000L),
+                    shared = initial.shared.copy(systemAccentPolicy = SystemAccentPolicy.FORCE_ON),
+                )
+            val target = targets.observe(StudioTarget.Global)
+            val effects = EffectObservation(capabilityRevision = 3)
+            val observed = effects.withPlatformRotation(document, target) { LicenseEntitlement.UNKNOWN }
+            val rotation = assertNotNull(observed.rotationAvailability)
+            assertEquals(AyuVariant.MIRAGE, rotation.current.variant)
+            assertEquals(LicenseEntitlement.UNKNOWN, rotation.current.entitlement)
+            assertEquals(LicenseEntitlement.LICENSED, rotation.lastConfirmedEntitlement)
+            assertTrue(rotation.current.effectiveFollowSystem)
+            assertEquals(effects.capabilityRevision, observed.capabilityRevision)
+
+            val inactive = target.copy(presence = TargetPresence.INACTIVE)
+            val inactiveEffects =
+                effects.withPlatformRotation(document, inactive) { error("Inactive target queried entitlement") }
+            assertEquals(effects, inactiveEffects)
         }
 
     @Test
