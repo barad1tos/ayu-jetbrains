@@ -41,7 +41,8 @@ internal class StudioAppearanceStore(
         val loaded =
             try {
                 accepted = io.readState()
-                observed(accepted)
+                val journal = if (files.hasWriteLock) io.readJournal() else null
+                observed(accepted, journal)
             } catch (failure: IOException) {
                 StoreLoad.ReadOnly(storeIssue(failure), accepted?.document)
             }
@@ -239,25 +240,24 @@ internal class StudioAppearanceStore(
         }
 
     private fun refreshAfterCleanup(accepted: StoredDocument?) {
-        val loaded = observed(accepted)
+        // Cleanup already proved the journal absent under the store's write lock.
+        val loaded = observed(accepted, journal = null)
         phase = StorePhase.Loaded(loaded, accepted)
         loaded.confirmedDocument(accepted)?.let { confirmedDocument = it }
-        val problem =
-            when (loaded) {
-                is StoreLoad.ReadOnly -> loaded.issue
-                is StoreLoad.Recovering -> StoreIssue.RECOVERY_REQUIRED
-                StoreLoad.Empty, is StoreLoad.Ready -> null
-            }
-        if (problem != null) throw StoreDataException(problem)
+        if (loaded is StoreLoad.ReadOnly) throw StoreDataException(loaded.issue)
     }
 
-    private fun observed(current: StoredDocument?): StoreLoad {
-        if (!files.hasWriteLock) return StoreLoad.ReadOnly(StoreIssue.LOCKED, current?.document)
-        val journal = io.readJournal()
-        if (journal != null) return StoreLoad.Recovering(current?.document, journal)
-        if (current != null) return StoreLoad.Ready(current.document)
-        return if (io.hasPrevious()) StoreLoad.ReadOnly(StoreIssue.INVALID_DATA) else StoreLoad.Empty
-    }
+    private fun observed(
+        current: StoredDocument?,
+        journal: PendingJournal?,
+    ): StoreLoad =
+        when {
+            !files.hasWriteLock -> StoreLoad.ReadOnly(StoreIssue.LOCKED, current?.document)
+            journal != null -> StoreLoad.Recovering(current?.document, journal)
+            current != null -> StoreLoad.Ready(current.document)
+            io.hasPrevious() -> StoreLoad.ReadOnly(StoreIssue.INVALID_DATA)
+            else -> StoreLoad.Empty
+        }
 
     private fun writeProblem(): StoreIssue? =
         when (val current = phase) {
