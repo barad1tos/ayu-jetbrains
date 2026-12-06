@@ -20,6 +20,7 @@ import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
+import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyLeases
@@ -34,6 +35,7 @@ internal fun createStudioPlatformApplication(
     observeEffects: suspend (ApplyRequest, StudioDocument) -> EffectObservation,
     observeEntitlement: () -> LicenseEntitlement,
     applyLeases: StudioApplyLeases,
+    rotationBindings: StudioRotationBindings? = null,
 ): StudioApplication {
     val ioDispatcher = storage.ioDispatcher
     val configDirectory = storage.directory
@@ -65,6 +67,7 @@ internal fun createStudioPlatformApplication(
                 ).withPlatformWorkspaceEffects(observeEntitlement)
                 .withPlatformGlowEffects(targets, accent, observeEntitlement),
         transactionId = { UUID.randomUUID().toString() },
+        rotationBindings = rotationBindings,
     )
 }
 

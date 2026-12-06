@@ -10,6 +10,8 @@ import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
 import dev.ayuislands.studio.persistence.StudioEntitlementStore
+import dev.ayuislands.studio.runtime.StudioRotationBindings
+import dev.ayuislands.studio.runtime.StudioRuntimeCoordinator
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioApplyCoordinator
@@ -50,12 +52,13 @@ internal class StudioApplication(
     private val observeApply: suspend (ApplyRequest, StudioDocument) -> ApplyInputs,
     private val applyLeases: StudioApplyLeases,
     private val transactionId: () -> String,
-    private val startupTarget: suspend (StudioDocument) -> StudioTarget = { StudioTarget.Global },
+    private val rotationBindings: StudioRotationBindings? = null,
 ) {
     private val lifecycle = Mutex()
     private val transactions = Mutex()
     private var store: StudioAppearanceStore? = null
     private var applyCoordinator: StudioApplyCoordinator? = null
+    private var rotationRuntime: StudioRuntimeCoordinator? = null
     private var state: StudioApplicationState = StudioApplicationState.Loading
 
     suspend fun start(): StudioApplicationState = open(retry = false)
@@ -67,8 +70,14 @@ internal class StudioApplication(
             lifecycle.withLock {
                 if (state == StudioApplicationState.Closed) return@withLock
                 state = StudioApplicationState.Closed
-                transactions.withLock {
-                    withContext(ioDispatcher) { releaseStore() }
+                try {
+                    // Rotation settles under the same transaction lock as Apply.
+                    rotationRuntime?.disposeRotation()
+                } finally {
+                    rotationRuntime = null
+                    transactions.withLock {
+                        withContext(ioDispatcher) { releaseStore() }
+                    }
                 }
             }
         }
@@ -79,7 +88,11 @@ internal class StudioApplication(
             when (val previous = state) {
                 StudioApplicationState.Loading -> loadAndPublish()
                 is StudioApplicationState.Unavailable -> if (retry) loadAndPublish() else previous
-                is StudioApplicationState.Ready, StudioApplicationState.Closed -> previous
+                is StudioApplicationState.Ready -> {
+                    if (retry) rotationRuntime?.refreshRotation()
+                    previous
+                }
+                StudioApplicationState.Closed -> previous
             }
         }
 
@@ -91,11 +104,13 @@ internal class StudioApplication(
         val next =
             when (result) {
                 is StudioBootstrapResult.Ready -> {
-                    applyLeases.restoreAccepted(result.document, startupTarget(result.document), acceptedPurpose)
+                    applyLeases.restoreAccepted(result.document, StudioTarget.Global, acceptedPurpose)
                     val owner = checkNotNull(store)
+                    val coordinator = retainedCoordinator()
+                    startRotation(coordinator)
                     StudioApplicationState.Ready(
                         owner,
-                        retainedCoordinator(),
+                        coordinator,
                         StudioEntitlementStore(owner, transactions, ioDispatcher, transactionId),
                     )
                 }
@@ -103,6 +118,19 @@ internal class StudioApplication(
             }
         state = next
         return next
+    }
+
+    private suspend fun startRotation(coordinator: StudioApplyCoordinator) {
+        val bindings = rotationBindings ?: return
+        val runtime = coordinator.bindRotation(bindings)
+        try {
+            runtime.refreshRotation()
+            rotationRuntime = runtime
+        } finally {
+            if (rotationRuntime !== runtime) {
+                withContext(NonCancellable) { runtime.disposeRotation() }
+            }
+        }
     }
 
     private suspend fun recoverApply(pending: StudioBootstrapResult.Recovering): RecoveredStartup {

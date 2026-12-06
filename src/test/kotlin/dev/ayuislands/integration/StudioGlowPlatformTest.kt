@@ -105,10 +105,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.Color
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -142,6 +144,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
 
     fun testStartupUsesLastConfirmedLicenseLoss() = verifyGlow(Scenario.STARTUP_LOSS)
 
+    fun testStartupResumesAcceptedRotationAndCancelsItsWakeAtClose() = verifyGlow(Scenario.ROTATION_RESTART)
+
+    fun testRetryResumesRotationWithLateReadback() = verifyGlow(Scenario.ROTATION_RETRY)
+
     fun testProjectGlowDoesNotChangeTheGlobalAppearance() {
         mockkStatic(::resolveActiveProject)
         try {
@@ -155,6 +161,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
     private enum class Scenario {
         ACCEPT,
         ROTATION_LICENSE_LOSS,
+        ROTATION_RESTART,
+        ROTATION_RETRY,
         INTERRUPT,
         LOSE_LICENSE,
         LICENSE_ALREADY_LOST,
@@ -162,6 +170,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         RESTART_CONFIRMED_LOSS,
         PROJECT,
         STARTUP_LOSS,
+        ;
+
+        val restartsRotation: Boolean
+            get() = this == ROTATION_RESTART || this == ROTATION_RETRY
     }
 
     private fun verifyGlow(scenario: Scenario): Unit =
@@ -211,14 +223,14 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     val entitlement = AtomicReference(if (startupLoss) LicenseEntitlement.UNKNOWN else confirmed)
                     val hiddenDuringApply = AtomicBoolean()
                     val openApplication =
-                        glowApplication(
+                        glowApplicationFactory(
                             StudioPlatformStorage(io, config),
                             scenario,
                             entitlement,
                             { mounted },
                             hiddenDuringApply,
                         )
-                    val application = openApplication()
+                    val application = openApplication(null)
                     try {
                         mounted = if (startupLoss) withContext(Dispatchers.EDT) { mountLicensedPane(manager) } else null
                         val ready = assertIs<StudioApplicationState.Ready>(application.start())
@@ -235,11 +247,22 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                             return@use
                         }
                         if (scenario == Scenario.RESTART_CONFIRMED_LOSS) {
-                            verifyInterruptedLoss(ready, application, openApplication, manager)
+                            verifyInterruptedLoss(ready, application, { openApplication(null) }, manager)
                             return@use
                         }
                         val pane = withContext(Dispatchers.EDT) { mountPane(settings, manager) }
                         mounted = pane
+                        if (scenario.restartsRotation) {
+                            val execution = enableRotation(ready, document)
+                            val accepted =
+                                assertIs<ApplySettlement.Accepted>(
+                                    execution.settlement,
+                                    execution.failure.toString(),
+                                )
+                            application.close()
+                            verifyRotationRestart(openApplication, accepted.document, manager, pane, scenario)
+                            return@use
+                        }
                         verifyLiveApply(scenario, selected, ready, pane, entitlement)
                         if (scenario == Scenario.ACCEPT || selected != null) {
                             val sharedRollback = hiddenDuringApply.takeIf { selected != null }
@@ -249,7 +272,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                             val saved = checkNotNull(ready.document)
                             verifySharedGlowReachesPeer(saved, selected.target, io)
                             application.close()
-                            verifyProjectRestart(openApplication, selected, saved, manager)
+                            verifyProjectRestart({ openApplication(null) }, selected, saved, manager)
                         }
                     } finally {
                         try {
@@ -274,13 +297,13 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             }
         }
 
-    private fun glowApplication(
+    private fun glowApplicationFactory(
         storage: StudioPlatformStorage,
         scenario: Scenario,
         entitlement: AtomicReference<LicenseEntitlement>,
         pane: () -> GlowGlassPane?,
         hiddenDuringApply: AtomicBoolean,
-    ): () -> StudioApplication {
+    ): (StudioRotationBindings?) -> StudioApplication {
         var interruptedShared = false
         val leases =
             StudioApplyLeases(
@@ -302,12 +325,13 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 },
                 recover = { _, _ -> null },
             )
-        return {
+        return { rotationBindings ->
             createStudioPlatformApplication(
                 storage,
                 { _, _ -> EffectObservation(capabilityRevision = 0) },
                 entitlement::get,
                 leases,
+                rotationBindings,
             )
         }
     }
@@ -525,20 +549,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         try {
             runtime.refreshRotation()
             withTimeout(5.seconds) { nextWake.await() }
-            val after = checkNotNull(ready.document)
-            val saved = checkNotNull(after.runtime.rotation)
-            val output = checkNotNull(saved.output)
-            val color = AccentHex.unsafeOf(output.hex).toColor()
-            assertEquals(checkpoint.successfulStepSerial + 1, saved.successfulStepSerial)
-            assertEquals(before.currents, after.currents)
-            withContext(Dispatchers.EDT) {
-                kotlin.test.assertEquals(
-                    expected = color,
-                    actual = UIManager.getColor("Button.default.startBackground"),
-                )
-                assertEquals(color, pane.captureAppearance().color)
-                assertEquals(color, manager.acceptedFocusSource()?.color)
-            }
+            assertScheduledStep(before, checkNotNull(ready.document), manager, pane)
         } finally {
             entitlement.set(confirmed)
             runtime.disposeRotation()
@@ -565,6 +576,86 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             availability = RotationAvailabilityObservation(availability, confirmed),
             serviceGeneration = 1,
         )
+    }
+
+    private suspend fun verifyRotationRestart(
+        openApplication: (StudioRotationBindings?) -> StudioApplication,
+        before: StudioDocument,
+        manager: GlowOverlayManager,
+        pane: GlowGlassPane,
+        scenario: Scenario,
+    ) = coroutineScope {
+        val checkpoint = checkNotNull(before.runtime.rotation)
+        val deadline = checkNotNull(checkpoint.schedule).deadlineEpochMillis
+        val entitlement = before.runtime.confirmedEntitlement()
+        val readback = rotationContext(null, entitlement, entitlement)
+        val startupReadback = AtomicReference(readback.takeUnless { scenario == Scenario.ROTATION_RETRY })
+        val nextWake = CompletableDeferred<ScheduledFuture<*>>()
+        val scheduler =
+            object : ScheduledThreadPoolExecutor(1) {
+                override fun schedule(
+                    command: Runnable,
+                    delay: Long,
+                    unit: TimeUnit,
+                ) = super.schedule(command, delay, unit).also { nextWake.complete(it) }
+            }
+        val restarted =
+            openApplication(
+                StudioRotationBindings(
+                    scope = this,
+                    clock = { ClockSample(deadline, 0) },
+                    scheduler = scheduler,
+                    readContext = startupReadback::get,
+                    reportFault = { nextWake.completeExceptionally(AssertionError(it)) },
+                ),
+            )
+        try {
+            val ready = assertIs<StudioApplicationState.Ready>(restarted.start())
+            if (scenario == Scenario.ROTATION_RETRY) {
+                assertFalse(nextWake.isCompleted)
+                startupReadback.set(readback)
+                assertSame(ready, restarted.retry())
+            }
+            val wake =
+                kotlin.test.assertNotNull(
+                    withTimeoutOrNull(5.seconds) { nextWake.await() },
+                    "Studio startup did not arm the next rotation",
+                )
+            assertSame(ready, restarted.start())
+            assertSame(ready, restarted.retry())
+            assertScheduledStep(before, checkNotNull(ready.document), manager, pane)
+
+            restarted.close()
+            assertTrue(wake.isCancelled)
+            assertEquals(StudioApplicationState.Closed, restarted.retry())
+        } finally {
+            try {
+                restarted.close()
+            } finally {
+                scheduler.shutdownNow()
+            }
+        }
+    }
+
+    private suspend fun assertScheduledStep(
+        before: StudioDocument,
+        after: StudioDocument,
+        manager: GlowOverlayManager,
+        pane: GlowGlassPane,
+    ) {
+        val previous = checkNotNull(before.runtime.rotation)
+        val current = checkNotNull(after.runtime.rotation)
+        val color = AccentHex.unsafeOf(checkNotNull(current.output).hex).toColor()
+        assertEquals(previous.successfulStepSerial + 1, current.successfulStepSerial)
+        assertEquals(before.currents, after.currents)
+        withContext(Dispatchers.EDT) {
+            kotlin.test.assertEquals(
+                expected = color,
+                actual = UIManager.getColor("Button.default.startBackground"),
+            )
+            assertEquals(color, pane.captureAppearance().color)
+            assertEquals(color, manager.acceptedFocusSource()?.color)
+        }
     }
 
     private suspend fun verifyProjectRestart(
