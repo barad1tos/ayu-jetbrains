@@ -58,12 +58,21 @@ internal object VcsColorApplier {
         isLicensed: Boolean,
     ): List<VcsPaletteChange> {
         if (!snapshot.enabled || !isLicensed) return emptyList()
-        return buildList {
-            for ((category, entries) in VcsColorPalette.allCategoriesAndEntries()) {
-                val intensity = snapshot.intensityFor(category)
-                for (entry in entries) {
-                    add(prepareEntry(scheme, entry, blendFor(entry, variant, intensity)))
+        val changes =
+            buildList {
+                for ((category, entries) in VcsColorPalette.allCategoriesAndEntries()) {
+                    val intensity = snapshot.intensityFor(category)
+                    for (entry in entries) {
+                        add(prepareEntry(scheme, entry, blendFor(entry, variant, intensity)))
+                    }
                 }
+            }
+        // Apply dependent colors first so a base write cannot invalidate their prepared observations.
+        return changes.sortedByDescending { change ->
+            when (change) {
+                is VcsPaletteChange.ColorValue ->
+                    generateSequence(change.key.fallbackColorKey) { it.fallbackColorKey }.count()
+                is VcsPaletteChange.AttributeValue -> 0
             }
         }
     }

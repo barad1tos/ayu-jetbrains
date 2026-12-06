@@ -8,6 +8,7 @@ import com.intellij.openapi.application.ex.ApplicationEx
 import com.intellij.openapi.components.SettingsCategory
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
 import com.intellij.openapi.editor.colors.ColorKey
+import com.intellij.openapi.editor.colors.EditorColors
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.TextAttributesKey
@@ -1484,6 +1485,8 @@ class EditorSchemeOverrideRecoveryTest {
             val variant = AyuVariant.MIRAGE
             val key = ColorKey.find("DIFF_MODIFIED")
             val attributesKey = TextAttributesKey.find("DIFF_MODIFIED")
+            val annotations = EditorColors.ANNOTATIONS_COLOR
+            val lastCommit = EditorColors.ANNOTATIONS_LAST_COMMIT_COLOR
             val userAttributes = vcsSampleAttributes()
             val priorAttributes =
                 if (alreadyOwned) userAttributes.clone().apply { backgroundColor = Color.ORANGE } else userAttributes
@@ -1492,6 +1495,8 @@ class EditorSchemeOverrideRecoveryTest {
                 scheme.name = AyuEditorSchemeBinder.targetSchemeName(variant)
                 scheme.setColor(key, Color.YELLOW)
                 scheme.setAttributes(attributesKey, userAttributes)
+                scheme.setColor(annotations, Color.CYAN)
+                assertEquals(Color.CYAN, scheme.getColor(lastCommit))
                 if (alreadyOwned) {
                     EditorSchemeOverrides.writeAttributes(scheme, EditorSchemeOwner.Vcs, attributesKey, priorAttributes)
                 }
@@ -1509,11 +1514,16 @@ class EditorSchemeOverrideRecoveryTest {
                             .acquire(effectPlan(initial, candidate, EffectOwner.VCS))
                     assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
                     assertNotEquals(Color.YELLOW, scheme.getColor(key))
+                    assertNotEquals(Color.CYAN, scheme.getColor(lastCommit))
+                    assertNotEquals(scheme.getColor(annotations), scheme.getColor(lastCommit))
                     val appliedBackground = scheme.getAttributes(attributesKey)?.backgroundColor
                     assertNotEquals(priorAttributes.backgroundColor, appliedBackground)
                     assertEquals(Color.BLUE, inactive.getColor(key))
                     assertEquals(OwnerRollback.Settled, journal.rollback(work))
                     assertEquals(Color.YELLOW, scheme.getColor(key))
+                    assertEquals(Color.CYAN, scheme.getColor(lastCommit))
+                    withContext(editorEdt) { scheme.setColor(annotations, Color.GREEN) }
+                    assertEquals(Color.GREEN, scheme.getColor(lastCommit))
                     assertEquals(priorAttributes, scheme.getAttributes(attributesKey))
                     assertEquals(Color.BLUE, inactive.getColor(key))
                     if (alreadyOwned) {
