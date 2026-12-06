@@ -21,6 +21,7 @@ import dev.ayuislands.glow.GlowOverlayAddition
 import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.glow.GlowRuntimeInput
+import dev.ayuislands.glow.focusAppearance
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.AccentRotationMode
 import dev.ayuislands.rotation.ClockSample
@@ -519,7 +520,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 val observed = targets.observe(StudioTarget.Global)
                 assertEquals(TargetPresence.ACTIVE, observed.presence)
                 assertTrue(observed.generation < selected.generation)
-                val backgroundGlow = withContext(Dispatchers.EDT) { checkNotNull(manager.acceptedFocusSource()).color }
+                val backgroundGlow = withContext(Dispatchers.EDT) { checkNotNull(manager.acceptedFocusSource()) }
                 val incoming = rotationContext(observed, confirmed, confirmed)
                 val accepted = acceptFocus(ready, previous, incoming)
                 val owner = checkNotNull(accepted.runtime.rotation).owner
@@ -533,7 +534,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 withContext(Dispatchers.EDT) {
                     val buttonColor = UIManager.getColor("Button.default.startBackground")
                     kotlin.test.assertEquals(expected = expected, actual = buttonColor)
-                    assertEquals(backgroundGlow, manager.acceptedFocusSource()?.color)
+                    assertEquals(backgroundGlow, manager.acceptedFocusSource())
                 }
                 incoming
             } finally {
@@ -547,8 +548,11 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         assertEquals(selected.target, owner.target)
         assertEquals(before.currents, accepted.currents)
         val projectAppearance = checkNotNull(StudioTargets.current(before, selected.target)).appearance
-        val expected = StudioAccentEditing.sample(projectAppearance, AyuVariant.MIRAGE).toColor()
-        withContext(Dispatchers.EDT) { assertEquals(expected, manager.acceptedFocusSource()?.color) }
+        val projectColor = StudioAccentEditing.sample(projectAppearance, AyuVariant.MIRAGE).toColor()
+        val expected = StudioGlowProjection.settings(projectAppearance).focusAppearance(projectColor)
+        val globalGlow = StudioGlowProjection.settings(before.currents.global.appearance)
+        assertNotEquals(globalGlow.intensity.getValue(globalGlow.style), expected.intensity)
+        withContext(Dispatchers.EDT) { assertEquals(expected, manager.acceptedFocusSource()) }
     }
 
     private suspend fun acceptFocus(
