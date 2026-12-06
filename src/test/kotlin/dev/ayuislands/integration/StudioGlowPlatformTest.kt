@@ -73,6 +73,7 @@ import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioAccentEditing
+import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
@@ -106,6 +107,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import java.awt.Color
 import java.nio.file.Path
 import java.util.UUID
@@ -148,6 +150,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
 
     fun testRetryResumesRotationWithLateReadback() = verifyGlow(Scenario.ROTATION_RETRY)
 
+    fun testApplyArmsAndCancelsRotationAfterStartup() = verifyGlow(Scenario.ROTATION_APPLY)
+
     fun testProjectGlowDoesNotChangeTheGlobalAppearance() {
         mockkStatic(::resolveActiveProject)
         try {
@@ -163,6 +167,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         ROTATION_LICENSE_LOSS,
         ROTATION_RESTART,
         ROTATION_RETRY,
+        ROTATION_APPLY,
         INTERRUPT,
         LOSE_LICENSE,
         LICENSE_ALREADY_LOST,
@@ -173,7 +178,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         ;
 
         val restartsRotation: Boolean
-            get() = this == ROTATION_RESTART || this == ROTATION_RETRY
+            get() = this == ROTATION_RESTART || this == ROTATION_RETRY || this == ROTATION_APPLY
     }
 
     private fun verifyGlow(scenario: Scenario): Unit =
@@ -253,14 +258,9 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                         val pane = withContext(Dispatchers.EDT) { mountPane(settings, manager) }
                         mounted = pane
                         if (scenario.restartsRotation) {
-                            val execution = enableRotation(ready, document)
-                            val accepted =
-                                assertIs<ApplySettlement.Accepted>(
-                                    execution.settlement,
-                                    execution.failure.toString(),
-                                )
+                            val saved = prepareRotationRestart(ready, document, scenario)
                             application.close()
-                            verifyRotationRestart(openApplication, accepted.document, manager, pane, scenario)
+                            verifyRotationRestart(openApplication, saved, manager, pane, scenario)
                             return@use
                         }
                         verifyLiveApply(scenario, selected, ready, pane, entitlement)
@@ -514,6 +514,16 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             work.copy(drafts = StudioList(listOf(enabled)))
         }
 
+    private suspend fun prepareRotationRestart(
+        ready: StudioApplicationState.Ready,
+        document: StudioDocument,
+        scenario: Scenario,
+    ): StudioDocument {
+        if (scenario == Scenario.ROTATION_APPLY) return document
+        val execution = enableRotation(ready, document)
+        return assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString()).document
+    }
+
     private suspend fun verifyScheduledRotation(
         ready: StudioApplicationState.Ready,
         manager: GlowOverlayManager,
@@ -585,8 +595,6 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         pane: GlowGlassPane,
         scenario: Scenario,
     ) = coroutineScope {
-        val checkpoint = checkNotNull(before.runtime.rotation)
-        val deadline = checkNotNull(checkpoint.schedule).deadlineEpochMillis
         val entitlement = before.runtime.confirmedEntitlement()
         val readback = rotationContext(null, entitlement, entitlement)
         val startupReadback = AtomicReference(readback.takeUnless { scenario == Scenario.ROTATION_RETRY })
@@ -603,7 +611,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             openApplication(
                 StudioRotationBindings(
                     scope = this,
-                    clock = { ClockSample(deadline, 0) },
+                    clock = rotationClock(before, scenario),
                     scheduler = scheduler,
                     readContext = startupReadback::get,
                     reportFault = { nextWake.completeExceptionally(AssertionError(it)) },
@@ -611,6 +619,18 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             )
         try {
             val ready = assertIs<StudioApplicationState.Ready>(restarted.start())
+            if (scenario == Scenario.ROTATION_APPLY) {
+                val saved = verifyRotationApply(ready, nextWake)
+                restarted.close()
+                val reopened = openApplication(null)
+                try {
+                    val restored = assertIs<StudioApplicationState.Ready>(reopened.start())
+                    assertEquals(saved, restored.document)
+                } finally {
+                    reopened.close()
+                }
+                return@coroutineScope
+            }
             if (scenario == Scenario.ROTATION_RETRY) {
                 assertFalse(nextWake.isCompleted)
                 startupReadback.set(readback)
@@ -635,6 +655,48 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 scheduler.shutdownNow()
             }
         }
+    }
+
+    private fun rotationClock(
+        before: StudioDocument,
+        scenario: Scenario,
+    ): () -> ClockSample {
+        if (scenario == Scenario.ROTATION_APPLY) return { ClockSample(System.currentTimeMillis(), System.nanoTime()) }
+        val deadline = checkNotNull(before.runtime.rotation?.schedule).deadlineEpochMillis
+        return { ClockSample(deadline, 0) }
+    }
+
+    private suspend fun verifyRotationApply(
+        ready: StudioApplicationState.Ready,
+        nextWake: CompletableDeferred<ScheduledFuture<*>>,
+    ): StudioDocument {
+        assertFalse(nextWake.isCompleted)
+        val enable = enableRotation(ready, checkNotNull(ready.document))
+        val enabled = assertIs<ApplySettlement.Accepted>(enable.settlement, enable.failure.toString()).document
+        val wake =
+            kotlin.test.assertNotNull(
+                withTimeoutOrNull(5.seconds) { nextWake.await() },
+                "Accepted rotation enable did not arm a wake",
+            )
+        val disable =
+            submit(ready, enabled, "glow-rotation") { work ->
+                val draft = StudioRotationEditing.setEnabled(work.drafts.single(), false)
+                work.copy(drafts = StudioList(listOf(draft)))
+            }
+        val disabled = assertIs<ApplySettlement.Accepted>(disable.settlement, disable.failure.toString()).document
+        val priorIntent =
+            StudioAccentPolicy
+                .rotationPreferences(enabled.currents.global.appearance, enabled.shared.systemAccentPolicy)
+                .intent
+        val savedIntent =
+            StudioAccentPolicy
+                .rotationPreferences(disabled.currents.global.appearance, disabled.shared.systemAccentPolicy)
+                .intent
+        assertEquals(priorIntent.copy(enabled = false), savedIntent)
+        withTimeout(5.seconds) {
+            while (!wake.isCancelled) yield()
+        }
+        return disabled
     }
 
     private suspend fun assertScheduledStep(
@@ -1003,7 +1065,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         val session =
             document.sessions.singleOrNull { it.id == sessionId && it.target == scope }
                 ?: checkNotNull(StudioSessionRecords.current(document, scope, sessionId, DraftId("edit")))
-        val edited = session.copy(work = edit(session.work))
+        val edited = session.copy(generation = session.generation + 1, work = edit(session.work))
         val request = ApplyRequest(edited, targetGeneration = target?.generation ?: 0)
         val submitted = ready.coordinator.submit(request, UUID.randomUUID())
         return assertIs<Submission.Admitted<ApplyExecution>>(submitted, submitted.toString()).result

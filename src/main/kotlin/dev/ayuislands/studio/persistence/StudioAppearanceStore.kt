@@ -6,6 +6,10 @@ import dev.ayuislands.studio.model.MigrationSource
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioRuntimeState
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 
@@ -16,6 +20,14 @@ internal class StudioAppearanceStore(
     private val io = StudioStoreIo(files)
     private var phase: StorePhase = StorePhase.Unloaded
     private var finished: FinishedTransaction? = null
+    private val appearanceSettled =
+        MutableSharedFlow<Unit>(
+            extraBufferCapacity = 1,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+
+    /** Signals verified journal retirement for an external appearance transaction. */
+    val appearanceSettlements: SharedFlow<Unit> = appearanceSettled.asSharedFlow()
 
     /** Latest verified durable document. Readers never take the store lock or access its files. */
     @Volatile
@@ -195,7 +207,11 @@ internal class StudioAppearanceStore(
             val journal = io.readJournal()
             val accepted = io.readState()
             val evidence = evidenceOf(accepted)
-            val completion = FinishedTransaction(token, expected, evidence)
+            val purpose =
+                journal?.recovery?.purpose
+                    ?: finished?.purpose
+                    ?: throw StoreDataException(StoreIssue.CONFLICT)
+            val completion = FinishedTransaction(token, expected, evidence, purpose)
             val problem = cleanupProblem(journal, completion)
             if (problem != null) throw StoreDataException(problem)
             if (journal != null) {
@@ -203,6 +219,9 @@ internal class StudioAppearanceStore(
                 io.removeJournal()
             }
             refreshAfterCleanup(accepted)
+            if (purpose.notifiesAppearanceObservers()) {
+                appearanceSettled.tryEmit(Unit)
+            }
         }
     }
 
@@ -345,7 +364,22 @@ private data class FinishedTransaction(
     val token: PreparedToken,
     val resolution: CommitResolution,
     val evidence: CommitEvidence,
+    val purpose: RecoveryPurpose,
 )
+
+private fun RecoveryPurpose.notifiesAppearanceObservers(): Boolean =
+    when (this) {
+        RecoveryPurpose.DraftWrite,
+        is RecoveryPurpose.RotationStep,
+        is RecoveryPurpose.RotationRetry,
+        is RecoveryPurpose.RotationSchedule,
+        -> false
+        RecoveryPurpose.UserAcceptance,
+        RecoveryPurpose.Metadata,
+        is RecoveryPurpose.NativeChange,
+        is RecoveryPurpose.ContextHandoff,
+        -> true
+    }
 
 private fun StoredDocument?.revision(): Long = this?.document?.header?.revision ?: -1
 

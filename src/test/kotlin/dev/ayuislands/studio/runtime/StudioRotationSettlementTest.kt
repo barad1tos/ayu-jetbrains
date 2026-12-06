@@ -60,6 +60,12 @@ import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyFailure
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.SettlementProblem
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.util.UUID
@@ -70,10 +76,41 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class StudioRotationSettlementTest {
     @TempDir
     lateinit var directory: Path
+
+    @Test
+    fun `only an external settlement wakes rotation after an automatic rollback`() =
+        runBlocking {
+            open().use { store ->
+                val accepted = initialize(store)
+                val notification = async(start = CoroutineStart.UNDISPATCHED) { store.appearanceSettlements.first() }
+                try {
+                    val step = prepare(store, accepted, work(accepted))
+                    repeat(2) {
+                        assertEquals(JournalResult.Acknowledged, store.finishRollback(step.token))
+                        yield()
+                        assertFalse(notification.isCompleted, "A scheduled rollback signalled a new appearance change")
+                    }
+
+                    val header = accepted.header.copy(revision = accepted.header.revision + 1, transactionId = "apply")
+                    val candidate = accepted.copy(header = header)
+                    val plan = RecoveryPlan(step.recovery.target, StudioList(emptyList()))
+                    val apply =
+                        assertIs<PrepareResult.Prepared>(store.prepare(accepted.header.revision, candidate, plan))
+                    assertIs<CommitResult.Committed>(store.commit(apply.token, candidate.runtime))
+                    yield()
+                    assertFalse(notification.isCompleted)
+                    assertEquals(JournalResult.Acknowledged, store.finishAccepted(apply.token))
+                    withTimeout(5.seconds) { notification.await() }
+                } finally {
+                    notification.cancel()
+                }
+            }
+        }
 
     @Test
     fun `a prepared step only qualifies in its captured active theme and service`() {
