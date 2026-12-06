@@ -146,6 +146,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
 
     fun testStartupResumesAcceptedRotationAndCancelsItsWakeAtClose() = verifyGlow(Scenario.ROTATION_RESTART)
 
+    fun testRetryResumesRotationWithLateReadback() = verifyGlow(Scenario.ROTATION_RETRY)
+
     fun testProjectGlowDoesNotChangeTheGlobalAppearance() {
         mockkStatic(::resolveActiveProject)
         try {
@@ -160,6 +162,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         ACCEPT,
         ROTATION_LICENSE_LOSS,
         ROTATION_RESTART,
+        ROTATION_RETRY,
         INTERRUPT,
         LOSE_LICENSE,
         LICENSE_ALREADY_LOST,
@@ -167,6 +170,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         RESTART_CONFIRMED_LOSS,
         PROJECT,
         STARTUP_LOSS,
+        ;
+
+        val restartsRotation: Boolean
+            get() = this == ROTATION_RESTART || this == ROTATION_RETRY
     }
 
     private fun verifyGlow(scenario: Scenario): Unit =
@@ -245,7 +252,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                         }
                         val pane = withContext(Dispatchers.EDT) { mountPane(settings, manager) }
                         mounted = pane
-                        if (scenario == Scenario.ROTATION_RESTART) {
+                        if (scenario.restartsRotation) {
                             val execution = enableRotation(ready, document)
                             val accepted =
                                 assertIs<ApplySettlement.Accepted>(
@@ -253,7 +260,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                                     execution.failure.toString(),
                                 )
                             application.close()
-                            verifyRotationRestart(openApplication, accepted.document, manager, pane)
+                            verifyRotationRestart(openApplication, accepted.document, manager, pane, scenario)
                             return@use
                         }
                         verifyLiveApply(scenario, selected, ready, pane, entitlement)
@@ -576,11 +583,13 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         before: StudioDocument,
         manager: GlowOverlayManager,
         pane: GlowGlassPane,
+        scenario: Scenario,
     ) = coroutineScope {
         val checkpoint = checkNotNull(before.runtime.rotation)
         val deadline = checkNotNull(checkpoint.schedule).deadlineEpochMillis
         val entitlement = before.runtime.confirmedEntitlement()
         val readback = rotationContext(null, entitlement, entitlement)
+        val startupReadback = AtomicReference(readback.takeUnless { scenario == Scenario.ROTATION_RETRY })
         val nextWake = CompletableDeferred<ScheduledFuture<*>>()
         val scheduler =
             object : ScheduledThreadPoolExecutor(1) {
@@ -596,12 +605,17 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     scope = this,
                     clock = { ClockSample(deadline, 0) },
                     scheduler = scheduler,
-                    readContext = { readback },
+                    readContext = startupReadback::get,
                     reportFault = { nextWake.completeExceptionally(AssertionError(it)) },
                 ),
             )
         try {
             val ready = assertIs<StudioApplicationState.Ready>(restarted.start())
+            if (scenario == Scenario.ROTATION_RETRY) {
+                assertFalse(nextWake.isCompleted)
+                startupReadback.set(readback)
+                assertSame(ready, restarted.retry())
+            }
             val wake =
                 kotlin.test.assertNotNull(
                     withTimeoutOrNull(5.seconds) { nextWake.await() },

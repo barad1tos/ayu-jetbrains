@@ -88,7 +88,11 @@ internal class StudioApplication(
             when (val previous = state) {
                 StudioApplicationState.Loading -> loadAndPublish()
                 is StudioApplicationState.Unavailable -> if (retry) loadAndPublish() else previous
-                is StudioApplicationState.Ready, StudioApplicationState.Closed -> previous
+                is StudioApplicationState.Ready -> {
+                    if (retry) rotationRuntime?.refreshRotation()
+                    previous
+                }
+                StudioApplicationState.Closed -> previous
             }
         }
 
