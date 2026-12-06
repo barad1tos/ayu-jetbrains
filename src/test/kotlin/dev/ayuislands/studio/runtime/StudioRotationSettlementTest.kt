@@ -33,9 +33,12 @@ import dev.ayuislands.studio.model.LegacyFile
 import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.MigrationSource
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioBytes
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
@@ -62,13 +65,45 @@ import java.nio.file.Path
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class StudioRotationSettlementTest {
     @TempDir
     lateinit var directory: Path
+
+    @Test
+    fun `a prepared step only qualifies in its captured active theme and service`() {
+        open().use { store ->
+            val accepted = initialize(store)
+            val captured = work(accepted).context
+            val target = TargetObservation(captured.checkpoint.owner.target, 1, TargetPresence.ACTIVE)
+            val availability =
+                RotationAvailability(
+                    entitlement = LicenseEntitlement.LICENSED,
+                    effectiveFollowSystem = false,
+                    variant = AyuVariant.MIRAGE,
+                    targetValid = true,
+                    recoveryPending = false,
+                )
+            val eligibility = RotationAvailabilityObservation(availability, LicenseEntitlement.LICENSED)
+            val context = RotationReadbackContext(target, 1, eligibility, 1)
+
+            assertTrue(context.qualifiesRotation(captured, accepted))
+            assertFalse(context.copy(target = target.copy(generation = 2)).qualifiesRotation(captured, accepted))
+            val inactive = context.copy(target = target.copy(presence = TargetPresence.INACTIVE))
+            assertFalse(inactive.qualifiesRotation(captured, accepted))
+            assertFalse(context.copy(serviceGeneration = 2).qualifiesRotation(captured, accepted))
+            assertFalse(context.copy(capabilityRevision = 2).qualifiesRotation(captured, accepted))
+            val unlicensed = eligibility.copy(current = availability.copy(entitlement = LicenseEntitlement.UNLICENSED))
+            val dark = eligibility.copy(current = availability.copy(variant = AyuVariant.DARK))
+            assertFalse(context.copy(availability = unlicensed).qualifiesRotation(captured, accepted))
+            assertFalse(context.copy(availability = dark).qualifiesRotation(captured, accepted))
+        }
+    }
 
     @Test
     fun `a matching effect proposes one step and a recovered commit publishes that exact checkpoint`() {
@@ -560,7 +595,7 @@ class StudioRotationSettlementTest {
                 )
             assertEquals(expectedCandidate.candidate, prepared.phase.work.candidate)
             assertEquals(RecoveryPurpose.RotationStep(operation), prepared.journal.recovery.purpose)
-            assertEquals(StudioList(listOf(EffectOwner.ACCENT)), prepared.journal.recovery.owners)
+            assertEquals(listOf(EffectOwner.ACCENT, EffectOwner.GLOW), prepared.journal.recovery.owners)
             assertEquals(expectedCandidate.candidate, prepared.journal.recovery.rotationStep)
             assertEquals(accepted, prepared.journal.candidate.copy(header = accepted.header))
             assertEquals(StoreLoad.Recovering(accepted, prepared.journal), store.load())
@@ -838,7 +873,8 @@ class StudioRotationSettlementTest {
         val stamp = AcceptanceLease(document.header.revision, targetGeneration = 1, capabilityRevision = 1)
         val operation = UUID(0, 1)
         val plan = assertIs<RotationStepPlan.Ready>(RotationStepPlanner.planStep(checkpoint, inputs, operation))
-        return RotationStepWork(operation, plan.candidate, RotationStepContext(checkpoint, inputs, stamp))
+        val context = RotationStepContext(checkpoint, inputs, stamp, serviceGeneration = 1)
+        return RotationStepWork(operation, plan.candidate, context)
     }
 
     private fun prepare(

@@ -23,6 +23,8 @@ import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.glow.GlowRuntimeInput
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.AccentRotationMode
+import dev.ayuislands.rotation.ClockSample
+import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.GlowSettings
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
@@ -43,6 +45,7 @@ import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.GlowDependency
 import dev.ayuislands.studio.model.LimitationReason
+import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioDocument
@@ -63,7 +66,9 @@ import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.persistence.StudioProjectStore
 import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.runtime.RotationReadbackContext
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
+import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.SettlementProblem
@@ -81,6 +86,7 @@ import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioRotationEditing
 import dev.ayuislands.studio.session.StudioSessionRecords
+import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowSelection
 import dev.ayuislands.studio.withPlatformGlowEffects
@@ -90,16 +96,21 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.awt.Color
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JPanel
@@ -110,6 +121,7 @@ import kotlin.io.path.createTempDirectory
 import kotlin.io.path.writeText
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.time.Duration.Companion.seconds
 
 class StudioGlowPlatformTest : BasePlatformTestCase() {
     override fun runInDispatchThread(): Boolean = false
@@ -210,6 +222,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     try {
                         mounted = if (startupLoss) withContext(Dispatchers.EDT) { mountLicensedPane(manager) } else null
                         val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                        if (selected != null) focusRotationOwner(ready, selected)
                         val document = checkNotNull(ready.document)
                         assertEquals(confirmed, document.runtime.confirmedEntitlement())
                         val settings = StudioGlowProjection.settings(document.currents.global.appearance)
@@ -382,9 +395,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             assertEquals(scenario != Scenario.LOSE_LICENSE, pane.parent != null)
         }
         if (selected != null) verifyGlobalGlowKeepsProjectPane(ready, pane, expectedIntensity)
-        if (scenario == Scenario.ACCEPT) {
-            verifyAccentApply(ready, manager, pane)
-            verifyRotationEnable(ready, manager, pane)
+        if (scenario == Scenario.ACCEPT) verifyAccentApply(ready, manager, pane)
+        if (scenario == Scenario.ACCEPT || selected != null) {
+            verifyRotationEnable(ready, manager, pane, selected)
+            verifyScheduledRotation(ready, manager, pane, entitlement, selected)
         }
     }
 
@@ -426,11 +440,14 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         ready: StudioApplicationState.Ready,
         manager: GlowOverlayManager,
         pane: GlowGlassPane,
+        target: TargetObservation?,
     ) {
         val before = checkNotNull(ready.document)
         val variant = AyuVariant.MIRAGE
-        val manual = StudioAccentEditing.stored(before.currents.global.appearance, variant)
-        val execution = enableRotation(ready, before)
+        val owner = target?.target ?: StudioTarget.Global
+        val original = checkNotNull(StudioTargets.current(before, owner)).appearance
+        val manual = StudioAccentEditing.stored(original, variant)
+        val execution = enableRotation(ready, before, target)
         val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString()).document
         val checkpoint = checkNotNull(accepted.runtime.rotation)
         val output = checkNotNull(checkpoint.output)
@@ -438,7 +455,9 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         assertEquals(1L, checkpoint.successfulStepSerial)
         assertEquals(variant, output.variant)
         assertNotEquals(manual, output.hex)
-        assertEquals(manual, StudioAccentEditing.stored(accepted.currents.global.appearance, variant))
+        val saved = checkNotNull(StudioTargets.current(accepted, owner)).appearance
+        assertEquals(manual, StudioAccentEditing.stored(saved, variant))
+        if (target != null) assertEquals(before.currents.global, accepted.currents.global)
 
         withContext(Dispatchers.EDT) {
             kotlin.test.assertEquals(expected = rotated, actual = UIManager.getColor("Button.default.startBackground"))
@@ -447,15 +466,106 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         }
     }
 
+    private suspend fun focusRotationOwner(
+        ready: StudioApplicationState.Ready,
+        target: TargetObservation,
+    ) {
+        val document = checkNotNull(ready.document)
+        val confirmed = document.runtime.confirmedEntitlement()
+        val previous = rotationContext(null, confirmed, confirmed)
+        val incoming = rotationContext(target, confirmed, confirmed)
+        val submitted = ready.coordinator.submitFocus(previous, incoming, UUID.randomUUID()) { incoming }
+        val result = assertIs<Submission.Admitted<ApplyExecution>>(submitted, submitted.toString()).result
+        assertIs<ApplySettlement.Accepted>(result.settlement, result.failure.toString())
+    }
+
     private suspend fun enableRotation(
         ready: StudioApplicationState.Ready,
         document: StudioDocument,
+        target: TargetObservation? = null,
     ): ApplyExecution =
-        submit(ready, document, "glow-rotation") { work ->
+        submit(ready, document, "glow-rotation", target) { work ->
             val preset = StudioRotationEditing.setMode(work.drafts.single(), AccentRotationMode.PRESET)
             val enabled = StudioRotationEditing.setEnabled(preset, true)
             work.copy(drafts = StudioList(listOf(enabled)))
         }
+
+    private suspend fun verifyScheduledRotation(
+        ready: StudioApplicationState.Ready,
+        manager: GlowOverlayManager,
+        pane: GlowGlassPane,
+        entitlement: AtomicReference<LicenseEntitlement>,
+        target: TargetObservation?,
+    ) = coroutineScope {
+        val before = checkNotNull(ready.document)
+        val checkpoint = checkNotNull(before.runtime.rotation)
+        val deadline = checkNotNull(checkpoint.schedule).deadlineEpochMillis
+        val confirmed = entitlement.get()
+        if (target == null) entitlement.set(LicenseEntitlement.UNKNOWN)
+        val readback = rotationContext(target, entitlement.get(), before.runtime.confirmedEntitlement())
+        val nextWake = CompletableDeferred<Unit>()
+        val scheduler =
+            object : ScheduledThreadPoolExecutor(1) {
+                override fun schedule(
+                    command: Runnable,
+                    delay: Long,
+                    unit: TimeUnit,
+                ) = super.schedule(command, delay, unit).also { nextWake.complete(Unit) }
+            }
+        val runtime =
+            ready.coordinator.bindRotation(
+                StudioRotationBindings(
+                    scope = this,
+                    clock = { ClockSample(deadline, 0) },
+                    scheduler = scheduler,
+                    readContext = { readback },
+                    reportFault = { nextWake.completeExceptionally(AssertionError(it)) },
+                ),
+            )
+        try {
+            runtime.refreshRotation()
+            withTimeout(5.seconds) { nextWake.await() }
+            val after = checkNotNull(ready.document)
+            val saved = checkNotNull(after.runtime.rotation)
+            val output = checkNotNull(saved.output)
+            val color = AccentHex.unsafeOf(output.hex).toColor()
+            assertEquals(checkpoint.successfulStepSerial + 1, saved.successfulStepSerial)
+            assertEquals(before.currents, after.currents)
+            withContext(Dispatchers.EDT) {
+                kotlin.test.assertEquals(
+                    expected = color,
+                    actual = UIManager.getColor("Button.default.startBackground"),
+                )
+                assertEquals(color, pane.captureAppearance().color)
+                assertEquals(color, manager.acceptedFocusSource()?.color)
+            }
+        } finally {
+            entitlement.set(confirmed)
+            runtime.disposeRotation()
+            scheduler.shutdownNow()
+        }
+    }
+
+    private fun rotationContext(
+        target: TargetObservation?,
+        live: LicenseEntitlement,
+        confirmed: LicenseEntitlement,
+    ): RotationReadbackContext {
+        val availability =
+            RotationAvailability(
+                entitlement = live,
+                effectiveFollowSystem = false,
+                variant = AyuVariant.MIRAGE,
+                targetValid = true,
+                recoveryPending = false,
+            )
+        return RotationReadbackContext(
+            target ?: TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE),
+            capabilityRevision = 0,
+            availability = RotationAvailabilityObservation(availability, confirmed),
+            serviceGeneration = 1,
+        )
+    }
 
     private suspend fun verifyProjectRestart(
         openApplication: () -> StudioApplication,

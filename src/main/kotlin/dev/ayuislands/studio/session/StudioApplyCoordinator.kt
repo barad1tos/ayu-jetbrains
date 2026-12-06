@@ -46,12 +46,15 @@ import dev.ayuislands.studio.runtime.StudioRotationReadback
 import dev.ayuislands.studio.runtime.StudioRuntimeCoordinator
 import dev.ayuislands.studio.runtime.admitRotationEffects
 import dev.ayuislands.studio.runtime.commitRotationRetry
+import dev.ayuislands.studio.runtime.qualifiesRotation
+import dev.ayuislands.studio.runtime.rotationEffectPlan
 import dev.ayuislands.studio.runtime.settleRotationEffects
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -98,7 +101,9 @@ internal class StudioApplyCoordinator(
                 submitSchedule = ::submitRotationSchedule,
                 ioDispatcher = ioDispatcher,
                 observe = readback::observe,
-                submitStep = { prepare -> submitRotation(prepare, bindings.acquire) { bindings.clock().epochMillis } },
+                submitStep = { prepare ->
+                    submitRotation(prepare, readContext = bindings.readContext) { bindings.clock().epochMillis }
+                },
             )
         return StudioRuntimeCoordinator(
             queue = queue,
@@ -207,20 +212,21 @@ internal class StudioApplyCoordinator(
                     .copy(checkpoint = checkpoint)
             val phase = admitRotationEffects(prepared.phase, observed.journal, context)
             if (phase !is RotationStepPhase.Applying) return@withLock unsettledRotation()
-            executeRotation(phase, observed.journal, acquire, completedAt)
+            executeRotation(phase, observed.journal, acquire, completedAt = completedAt)
         }
 
     /** Keep preparation and ownership handoff on the same lane, including during cancellation. */
     suspend fun submitRotation(
         prepare: suspend () -> RotationStepAdmission,
-        acquire: suspend (RotationStepWork) -> StudioApplyLease,
+        acquire: (suspend (RotationStepWork) -> StudioApplyLease)? = null,
+        readContext: (() -> RotationReadbackContext?)? = null,
         completedAt: () -> Long,
     ): RotationCommandOutcome =
         submitRotationCommand {
             when (val prepared = withContext(NonCancellable) { prepare() }) {
                 is RotationStepAdmission.Prepared -> {
                     val phase = RotationStepPhase.Applying(prepared.phase.work, prepared.journal.token)
-                    val execution = executeRotation(phase, prepared.journal, acquire, completedAt)
+                    val execution = executeRotation(phase, prepared.journal, acquire, readContext, completedAt)
                     if (execution.settlement is ApplySettlement.Finished) outcomes.remove(phase.work.operationId)
                     RotationCommandOutcome.Executed(execution, phase.work)
                 }
@@ -398,23 +404,33 @@ internal class StudioApplyCoordinator(
     private suspend fun executeRotation(
         phase: RotationStepPhase.Applying,
         journal: PendingJournal,
-        acquire: suspend (RotationStepWork) -> StudioApplyLease,
+        acquire: (suspend (RotationStepWork) -> StudioApplyLease)?,
+        readContext: (() -> RotationReadbackContext?)? = null,
         completedAt: () -> Long,
     ): ApplyExecution {
         val work = StudioOwnerWork(journal)
+        val qualifyTarget =
+            readContext?.let { read ->
+                { read()?.qualifiesRotation(phase.work.context, journal.candidate) == true }
+            }
         var captured: StudioApplyLease? = null
         val settlement =
             StudioApplySettlement(store, owners, ioDispatcher, work) { accepted -> captured?.release(accepted) }
         val active =
             ActiveRotation(phase.work.operationId, journal.token, settlement) { failure ->
                 withContext(ioDispatcher) {
-                    val canRetry = captured != null && failure.canRetryRotation()
+                    val canRetry = captured != null && failure.canRetryRotation() && qualifyTarget?.invoke() != false
                     commitRotationRetry(store, journal.token, canRetry, completedAt)
                 }
             }
         activeApply = active
         return try {
-            val lease = withContext(NonCancellable) { acquire(phase.work).also { captured = it } }
+            val lease =
+                withContext(NonCancellable) {
+                    val native = acquire?.invoke(phase.work) ?: leases.acquire(journal.rotationEffectPlan(phase.work))
+                    val qualified = if (qualifyTarget == null) native else QualifiedApplyLease(native, qualifyTarget)
+                    qualified.also { captured = it }
+                }
             active.failure = applyRotation(phase, work, lease, completedAt)
             settle(active)
         } catch (cancelled: CancellationException) {
@@ -423,6 +439,9 @@ internal class StudioApplyCoordinator(
                 settleCancelled(active)
             }
             throw cancelled
+        } catch (_: StudioAccentContextChanged) {
+            active.failure = ApplyFailure.LeaseLost
+            settle(active)
         } catch (failure: RuntimeException) {
             active.failure = ApplyFailure.Native(failure)
             settle(active)
@@ -437,12 +456,25 @@ internal class StudioApplyCoordinator(
     ): ApplyFailure? {
         if (!qualifies(lease)) return ApplyFailure.LeaseLost
         owners.applyQualified(work, lease)?.let { failure ->
-            return if (failure.canRetryRotation() && !qualifies(lease)) ApplyFailure.LeaseLost else failure
+            val lostDuringEffects = (failure as? ApplyFailure.Effects)?.result == OwnerApply.LeaseLost
+            return if (lostDuringEffects || (failure.canRetryRotation() && !qualifies(lease))) {
+                ApplyFailure.LeaseLost
+            } else {
+                failure
+            }
         }
+        val current =
+            try {
+                lease.settledRuntime(work.journal.candidate)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: RuntimeException) {
+                if (!qualifies(lease)) return ApplyFailure.LeaseLost
+                throw failure
+            }
         val outcome = RotationEffectsOutcome.Applied(completedAt())
         return when (val proposal = settleRotationEffects(phase, phase.token, outcome, phase.work.context)) {
             is RotationStepPhase.Committing -> {
-                val current = work.journal.candidate.runtime
                 val runtime =
                     current.copy(
                         rotation = proposal.checkpoint,
@@ -462,14 +494,18 @@ internal class StudioApplyCoordinator(
     ): ApplyFailure? =
         withContext(ioDispatcher) {
             if (!qualifies(lease)) return@withContext ApplyFailure.LeaseLost
+            val transaction = currentCoroutineContext()
+            var targetChanged = false
             val committed =
                 store.commit(token, runtime) { replace ->
-                    val qualifies = (lease as? QualifiedApplyLease)?.qualifyTarget?.invoke() != false
-                    if (qualifies) publishImmediately(replace) else false
+                    targetChanged = (lease as? QualifiedApplyLease)?.qualifyTarget?.invoke() == false
+                    !targetChanged && transaction.isActive && publishImmediately(replace)
                 }
+            transaction.ensureActive()
             when (committed) {
                 is CommitResult.Committed -> null
-                is CommitResult.NotCommitted -> ApplyFailure.Commit(committed.issue)
+                is CommitResult.NotCommitted ->
+                    if (targetChanged) ApplyFailure.LeaseLost else ApplyFailure.Commit(committed.issue)
                 is CommitResult.OutcomeUnknown -> ApplyFailure.Commit(committed.issue)
             }
         }
@@ -739,6 +775,7 @@ private fun AcceptanceTrigger.recoveryPurpose(operation: UUID): RecoveryPurpose 
         AcceptanceTrigger.USER_APPLY -> RecoveryPurpose.UserAcceptance
         AcceptanceTrigger.FOCUS_HANDOFF -> RecoveryPurpose.ContextHandoff(operation, RotationHandoffKind.FOCUS)
         AcceptanceTrigger.ENTITLEMENT_CHANGE -> RecoveryPurpose.NativeChange(operation, StudioNativeChange.Appearance)
+        AcceptanceTrigger.ROTATION_STEP -> RecoveryPurpose.RotationStep(operation)
     }
 
 internal fun PendingJournal.applyRecoveryId(): UUID? {

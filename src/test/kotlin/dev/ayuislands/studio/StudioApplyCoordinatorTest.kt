@@ -83,6 +83,7 @@ import dev.ayuislands.studio.runtime.RotationStepAdmission
 import dev.ayuislands.studio.runtime.RotationStepAttempt
 import dev.ayuislands.studio.runtime.RotationStepRestoration
 import dev.ayuislands.studio.runtime.StudioRotationApply
+import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.runtime.StudioRotationCommands
 import dev.ayuislands.studio.runtime.StudioRotationReadback
 import dev.ayuislands.studio.runtime.StudioRuntimeCoordinator
@@ -93,6 +94,7 @@ import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
+import dev.ayuislands.studio.session.StudioAccentContextChanged
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
@@ -127,6 +129,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -672,6 +675,67 @@ class StudioApplyCoordinatorTest {
             assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
             assertFalse(fixture.native)
             assertEquals(listOf("acquire", "apply", "restore", "release"), fixture.events)
+        }
+
+    @Test
+    fun `rotation whose runtime projection fails rolls back without advancing history`() =
+        exercise(document = rotationDocument()) { fixture ->
+            val prepared = fixture.prepareRotation()
+            fixture.projectionFailure = IllegalStateException("Integration state became unavailable")
+
+            val execution = fixture.applyRotation(prepared)
+
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            val before = requireNotNull(fixture.initial.runtime.rotation)
+            val after = requireNotNull(accepted.runtime.rotation)
+            assertEquals(prepared.phase.work.candidate, after.retry?.candidate)
+            assertEquals(before.successfulStepSerial, after.successfulStepSerial)
+            assertEquals(before.output, after.output)
+            assertFalse(fixture.native)
+            assertEquals(listOf("acquire", "apply", "restore", "release"), fixture.events)
+        }
+
+    @Test
+    fun `rotation whose native theme changed before capture discards the stale step`() =
+        exercise(document = rotationDocument()) { fixture ->
+            val prepared = fixture.prepareRotation()
+            fixture.captureFailure = StudioAccentContextChanged("IDE theme changed before Accent capture")
+
+            val execution = fixture.applyRotation(prepared)
+
+            assertEquals(ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.LeaseLost), execution)
+            assertEquals(StoreLoad.Ready(fixture.initial), fixture.store.load())
+            assertEquals(listOf("acquire", "release"), fixture.events)
+        }
+
+    @Test
+    fun `rotation whose native lease expired during projection rolls back without scheduling a retry`() =
+        exercise(document = rotationDocument()) { fixture ->
+            val prepared = fixture.prepareRotation()
+            fixture.projectionFailure = IllegalStateException("Integration target was replaced")
+            fixture.loseLeaseBeforeCommit = true
+
+            val execution = fixture.applyRotation(prepared)
+
+            assertEquals(ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.LeaseLost), execution)
+            assertEquals(StoreLoad.Ready(fixture.initial), fixture.store.load())
+            assertEquals(listOf("acquire", "apply", "restore", "release"), fixture.events)
+        }
+
+    @Test
+    fun `rotation cancelled while staging preserves the previous accepted appearance`() =
+        exercise(document = rotationDocument()) { fixture ->
+            coroutineScope {
+                val prepared = fixture.prepareRotation()
+                val attempt = launch(start = CoroutineStart.LAZY) { fixture.applyRotation(prepared) }
+                fixture.afterNextStateStaging { attempt.cancel() }
+                attempt.start()
+                attempt.join()
+
+                assertTrue(attempt.isCancelled)
+                assertEquals(StoreLoad.Ready(fixture.initial), fixture.store.load())
+                assertEquals(listOf("acquire", "apply", "restore", "release"), fixture.events)
+            }
         }
 
     @Test
@@ -1307,6 +1371,48 @@ class StudioApplyCoordinatorTest {
             assertEquals(checkpoint.successfulStepSerial + 1, readAfterStep.snapshot.checkpoint.successfulStepSerial)
             assertEquals(settled.header.revision, readAfterStep.lease.documentRevision)
             assertEquals(StoreLoad.Ready(settled), fixture.store.load())
+        }
+
+    @Test
+    fun `capability change after rotation state staging preserves the accepted appearance without a retry`() =
+        exercise { fixture ->
+            coroutineScope {
+                val accepted = fixture.acceptDraft(fixture.enableRotation())
+                val deadline = requireNotNull(accepted.runtime.rotation?.schedule).deadlineEpochMillis
+                val context = fixture.rotationContext()
+                val observed = AtomicReference<RotationReadbackContext?>(context)
+                val released = CompletableDeferred<Unit>()
+                fixture.events.clear()
+                fixture.afterNextStateStaging {
+                    observed.set(context.copy(capabilityRevision = context.capabilityRevision + 1))
+                }
+                fixture.afterRelease = {
+                    observed.set(null)
+                    released.complete(Unit)
+                }
+                val scheduler = ScheduledThreadPoolExecutor(1)
+                val runtime =
+                    fixture.coordinator.bindRotation(
+                        StudioRotationBindings(
+                            scope = this,
+                            clock = { ClockSample(deadline, 0) },
+                            scheduler = scheduler,
+                            readContext = observed::get,
+                            reportFault = { released.completeExceptionally(AssertionError(it)) },
+                        ),
+                    )
+                try {
+                    runtime.refreshRotation()
+                    withTimeout(5.seconds) { released.await() }
+                    fixture.queue.withLock {
+                        assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+                        assertEquals(listOf("acquire", "apply", "restore", "release"), fixture.events)
+                    }
+                } finally {
+                    runtime.disposeRotation()
+                    scheduler.shutdownNow()
+                }
+            }
         }
 
     @Test
@@ -2005,6 +2111,7 @@ class StudioApplyCoordinatorTest {
         var loseLeaseBeforeCommit = false
         var loseLeaseOnCommitDispatch = false
         var expireLeaseBeforePrepare = false
+        var captureFailure: RuntimeException? = null
         var projectionFailure: RuntimeException? = null
         var publicationFault: PublicationFault? = null
         var afterRelease: (FaultingStudioFiles.() -> Unit)? = null
@@ -2087,7 +2194,7 @@ class StudioApplyCoordinatorTest {
                                 } else {
                                     val checkpoint = plan.document.runtime.rotation
                                     val output = checkpoint?.output
-                                    lease(EffectOwner.ACCENT, output?.hex)
+                                    lease(EffectOwner.ACCENT, output?.hex, onlyAccent = true)
                                 }
                             },
                             recover = { _, _ -> error("Live Apply still owns the recovery handles") },
@@ -2232,28 +2339,29 @@ class StudioApplyCoordinatorTest {
             events.add("acquire")
             files.publicationFault = publicationFault
             leaseValid = !expireLeaseBeforePrepare
-            return lease(EffectOwner.ACCENT)
+            return lease(EffectOwner.ACCENT, onlyAccent = true)
         }
 
         private fun lease(
             effect: EffectOwner = EffectOwner.GLOW,
             accentHex: String? = null,
+            onlyAccent: Boolean = false,
         ): StudioApplyLease =
             object : StudioApplyLease {
                 override suspend fun qualifies(): Boolean = leaseValid
 
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
-                    val rotationApply = rotationAvailability != null && effect == EffectOwner.ACCENT
-                    if (rotationApply && owner != effect) return null
+                    if (onlyAccent && owner != EffectOwner.ACCENT) return null
                     if (!captureAllOwners) assertEquals(effect, owner)
+                    captureFailure?.let { throw it }
                     return nativeOperation(owner, accentHex)
                 }
 
                 override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
-                    projectionFailure?.let { throw it }
                     files.publicationFault = publicationFault
                     leaseValid = !loseLeaseBeforeCommit
                     invalidateOnNextIo.set(loseLeaseOnCommitDispatch)
+                    projectionFailure?.let { throw it }
                     return candidate.runtime
                 }
 

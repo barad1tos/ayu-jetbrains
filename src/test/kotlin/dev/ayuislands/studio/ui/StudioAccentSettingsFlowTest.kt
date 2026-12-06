@@ -3401,7 +3401,7 @@ internal object StudioAccentSettingsScenarios {
                     observeInput = { plan ->
                         val activeTheme = checkNotNull(themeHost.observe().theme)
                         val variant = checkNotNull(AyuVariant.fromThemeName(activeTheme.name))
-                        val input = accentInput(plan.document, null, plan.target, variant)
+                        val input = accentInput(plan.document, plan.target, variant)
                         val policy = uiPolicy
                         StudioAccentObservation(if (policy == null) input else input.copy(policy = policy))
                     },
@@ -3625,7 +3625,6 @@ internal object StudioAccentSettingsScenarios {
                         clock = { ClockSample(deadline, 0) },
                         scheduler = scheduler,
                         readContext = { context },
-                        acquire = { work -> lease(accepted, work.candidate.hex, work.operationId.toString()) },
                         reportFault = { fault -> armed.completeExceptionally(AssertionError(fault)) },
                     )
                 val runtime = coordinator().bindRotation(bindings)
@@ -3641,8 +3640,6 @@ internal object StudioAccentSettingsScenarios {
 
         private fun lease(
             candidate: StudioDocument,
-            rotationHex: String? = null,
-            transactionId: String = candidate.header.transactionId,
             target: StudioTarget = StudioTarget.Global,
         ): StudioApplyLease =
             object : StudioApplyLease {
@@ -3657,9 +3654,9 @@ internal object StudioAccentSettingsScenarios {
                         if (owner != EffectOwner.ACCENT) return@withContext null
                         val prepared =
                             StudioAccentUiOperation.capture(
-                                observeInput = { accentInput(candidate, rotationHex, target) },
+                                observeInput = { accentInput(candidate, target) },
                                 observeProcess = { observeProcess().getOrThrow() },
-                                transactionId = transactionId,
+                                transactionId = candidate.header.transactionId,
                                 nativeDispatcher = edt,
                                 owner = defaultsOwner,
                             )
@@ -3822,7 +3819,6 @@ internal object StudioAccentSettingsScenarios {
 
     private fun accentInput(
         document: StudioDocument,
-        rotationHex: String?,
         target: StudioTarget,
         variant: AyuVariant = AyuVariant.MIRAGE,
     ): AccentUiInput {
@@ -3831,7 +3827,7 @@ internal object StudioAccentSettingsScenarios {
         val manual = StudioAccentEditing.sample(current.appearance, variant).value
         val retained = StudioAccentContinuationPolicy.retainedColor(document, target, variant)?.value
         return AccentUiInput(
-            Color.decode(rotationHex ?: retained ?: output?.hex ?: manual),
+            Color.decode(retained ?: output?.hex ?: manual),
             Color.decode(variant.neutralGray),
             GlowTabMode.MINIMAL,
             Color.WHITE.rgb,

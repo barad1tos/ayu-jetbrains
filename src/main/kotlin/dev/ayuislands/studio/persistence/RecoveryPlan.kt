@@ -17,6 +17,11 @@ internal data class RecoveryPlan(
     val purpose: RecoveryPurpose = RecoveryPurpose.UserAcceptance,
 )
 
+internal val rotationEffectOwners = StudioList(listOf(EffectOwner.ACCENT, EffectOwner.GLOW))
+
+internal fun RecoveryPlan.hasRotationEffects(): Boolean =
+    rotationStep != null && (owners == rotationEffectOwners || owners.singleOrNull() == EffectOwner.ACCENT)
+
 /** Identifies the writer responsible for recovery without interpreting transaction identifiers. */
 internal sealed interface RecoveryPurpose {
     data object UserAcceptance : RecoveryPurpose

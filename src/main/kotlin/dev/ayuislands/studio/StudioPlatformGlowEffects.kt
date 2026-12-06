@@ -66,7 +66,7 @@ private suspend fun qualifyGlow(
         plan.target is StudioTarget.Project ||
             targets.openProjectTargets().any { it.ownsGlow(plan.document, plan.target, plan.affectsAllProjects()) }
     val confirmedChange = plan.confirmedEntitlementChange()
-    val entitlement = { confirmedChange ?: observeEntitlement() }
+    val entitlement = { plan.glowEntitlement(observeEntitlement) }
     val initial = entitlement()
     return StudioGlowQualification(
         hasNativeTargets = hasNativeTargets,
