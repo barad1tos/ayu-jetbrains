@@ -21,6 +21,7 @@ import dev.ayuislands.glow.GlowOverlayAddition
 import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.glow.GlowRuntimeInput
+import dev.ayuislands.glow.focusAppearance
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.AccentRotationMode
 import dev.ayuislands.rotation.ClockSample
@@ -34,6 +35,7 @@ import dev.ayuislands.studio.StudioPlatformAccent
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.ApplyContext
@@ -269,6 +271,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                             verifyExternalGlowDisable(ready, manager, pane, sharedRollback, selected)
                         }
                         if (selected != null) {
+                            verifyGlobalFocusRoundTrip(ready, selected, manager, io)
                             val saved = checkNotNull(ready.document)
                             verifySharedGlowReachesPeer(saved, selected.target, io)
                             application.close()
@@ -357,7 +360,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             val after = checkNotNull(ready.document)
             assertEquals(document.currents, after.currents)
             assertEquals(document.runtime.rotation, after.runtime.rotation)
-            withContext(Dispatchers.EDT) { assertEquals(before, pane.captureAppearance()) }
+            val restored = withContext(Dispatchers.EDT) { pane.captureAppearance() }
+            assertEquals(before, restored)
             return
         }
         val before = withContext(Dispatchers.EDT) { pane.captureAppearance() }
@@ -369,10 +373,9 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 assertFalse(checkNotNull(manager.acceptedGlowSource()).isLicensed())
             }
         }
-        val edit = StudioGlowEdit.Intensity(intensity)
         val execution =
             submit(ready, document, target = selected) { work ->
-                val draft = StudioGlowEditing.edit(work.drafts.single(), edit)
+                val draft = StudioGlowEditing.edit(work.drafts.single(), StudioGlowEdit.Intensity(intensity))
                 work.copy(drafts = StudioList(listOf(draft)))
             }
 
@@ -498,9 +501,68 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         val confirmed = document.runtime.confirmedEntitlement()
         val previous = rotationContext(null, confirmed, confirmed)
         val incoming = rotationContext(target, confirmed, confirmed)
+        acceptFocus(ready, previous, incoming)
+    }
+
+    private suspend fun verifyGlobalFocusRoundTrip(
+        ready: StudioApplicationState.Ready,
+        selected: TargetObservation,
+        manager: GlowOverlayManager,
+        io: CoroutineDispatcher,
+    ) {
+        val before = checkNotNull(ready.document)
+        val confirmed = before.runtime.confirmedEntitlement()
+        val targets = StudioPlatformTargets(ioDispatcher = io)
+        val previous = rotationContext(selected, confirmed, confirmed)
+        val global =
+            try {
+                withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns null }
+                val observed = targets.observe(StudioTarget.Global)
+                assertEquals(TargetPresence.ACTIVE, observed.presence)
+                assertTrue(observed.generation < selected.generation)
+                val backgroundGlow = withContext(Dispatchers.EDT) { checkNotNull(manager.acceptedFocusSource()) }
+                val incoming = rotationContext(observed, confirmed, confirmed)
+                val accepted = acceptFocus(ready, previous, incoming)
+                val owner = checkNotNull(accepted.runtime.rotation).owner
+                assertEquals(StudioTarget.Global, owner.target)
+                assertEquals(before.currents, accepted.currents)
+                val delayed = ready.coordinator.submitFocus(incoming, previous, UUID.randomUUID()) { incoming }
+                assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), delayed)
+                assertEquals(accepted, ready.document)
+                val globalAppearance = before.currents.global.appearance
+                val expected = StudioAccentEditing.sample(globalAppearance, AyuVariant.MIRAGE).toColor()
+                withContext(Dispatchers.EDT) {
+                    val buttonColor = UIManager.getColor("Button.default.startBackground")
+                    kotlin.test.assertEquals(expected = expected, actual = buttonColor)
+                    assertEquals(backgroundGlow, manager.acceptedFocusSource())
+                }
+                incoming
+            } finally {
+                withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
+            }
+        val observed = targets.observe(selected.target)
+        assertEquals(selected, observed)
+        val refocused = rotationContext(observed, confirmed, confirmed)
+        val accepted = acceptFocus(ready, global, refocused)
+        val owner = checkNotNull(accepted.runtime.rotation).owner
+        assertEquals(selected.target, owner.target)
+        assertEquals(before.currents, accepted.currents)
+        val projectAppearance = checkNotNull(StudioTargets.current(before, selected.target)).appearance
+        val projectColor = StudioAccentEditing.sample(projectAppearance, AyuVariant.MIRAGE).toColor()
+        val expected = StudioGlowProjection.settings(projectAppearance).focusAppearance(projectColor)
+        val globalGlow = StudioGlowProjection.settings(before.currents.global.appearance)
+        assertNotEquals(globalGlow.intensity.getValue(globalGlow.style), expected.intensity)
+        withContext(Dispatchers.EDT) { assertEquals(expected, manager.acceptedFocusSource()) }
+    }
+
+    private suspend fun acceptFocus(
+        ready: StudioApplicationState.Ready,
+        previous: RotationReadbackContext,
+        incoming: RotationReadbackContext,
+    ): StudioDocument {
         val submitted = ready.coordinator.submitFocus(previous, incoming, UUID.randomUUID()) { incoming }
         val result = assertIs<Submission.Admitted<ApplyExecution>>(submitted, submitted.toString()).result
-        assertIs<ApplySettlement.Accepted>(result.settlement, result.failure.toString())
+        return assertIs<ApplySettlement.Accepted>(result.settlement, result.failure.toString()).document
     }
 
     private suspend fun enableRotation(

@@ -1846,6 +1846,11 @@ class StudioApplyCoordinatorTest {
                 Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
                 fixture.coordinator.submitFocus(previous, focused, NEXT) { active },
             )
+            val restarted = focused.copy(serviceGeneration = previous.serviceGeneration + 1)
+            assertEquals(
+                Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
+                fixture.coordinator.submitFocus(previous, restarted, NEXT) { restarted },
+            )
             val unavailable = focused.copy(target = focused.target.copy(presence = TargetPresence.UNAVAILABLE))
             assertEquals(
                 Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE),
