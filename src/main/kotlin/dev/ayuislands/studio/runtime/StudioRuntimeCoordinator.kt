@@ -12,7 +12,6 @@ import dev.ayuislands.rotation.RuntimeFault
 import dev.ayuislands.rotation.transitionRotationRuntime
 import dev.ayuislands.studio.session.ApplyFailure
 import dev.ayuislands.studio.session.ApplySettlement
-import dev.ayuislands.studio.session.StudioApplyLease
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -32,8 +31,7 @@ internal class StudioRotationBindings(
     val scope: CoroutineScope,
     val clock: () -> ClockSample,
     val scheduler: ScheduledExecutorService,
-    val readContext: suspend () -> RotationReadbackContext?,
-    val acquire: suspend (RotationStepWork) -> StudioApplyLease,
+    val readContext: () -> RotationReadbackContext?,
     val reportFault: (RuntimeFault) -> Unit,
 )
 

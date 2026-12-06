@@ -12,6 +12,7 @@ internal data class RotationStepContext(
     val checkpoint: RotationRuntimeCheckpoint,
     val inputs: RotationStepInputs,
     val lease: AcceptanceLease,
+    val serviceGeneration: Long,
 )
 
 /** The frozen candidate can survive retries. The operation owns only this attempt. */

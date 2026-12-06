@@ -28,6 +28,7 @@ import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioPlatformTargets.OpenProject
+import dev.ayuislands.studio.session.StudioAccentContextChanged
 import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentObservation
@@ -47,13 +48,19 @@ internal class StudioPlatformAccent(
     @RequiresEdt
     suspend fun observe(plan: AcceptancePlan.Commit): StudioAccentObservation {
         val theme = AyuVariant.currentThemeName()
-        val confirmed = entitlement(plan)
+        val confirmed = plan.effectiveEntitlement(observeEntitlement)
         val licensed = confirmed == LicenseEntitlement.LICENSED
         val project = accentProject(plan)
         val settings = appearanceSettings(plan.document, plan.target)
         val context = AccentContext.detect { settings.externalThemeEnhancementsEnabled }
-        val rotation = plan.rotation?.candidate
-        if (rotation != null && (!licensed || context?.variant != rotation.variant)) {
+        val rotation = plan.document.runtime.rotation
+        val rotationVariant =
+            if (plan.trigger == AcceptanceTrigger.ROTATION_STEP) {
+                checkNotNull(rotation?.output).variant
+            } else {
+                plan.rotation?.candidate?.variant
+            }
+        if (rotationVariant != null && (!licensed || context?.variant != rotationVariant)) {
             return StudioAccentObservation(null) { false }
         }
         val input =
@@ -63,22 +70,24 @@ internal class StudioPlatformAccent(
                 paletteInput(currentContext, settings, accent, licensed)
             }
         return StudioAccentObservation(input) {
-            val focusMatches = plan.trigger != AcceptanceTrigger.USER_APPLY || targets.isFocused(project?.project)
-            focusMatches && AyuVariant.currentThemeName() == theme && entitlement(plan) == confirmed
+            val focusMatches =
+                when (plan.trigger) {
+                    AcceptanceTrigger.USER_APPLY, AcceptanceTrigger.ROTATION_STEP -> targets.isFocused(project?.project)
+                    else -> true
+                }
+            focusMatches &&
+                AyuVariant.currentThemeName() == theme &&
+                plan.effectiveEntitlement(observeEntitlement) == confirmed
         }
     }
-
-    private fun entitlement(plan: AcceptancePlan.Commit): LicenseEntitlement =
-        plan.confirmedEntitlementChange() ?: observeEntitlement().takeUnless { it == LicenseEntitlement.UNKNOWN }
-            ?: plan.document.runtime.confirmedEntitlement()
 
     @RequiresEdt
     private suspend fun accentProject(plan: AcceptancePlan.Commit): OpenProject? =
         when (val target = plan.target) {
             is StudioTarget.Project -> {
                 val selected = targets.openProjectTargets().singleOrNull { it.target == target }
-                check(selected != null && targets.matchesLifetime(selected.project, plan.lease.targetGeneration)) {
-                    "Accent project is unavailable"
+                if (selected == null || !targets.matchesLifetime(selected.project, plan.lease.targetGeneration)) {
+                    throw StudioAccentContextChanged("Accent project is unavailable")
                 }
                 selected
             }
@@ -209,3 +218,7 @@ internal fun appearanceSettings(
     document: StudioDocument,
     target: StudioTarget,
 ): AyuSettingsView = checkNotNull(StudioLegacyProjection.project(document, target)).settings
+
+internal fun AcceptancePlan.Commit.effectiveEntitlement(observe: () -> LicenseEntitlement): LicenseEntitlement =
+    confirmedEntitlementChange() ?: observe().takeUnless { it == LicenseEntitlement.UNKNOWN }
+        ?: document.runtime.confirmedEntitlement()

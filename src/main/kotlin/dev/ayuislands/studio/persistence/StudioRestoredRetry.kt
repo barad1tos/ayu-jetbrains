@@ -3,7 +3,6 @@ package dev.ayuislands.studio.persistence
 import dev.ayuislands.rotation.RotationCompletionPlan
 import dev.ayuislands.rotation.RotationStepInputs
 import dev.ayuislands.rotation.RotationStepPlanner
-import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioRuntimeState
 
 internal fun PendingJournal.planRotationRetry(
@@ -11,7 +10,7 @@ internal fun PendingJournal.planRotationRetry(
     restoredAt: Long,
 ): PendingJournal? {
     val attempt = recovery.purpose as? RecoveryPurpose.RotationStep ?: return null
-    if (!hasRestoredAccent()) return null
+    if (!hasRestoredRotationEffects()) return null
     val selected = recovery.rotationStep ?: return null
     val previous = previousRuntime.rotation ?: return null
     val inputs = RotationStepInputs(previous.owner, selected.intent, selected.variant)
@@ -25,10 +24,10 @@ internal fun PendingJournal.planRotationRetry(
 
 internal fun PendingJournal.hasRotationRetry(): Boolean {
     val purpose = recovery.purpose as? RecoveryPurpose.RotationRetry ?: return false
-    if (!hasRestoredAccent()) return false
+    if (!hasRestoredRotationEffects()) return false
     val retry = candidate.runtime.rotation?.retry ?: return false
     return retry.restoredAttempt == purpose.operationId && retry.candidate == recovery.rotationStep
 }
 
-private fun PendingJournal.hasRestoredAccent(): Boolean =
-    recovery.owners.singleOrNull() == EffectOwner.ACCENT && receipts.all(StudioReceiptPolicy::isTerminal)
+private fun PendingJournal.hasRestoredRotationEffects(): Boolean =
+    recovery.hasRotationEffects() && receipts.all(StudioReceiptPolicy::isTerminal)

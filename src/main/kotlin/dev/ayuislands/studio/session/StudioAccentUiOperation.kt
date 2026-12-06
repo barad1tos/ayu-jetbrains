@@ -230,6 +230,10 @@ internal class StudioAccentObservation(
     val isCurrent: () -> Boolean = { true },
 )
 
+internal class StudioAccentContextChanged(
+    message: String,
+) : IllegalStateException(message)
+
 /** Captures the Accent input used by the Swing, editor, and integration effects owned by Apply. */
 internal fun StudioApplyLeases.withAccent(
     nativeDispatcher: CoroutineContext,
@@ -260,7 +264,11 @@ internal fun StudioApplyLeases.withAccent(
                     val input =
                         withContext(nativeDispatcher) {
                             val observed = observeInput(plan)
-                            check(observed.isCurrent()) { "IDE focus, theme, or licence changed during Accent Apply" }
+                            if (!observed.isCurrent()) {
+                                throw StudioAccentContextChanged(
+                                    "IDE focus, theme, or licence changed during Accent Apply",
+                                )
+                            }
                             observation = observed
                             observed.palette
                         }

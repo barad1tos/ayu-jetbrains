@@ -3,7 +3,6 @@ package dev.ayuislands.studio
 import dev.ayuislands.studio.migration.LegacySnapshot
 import dev.ayuislands.studio.migration.MigrationResult
 import dev.ayuislands.studio.migration.StudioLegacyMigration
-import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.MigrationSource
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
@@ -21,6 +20,7 @@ import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioLegacyCapture
+import dev.ayuislands.studio.persistence.hasRotationEffects
 import dev.ayuislands.studio.persistence.hasRotationRetry
 import dev.ayuislands.studio.persistence.readLegacyFiles
 import dev.ayuislands.studio.persistence.settleEffectFree
@@ -150,9 +150,7 @@ internal class StudioBootstrap(
     private fun canRecoverRotation(plan: RecoveryPlan): Boolean =
         when (plan.purpose) {
             is RecoveryPurpose.RotationSchedule -> plan.owners.isEmpty() && plan.rotationStep == null
-            is RecoveryPurpose.RotationStep ->
-                plan.owners.singleOrNull() == EffectOwner.ACCENT &&
-                    plan.rotationStep != null
+            is RecoveryPurpose.RotationStep -> plan.hasRotationEffects()
             else -> false
         }
 

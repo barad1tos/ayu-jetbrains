@@ -4,6 +4,7 @@ import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.rotation.ContrastAwareColorGenerator
 import dev.ayuislands.rotation.ExternalCadencePlan
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
+import dev.ayuislands.rotation.RotationCandidate
 import dev.ayuislands.rotation.RotationCompletionPlan
 import dev.ayuislands.rotation.RotationOutput
 import dev.ayuislands.rotation.RotationResume
@@ -17,6 +18,7 @@ import dev.ayuislands.rotation.rotationIntervalMillis
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RotationApplyPlan
+import dev.ayuislands.studio.model.StudioRuntimeState
 import java.util.UUID
 
 internal sealed interface RotationApplyPreparation {
@@ -86,11 +88,7 @@ internal class StudioRotationApply(
         return when (selected) {
             is RotationStepPlan.Ready -> {
                 val frozen = selected.candidate
-                val candidate =
-                    runtime.copy(
-                        rotation = checkpoint.copy(output = RotationOutput(frozen.owner, frozen.variant, frozen.hex)),
-                        effectiveContinuation = runtime.effectiveContinuation?.copy(accent = null),
-                    )
+                val candidate = runtime.projectRotationOutput(checkpoint, frozen)
                 RotationApplyPreparation.Ready(
                     plan.copy(
                         document = plan.document.copy(runtime = candidate),
@@ -137,3 +135,12 @@ internal class StudioRotationApply(
     private fun RotationApplyPlan.inputs(variant: AyuVariant?): RotationStepInputs =
         RotationStepInputs(owner, intent, variant)
 }
+
+internal fun StudioRuntimeState.projectRotationOutput(
+    checkpoint: RotationRuntimeCheckpoint,
+    candidate: RotationCandidate,
+): StudioRuntimeState =
+    copy(
+        rotation = checkpoint.copy(output = RotationOutput(candidate.owner, candidate.variant, candidate.hex)),
+        effectiveContinuation = effectiveContinuation?.copy(accent = null),
+    )

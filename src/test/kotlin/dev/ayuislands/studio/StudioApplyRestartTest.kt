@@ -523,16 +523,28 @@ class StudioApplyRestartTest {
         }
 
     @Test
-    fun `restart restores a written Accent field after interrupted rotation without advancing history`() {
-        val receipt = receipt(EffectOwner.ACCENT)
-        val accepted = prepareRotationRestart(receipt)
-        val effects = NativeState(receipt to 1)
+    fun `restart restores Accent and Glow after interrupted rotation without advancing history`() {
+        val accent = receipt(EffectOwner.ACCENT)
+        val glow = receipt(EffectOwner.GLOW)
+        val accepted = prepareRotationRestart(accent, glow)
+        val effects = NativeState(accent to 1, glow to 1)
         reopen(effects::resume) { coordinator, store ->
             assertNull(coordinator.retry(OTHER))
             assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
             assertEquals(StoreLoad.Ready(accepted), store.load())
-            assertEquals(0, effects.values.getValue(receipt.id))
-            assertEquals(listOf("resume-rollback", "restore-ACCENT", "release-rollback"), effects.events)
+            assertEquals(mapOf(accent.id to 0, glow.id to 0), effects.values)
+            val rollback = listOf("resume-rollback", "restore-GLOW", "restore-ACCENT", "release-rollback")
+            assertEquals(rollback, effects.events)
+        }
+    }
+
+    @Test
+    fun `bootstrap rolls back a prepared rotation before any native writes`() {
+        val accepted = prepareRotationRestart()
+        StudioAppearanceStore(openStudioFiles(directory)).use { store ->
+            val bootstrap = StudioBootstrap(store, directory.resolve("options"), "/home/ayu")
+            assertEquals(StudioBootstrapResult.Ready(accepted), bootstrap.load("bootstrap"))
+            assertEquals(StoreLoad.Ready(accepted), store.load())
         }
     }
 
@@ -1037,7 +1049,7 @@ class StudioApplyRestartTest {
     }
 
     private fun prepareRotationRestart(
-        receipt: PortableReceipt,
+        vararg receipts: PortableReceipt,
         committed: Boolean = false,
     ): StudioDocument {
         val fresh = catalogTestDocument()
@@ -1072,7 +1084,9 @@ class StudioApplyRestartTest {
                     prepareRotationStep(store, request, snapshot, lease, RotationStepAttempt(APPLY)),
                 )
             val token = prepared.journal.token
-            assertEquals(JournalResult.Acknowledged, store.recordRecovery(token, listOf(receipt)))
+            if (receipts.isNotEmpty()) {
+                assertEquals(JournalResult.Acknowledged, store.recordRecovery(token, receipts.toList()))
+            }
             if (!committed) return@use initial
             val work = prepared.phase.work
             val proposal =

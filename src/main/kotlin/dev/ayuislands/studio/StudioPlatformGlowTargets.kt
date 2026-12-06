@@ -5,6 +5,7 @@ import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
@@ -23,7 +24,7 @@ internal suspend fun observeGlowTargets(
     val projects = targets.openProjectTargets()
     val selected = selectGlowProjects(plan, targets, projects)
     if (selected.isEmpty()) return emptyList()
-    val entitlement = plan.confirmedEntitlementChange() ?: observeEntitlement()
+    val entitlement = plan.glowEntitlement(observeEntitlement)
     check(entitlement != LicenseEntitlement.UNKNOWN) { "Glow entitlement is unavailable" }
     val settings = appearanceSettings(plan.document, plan.target)
     val licensed = entitlement == LicenseEntitlement.LICENSED
@@ -80,3 +81,10 @@ internal fun OpenProject.ownsGlow(
 
 internal fun OpenProject.effectiveTarget(document: StudioDocument): StudioTarget =
     target.takeIf { StudioTargets.current(document, it) != null } ?: StudioTarget.Global
+
+internal fun AcceptancePlan.Commit.glowEntitlement(observe: () -> LicenseEntitlement): LicenseEntitlement =
+    if (trigger == AcceptanceTrigger.ROTATION_STEP) {
+        effectiveEntitlement(observe)
+    } else {
+        confirmedEntitlementChange() ?: observe()
+    }
