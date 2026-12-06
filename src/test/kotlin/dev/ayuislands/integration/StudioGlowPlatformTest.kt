@@ -335,7 +335,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 entitlement::get,
                 leases,
                 rotationBindings,
-            )
+            ).studio
         }
     }
 

@@ -195,7 +195,7 @@ class FontFieldWritesTest {
                             },
                             observeEntitlement = { LicenseEntitlement.UNKNOWN },
                             applyLeases = platformFontLeases(shouldCommit),
-                        )
+                        ).studio
                     val execution =
                         try {
                             val ready = assertIs<StudioApplicationState.Ready>(platform.start())

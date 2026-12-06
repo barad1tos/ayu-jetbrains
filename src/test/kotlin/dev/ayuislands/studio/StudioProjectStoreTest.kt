@@ -171,6 +171,58 @@ class StudioProjectStoreTest {
         }
 
     @Test
+    fun `opening a project inherits the accepted project owner rather than global`() =
+        runBlocking {
+            StudioAppearanceStore(openStudioFiles(studio)).use { store ->
+                migrate(store)
+                val initialized = initialize(store)
+                val draft =
+                    requireNotNull(StudioSessionRecords.current(initialized, target, "new", DraftId("project-draft")))
+                        .work.drafts
+                        .single()
+                val edit = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, AccentHex.unsafeOf("#5CCFE6"))
+                val current =
+                    initialized.currents.projects.single().current.copy(
+                        appearance = edit.appearance,
+                        revision = 1,
+                    )
+                val runtime =
+                    rebindRotationOwner(
+                        initialized.runtime,
+                        RuntimeOwner(StudioTarget.Global, initialized.currents.global.revision),
+                        RuntimeOwner(target, current.revision),
+                    )
+                val owner =
+                    StudioTargets.replace(initialized, target, current).copy(
+                        header =
+                            initialized.header.copy(
+                                revision = initialized.header.revision + 1,
+                                transactionId = "active-project",
+                            ),
+                        runtime = runtime,
+                    )
+                accept(store, initialized, owner, target)
+
+                val incoming = StudioTarget.Project(StudioProjectKey("/work/another"))
+                val observation = TargetObservation(incoming, 2, TargetPresence.INACTIVE)
+                val accepted =
+                    assertIs<Submission.Admitted<StudioDocument>>(
+                        projects(
+                            store,
+                        ).open(
+                            StudioProjectOpen(observation, "Another"),
+                            UUID.randomUUID(),
+                            StudioTargetLifetime(observation),
+                        ),
+                    ).result
+                assertNotEquals(owner.currents.global.appearance, current.appearance)
+                assertEquals(current.appearance, StudioTargets.current(accepted, incoming)?.appearance)
+                assertEquals(current, StudioTargets.current(accepted, target))
+                assertEquals(owner.runtime, accepted.runtime)
+            }
+        }
+
+    @Test
     fun `an unavailable project or unreadable store cannot create a record`() =
         runBlocking {
             val actual = openStudioFiles(studio)

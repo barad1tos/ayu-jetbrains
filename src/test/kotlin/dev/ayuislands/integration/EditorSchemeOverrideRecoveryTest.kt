@@ -1129,7 +1129,7 @@ class EditorSchemeOverrideRecoveryTest {
                                         }
                                     error(stopBeforeCommit)
                                 },
-                        )
+                        ).studio
                     try {
                         val ready = assertIs<StudioApplicationState.Ready>(application.start())
                         val submitted = applyPlatformEditorDraft(ready, original)
@@ -1197,7 +1197,7 @@ class EditorSchemeOverrideRecoveryTest {
                                             }
                                         if (interrupt) entitlement = LicenseEntitlement.UNLICENSED
                                     },
-                            )
+                            ).studio
                         try {
                             val ready = assertIs<StudioApplicationState.Ready>(application.start())
                             val aborted = applyPlatformAccentDraft(ready, accent)
