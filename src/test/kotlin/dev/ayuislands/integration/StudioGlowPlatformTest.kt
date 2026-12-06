@@ -22,6 +22,7 @@ import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.glow.GlowRuntimeInput
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.rotation.AccentRotationMode
 import dev.ayuislands.settings.GlowSettings
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
@@ -314,6 +315,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         if (scenario == Scenario.ROTATION_LICENSE_LOSS) {
             val before = withContext(Dispatchers.EDT) { pane.captureAppearance() }
             val execution = enableRotation(ready, document)
+            assertEquals(LicenseEntitlement.UNLICENSED, entitlement.get())
             assertIs<ApplySettlement.NotAccepted>(execution.settlement)
             val after = checkNotNull(ready.document)
             assertEquals(document.currents, after.currents)
@@ -450,7 +452,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         document: StudioDocument,
     ): ApplyExecution =
         submit(ready, document, "glow-rotation") { work ->
-            val enabled = StudioRotationEditing.setEnabled(work.drafts.single(), true)
+            val preset = StudioRotationEditing.setMode(work.drafts.single(), AccentRotationMode.PRESET)
+            val enabled = StudioRotationEditing.setEnabled(preset, true)
             work.copy(drafts = StudioList(listOf(enabled)))
         }
 
