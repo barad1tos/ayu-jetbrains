@@ -30,7 +30,8 @@ internal fun planFocusHandoff(
 ): AcceptancePlan {
     val target = incoming.target
     if (target.presence != TargetPresence.ACTIVE) return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-    if (incoming.serviceGeneration != previous.serviceGeneration || target.generation <= previous.target.generation) {
+    // A project keeps its lifetime generation when focus returns to it.
+    if (incoming.serviceGeneration != previous.serviceGeneration) {
         return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
     }
     val current =
