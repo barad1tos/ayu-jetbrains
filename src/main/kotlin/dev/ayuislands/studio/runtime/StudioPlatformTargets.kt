@@ -46,6 +46,12 @@ internal class StudioPlatformTargets(
         return openProjects().singleOrNull { !it.isDefault && !it.isDisposed && manager.getFrame(it) === window }
     }
 
+    fun hasOpenProjects(): Boolean = openProjects().any { !it.isDefault && !it.isDisposed }
+
+    @RequiresEdt
+    fun isLastOpenProject(project: Project): Boolean =
+        openProjects().singleOrNull { !it.isDefault && !it.isDisposed } === project
+
     suspend fun observeFocusedProject(project: Project): TargetObservation? {
         val context = nativeContext ?: Dispatchers.EDT
         val opened = openProjectTargets().singleOrNull { it.project === project } ?: return null

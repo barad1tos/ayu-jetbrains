@@ -6,9 +6,8 @@ import dev.ayuislands.font.FontDetector
 import dev.ayuislands.font.FontSchemeCensus
 import dev.ayuislands.font.FontSettings
 import dev.ayuislands.licensing.LicenseEntitlement
-import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.StudioList
-import dev.ayuislands.studio.session.StudioAccentObservation
+import dev.ayuislands.studio.session.StudioAccentObservations
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioEditorSchemeFiles
 import dev.ayuislands.studio.session.StudioEditorSchemeTargets
@@ -26,7 +25,7 @@ internal fun StudioApplyLeases.withPlatformEditorEffects(
     ioDispatcher: CoroutineDispatcher,
     observeEntitlement: () -> LicenseEntitlement,
     files: StudioEditorSchemeFiles,
-    observeAccent: suspend (AcceptancePlan.Commit) -> StudioAccentObservation,
+    observeAccent: StudioAccentObservations,
 ): StudioApplyLeases {
     val observeActive = { EditorColorsManager.getInstance().activeVisibleScheme }
     val observeRegistered = { EditorColorsManager.getInstance().allSchemes }

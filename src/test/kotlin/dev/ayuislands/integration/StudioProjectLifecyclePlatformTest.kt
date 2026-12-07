@@ -2,6 +2,7 @@ package dev.ayuislands.integration
 
 import com.intellij.ide.ui.LafManager
 import com.intellij.ide.ui.LafManagerListener
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.editor.colors.EditorColorsManager
@@ -132,7 +133,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 assertTrue(ProjectManager.getInstance().openProjects.any { it === project })
                 assertTrue(ProjectManager.getInstance().openProjects.any { it === peer.project })
                 every { resolveActiveProject() } returns project
-                isolateSyntax()
+                isolateLifecycleEditor(testRootDisposable)
             }
             val scheduler = Executors.newSingleThreadScheduledExecutor()
             try {
@@ -214,18 +215,6 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         } finally {
             watcher.cancelAndJoin()
         }
-    }
-
-    private fun isolateSyntax() {
-        val app = ApplicationManager.getApplication()
-        app.replaceService(SyntaxIntensityService::class.java, SyntaxIntensityService(), testRootDisposable)
-        val original = EditorColorsManager.getInstance()
-        val editor = mockk<EditorColorsManager>()
-        every { editor.activeVisibleScheme } answers { original.activeVisibleScheme }
-        every { editor.globalScheme } answers { original.globalScheme }
-        every { editor.allSchemes } returns emptyArray()
-        every { editor.getScheme(any()) } returns null
-        app.replaceService(EditorColorsManager::class.java, editor, testRootDisposable)
     }
 
     private fun focusApplication(
@@ -528,4 +517,16 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 config.toFile().deleteRecursively()
             }
         }
+}
+
+internal fun isolateLifecycleEditor(lifetime: Disposable) {
+    val app = ApplicationManager.getApplication()
+    app.replaceService(SyntaxIntensityService::class.java, SyntaxIntensityService(), lifetime)
+    val original = EditorColorsManager.getInstance()
+    val editor = mockk<EditorColorsManager>()
+    every { editor.activeVisibleScheme } answers { original.activeVisibleScheme }
+    every { editor.globalScheme } answers { original.globalScheme }
+    every { editor.allSchemes } returns emptyArray()
+    every { editor.getScheme(any()) } returns null
+    app.replaceService(EditorColorsManager::class.java, editor, lifetime)
 }

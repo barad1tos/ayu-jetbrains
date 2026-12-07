@@ -11,6 +11,7 @@ import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.SharedPreferences
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectiveContinuation
+import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
@@ -41,7 +42,9 @@ internal object StudioAccentContinuationPolicy {
         val policy = after.shared.systemAccentPolicy
         val previous = before.currents.global.appearance
         val current = after.currents.global.appearance
-        val sourceChanged = before.shared.systemAccentPolicy != policy
+        val sourceChanged =
+            before.shared.systemAccentPolicy != policy ||
+                (accent.variant == null && externalAccentChanged(before.shared.plugins, after.shared.plugins))
         val reapply = StudioAcceptanceMerge.reappliedFields(candidate.draft, current)
         val colorChanged = replacesAccent(previous, current, reapply, accent.variant, policy)
         val dependencyChanged =
@@ -53,6 +56,16 @@ internal object StudioAccentContinuationPolicy {
         } else {
             continuation
         }
+    }
+
+    private fun externalAccentChanged(
+        before: StudioFields,
+        after: StudioFields,
+    ): Boolean {
+        val previous = StudioPluginsEditing.settings(before)
+        val current = StudioPluginsEditing.settings(after)
+        return previous.externalAccentSource != current.externalAccentSource ||
+            previous.externalAccent != current.externalAccent
     }
 
     fun replacesAccent(
