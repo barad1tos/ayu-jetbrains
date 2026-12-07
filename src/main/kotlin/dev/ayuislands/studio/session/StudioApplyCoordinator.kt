@@ -74,6 +74,12 @@ internal class StudioApplyCoordinator(
     private val cancelSettlementTimeout: Duration = 5.seconds,
     private val rotationApply: StudioRotationApply = StudioRotationApply(resolveVariant = leases.rotationVariant),
 ) {
+    fun interface FocusReadback {
+        fun observe(): RotationReadbackContext?
+
+        fun settled(submission: Submission<ApplyExecution>) = Unit
+    }
+
     val projects = StudioProjectStore(store, queue, ioDispatcher)
     val liveSettings = StudioLiveSessions()
     private val metadata = StudioMetadataPublisher(store)
@@ -168,21 +174,24 @@ internal class StudioApplyCoordinator(
         incoming: RotationReadbackContext,
         operation: UUID,
         limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
-        readContext: () -> RotationReadbackContext?,
+        readback: FocusReadback,
     ): Submission<ApplyExecution> =
         queue.withLock {
             settlePrior(null, operation)?.let { return@withLock it }
             val loaded = withContext(ioDispatcher) { store.load() }
             if (loaded !is StoreLoad.Ready) return@withLock checkNotNull(blockedSubmission(loaded))
-            val latest = readContext()
+            val latest = readback.observe()
             if (latest == null || !latest.matchesFocusLease(incoming)) {
                 return@withLock Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
             }
             val plan = planFocusHandoff(loaded.document, previous, latest, operation, limitations)
-            plan.submitAutomatic { commit ->
-                val qualifies = qualifyFocus(commit.document, latest, readContext)
-                Submission.Admitted(execute(null, operation, commit, qualifies))
-            }
+            val submission =
+                plan.submitAutomatic { commit ->
+                    val qualifies = qualifyFocus(commit.document, latest, readback::observe)
+                    Submission.Admitted(execute(null, operation, commit, qualifies))
+                }
+            readback.settled(submission)
+            submission
         }
 
     suspend fun submitPreparedRotation(

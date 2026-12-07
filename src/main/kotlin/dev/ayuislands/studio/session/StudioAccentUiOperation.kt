@@ -23,9 +23,11 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProcessRelation
 import dev.ayuislands.studio.model.StudioRuntimeState
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.PreparedToken
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.theme.EditorSchemeOverrides
 import dev.ayuislands.theme.EditorSchemeOwner
@@ -227,8 +229,19 @@ internal class StudioAccentUiOperation private constructor(
 
 internal class StudioAccentObservation(
     val palette: AccentUiInput?,
+    val publish: () -> Unit = {},
     val isCurrent: () -> Boolean = { true },
 )
+
+internal fun interface StudioAccentObservations {
+    suspend fun observe(plan: AcceptancePlan.Commit): StudioAccentObservation
+
+    suspend fun restore(
+        document: StudioDocument,
+        target: StudioTarget,
+        purpose: RecoveryPurpose?,
+    ) = Unit
+}
 
 internal class StudioAccentContextChanged(
     message: String,
@@ -237,7 +250,7 @@ internal class StudioAccentContextChanged(
 /** Captures the Accent input used by the Swing, editor, and integration effects owned by Apply. */
 internal fun StudioApplyLeases.withAccent(
     nativeDispatcher: CoroutineContext,
-    observeInput: suspend (AcceptancePlan.Commit) -> StudioAccentObservation,
+    observeInput: StudioAccentObservations,
     defaultsOwner: UiDefaultsOwnership = uiDefaultsOwner,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
     editorSchemes: StudioEditorSchemes? = null,
@@ -263,7 +276,7 @@ internal fun StudioApplyLeases.withAccent(
                     if (owner != EffectOwner.ACCENT) return delegate.capture(owner)
                     val input =
                         withContext(nativeDispatcher) {
-                            val observed = observeInput(plan)
+                            val observed = observeInput.observe(plan)
                             if (!observed.isCurrent()) {
                                 throw StudioAccentContextChanged(
                                     "IDE focus, theme, or licence changed during Accent Apply",
@@ -320,6 +333,11 @@ internal fun StudioApplyLeases.withAccent(
                     val explicitEnable = plan.route.integrations.enablesCodeGlance
                     return StudioCodeGlanceCapture.settle(codeGlance, integrated, explicitEnable)
                 }
+
+                override suspend fun release(accepted: StudioDocument?) {
+                    delegate.release(accepted)
+                    if (accepted != null) withContext(nativeDispatcher) { observation?.publish?.invoke() }
+                }
             }
         },
         reattach = reattach@{ journal, receipts ->
@@ -369,6 +387,8 @@ internal fun StudioApplyLeases.withAccent(
                 ) { observeProcess().getOrNull() }
             composeAccent(defaults, editor).withIndependentRollback(indentRainbow).withIndependentRollback(viewport)
         },
+        publishAccepted = observeInput::restore,
+        publishOnApply = false,
     )
 
 internal fun prepareAccentEditorPalette(

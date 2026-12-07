@@ -92,6 +92,7 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioOverrideEdit
 import dev.ayuislands.studio.model.StudioPinKind
 import dev.ayuislands.studio.model.StudioPinRow
+import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
@@ -293,6 +294,10 @@ class StudioAccentSettingsFlowTest {
 
     @Test
     fun `editing the retained pin replaces only the held accent`() = StudioAccentSettingsScenarios.replaceRetainedPin()
+
+    @Test
+    fun `choosing a manual external color replaces the retained pin`() =
+        StudioAccentSettingsScenarios.replaceRetainedExternalAccent()
 
     @Test
     fun `a masked profile edit keeps the held accent until the system policy changes`() =
@@ -2979,6 +2984,18 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(Color.decode(MIGRATED_ACCENT).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
         }
 
+    fun replaceRetainedExternalAccent() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject(variant = null)
+            val accepted =
+                fixture.applyGlobal(before) { work ->
+                    val edit = StudioPluginsEdit.Accent(AccentHex.unsafeOf("#73D0FF"))
+                    val fields = StudioPluginsEditing.edits(before.shared.plugins, edit)
+                    work.copy(shared = StudioList(fields))
+                }
+            assertNull(requireNotNull(accepted.runtime.effectiveContinuation).accent)
+        }
+
     fun replaceOnSystemPolicyChange() =
         exercise { fixture, _ ->
             val before = fixture.closePinnedProject()
@@ -3471,7 +3488,10 @@ internal object StudioAccentSettingsScenarios {
             )
         }
 
-        suspend fun closePinnedProject(rotatedColor: String? = null): StudioDocument {
+        suspend fun closePinnedProject(
+            rotatedColor: String? = null,
+            variant: AyuVariant? = AyuVariant.MIRAGE,
+        ): StudioDocument {
             val key = StudioProjectKey("/work/a")
             val before = saveProjectAppearance(null, key, rotatedColor)
             val target = StudioTarget.Project(key)
@@ -3484,7 +3504,7 @@ internal object StudioAccentSettingsScenarios {
             val source = FieldAddress(pinField(before).key, FieldPart.MapEntry(key.value))
             val accepted =
                 StudioAccentContinuation(
-                    AyuVariant.MIRAGE,
+                    variant,
                     ResolvedAccent(AccentResolver.Source.PROJECT_OVERRIDE, PINNED_ACCENT),
                     StudioList(listOf(StudioAcceptedInput(source, FieldValue.Present(RawValue.Text(PINNED_ACCENT))))),
                 )

@@ -71,6 +71,8 @@ internal class StudioApplication(
 ) {
     private val lifecycle = Mutex()
     private val transactions = Mutex()
+
+    @Volatile
     private var store: StudioAppearanceStore? = null
     private var applyCoordinator: StudioApplyCoordinator? = null
     private var rotation: RotationSession? = null
@@ -79,6 +81,8 @@ internal class StudioApplication(
     suspend fun start(): StudioApplicationState = open(retry = false)
 
     suspend fun retry(): StudioApplicationState = open(retry = true)
+
+    fun confirmedDocument(): StudioDocument? = store?.confirmedDocument
 
     suspend fun openProject(
         request: StudioProjectOpen,

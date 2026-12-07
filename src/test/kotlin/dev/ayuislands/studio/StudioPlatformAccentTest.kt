@@ -155,10 +155,19 @@ class StudioPlatformAccentTest {
             every { SystemAccentProvider.resolve() } returns "#73D0FF"
 
             val projectPlan = plan(candidate, target, observation.generation)
-            assertEquals(pin.toColor(), accent.observe(projectPlan).palette?.accent)
+            val focused = checkNotNull(active)
+            val observed = accent.observe(projectPlan)
+            assertEquals(pin.toColor(), observed.palette?.accent)
+            assertNull(accent.closingAccent(focused))
+            observed.publish()
+            assertEquals(pin.value, accent.closingAccent(focused)?.resolved?.hex)
+            assertNull(accent.closingAccent(mockk<Project>()))
             assertEquals(Color(0x73D0FF), accent.observe(plan(candidate)).palette?.accent)
             entitlement = LicenseEntitlement.UNLICENSED
-            assertEquals(Color(0x73D0FF), accent.observe(projectPlan).palette?.accent)
+            val unlicensed = accent.observe(projectPlan)
+            assertEquals(Color(0x73D0FF), unlicensed.palette?.accent)
+            unlicensed.publish()
+            assertNull(accent.closingAccent(focused))
         }
 
     @Test

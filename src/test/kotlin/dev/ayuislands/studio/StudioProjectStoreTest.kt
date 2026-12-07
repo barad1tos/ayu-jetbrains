@@ -49,7 +49,9 @@ import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import org.junit.jupiter.api.io.TempDir
@@ -438,13 +440,14 @@ class StudioProjectStoreTest {
             val replacement = observation.copy(outgoing = project.copy(generation = 3))
             val actual = openStudioFiles(studio)
             var reopenDuringStaging = false
-            val files =
+            val stagedFiles =
                 object : StudioFiles by actual {
                     override fun read(name: String): ByteArray? =
                         actual.read(name).also {
                             if (reopenDuringStaging && name.startsWith("state.xml.tmp.")) lifetime.update(replacement)
                         }
                 }
+            val files = FaultingStudioFiles(stagedFiles)
             StudioAppearanceStore(files).use { store ->
                 val before = activateProject(store)
                 val writer = projects(store)
@@ -470,6 +473,11 @@ class StudioProjectStoreTest {
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), interrupted)
                 assertEquals(StoreLoad.Ready(before), store.load())
 
+                lifetime.update(observation)
+                files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE))
+                assertEquals(Submission.NoChanges, writer.closeLast(close, UUID.randomUUID(), lifetime))
+                assertEquals(StoreLoad.Ready(before), store.load())
+
                 reopenDuringStaging = false
                 lifetime.update(observation)
                 val saved = editedJournalRecord(before)
@@ -485,7 +493,38 @@ class StudioProjectStoreTest {
         }
 
     @Test
-    fun `restart settles a committed last close without another ownership transfer`() =
+    fun `last close reads the rotation result committed ahead of it in the queue`() =
+        runBlocking {
+            StudioAppearanceStore(openStudioFiles(studio)).use { store ->
+                val before = activateProject(store)
+                val rotation = requireNotNull(before.runtime.rotation)
+                val next =
+                    before.copy(
+                        header = before.header.copy(revision = before.header.revision + 1, transactionId = "next-step"),
+                        runtime = before.runtime.copy(rotation = rotation.copy(sequenceCursorRaw = 5)),
+                    )
+                val queue = Mutex(locked = true)
+                val writer = StudioProjectStore(store, queue, ioDispatcher)
+                val closing =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        writer.closeLast(UUID.randomUUID(), admits = { true }, onAccepted = {}) {
+                            lastProject(it, lastProjectObservation())
+                        }
+                    }
+                try {
+                    accept(store, before, next, target)
+                } finally {
+                    queue.unlock()
+                }
+                val accepted = assertIs<Submission.Admitted<StudioDocument>>(closing.await()).result
+                val checkpoint = requireNotNull(accepted.runtime.rotation)
+                assertEquals(5, checkpoint.sequenceCursorRaw)
+                assertEquals(StudioTarget.Global, checkpoint.owner.target)
+            }
+        }
+
+    @Test
+    fun `last close retries cleanup and restarts without another ownership transfer`() =
         runBlocking {
             val observation = lastProjectObservation()
             val lifetime = StudioTargetLifetime(observation)
@@ -495,9 +534,11 @@ class StudioProjectStoreTest {
                 StudioAppearanceStore(files).use { store ->
                     val request = lastProject(activateProject(store), observation)
                     files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE))
-                    val result = projects(store).closeLast(request, operation, lifetime)
-                    assertEquals(Submission.Recovery(operation.toString()), result)
-                    assertIs<StoreLoad.Recovering>(store.load())
+                    var transferred = false
+                    val result = projects(store).closeLast(request, operation, lifetime) { transferred = true }
+                    val accepted = assertIs<Submission.Admitted<StudioDocument>>(result)
+                    assertEquals(StoreLoad.Ready(accepted.result), store.load())
+                    assertTrue(transferred)
                     request
                 }
             StudioAppearanceStore(openStudioFiles(studio)).use { reopened ->
@@ -514,6 +555,36 @@ class StudioProjectStoreTest {
                 )
                 val repeated = projects(reopened).closeLast(close, UUID.randomUUID(), lifetime)
                 assertEquals(Submission.Admitted(recovered.document), repeated)
+            }
+        }
+
+    @Test
+    fun `a confirmed last close keeps its rotation even when journal cleanup waits for restart`() =
+        runBlocking {
+            val observation = lastProjectObservation()
+            val files = FaultingStudioFiles(openStudioFiles(studio))
+            val operation = UUID.randomUUID()
+            val accepted =
+                StudioAppearanceStore(files).use { store ->
+                    val close = lastProject(activateProject(store), observation)
+                    val cleanup = IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE)
+                    files.arm(cleanup, cleanup)
+                    var transferred = false
+                    val result =
+                        projects(store).closeLast(close, operation, StudioTargetLifetime(observation)) {
+                            transferred = true
+                        }
+                    assertEquals(Submission.Recovery(operation.toString()), result)
+                    assertTrue(transferred)
+                    assertIs<StoreLoad.Recovering>(store.load())
+                    requireNotNull(store.confirmedDocument).also { confirmed ->
+                        assertEquals(operation.toString(), confirmed.header.transactionId)
+                        assertEquals(StudioTarget.Global, requireNotNull(confirmed.runtime.rotation).owner.target)
+                    }
+                }
+            StudioAppearanceStore(openStudioFiles(studio)).use { reopened ->
+                val result = StudioBootstrap(reopened, options, "/work").load("restart-after-cleanup-failure")
+                assertEquals(accepted, assertIs<StudioBootstrapResult.Ready>(result).document)
             }
         }
 
