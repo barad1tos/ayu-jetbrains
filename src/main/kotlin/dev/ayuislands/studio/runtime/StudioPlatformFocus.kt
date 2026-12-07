@@ -81,6 +81,7 @@ internal class StudioPlatformFocus(
                         targets.projectForWindow(event.window)?.let(::requestActivation)
                     }
                 }
+            val themeListener = LafManagerListener { launch { runNotification(refreshRotation) } }
             val toolkit = Toolkit.getDefaultToolkit()
             val subscription = Disposer.newDisposable("Studio focus")
             check(pendingActivations.compareAndSet(null, activations))
@@ -88,10 +89,7 @@ internal class StudioPlatformFocus(
                 withContext(Dispatchers.EDT) {
                     toolkit.addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
                     val bus = ApplicationManager.getApplication().messageBus.connect(subscription)
-                    bus.subscribe(
-                        LafManagerListener.TOPIC,
-                        LafManagerListener { launch { runNotification(refreshRotation) } },
-                    )
+                    bus.subscribe(LafManagerListener.TOPIC, themeListener)
                     targets.activeProject()?.let(::requestActivation)
                 }
                 activations.receiveAsFlow().collect { runNotification(activate) }

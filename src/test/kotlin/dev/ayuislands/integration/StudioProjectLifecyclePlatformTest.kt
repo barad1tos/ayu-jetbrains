@@ -1,5 +1,7 @@
 package dev.ayuislands.integration
 
+import com.intellij.ide.ui.LafManager
+import com.intellij.ide.ui.LafManagerListener
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.editor.colors.EditorColorsManager
@@ -10,6 +12,7 @@ import com.intellij.openapi.wm.WindowManager
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.testFramework.replaceService
+import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
@@ -59,9 +62,12 @@ import io.mockk.unmockkStatic
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -168,6 +174,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 platform.close()
                 assertEquals(listeners.toSet(), windowListeners().toSet())
                 assertEquals(Submission.Blocked(AcceptanceBlock.READ_ONLY), platform.projectActivated())
+                verifyThemeNotification(scope, io)
             } finally {
                 scheduler.shutdownNow()
             }
@@ -179,6 +186,33 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             } finally {
                 withContext(io) { config.toFile().deleteRecursively() }
             }
+        }
+    }
+
+    private suspend fun verifyThemeNotification(
+        scope: CoroutineScope,
+        io: CoroutineDispatcher,
+    ) {
+        val focus = StudioPlatformFocus(StudioPlatformTargets(ioDispatcher = io)) { LicenseEntitlement.LICENSED }
+        val registered = CompletableDeferred<Unit>()
+        val refreshed = CompletableDeferred<Unit>()
+        val watcher =
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                focus.watch(activate = { registered.complete(Unit) }, refreshRotation = { refreshed.complete(Unit) })
+            }
+        try {
+            withTimeout(5.seconds) { registered.await() }
+            withContext(Dispatchers.EDT) {
+                val manager = LafManager.getInstance()
+                val bus = ApplicationManager.getApplication().messageBus
+                mockkObject(AyuLaf) {
+                    every { AyuLaf.ownsThemeChange(manager) } returns true
+                    bus.syncPublisher(LafManagerListener.TOPIC).lookAndFeelChanged(manager)
+                }
+            }
+            withTimeout(5.seconds) { refreshed.await() }
+        } finally {
+            watcher.cancelAndJoin()
         }
     }
 
