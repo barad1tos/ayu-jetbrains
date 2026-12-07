@@ -63,12 +63,9 @@ import io.mockk.unmockkStatic
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -97,12 +94,14 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
     ) {
         val frame = mockk<JFrame>()
         val observationFailure = AtomicReference<CompletableDeferred<Unit>?>(null)
+        val nextEntitlementRead = AtomicReference<CompletableDeferred<Unit>?>(null)
 
         fun observeEntitlement(): LicenseEntitlement {
             observationFailure.getAndSet(null)?.let {
                 it.complete(Unit)
                 error("Transient native observation failure")
             }
+            nextEntitlementRead.getAndSet(null)?.complete(Unit)
             return LicenseEntitlement.LICENSED
         }
     }
@@ -127,7 +126,8 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         try {
             val peerDirectory = config.resolve("peer")
             withContext(io) { Files.createDirectories(peerDirectory.resolve(Project.DIRECTORY_STORE_FOLDER)) }
-            val peer = PeerWindow(PlatformTestUtil.loadAndOpenProject(peerDirectory, lifetime))
+            val peerLifetime = Disposer.newDisposable(lifetime, "Studio peer project")
+            val peer = PeerWindow(PlatformTestUtil.loadAndOpenProject(peerDirectory, peerLifetime))
             every { AyuVariant.detect() } returns AyuVariant.MIRAGE
             withContext(Dispatchers.EDT) {
                 assertTrue(ProjectManager.getInstance().openProjects.any { it === project })
@@ -165,6 +165,8 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     verifyActiveProjectAdmission(platform, ready, io, peer.project)
                     withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
                     verifyFocusRoundTrip(platform, ready, io, peer, watcher)
+                    verifyClosingPeerKeepsGlobal(platform, ready, peer, peerLifetime)
+                    verifyThemeNotification(platform, ready, peer)
                 } finally {
                     try {
                         platform.close()
@@ -174,8 +176,8 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 }
                 platform.close()
                 assertEquals(listeners.toSet(), windowListeners().toSet())
+                assertNull("Closed Studio must release its confirmed state", platform.studio.confirmedDocument())
                 assertEquals(Submission.Blocked(AcceptanceBlock.READ_ONLY), platform.projectActivated())
-                verifyThemeNotification(scope, io)
             } finally {
                 scheduler.shutdownNow()
             }
@@ -190,31 +192,42 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         }
     }
 
-    private suspend fun verifyThemeNotification(
-        scope: CoroutineScope,
-        io: CoroutineDispatcher,
+    private suspend fun verifyClosingPeerKeepsGlobal(
+        platform: StudioPlatformApplication,
+        ready: StudioApplicationState.Ready,
+        peer: PeerWindow,
+        peerLifetime: Disposable,
     ) {
-        val focus = StudioPlatformFocus(StudioPlatformTargets(ioDispatcher = io)) { LicenseEntitlement.LICENSED }
-        val registered = CompletableDeferred<Unit>()
+        val before = checkNotNull(ready.document)
+        withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer.project }
+        assertIs<Submission.Admitted<ApplyExecution>>(platform.projectActivated())
+        Disposer.dispose(peerLifetime)
+        withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
+        val after = assertIs<Submission.Admitted<ApplyExecution>>(platform.projectActivated()).result
+        val current = assertIs<ApplySettlement.Accepted>(after.settlement).document
+        assertEquals(before.currents, current.currents)
+        assertEquals(before.runtime.effectiveContinuation, current.runtime.effectiveContinuation)
+    }
+
+    private suspend fun verifyThemeNotification(
+        platform: StudioPlatformApplication,
+        ready: StudioApplicationState.Ready,
+        peer: PeerWindow,
+    ) {
+        assertEquals(ready, platform.studio.retry())
+        val before = checkNotNull(ready.document)
         val refreshed = CompletableDeferred<Unit>()
-        val watcher =
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                focus.watch(activate = { registered.complete(Unit) }, refreshRotation = { refreshed.complete(Unit) })
+        withContext(Dispatchers.EDT) {
+            val manager = LafManager.getInstance()
+            val bus = ApplicationManager.getApplication().messageBus
+            peer.nextEntitlementRead.set(refreshed)
+            mockkObject(AyuLaf) {
+                every { AyuLaf.ownsThemeChange(manager) } returns true
+                bus.syncPublisher(LafManagerListener.TOPIC).lookAndFeelChanged(manager)
             }
-        try {
-            withTimeout(5.seconds) { registered.await() }
-            withContext(Dispatchers.EDT) {
-                val manager = LafManager.getInstance()
-                val bus = ApplicationManager.getApplication().messageBus
-                mockkObject(AyuLaf) {
-                    every { AyuLaf.ownsThemeChange(manager) } returns true
-                    bus.syncPublisher(LafManagerListener.TOPIC).lookAndFeelChanged(manager)
-                }
-            }
-            withTimeout(5.seconds) { refreshed.await() }
-        } finally {
-            watcher.cancelAndJoin()
         }
+        withTimeout(5.seconds) { refreshed.await() }
+        assertEquals(before.currents, ready.document?.currents)
     }
 
     private fun focusApplication(

@@ -31,6 +31,7 @@ import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyInputs
+import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioProjectOpen
@@ -101,7 +102,7 @@ internal fun createStudioPlatformApplication(
             transactionId = { UUID.randomUUID().toString() },
             rotationBindings = rotationBindings?.withDefaultReadback(focus::readContext, focus::refreshRotationContext),
         )
-    val projectClose = StudioPlatformProjectClose(targets, focus, accent::closingAccent)
+    val projectClose = StudioPlatformProjectClose(targets, focus, studio::confirmedDocument, accent::closingAccent)
     return StudioPlatformApplication(studio, targets, focus, projectClose)
 }
 
@@ -120,6 +121,7 @@ internal class StudioPlatformApplication(
         retry: Boolean = false,
     ): StudioApplicationState =
         lifecycle.withLock {
+            withContext(Dispatchers.EDT) { projectClose.listen() }
             val authority = if (retry) studio.retry() else studio.start()
             if (authority is StudioApplicationState.Ready && focusWatcher?.isActive != true) {
                 focusWatcher?.join()
@@ -142,16 +144,21 @@ internal class StudioPlatformApplication(
             lifecycle.withLock {
                 focusWatcher?.cancelAndJoin()
                 focusWatcher = null
+                withContext(Dispatchers.EDT) { projectClose.stop() }
                 studio.close()
             }
         }
     }
 
-    suspend fun projectActivated(): Submission<ApplyExecution> = applyFocus(refreshFocus = true)
+    suspend fun projectActivated(): Submission<ApplyExecution> {
+        withContext(Dispatchers.EDT) { projectClose.listen() }
+        return applyFocus(refreshFocus = true)
+    }
 
     private suspend fun applyFocus(refreshFocus: Boolean): Submission<ApplyExecution> {
         val submission = studio.submitWhenReady { focus.activate(it, refreshFocus) }
-        if (submission == Submission.NoChanges) studio.retry()
+        val settlement = (submission as? Submission.Admitted)?.result?.settlement
+        if (submission == Submission.NoChanges || settlement == ApplySettlement.NotAccepted) studio.retry()
         return submission
     }
 

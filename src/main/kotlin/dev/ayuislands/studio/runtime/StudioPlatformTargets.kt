@@ -38,7 +38,10 @@ internal class StudioPlatformTargets(
     }
 
     @RequiresEdt
-    fun activeProject(): Project? = focusedProject()
+    fun activeProject(): Project? =
+        focusedProject()?.takeIf { project ->
+            openProjects().any { it === project && !it.isDefault && !it.isDisposed }
+        }
 
     @RequiresEdt
     fun projectForWindow(window: Window): Project? {
@@ -85,7 +88,7 @@ internal class StudioPlatformTargets(
             openProjects().any { it === project }
 
     @RequiresEdt
-    fun isFocused(project: Project?): Boolean = focusedProject() === project
+    fun isFocused(project: Project?): Boolean = activeProject() === project
 
     suspend fun observe(target: StudioTarget): TargetObservation =
         when (target) {

@@ -17,6 +17,7 @@ import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.observePlatformRotation
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.StudioApplyCoordinator.FocusReadback
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -53,9 +54,18 @@ internal class StudioPlatformFocus(
     fun isAcceptedTarget(target: TargetObservation): Boolean = state.get()?.accepted?.target == target
 
     @RequiresEdt
-    fun closingTarget(project: Project): TargetObservation? {
-        val target = state.get()?.accepted?.target ?: return null
-        return target.takeIf { targets.matchesLifetime(project, it.generation) }
+    fun retireClosingTarget(project: Project): TargetObservation? {
+        val current =
+            state.getAndUpdate { previous ->
+                if (previous == null || previous.project !== project) {
+                    previous
+                } else {
+                    val global = previous.accepted?.takeIf { it.target.target == StudioTarget.Global }
+                    previous.copy(observed = global)
+                }
+            } ?: return null
+        return listOfNotNull(current.accepted?.target, current.observed?.target)
+            .firstOrNull { targets.matchesLifetime(project, it.generation) }
     }
 
     fun continueWithoutProject(
@@ -161,13 +171,18 @@ internal class StudioPlatformFocus(
             return Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
         }
 
-        val operation = UUID.randomUUID()
-        val submission = ready.coordinator.submitFocus(previous, incoming, operation, readContext = ::readContext)
-        val execution = (submission as? Submission.Admitted)?.result
-        if (submission == Submission.NoChanges || execution?.settlement is ApplySettlement.Accepted) {
-            state.updateAndGet { it?.copy(accepted = incoming) }
-        }
-        return submission
+        val readback =
+            object : FocusReadback {
+                override fun observe(): RotationReadbackContext? = readContext()
+
+                override fun settled(submission: Submission<ApplyExecution>) {
+                    val execution = (submission as? Submission.Admitted)?.result
+                    if (submission == Submission.NoChanges || execution?.settlement is ApplySettlement.Accepted) {
+                        state.updateAndGet { it?.copy(accepted = incoming) }
+                    }
+                }
+            }
+        return ready.coordinator.submitFocus(previous, incoming, UUID.randomUUID(), readback = readback)
     }
 
     private suspend fun runNotification(action: suspend () -> Unit) {

@@ -440,13 +440,14 @@ class StudioProjectStoreTest {
             val replacement = observation.copy(outgoing = project.copy(generation = 3))
             val actual = openStudioFiles(studio)
             var reopenDuringStaging = false
-            val files =
+            val stagedFiles =
                 object : StudioFiles by actual {
                     override fun read(name: String): ByteArray? =
                         actual.read(name).also {
                             if (reopenDuringStaging && name.startsWith("state.xml.tmp.")) lifetime.update(replacement)
                         }
                 }
+            val files = FaultingStudioFiles(stagedFiles)
             StudioAppearanceStore(files).use { store ->
                 val before = activateProject(store)
                 val writer = projects(store)
@@ -470,6 +471,11 @@ class StudioProjectStoreTest {
                 reopenDuringStaging = true
                 val interrupted = writer.closeLast(close, UUID.randomUUID(), lifetime)
                 assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED), interrupted)
+                assertEquals(StoreLoad.Ready(before), store.load())
+
+                lifetime.update(observation)
+                files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE))
+                assertEquals(Submission.NoChanges, writer.closeLast(close, UUID.randomUUID(), lifetime))
                 assertEquals(StoreLoad.Ready(before), store.load())
 
                 reopenDuringStaging = false
@@ -549,6 +555,36 @@ class StudioProjectStoreTest {
                 )
                 val repeated = projects(reopened).closeLast(close, UUID.randomUUID(), lifetime)
                 assertEquals(Submission.Admitted(recovered.document), repeated)
+            }
+        }
+
+    @Test
+    fun `a confirmed last close keeps its rotation even when journal cleanup waits for restart`() =
+        runBlocking {
+            val observation = lastProjectObservation()
+            val files = FaultingStudioFiles(openStudioFiles(studio))
+            val operation = UUID.randomUUID()
+            val accepted =
+                StudioAppearanceStore(files).use { store ->
+                    val close = lastProject(activateProject(store), observation)
+                    val cleanup = IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE)
+                    files.arm(cleanup, cleanup)
+                    var transferred = false
+                    val result =
+                        projects(store).closeLast(close, operation, StudioTargetLifetime(observation)) {
+                            transferred = true
+                        }
+                    assertEquals(Submission.Recovery(operation.toString()), result)
+                    assertTrue(transferred)
+                    assertIs<StoreLoad.Recovering>(store.load())
+                    requireNotNull(store.confirmedDocument).also { confirmed ->
+                        assertEquals(operation.toString(), confirmed.header.transactionId)
+                        assertEquals(StudioTarget.Global, requireNotNull(confirmed.runtime.rotation).owner.target)
+                    }
+                }
+            StudioAppearanceStore(openStudioFiles(studio)).use { reopened ->
+                val result = StudioBootstrap(reopened, options, "/work").load("restart-after-cleanup-failure")
+                assertEquals(accepted, assertIs<StudioBootstrapResult.Ready>(result).document)
             }
         }
 
