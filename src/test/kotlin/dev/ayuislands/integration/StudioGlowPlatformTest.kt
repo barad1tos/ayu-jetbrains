@@ -59,6 +59,7 @@ import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
+import dev.ayuislands.studio.model.StudioSyntaxEdit
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -89,10 +90,15 @@ import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioRotationEditing
 import dev.ayuislands.studio.session.StudioSessionRecords
+import dev.ayuislands.studio.session.StudioSyntaxEditing
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowSelection
 import dev.ayuislands.studio.withPlatformGlowEffects
+import dev.ayuislands.syntax.FontStyleOverride
+import dev.ayuislands.syntax.PrimitiveCategory
+import dev.ayuislands.syntax.SyntaxIntensityService
+import dev.ayuislands.syntax.SyntaxPreset
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -111,6 +117,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import java.awt.Color
+import java.awt.Font
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -158,6 +165,11 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         mockkStatic(::resolveActiveProject)
         try {
             every { resolveActiveProject() } returns project
+            ApplicationManager.getApplication().replaceService(
+                SyntaxIntensityService::class.java,
+                SyntaxIntensityService(),
+                testRootDisposable,
+            )
             verifyGlow(Scenario.PROJECT)
         } finally {
             unmockkStatic(::resolveActiveProject)
@@ -272,6 +284,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                         }
                         if (selected != null) {
                             verifyGlobalFocusRoundTrip(ready, selected, manager, io)
+                            applyProjectSyntax(ready, selected)
                             val saved = checkNotNull(ready.document)
                             verifySharedGlowReachesPeer(saved, selected.target, io)
                             application.close()
@@ -782,6 +795,29 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         }
     }
 
+    private suspend fun applyProjectSyntax(
+        ready: StudioApplicationState.Ready,
+        selected: TargetObservation,
+    ) {
+        val before = checkNotNull(ready.document)
+        val execution =
+            submit(ready, before, "project-syntax", selected) { work ->
+                val preset = StudioSyntaxEdit.Preset(SyntaxPreset.CUSTOM)
+                val custom = StudioSyntaxEditing.edit(work.drafts.single(), preset)
+                val style = StudioSyntaxEdit.Style("Kotlin", PrimitiveCategory.KEYWORD, FontStyleOverride.BOLD)
+                val draft = StudioSyntaxEditing.edit(custom, style)
+                work.copy(drafts = StudioList(listOf(draft)))
+            }
+        val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString()).document
+        assertEquals(before.currents.global, accepted.currents.global)
+        withContext(Dispatchers.EDT) {
+            assertEquals(Font.BOLD, projectSyntaxFont())
+        }
+    }
+
+    private fun projectSyntaxFont(): Int? =
+        SyntaxIntensityService.getInstance().replacementFontType("Kotlin", PrimitiveCategory.KEYWORD)
+
     private suspend fun verifyProjectRestart(
         openApplication: () -> StudioApplication,
         selected: TargetObservation,
@@ -802,6 +838,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             val reopened = assertIs<StudioApplicationState.Ready>(application.start())
             assertEquals(saved.currents, checkNotNull(reopened.document).currents)
             withContext(Dispatchers.EDT) {
+                assertEquals(Font.BOLD, projectSyntaxFont())
                 assertEquals(settings, manager.acceptedGlowSource()?.settings)
                 assertEquals(projectIntensity, manager.acceptedFocusSource()?.intensity)
                 assertNotNull(pane.parent)

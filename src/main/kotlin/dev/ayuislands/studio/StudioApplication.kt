@@ -3,7 +3,6 @@ package dev.ayuislands.studio
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.StudioDocument
-import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StoreDataException
@@ -20,6 +19,7 @@ import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioProjectOpen
+import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.applyRecoveryId
 import kotlinx.coroutines.CoroutineDispatcher
@@ -129,7 +129,8 @@ internal class StudioApplication(
         val next =
             when (result) {
                 is StudioBootstrapResult.Ready -> {
-                    applyLeases.restoreAccepted(result.document, StudioTarget.Global, acceptedPurpose)
+                    val target = StudioTargets.acceptedTarget(result.document)
+                    applyLeases.restoreAccepted(result.document, target, acceptedPurpose)
                     val owner = checkNotNull(store)
                     val coordinator = retainedCoordinator()
                     startRotation(owner, coordinator)

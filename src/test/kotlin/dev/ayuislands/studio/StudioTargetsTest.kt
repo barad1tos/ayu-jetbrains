@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.ProfileReference
@@ -16,6 +17,24 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class StudioTargetsTest {
+    @Test
+    fun `restore target must refer to the accepted project revision`() {
+        val initial = catalogTestDocument()
+        val target = StudioTarget.Project(StudioProjectKey("work"))
+        val current = initial.currents.global.copy(revision = 3)
+        val project = StudioProjectRecord(target.key, "Work", current)
+        val currents = initial.currents.copy(projects = StudioList(listOf(project)))
+        val checkpoint = checkNotNull(initial.runtime.rotation).copy(owner = RuntimeOwner(target, current.revision))
+        val saved = initial.copy(currents = currents, runtime = initial.runtime.copy(rotation = checkpoint))
+
+        assertEquals(target, StudioTargets.acceptedTarget(saved))
+        val stale = StudioTargets.replace(saved, target, current.copy(revision = 4))
+        assertEquals(StudioTarget.Global, StudioTargets.acceptedTarget(stale))
+        assertEquals(StudioTarget.Global, StudioTargets.acceptedTarget(saved.copy(currents = initial.currents)))
+        val withoutCheckpoint = saved.copy(runtime = saved.runtime.copy(rotation = null))
+        assertEquals(StudioTarget.Global, StudioTargets.acceptedTarget(withoutCheckpoint))
+    }
+
     @Test
     fun `accepting a project and global appearance updates only the claimed target`() {
         val initial = catalogTestDocument()
