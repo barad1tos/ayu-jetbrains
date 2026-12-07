@@ -1124,7 +1124,7 @@ class StudioApplyRestartTest {
                     optionsDirectory = directory.resolve("options"),
                     userHome = "/home/ayu",
                     ioDispatcher = dispatcher,
-                    observeApply = observeApply,
+                    observations = StudioObservations(applyInputs = observeApply),
                     applyLeases =
                         StudioApplyLeases(
                             acquire = { error("Startup recovery must not acquire a new Apply") },

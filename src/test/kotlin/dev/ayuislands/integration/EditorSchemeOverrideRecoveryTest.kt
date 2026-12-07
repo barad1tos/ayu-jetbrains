@@ -46,6 +46,7 @@ import dev.ayuislands.indent.IrPart
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioObservations
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.catalogTestWork
@@ -1413,7 +1414,8 @@ class EditorSchemeOverrideRecoveryTest {
                 optionsDirectory = configDirectory,
                 userHome = configDirectory.toString(),
                 ioDispatcher = io,
-                observeApply = { _, _ -> error("Startup must use the accepted document") },
+                observations =
+                    StudioObservations(applyInputs = { _, _ -> error("Startup must use the accepted document") }),
                 applyLeases = syntaxFontLeases(service, io),
                 transactionId = { UUID.randomUUID().toString() },
             )

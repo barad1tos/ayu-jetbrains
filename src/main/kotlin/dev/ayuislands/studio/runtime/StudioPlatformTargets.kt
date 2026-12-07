@@ -29,6 +29,14 @@ internal class StudioPlatformTargets(
         val target: StudioTarget.Project,
     )
 
+    suspend fun focusedTarget(): StudioTarget.Project? {
+        val context = nativeContext ?: Dispatchers.EDT
+        val project = withContext(context) { focusedProject() } ?: return null
+        val opened = openProjectTargets().singleOrNull { it.project === project } ?: return null
+        val observed = withContext(context) { observeOpenProject(opened) }
+        return opened.target.takeIf { observed?.presence == TargetPresence.ACTIVE }
+    }
+
     suspend fun openProjectTargets(): List<OpenProject> {
         val context = nativeContext ?: Dispatchers.EDT
         val projects = withContext(context) { openProjects().filter { !it.isDefault && !it.isDisposed } }

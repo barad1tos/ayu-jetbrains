@@ -556,7 +556,7 @@ class StudioBootstrapTest {
             optionsDirectory = options,
             userHome = "/home/ayu",
             ioDispatcher = ioDispatcher,
-            observeApply = { _, _ -> error("Bootstrap must not plan an Apply") },
+            observations = StudioObservations(applyInputs = { _, _ -> error("Bootstrap must not plan an Apply") }),
             applyLeases =
                 StudioApplyLeases(
                     acquire = { error("Bootstrap must not acquire a native lease") },

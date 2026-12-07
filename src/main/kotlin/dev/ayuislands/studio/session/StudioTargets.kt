@@ -6,6 +6,16 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
 
 internal object StudioTargets {
+    fun restoreTarget(
+        document: StudioDocument,
+        focusedProject: StudioTarget.Project?,
+    ): StudioTarget =
+        if (focusedProject != null && current(document, focusedProject) != null) {
+            focusedProject
+        } else {
+            StudioTarget.Global
+        }
+
     fun current(
         document: StudioDocument,
         target: StudioTarget,

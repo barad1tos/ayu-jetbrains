@@ -17,6 +17,20 @@ import kotlin.test.assertNull
 
 class StudioTargetsTest {
     @Test
+    fun `restore uses the focused project's Current or the Global Current`() {
+        val initial = catalogTestDocument()
+        val target = StudioTarget.Project(StudioProjectKey("work"))
+        val current = initial.currents.global.copy(revision = 3)
+        val project = StudioProjectRecord(target.key, "Work", current)
+        val currents = initial.currents.copy(projects = StudioList(listOf(project)))
+        val saved = initial.copy(currents = currents)
+
+        assertEquals(target, StudioTargets.restoreTarget(saved, target))
+        assertEquals(StudioTarget.Global, StudioTargets.restoreTarget(saved, null))
+        assertEquals(StudioTarget.Global, StudioTargets.restoreTarget(initial, target))
+    }
+
+    @Test
     fun `accepting a project and global appearance updates only the claimed target`() {
         val initial = catalogTestDocument()
         val global = initial.currents.global

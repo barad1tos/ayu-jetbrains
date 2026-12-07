@@ -91,6 +91,33 @@ class StudioPlatformAccentTest {
     }
 
     @Test
+    fun `focused project must still be open to restore its appearance`() =
+        runBlocking {
+            val path = File(System.getProperty("java.io.tmpdir"), "studio-focused-project").canonicalPath
+            var generation: Long? = null
+            val project =
+                mockk<Project> {
+                    every { basePath } returns path
+                    every { isDefault } returns false
+                    every { isDisposed } returns false
+                    every { getUserData(any<Key<Long>>()) } answers { generation }
+                    every { putUserData(any<Key<Long>>(), any()) } answers { generation = secondArg() }
+                }
+            var open = listOf(project)
+            val projects =
+                StudioPlatformTargets(
+                    nativeContext = EmptyCoroutineContext,
+                    ioDispatcher = io,
+                    openProjects = { open },
+                    focusedProject = { project },
+                )
+
+            assertEquals(StudioTarget.Project(StudioProjectKey(path)), projects.focusedTarget())
+            open = emptyList()
+            assertNull(projects.focusedTarget())
+        }
+
+    @Test
     fun `project pin wins over system color only while entitled`() =
         runBlocking {
             val path = File(System.getProperty("java.io.tmpdir"), "studio-accent-project").canonicalPath

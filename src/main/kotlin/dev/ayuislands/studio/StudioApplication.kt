@@ -20,6 +20,7 @@ import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioProjectOpen
+import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.applyRecoveryId
 import kotlinx.coroutines.CoroutineDispatcher
@@ -52,13 +53,18 @@ internal sealed interface StudioApplicationState {
     data object Closed : StudioApplicationState
 }
 
+internal class StudioObservations(
+    val applyInputs: suspend (ApplyRequest, StudioDocument) -> ApplyInputs,
+    val focusedProject: suspend () -> StudioTarget.Project? = { null },
+)
+
 /** Holds the store lock for the application lifetime and exposes readiness after durable acceptance. */
 internal class StudioApplication(
     private val openStore: () -> StudioAppearanceStore,
     private val optionsDirectory: Path,
     private val userHome: String,
     private val ioDispatcher: CoroutineDispatcher,
-    private val observeApply: suspend (ApplyRequest, StudioDocument) -> ApplyInputs,
+    private val observations: StudioObservations,
     private val applyLeases: StudioApplyLeases,
     private val transactionId: () -> String,
     private val rotationBindings: StudioRotationBindings? = null,
@@ -129,7 +135,8 @@ internal class StudioApplication(
         val next =
             when (result) {
                 is StudioBootstrapResult.Ready -> {
-                    applyLeases.restoreAccepted(result.document, StudioTarget.Global, acceptedPurpose)
+                    val target = StudioTargets.restoreTarget(result.document, observations.focusedProject())
+                    applyLeases.restoreAccepted(result.document, target, acceptedPurpose)
                     val owner = checkNotNull(store)
                     val coordinator = retainedCoordinator()
                     startRotation(owner, coordinator)
@@ -205,7 +212,7 @@ internal class StudioApplication(
                     withContext(ioDispatcher) { drafts.save(record, transactionId()) }
                 }
             },
-            observe = observeApply,
+            observe = observations.applyInputs,
             leases = applyLeases,
         ).also { applyCoordinator = it }
     }
