@@ -71,15 +71,16 @@ internal class StudioPlatformTargets(
     private suspend fun observeProject(target: StudioTarget.Project): TargetObservation {
         val unavailable = TargetObservation(target, NO_PROJECT_GENERATION, TargetPresence.UNAVAILABLE)
         val context = nativeContext ?: Dispatchers.EDT
-        val project = openProjectTargets().singleOrNull { it.target == target }?.project ?: return unavailable
-        return withContext(context) {
-            if (project.isDisposed || openProjects().none { it === project }) {
-                unavailable
-            } else {
-                val presence = if (isFocused(project)) TargetPresence.ACTIVE else TargetPresence.INACTIVE
-                TargetObservation(target, generation(project), presence)
-            }
-        }
+        val opened = openProjectTargets().singleOrNull { it.target == target } ?: return unavailable
+        return withContext(context) { observeOpenProject(opened) ?: unavailable }
+    }
+
+    @RequiresEdt
+    fun observeOpenProject(opened: OpenProject): TargetObservation? {
+        val project = opened.project
+        if (project.isDisposed || openProjects().none { it === project }) return null
+        val presence = if (isFocused(project)) TargetPresence.ACTIVE else TargetPresence.INACTIVE
+        return TargetObservation(opened.target, generation(project), presence)
     }
 
     @RequiresEdt

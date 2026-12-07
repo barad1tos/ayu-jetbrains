@@ -177,7 +177,7 @@ class StudioSystemSettingsTest {
                     },
                     recover = { _, _ -> error("The accepted profile does not need recovery") },
                 ),
-        )
+        ).studio
 
     private fun writeLegacyAppearance(path: Path): ByteArray {
         val bytes =
@@ -363,7 +363,7 @@ class StudioSystemSettingsTest {
                     },
                     recover = { _, _ -> null },
                 ),
-        )
+        ).studio
 
     @Test
     fun `system appearance stages both night theme flavors and preserves other settings`() =

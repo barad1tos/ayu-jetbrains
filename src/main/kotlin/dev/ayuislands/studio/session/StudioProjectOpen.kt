@@ -15,7 +15,7 @@ import java.util.UUID
 internal data class StudioProjectOpen(
     val target: TargetObservation,
     val displayName: String,
-    val source: StudioTarget,
+    val source: StudioTarget? = null,
 )
 
 internal sealed interface ProjectMetadataPlan {
@@ -49,11 +49,12 @@ internal fun planProjectOpen(
     ) {
         return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     }
-    val current =
-        StudioTargets.current(document, request.source)
-            ?: return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     val active = document.runtime.rotation?.owner
-    if (active != null && active != RuntimeOwner(request.source, current.revision)) {
+    val source = request.source ?: active?.target ?: StudioTarget.Global
+    val current =
+        StudioTargets.current(document, source)
+            ?: return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+    if (active != null && active != RuntimeOwner(source, current.revision)) {
         return ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
     }
     val appearance = StudioFieldMapping.copyAppearance(current.appearance)

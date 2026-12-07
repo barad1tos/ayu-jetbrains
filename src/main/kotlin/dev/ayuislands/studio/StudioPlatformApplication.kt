@@ -1,12 +1,18 @@
 package dev.ayuislands.studio
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
+import com.intellij.openapi.project.ProjectManagerListener
+import com.intellij.openapi.util.Disposer
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
@@ -18,13 +24,16 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioTargets
+import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.withSystemAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,39 +45,77 @@ internal fun createStudioPlatformApplication(
     observeEntitlement: () -> LicenseEntitlement,
     applyLeases: StudioApplyLeases,
     rotationBindings: StudioRotationBindings? = null,
-): StudioApplication {
+): StudioPlatformApplication {
     val ioDispatcher = storage.ioDispatcher
     val configDirectory = storage.directory
     val targets = StudioPlatformTargets(ioDispatcher = ioDispatcher)
     val accent = StudioPlatformAccent(targets, ioDispatcher, observeEntitlement)
-    return StudioApplication(
-        openStore = { StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio"))) },
-        optionsDirectory = configDirectory.resolve("options"),
-        userHome = System.getProperty("user.home"),
-        ioDispatcher = ioDispatcher,
-        observeApply = { request, document ->
-            val target = targets.observe(request.session.target)
-            val context = ApplyContext(AcceptanceObservation(AuthorityStatus.READY, target), StudioList(emptyList()))
-            val effects = observeEffects(request, document)
-            val observed =
-                withContext(Dispatchers.EDT) { effects.withPlatformRotation(document, target, observeEntitlement) }
-            ApplyInputs(context, observed)
-        },
-        applyLeases =
-            applyLeases
-                .withSystemAppearance(
-                    nativeContext = { Dispatchers.EDT },
-                    observeAppearance = { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } },
-                ).withPlatformEditorEffects(
-                    ioDispatcher,
-                    observeEntitlement,
-                    storage.editorSchemes,
-                    accent::observe,
-                ).withPlatformWorkspaceEffects(observeEntitlement)
-                .withPlatformGlowEffects(targets, accent, observeEntitlement),
-        transactionId = { UUID.randomUUID().toString() },
-        rotationBindings = rotationBindings,
-    )
+    val studio =
+        StudioApplication(
+            openStore = { StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio"))) },
+            optionsDirectory = configDirectory.resolve("options"),
+            userHome = System.getProperty("user.home"),
+            ioDispatcher = ioDispatcher,
+            observeApply = { request, document ->
+                val target = targets.observe(request.session.target)
+                val context =
+                    ApplyContext(
+                        AcceptanceObservation(AuthorityStatus.READY, target),
+                        StudioList(emptyList()),
+                    )
+                val effects = observeEffects(request, document)
+                val observed =
+                    withContext(Dispatchers.EDT) { effects.withPlatformRotation(document, target, observeEntitlement) }
+                ApplyInputs(context, observed)
+            },
+            applyLeases =
+                applyLeases
+                    .withSystemAppearance(
+                        nativeContext = { Dispatchers.EDT },
+                        observeAppearance = { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } },
+                    ).withPlatformEditorEffects(
+                        ioDispatcher,
+                        observeEntitlement,
+                        storage.editorSchemes,
+                        accent::observe,
+                    ).withPlatformWorkspaceEffects(observeEntitlement)
+                    .withPlatformGlowEffects(targets, accent, observeEntitlement),
+            transactionId = { UUID.randomUUID().toString() },
+            rotationBindings = rotationBindings,
+        )
+    return StudioPlatformApplication(studio, targets)
+}
+
+/** The IDE project and the native Apply owners observe the same project lifetime. */
+internal class StudioPlatformApplication(
+    val studio: StudioApplication,
+    private val targets: StudioPlatformTargets,
+) {
+    suspend fun projectOpened(project: Project): Submission<StudioDocument> {
+        val opened =
+            targets.openProjectTargets().singleOrNull { it.project === project }
+                ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        val subscription = Disposer.newDisposable("Studio project open")
+        return try {
+            val (request, lifetime) =
+                withContext(Dispatchers.EDT) {
+                    val observation = targets.observeOpenProject(opened) ?: return@withContext null
+                    val openLifetime = StudioTargetLifetime(observation)
+                    ApplicationManager.getApplication().messageBus.connect(subscription).subscribe(
+                        ProjectManager.TOPIC,
+                        object : ProjectManagerListener {
+                            override fun projectClosing(closingProject: Project) {
+                                if (closingProject === project) openLifetime.update(null)
+                            }
+                        },
+                    )
+                    StudioProjectOpen(observation, project.name) to openLifetime
+                } ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            studio.openProject(request, UUID.randomUUID(), lifetime)
+        } finally {
+            Disposer.dispose(subscription)
+        }
+    }
 }
 
 @RequiresEdt

@@ -49,26 +49,25 @@ import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
 
 class StudioProjectStoreTest {
     @TempDir
@@ -171,6 +170,58 @@ class StudioProjectStoreTest {
         }
 
     @Test
+    fun `opening a project inherits the accepted project owner rather than global`() =
+        runBlocking {
+            StudioAppearanceStore(openStudioFiles(studio)).use { store ->
+                migrate(store)
+                val initialized = initialize(store)
+                val draft =
+                    requireNotNull(StudioSessionRecords.current(initialized, target, "new", DraftId("project-draft")))
+                        .work.drafts
+                        .single()
+                val edit = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, AccentHex.unsafeOf("#5CCFE6"))
+                val current =
+                    initialized.currents.projects.single().current.copy(
+                        appearance = edit.appearance,
+                        revision = 1,
+                    )
+                val runtime =
+                    rebindRotationOwner(
+                        initialized.runtime,
+                        RuntimeOwner(StudioTarget.Global, initialized.currents.global.revision),
+                        RuntimeOwner(target, current.revision),
+                    )
+                val owner =
+                    StudioTargets.replace(initialized, target, current).copy(
+                        header =
+                            initialized.header.copy(
+                                revision = initialized.header.revision + 1,
+                                transactionId = "active-project",
+                            ),
+                        runtime = runtime,
+                    )
+                accept(store, initialized, owner, target)
+
+                val incoming = StudioTarget.Project(StudioProjectKey("/work/another"))
+                val observation = TargetObservation(incoming, 2, TargetPresence.INACTIVE)
+                val accepted =
+                    assertIs<Submission.Admitted<StudioDocument>>(
+                        projects(
+                            store,
+                        ).open(
+                            StudioProjectOpen(observation, "Another"),
+                            UUID.randomUUID(),
+                            StudioTargetLifetime(observation),
+                        ),
+                    ).result
+                assertNotEquals(owner.currents.global.appearance, current.appearance)
+                assertEquals(current.appearance, StudioTargets.current(accepted, incoming)?.appearance)
+                assertEquals(current, StudioTargets.current(accepted, target))
+                assertEquals(owner.runtime, accepted.runtime)
+            }
+        }
+
+    @Test
     fun `an unavailable project or unreadable store cannot create a record`() =
         runBlocking {
             val actual = openStudioFiles(studio)
@@ -225,15 +276,14 @@ class StudioProjectStoreTest {
         }
 
     @Test
-    fun `same-key replacement waits for the admitted state move`() =
+    fun `a closing project does not wait for an admitted state move`() =
         runBlocking {
             val lifetime = StudioTargetLifetime(project)
-            val next = project.copy(generation = project.generation + 1)
-            val updated = CompletableDeferred<Unit>()
-            val replacement =
+            val invalidated = CountDownLatch(1)
+            val closing =
                 Thread {
-                    lifetime.update(next)
-                    updated.complete(Unit)
+                    lifetime.update(null)
+                    invalidated.countDown()
                 }
             val actual = openStudioFiles(studio)
             var opening = false
@@ -244,15 +294,11 @@ class StudioProjectStoreTest {
                         destination: String,
                     ) {
                         if (opening && destination == "state.xml") {
-                            replacement.start()
-                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-                            while (replacement.isAlive &&
-                                replacement.state != Thread.State.BLOCKED &&
-                                System.nanoTime() < deadline
-                            ) {
-                                Thread.yield()
-                            }
-                            assertEquals(Thread.State.BLOCKED, replacement.state)
+                            closing.start()
+                            assertTrue(
+                                invalidated.await(5, TimeUnit.SECONDS),
+                                "Project close waited for the state move",
+                            )
                         }
                         actual.replace(source, destination)
                     }
@@ -262,11 +308,21 @@ class StudioProjectStoreTest {
                 opening = true
                 val result = projects(store).open(request, UUID.randomUUID(), lifetime)
                 val document = assertIs<Submission.Admitted<StudioDocument>>(result).result
-                withTimeout(5.seconds) { updated.await() }
-                assertEquals(next, lifetime.observe())
+                assertNull(lifetime.observe())
                 assertEquals(StoreLoad.Ready(document), store.load())
             }
         }
+
+    @Test
+    fun `closing before admission prevents a state move`() {
+        val lifetime = StudioTargetLifetime(project)
+        val accepted =
+            lifetime.admits {
+                lifetime.update(null)
+                true
+            }
+        assertFalse(accepted)
+    }
 
     @Test
     fun `a new project uses the accepted project appearance when another project owns Current`() =

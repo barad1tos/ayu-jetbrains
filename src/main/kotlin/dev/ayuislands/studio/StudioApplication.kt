@@ -1,8 +1,10 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StoreDataException
 import dev.ayuislands.studio.persistence.StoreIssue
@@ -10,12 +12,15 @@ import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
 import dev.ayuislands.studio.persistence.StudioEntitlementStore
+import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.runtime.StudioRuntimeCoordinator
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioProjectOpen
+import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.applyRecoveryId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -27,6 +32,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.file.Path
+import java.util.UUID
 
 internal sealed interface StudioApplicationState {
     data object Loading : StudioApplicationState
@@ -68,6 +74,22 @@ internal class StudioApplication(
 
     suspend fun retry(): StudioApplicationState = open(retry = true)
 
+    suspend fun openProject(
+        request: StudioProjectOpen,
+        operation: UUID,
+        lifetime: StudioTargetLifetime<TargetObservation>,
+    ): Submission<StudioDocument> =
+        lifecycle.withLock {
+            val authority = openLocked(retry = false)
+            if (authority is StudioApplicationState.Ready) {
+                authority.coordinator.projects.open(request, operation, lifetime)
+            } else {
+                val unavailable = authority as? StudioApplicationState.Unavailable
+                val recovering = unavailable?.reason is StudioBootstrapResult.Recovering
+                Submission.Blocked(if (recovering) AcceptanceBlock.RECOVERY else AcceptanceBlock.READ_ONLY)
+            }
+        }
+
     suspend fun close() {
         withContext(NonCancellable) {
             lifecycle.withLock {
@@ -86,17 +108,17 @@ internal class StudioApplication(
         }
     }
 
-    private suspend fun open(retry: Boolean): StudioApplicationState =
-        lifecycle.withLock {
-            when (val previous = state) {
-                StudioApplicationState.Loading -> loadAndPublish()
-                is StudioApplicationState.Unavailable -> if (retry) loadAndPublish() else previous
-                is StudioApplicationState.Ready -> {
-                    if (retry) rotation?.runtime?.refreshRotation()
-                    previous
-                }
-                StudioApplicationState.Closed -> previous
+    private suspend fun open(retry: Boolean): StudioApplicationState = lifecycle.withLock { openLocked(retry) }
+
+    private suspend fun openLocked(retry: Boolean): StudioApplicationState =
+        when (val previous = state) {
+            StudioApplicationState.Loading -> loadAndPublish()
+            is StudioApplicationState.Unavailable -> if (retry) loadAndPublish() else previous
+            is StudioApplicationState.Ready -> {
+                if (retry) rotation?.runtime?.refreshRotation()
+                previous
             }
+            StudioApplicationState.Closed -> previous
         }
 
     private suspend fun loadAndPublish(): StudioApplicationState {

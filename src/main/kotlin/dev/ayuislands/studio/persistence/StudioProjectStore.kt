@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 /** Project lifecycle metadata uses the same store and queue as native appearance acceptance. */
 internal class StudioProjectStore(
@@ -34,8 +35,8 @@ internal class StudioProjectStore(
     ): Submission<StudioDocument> {
         val expected = request.target
         return submit(
-            publish = { replace ->
-                lifetime.publish({ it.sameLifetime(expected) && it.presence != TargetPresence.UNAVAILABLE }, replace)
+            admits = {
+                lifetime.admits { it.sameLifetime(expected) && it.presence != TargetPresence.UNAVAILABLE }
             },
         ) { document ->
             val observed = lifetime.observe()
@@ -52,7 +53,7 @@ internal class StudioProjectStore(
         operation: UUID,
         lifetime: StudioTargetLifetime<StudioLastProjectObservation>,
     ): Submission<StudioDocument> =
-        submit(publish = { replace -> lifetime.publish({ it == request.observation }, replace) }) { document ->
+        submit(admits = { lifetime.admits { it == request.observation } }) { document ->
             if (lifetime.observe() != request.observation) {
                 ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
             } else {
@@ -61,7 +62,7 @@ internal class StudioProjectStore(
         }
 
     private suspend fun submit(
-        publish: StatePublication,
+        admits: () -> Boolean,
         plan: (StudioDocument) -> ProjectMetadataPlan,
     ): Submission<StudioDocument> =
         queue.withLock {
@@ -69,35 +70,40 @@ internal class StudioProjectStore(
                 val loaded = metadata.load()
                 if (loaded !is StoreLoad.Ready) return@withContext checkNotNull(blockedSubmission(loaded))
                 when (val outcome = plan(loaded.document)) {
-                    ProjectMetadataPlan.Unchanged -> Submission.Admitted(loaded.document)
+                    ProjectMetadataPlan.Unchanged ->
+                        if (admits()) {
+                            Submission.Admitted(loaded.document)
+                        } else {
+                            Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
+                        }
                     is ProjectMetadataPlan.Blocked -> Submission.Blocked(outcome.reason)
                     is ProjectMetadataPlan.Commit ->
-                        metadata.write(loaded.document.header.revision, outcome.document, outcome.target, publish)
+                        metadata.write(
+                            loaded.document.header.revision,
+                            outcome.document,
+                            outcome.target,
+                            publish = { replace -> admits() && publishImmediately(replace) },
+                        )
                 }
             }
         }
 }
 
-/** Orders a target lifetime change against the atomic state move. */
+/** Close can invalidate a pending admission without waiting for an already admitted state move. */
 internal class StudioTargetLifetime<T : Any>(
-    private var current: T?,
+    initial: T?,
 ) {
-    @Synchronized
-    fun observe(): T? = current
+    private val current = AtomicReference(initial)
 
-    @Synchronized
+    fun observe(): T? = current.get()
+
     fun update(observation: T?) {
-        current = observation
+        current.set(observation)
     }
 
-    @Synchronized
-    fun publish(
-        qualifies: (T) -> Boolean,
-        replace: () -> Unit,
-    ): Boolean {
-        val latest = current ?: return false
-        if (!qualifies(latest)) return false
-        return publishImmediately(replace)
+    fun admits(qualifies: (T) -> Boolean): Boolean {
+        val observed = current.get() ?: return false
+        return qualifies(observed) && current.get() === observed
     }
 }
 

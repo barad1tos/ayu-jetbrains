@@ -208,7 +208,7 @@ class StudioWorkspacePlatformTest : BasePlatformTestCase() {
                                 acquire = { baseLease.also { acquireBase() } },
                                 recover = { _, _ -> null },
                             ),
-                    )
+                    ).studio
                 try {
                     verify(assertIs<StudioApplicationState.Ready>(platform.start()))
                 } finally {
