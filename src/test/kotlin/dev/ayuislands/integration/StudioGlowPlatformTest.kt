@@ -91,6 +91,7 @@ import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioRotationEditing
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioSyntaxEditing
+import dev.ayuislands.studio.session.StudioSyntaxProjection
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowSelection
@@ -284,8 +285,11 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                         }
                         if (selected != null) {
                             verifyGlobalFocusRoundTrip(ready, selected, manager, io)
+                            retainGlobalRotationOwner(ready, selected, io)
                             applyProjectSyntax(ready, selected)
                             val saved = checkNotNull(ready.document)
+                            val rotation = checkNotNull(saved.runtime.rotation)
+                            assertEquals(StudioTarget.Global, rotation.owner.target)
                             verifySharedGlowReachesPeer(saved, selected.target, io)
                             application.close()
                             verifyProjectRestart({ openApplication(null) }, selected, saved, manager)
@@ -568,6 +572,22 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         withContext(Dispatchers.EDT) { assertEquals(expected, manager.acceptedFocusSource()) }
     }
 
+    private suspend fun retainGlobalRotationOwner(
+        ready: StudioApplicationState.Ready,
+        selected: TargetObservation,
+        io: CoroutineDispatcher,
+    ) {
+        val confirmed = checkNotNull(ready.document).runtime.confirmedEntitlement()
+        val previous = rotationContext(selected, confirmed, confirmed)
+        try {
+            withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns null }
+            val global = StudioPlatformTargets(ioDispatcher = io).observe(StudioTarget.Global)
+            acceptFocus(ready, previous, rotationContext(global, confirmed, confirmed))
+        } finally {
+            withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
+        }
+    }
+
     private suspend fun acceptFocus(
         ready: StudioApplicationState.Ready,
         previous: RotationReadbackContext,
@@ -829,6 +849,9 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         val projectIntensity = settings.intensity.getValue(settings.style)
         val pane =
             withContext(Dispatchers.EDT) {
+                val globalSyntax = StudioSyntaxProjection.config(saved.currents.global.appearance)
+                SyntaxIntensityService.getInstance().publishAcceptedFontStyles(globalSyntax, isLicensed = true)
+                assertNull(projectSyntaxFont())
                 manager.acceptedGlowSource = { GlowRuntimeInput(global, externalAllowed = false) { true } }
                 manager.acceptedFocusSource = { null }
                 mountPane(global, manager).also { assertNotEquals(projectIntensity, it.captureAppearance().intensity) }

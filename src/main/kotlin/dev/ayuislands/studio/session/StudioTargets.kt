@@ -6,11 +6,15 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
 
 internal object StudioTargets {
-    fun acceptedTarget(document: StudioDocument): StudioTarget {
-        val owner = document.runtime.rotation?.owner ?: return StudioTarget.Global
-        val accepted = current(document, owner.target)
-        return owner.target.takeIf { accepted?.revision == owner.appearanceRevision } ?: StudioTarget.Global
-    }
+    fun restoreTarget(
+        document: StudioDocument,
+        focusedProject: StudioTarget.Project?,
+    ): StudioTarget =
+        if (focusedProject != null && current(document, focusedProject) != null) {
+            focusedProject
+        } else {
+            StudioTarget.Global
+        }
 
     fun current(
         document: StudioDocument,

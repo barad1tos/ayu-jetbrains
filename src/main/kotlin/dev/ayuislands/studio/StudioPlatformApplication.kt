@@ -56,18 +56,24 @@ internal fun createStudioPlatformApplication(
             optionsDirectory = configDirectory.resolve("options"),
             userHome = System.getProperty("user.home"),
             ioDispatcher = ioDispatcher,
-            observeApply = { request, document ->
-                val target = targets.observe(request.session.target)
-                val context =
-                    ApplyContext(
-                        AcceptanceObservation(AuthorityStatus.READY, target),
-                        StudioList(emptyList()),
-                    )
-                val effects = observeEffects(request, document)
-                val observed =
-                    withContext(Dispatchers.EDT) { effects.withPlatformRotation(document, target, observeEntitlement) }
-                ApplyInputs(context, observed)
-            },
+            observations =
+                StudioObservations(
+                    applyInputs = { request, document ->
+                        val target = targets.observe(request.session.target)
+                        val context =
+                            ApplyContext(
+                                AcceptanceObservation(AuthorityStatus.READY, target),
+                                StudioList(emptyList()),
+                            )
+                        val effects = observeEffects(request, document)
+                        val observed =
+                            withContext(Dispatchers.EDT) {
+                                effects.withPlatformRotation(document, target, observeEntitlement)
+                            }
+                        ApplyInputs(context, observed)
+                    },
+                    focusedProject = targets::focusedTarget,
+                ),
             applyLeases =
                 applyLeases
                     .withSystemAppearance(

@@ -3,6 +3,7 @@ package dev.ayuislands.studio
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StoreDataException
@@ -52,13 +53,18 @@ internal sealed interface StudioApplicationState {
     data object Closed : StudioApplicationState
 }
 
+internal class StudioObservations(
+    val applyInputs: suspend (ApplyRequest, StudioDocument) -> ApplyInputs,
+    val focusedProject: suspend () -> StudioTarget.Project? = { null },
+)
+
 /** Holds the store lock for the application lifetime and exposes readiness after durable acceptance. */
 internal class StudioApplication(
     private val openStore: () -> StudioAppearanceStore,
     private val optionsDirectory: Path,
     private val userHome: String,
     private val ioDispatcher: CoroutineDispatcher,
-    private val observeApply: suspend (ApplyRequest, StudioDocument) -> ApplyInputs,
+    private val observations: StudioObservations,
     private val applyLeases: StudioApplyLeases,
     private val transactionId: () -> String,
     private val rotationBindings: StudioRotationBindings? = null,
@@ -129,7 +135,7 @@ internal class StudioApplication(
         val next =
             when (result) {
                 is StudioBootstrapResult.Ready -> {
-                    val target = StudioTargets.acceptedTarget(result.document)
+                    val target = StudioTargets.restoreTarget(result.document, observations.focusedProject())
                     applyLeases.restoreAccepted(result.document, target, acceptedPurpose)
                     val owner = checkNotNull(store)
                     val coordinator = retainedCoordinator()
@@ -206,7 +212,7 @@ internal class StudioApplication(
                     withContext(ioDispatcher) { drafts.save(record, transactionId()) }
                 }
             },
-            observe = observeApply,
+            observe = observations.applyInputs,
             leases = applyLeases,
         ).also { applyCoordinator = it }
     }
