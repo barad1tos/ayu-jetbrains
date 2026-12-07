@@ -6,16 +6,19 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioBootstrapResult
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.nio.file.Files
 import java.util.concurrent.Executors
 import kotlin.io.path.createTempDirectory
 import kotlin.test.assertIs
@@ -46,6 +49,12 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     val platform = openApplication()
                     val accepted =
                         try {
+                            val template = withContext(Dispatchers.EDT) { ProjectManager.getInstance().defaultProject }
+                            assertEquals(
+                                Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE),
+                                platform.projectOpened(template),
+                            )
+                            assertFalse(Files.exists(config.resolve("ayu-islands/studio")))
                             val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
                             val before = checkNotNull(ready.document)
                             assertTrue(before.currents.projects.isEmpty())
@@ -62,6 +71,18 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                             assertEquals(before.catalog, opened.catalog)
                             assertEquals(before.runtime, opened.runtime)
                             assertEquals(opened, ready.document)
+
+                            val competing = openApplication()
+                            try {
+                                val attempted = competing.projectOpened(project)
+                                assertEquals(Submission.Blocked(AcceptanceBlock.READ_ONLY), attempted)
+                                val unavailable = assertIs<StudioApplicationState.Unavailable>(competing.studio.start())
+                                val readOnly = assertIs<StudioBootstrapResult.ReadOnly>(unavailable.reason)
+                                assertEquals(StoreIssue.LOCKED, readOnly.state.issue)
+                                assertEquals(opened, ready.document)
+                            } finally {
+                                competing.studio.close()
+                            }
                             opened
                         } finally {
                             platform.studio.close()
