@@ -31,10 +31,17 @@ internal class StudioPlatformTargets(
 
     suspend fun focusedTarget(): StudioTarget.Project? {
         val context = nativeContext ?: Dispatchers.EDT
-        val project = withContext(context) { focusedProject() } ?: return null
+        val project = withContext(context) { activeProject() } ?: return null
+        return observeFocusedProject(project)?.target as? StudioTarget.Project
+    }
+
+    @RequiresEdt
+    fun activeProject(): Project? = focusedProject()
+
+    suspend fun observeFocusedProject(project: Project): TargetObservation? {
+        val context = nativeContext ?: Dispatchers.EDT
         val opened = openProjectTargets().singleOrNull { it.project === project } ?: return null
-        val observed = withContext(context) { observeOpenProject(opened) }
-        return opened.target.takeIf { observed?.presence == TargetPresence.ACTIVE }
+        return withContext(context) { observeOpenProject(opened)?.takeIf { it.presence == TargetPresence.ACTIVE } }
     }
 
     suspend fun openProjectTargets(): List<OpenProject> {

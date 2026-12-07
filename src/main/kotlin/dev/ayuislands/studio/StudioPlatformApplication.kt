@@ -26,8 +26,10 @@ import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.runtime.StudioPlatformFocus
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioRotationBindings
+import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyLeases
@@ -35,7 +37,15 @@ import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.withSystemAppearance
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -50,6 +60,7 @@ internal fun createStudioPlatformApplication(
     val configDirectory = storage.directory
     val targets = StudioPlatformTargets(ioDispatcher = ioDispatcher)
     val accent = StudioPlatformAccent(targets, ioDispatcher, observeEntitlement)
+    val focus = StudioPlatformFocus(targets, observeEntitlement)
     val studio =
         StudioApplication(
             openStore = { StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio"))) },
@@ -87,16 +98,49 @@ internal fun createStudioPlatformApplication(
                     ).withPlatformWorkspaceEffects(observeEntitlement)
                     .withPlatformGlowEffects(targets, accent, observeEntitlement),
             transactionId = { UUID.randomUUID().toString() },
-            rotationBindings = rotationBindings,
+            rotationBindings = rotationBindings?.withDefaultReadback(focus::readContext),
         )
-    return StudioPlatformApplication(studio, targets)
+    return StudioPlatformApplication(studio, targets, focus)
 }
 
 /** The IDE project and the native Apply owners observe the same project lifetime. */
 internal class StudioPlatformApplication(
     val studio: StudioApplication,
     private val targets: StudioPlatformTargets,
+    private val focus: StudioPlatformFocus,
 ) {
+    private val lifecycle = Mutex()
+    private var focusWatcher: Job? = null
+
+    suspend fun open(
+        scope: CoroutineScope,
+        retry: Boolean = false,
+    ): StudioApplicationState =
+        lifecycle.withLock {
+            val authority = if (retry) studio.retry() else studio.start()
+            if (authority is StudioApplicationState.Ready && focusWatcher?.isActive != true) {
+                focusWatcher?.join()
+                focusWatcher = scope.launch(start = CoroutineStart.UNDISPATCHED) { focus.watch { projectActivated() } }
+            }
+            authority
+        }
+
+    suspend fun close() {
+        withContext(NonCancellable) {
+            lifecycle.withLock {
+                focusWatcher?.cancelAndJoin()
+                focusWatcher = null
+                studio.close()
+            }
+        }
+    }
+
+    suspend fun projectActivated(): Submission<ApplyExecution> {
+        val submission = studio.submitWhenReady(focus::activate)
+        if (submission == Submission.NoChanges) studio.retry()
+        return submission
+    }
+
     suspend fun projectOpened(project: Project): Submission<StudioDocument> {
         val opened =
             targets.openProjectTargets().singleOrNull { it.project === project }
@@ -117,7 +161,11 @@ internal class StudioPlatformApplication(
                     )
                     StudioProjectOpen(observation, project.name) to openLifetime
                 } ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-            studio.openProject(request, UUID.randomUUID(), lifetime)
+            val submission = studio.openProject(request, UUID.randomUUID(), lifetime)
+            if (submission is Submission.Admitted && withContext(Dispatchers.EDT) { targets.isFocused(project) }) {
+                focus.requestActivation()
+            }
+            submission
         } finally {
             Disposer.dispose(subscription)
         }
@@ -129,9 +177,17 @@ internal fun EffectObservation.withPlatformRotation(
     document: StudioDocument,
     target: TargetObservation,
     observeEntitlement: () -> LicenseEntitlement,
-): EffectObservation {
-    if (target.presence != TargetPresence.ACTIVE) return this
-    val current = StudioTargets.current(document, target.target) ?: return this
+): EffectObservation =
+    copy(rotationAvailability = observePlatformRotation(document, target, observeEntitlement) ?: rotationAvailability)
+
+@RequiresEdt
+internal fun observePlatformRotation(
+    document: StudioDocument,
+    target: TargetObservation,
+    observeEntitlement: () -> LicenseEntitlement,
+): RotationAvailabilityObservation? {
+    if (target.presence != TargetPresence.ACTIVE) return null
+    val current = StudioTargets.current(document, target.target) ?: return null
     val followsSystem = StudioAccentPolicy.followsSystem(current.appearance, document.shared.systemAccentPolicy)
     val availability =
         RotationAvailability(
@@ -141,6 +197,5 @@ internal fun EffectObservation.withPlatformRotation(
             targetValid = true,
             recoveryPending = document.runtime.rotation?.recoveryFault != null,
         )
-    val rotation = RotationAvailabilityObservation(availability, document.runtime.confirmedEntitlement())
-    return copy(rotationAvailability = rotation)
+    return RotationAvailabilityObservation(availability, document.runtime.confirmedEntitlement())
 }
