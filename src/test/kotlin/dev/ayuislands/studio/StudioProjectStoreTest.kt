@@ -49,26 +49,25 @@ import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.seconds
 
 class StudioProjectStoreTest {
     @TempDir
@@ -277,15 +276,14 @@ class StudioProjectStoreTest {
         }
 
     @Test
-    fun `same-key replacement waits for the admitted state move`() =
+    fun `a closing project does not wait for an admitted state move`() =
         runBlocking {
             val lifetime = StudioTargetLifetime(project)
-            val next = project.copy(generation = project.generation + 1)
-            val updated = CompletableDeferred<Unit>()
-            val replacement =
+            val invalidated = CountDownLatch(1)
+            val closing =
                 Thread {
-                    lifetime.update(next)
-                    updated.complete(Unit)
+                    lifetime.update(null)
+                    invalidated.countDown()
                 }
             val actual = openStudioFiles(studio)
             var opening = false
@@ -296,15 +294,11 @@ class StudioProjectStoreTest {
                         destination: String,
                     ) {
                         if (opening && destination == "state.xml") {
-                            replacement.start()
-                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-                            while (replacement.isAlive &&
-                                replacement.state != Thread.State.BLOCKED &&
-                                System.nanoTime() < deadline
-                            ) {
-                                Thread.yield()
-                            }
-                            assertEquals(Thread.State.BLOCKED, replacement.state)
+                            closing.start()
+                            assertTrue(
+                                invalidated.await(5, TimeUnit.SECONDS),
+                                "Project close waited for the state move",
+                            )
                         }
                         actual.replace(source, destination)
                     }
@@ -314,11 +308,21 @@ class StudioProjectStoreTest {
                 opening = true
                 val result = projects(store).open(request, UUID.randomUUID(), lifetime)
                 val document = assertIs<Submission.Admitted<StudioDocument>>(result).result
-                withTimeout(5.seconds) { updated.await() }
-                assertEquals(next, lifetime.observe())
+                assertNull(lifetime.observe())
                 assertEquals(StoreLoad.Ready(document), store.load())
             }
         }
+
+    @Test
+    fun `closing before admission prevents a state move`() {
+        val lifetime = StudioTargetLifetime(project)
+        val accepted =
+            lifetime.admits {
+                lifetime.update(null)
+                true
+            }
+        assertFalse(accepted)
+    }
 
     @Test
     fun `a new project uses the accepted project appearance when another project owns Current`() =
