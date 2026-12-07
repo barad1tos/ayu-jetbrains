@@ -1,11 +1,16 @@
 package dev.ayuislands.studio.runtime
 
+import com.intellij.ide.ui.LafManagerListener
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
-import com.intellij.util.concurrency.annotations.RequiresEdt
+import com.intellij.openapi.util.Disposer
+import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.model.AcceptanceBlock
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.observePlatformRotation
 import dev.ayuislands.studio.session.ApplyExecution
@@ -14,10 +19,11 @@ import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.AWTEvent
-import java.awt.Frame
 import java.awt.Toolkit
 import java.awt.event.AWTEventListener
 import java.awt.event.WindowEvent
@@ -42,39 +48,74 @@ internal class StudioPlatformFocus(
 
     fun readContext(): RotationReadbackContext? = state.get()?.observed
 
-    fun requestActivation() {
-        pendingActivations.get()?.trySend(Unit)
+    suspend fun refreshRotationContext(
+        document: StudioDocument,
+        expected: RotationReadbackContext,
+    ): RotationReadbackContext? {
+        val captured = state.get() ?: return null
+        if (captured.observed != expected) return null
+        val availability =
+            withContext(Dispatchers.EDT) { observePlatformRotation(document, expected.target, observeEntitlement) }
+                ?: return null
+        if (availability == expected.availability) return expected
+        val refreshed = expected.copy(capabilityRevision = expected.capabilityRevision + 1, availability = availability)
+        val accepted = captured.accepted?.let { if (it.target == expected.target) refreshed else it }
+        return refreshed.takeIf { state.compareAndSet(captured, captured.copy(observed = it, accepted = accepted)) }
     }
 
-    suspend fun watch(activate: suspend () -> Unit) {
-        val activations = Channel<Unit>(Channel.CONFLATED)
-        val listener =
-            AWTEventListener { event ->
-                if (event is WindowEvent && event.id == WindowEvent.WINDOW_ACTIVATED && event.window is Frame) {
-                    observeActivation()
-                    activations.trySend(Unit)
+    fun requestActivation(project: Project) {
+        val activations = pendingActivations.get() ?: return
+        recordActivation(project)
+        activations.trySend(Unit)
+    }
+
+    suspend fun watch(
+        activate: suspend () -> Unit,
+        refreshRotation: suspend () -> Unit,
+    ): Unit =
+        coroutineScope {
+            val activations = Channel<Unit>(Channel.CONFLATED)
+            val listener =
+                AWTEventListener { event ->
+                    if (event is WindowEvent && event.id == WindowEvent.WINDOW_ACTIVATED) {
+                        targets.projectForWindow(event.window)?.let(::requestActivation)
+                    }
+                }
+            val toolkit = Toolkit.getDefaultToolkit()
+            val subscription = Disposer.newDisposable("Studio focus")
+            check(pendingActivations.compareAndSet(null, activations))
+            try {
+                withContext(Dispatchers.EDT) {
+                    toolkit.addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
+                    val bus = ApplicationManager.getApplication().messageBus.connect(subscription)
+                    bus.subscribe(
+                        LafManagerListener.TOPIC,
+                        LafManagerListener { launch { runNotification(refreshRotation) } },
+                    )
+                    targets.activeProject()?.let(::requestActivation)
+                }
+                activations.receiveAsFlow().collect { runNotification(activate) }
+            } finally {
+                withContext(NonCancellable + Dispatchers.EDT) {
+                    Disposer.dispose(subscription)
+                    toolkit.removeAWTEventListener(listener)
+                    activations.close()
+                    pendingActivations.compareAndSet(activations, null)
+                    state.set(null)
                 }
             }
-        val toolkit = Toolkit.getDefaultToolkit()
-        check(pendingActivations.compareAndSet(null, activations))
-        try {
-            withContext(Dispatchers.EDT) {
-                toolkit.addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
-                if (observeActivation() != null) activations.trySend(Unit)
-            }
-            activations.receiveAsFlow().collect { activate() }
-        } finally {
-            withContext(NonCancellable + Dispatchers.EDT) {
-                toolkit.removeAWTEventListener(listener)
-                activations.close()
-                pendingActivations.compareAndSet(activations, null)
-                state.set(null)
-            }
         }
-    }
 
-    suspend fun activate(ready: StudioApplicationState.Ready): Submission<ApplyExecution> {
-        val pending = withContext(Dispatchers.EDT) { observeActivation() } ?: return Submission.NoChanges
+    suspend fun activate(
+        ready: StudioApplicationState.Ready,
+        refreshFocus: Boolean = true,
+    ): Submission<ApplyExecution> {
+        val pending =
+            if (refreshFocus) {
+                withContext(Dispatchers.EDT) { targets.activeProject()?.let(::recordActivation) }
+            } else {
+                state.get()
+            } ?: return Submission.NoChanges
         val focused = targets.observeFocusedProject(pending.project)
         val target = focused ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
         val document = ready.document ?: return Submission.Blocked(AcceptanceBlock.READ_ONLY)
@@ -102,15 +143,17 @@ internal class StudioPlatformFocus(
         return submission
     }
 
-    @RequiresEdt
-    private fun observeActivation(): Focus? {
-        val project = targets.activeProject() ?: return null
-        return state.updateAndGet { previous ->
-            if (previous?.project === project) previous else Focus(project, accepted = previous?.accepted)
-        }
+    private suspend fun runNotification(action: suspend () -> Unit) {
+        runCatchingPreservingCancellation { action() }.onFailure { LOG.warn("Studio focus notification failed", it) }
     }
 
+    private fun recordActivation(project: Project): Focus? =
+        state.updateAndGet { previous ->
+            if (previous?.project === project) previous else Focus(project, accepted = previous?.accepted)
+        }
+
     private companion object {
+        val LOG = logger<StudioPlatformFocus>()
         val nextGeneration = AtomicLong()
     }
 }

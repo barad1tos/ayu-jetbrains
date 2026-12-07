@@ -98,7 +98,7 @@ internal fun createStudioPlatformApplication(
                     ).withPlatformWorkspaceEffects(observeEntitlement)
                     .withPlatformGlowEffects(targets, accent, observeEntitlement),
             transactionId = { UUID.randomUUID().toString() },
-            rotationBindings = rotationBindings?.withDefaultReadback(focus::readContext),
+            rotationBindings = rotationBindings?.withDefaultReadback(focus::readContext, focus::refreshRotationContext),
         )
     return StudioPlatformApplication(studio, targets, focus)
 }
@@ -120,7 +120,13 @@ internal class StudioPlatformApplication(
             val authority = if (retry) studio.retry() else studio.start()
             if (authority is StudioApplicationState.Ready && focusWatcher?.isActive != true) {
                 focusWatcher?.join()
-                focusWatcher = scope.launch(start = CoroutineStart.UNDISPATCHED) { focus.watch { projectActivated() } }
+                focusWatcher =
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        focus.watch(
+                            activate = { applyFocus(refreshFocus = false) },
+                            refreshRotation = { studio.retry() },
+                        )
+                    }
             }
             authority
         }
@@ -135,8 +141,10 @@ internal class StudioPlatformApplication(
         }
     }
 
-    suspend fun projectActivated(): Submission<ApplyExecution> {
-        val submission = studio.submitWhenReady(focus::activate)
+    suspend fun projectActivated(): Submission<ApplyExecution> = applyFocus(refreshFocus = true)
+
+    private suspend fun applyFocus(refreshFocus: Boolean): Submission<ApplyExecution> {
+        val submission = studio.submitWhenReady { focus.activate(it, refreshFocus) }
         if (submission == Submission.NoChanges) studio.retry()
         return submission
     }
@@ -163,7 +171,7 @@ internal class StudioPlatformApplication(
                 } ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
             val submission = studio.openProject(request, UUID.randomUUID(), lifetime)
             if (submission is Submission.Admitted && withContext(Dispatchers.EDT) { targets.isFocused(project) }) {
-                focus.requestActivation()
+                focus.requestActivation(project)
             }
             submission
         } finally {

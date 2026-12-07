@@ -6,12 +6,15 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.wm.WindowManager
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.testFramework.replaceService
 import dev.ayuislands.accent.AccentResolver
+import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.resolveActiveProject
+import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.ClockSample
 import dev.ayuislands.studio.StudioApplicationState
@@ -32,6 +35,7 @@ import dev.ayuislands.studio.model.StudioSyntaxEdit
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.persistence.StoreIssue
+import dev.ayuislands.studio.runtime.StudioPlatformFocus
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
@@ -52,6 +56,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,22 +64,42 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.AWTEvent
 import java.awt.Frame
 import java.awt.Toolkit
+import java.awt.Window
 import java.awt.event.AWTEventListener
 import java.awt.event.AWTEventListenerProxy
 import java.awt.event.WindowEvent
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import javax.swing.JFrame
 import kotlin.io.path.createTempDirectory
 import kotlin.test.assertIs
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
+    private class PeerWindow(
+        val project: Project,
+    ) {
+        val frame = mockk<JFrame>()
+        val observationFailure = AtomicReference<CompletableDeferred<Unit>?>(null)
+
+        fun observeEntitlement(): LicenseEntitlement {
+            observationFailure.getAndSet(null)?.let {
+                it.complete(Unit)
+                error("Transient native observation failure")
+            }
+            return LicenseEntitlement.LICENSED
+        }
+    }
+
     override fun runInDispatchThread(): Boolean = false
 
     fun testFocusRestoresEachOpenProjectsAcceptedSyntax(): Unit =
@@ -95,11 +120,11 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         try {
             val peerDirectory = config.resolve("peer")
             withContext(io) { Files.createDirectories(peerDirectory.resolve(Project.DIRECTORY_STORE_FOLDER)) }
-            val peer = PlatformTestUtil.loadAndOpenProject(peerDirectory, lifetime)
+            val peer = PeerWindow(PlatformTestUtil.loadAndOpenProject(peerDirectory, lifetime))
             every { AyuVariant.detect() } returns AyuVariant.MIRAGE
             withContext(Dispatchers.EDT) {
                 assertTrue(ProjectManager.getInstance().openProjects.any { it === project })
-                assertTrue(ProjectManager.getInstance().openProjects.any { it === peer })
+                assertTrue(ProjectManager.getInstance().openProjects.any { it === peer.project })
                 every { resolveActiveProject() } returns project
                 isolateSyntax()
             }
@@ -112,21 +137,33 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         scheduler = scheduler,
                         reportFault = { error("Unexpected rotation fault: $it") },
                     )
-                val platform = focusApplication(StudioPlatformStorage(io, config), rotation)
+                val platform = focusApplication(StudioPlatformStorage(io, config), rotation, peer)
                 val listeners = windowListeners()
                 try {
                     assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(project))
                     val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
-                    withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns null }
+                    val current = checkNotNull(ready.document)
+                    val focused = checkNotNull(StudioPlatformTargets(ioDispatcher = io).focusedTarget())
+                    assertTrue(
+                        current.runtime.rotation
+                            ?.owner
+                            ?.target != focused,
+                    )
                     assertEquals(ready, platform.open(scope))
                     val watcher = (windowListeners() - listeners.toSet()).single()
+                    val initialFocus = awaitRotationOwner(ready, focused)
+                    assertEquals(current.currents, checkNotNull(initialFocus).currents)
                     assertEquals(ready, platform.open(scope, retry = true))
                     assertEquals(listOf(watcher), windowListeners() - listeners.toSet())
-                    verifyActiveProjectAdmission(platform, ready, io, peer)
+                    verifyActiveProjectAdmission(platform, ready, io, peer.project)
                     withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
                     verifyFocusRoundTrip(platform, ready, io, peer, watcher)
                 } finally {
-                    platform.close()
+                    try {
+                        platform.close()
+                    } finally {
+                        withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.colors) }
+                    }
                 }
                 platform.close()
                 assertEquals(listeners.toSet(), windowListeners().toSet())
@@ -160,11 +197,12 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
     private fun focusApplication(
         storage: StudioPlatformStorage,
         rotation: StudioRotationBindings,
+        peer: PeerWindow,
     ): StudioPlatformApplication =
         createStudioPlatformApplication(
             storage = storage,
             observeEffects = { _, _ -> EffectObservation(capabilityRevision = 0) },
-            observeEntitlement = { LicenseEntitlement.LICENSED },
+            observeEntitlement = peer::observeEntitlement,
             applyLeases =
                 StudioApplyLeases(
                     acquire = {
@@ -194,30 +232,39 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         val target = checkNotNull(StudioPlatformTargets(ioDispatcher = io).focusedTarget())
         assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), platform.projectActivated())
         val opened = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(peer)).result
-        val accepted =
-            withTimeoutOrNull(5.seconds) {
-                var rotation = ready.document?.runtime?.rotation
-                while (rotation?.owner?.target != target) {
-                    delay(10.milliseconds)
-                    rotation = ready.document?.runtime?.rotation
-                }
-                ready.document
-            }
+        val accepted = awaitRotationOwner(ready, target)
         assertNotNull("First admission should restore its already focused project", accepted)
         assertEquals(opened.currents, checkNotNull(accepted).currents)
     }
+
+    private suspend fun awaitRotationOwner(
+        ready: StudioApplicationState.Ready,
+        target: StudioTarget.Project,
+    ): StudioDocument? =
+        withTimeoutOrNull(5.seconds) {
+            while (
+                ready.document
+                    ?.runtime
+                    ?.rotation
+                    ?.owner
+                    ?.target != target
+            ) {
+                delay(10.milliseconds)
+            }
+            ready.document
+        }
 
     private suspend fun verifyFocusRoundTrip(
         platform: StudioPlatformApplication,
         ready: StudioApplicationState.Ready,
         io: CoroutineDispatcher,
-        peer: Project,
+        peer: PeerWindow,
         watcher: AWTEventListener,
     ) {
         val targets = StudioPlatformTargets(ioDispatcher = io)
         val first = checkNotNull(targets.focusedTarget())
         writeSyntax(ready, targets.observe(first), FontStyleOverride.BOLD)
-        withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer }
+        withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer.project }
         val second = checkNotNull(targets.focusedTarget())
         assertTrue(first != second)
         writeSyntax(ready, targets.observe(second), FontStyleOverride.ITALIC)
@@ -248,32 +295,87 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         assertEquals(Submission.NoChanges, platform.projectActivated())
         assertEquals(accepted, ready.document)
         assertSyntax(FontStyleOverride.BOLD)
+        withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
+        verifyRotationReadback(ready, targets)
+    }
+
+    private suspend fun verifyRotationReadback(
+        ready: StudioApplicationState.Ready,
+        targets: StudioPlatformTargets,
+    ) {
+        val focus = StudioPlatformFocus(targets) { LicenseEntitlement.LICENSED }
+        assertEquals(Submission.NoChanges, focus.activate(ready))
+        val previous = checkNotNull(focus.readContext())
+        assertEquals(AyuVariant.MIRAGE, previous.availability.current.variant)
+        try {
+            val accepted = checkNotNull(ready.document)
+            withContext(Dispatchers.EDT) { every { AyuVariant.detect() } returns AyuVariant.DARK }
+            val refreshed = checkNotNull(focus.refreshRotationContext(accepted, previous))
+            assertEquals(AyuVariant.DARK, refreshed.availability.current.variant)
+            assertEquals(previous.target, refreshed.target)
+            assertEquals(refreshed, focus.readContext())
+            val stale = focus.refreshRotationContext(accepted, previous)
+            assertNull("Superseded theme evidence cannot qualify rotation", stale)
+            assertEquals(accepted, ready.document)
+        } finally {
+            withContext(Dispatchers.EDT) { every { AyuVariant.detect() } returns AyuVariant.MIRAGE }
+        }
     }
 
     private suspend fun verifyWindowActivation(
         watcher: AWTEventListener,
         ready: StudioApplicationState.Ready,
-        peer: Project,
+        peer: PeerWindow,
         target: StudioTarget.Project,
         baseline: StudioDocument,
     ) {
         withContext(Dispatchers.EDT) {
-            every { resolveActiveProject() } returns peer
-            val activation = mockk<WindowEvent>()
-            every { activation.id } returns WindowEvent.WINDOW_ACTIVATED
-            every { activation.window } returns mockk<Frame>()
-            watcher.eventDispatched(activation)
+            every { resolveActiveProject() } returns peer.project
+            watcher.dispatchActivation(peer, mockk<Frame>())
         }
-        val accepted =
-            withTimeoutOrNull(5.seconds) {
-                while (checkNotNull(ready.document?.runtime?.rotation).owner.target != target || !hasItalicSyntax()) {
-                    delay(10.milliseconds)
-                }
-                ready.document
-            }
-        assertNotNull("Window activation should publish the peer's Syntax", accepted)
+        val unrelated = awaitWindowActivation(ready, target, 1.seconds)
+        assertNull("Unrelated window must leave the last appearance active", unrelated)
+        assertSyntax(FontStyleOverride.BOLD)
+
+        val failed = CompletableDeferred<Unit>()
+        peer.observationFailure.set(failed)
+        withContext(Dispatchers.EDT) { watcher.dispatchActivation(peer, peer.frame) }
+        withTimeout(5.seconds) { failed.await() }
+        assertSyntax(FontStyleOverride.BOLD)
+
+        withContext(Dispatchers.EDT) { watcher.dispatchActivation(peer, peer.frame) }
+        val accepted = awaitWindowActivation(ready, target, 5.seconds)
+        assertNotNull("Next project window activation should still publish the peer's Syntax", accepted)
         assertEquals(baseline.currents, checkNotNull(accepted).currents)
     }
+
+    private fun AWTEventListener.dispatchActivation(
+        peer: PeerWindow,
+        window: Window,
+    ) {
+        val activation = mockk<WindowEvent>()
+        every { activation.id } returns WindowEvent.WINDOW_ACTIVATED
+        every { activation.window } returns window
+        val manager = mockk<WindowManager>()
+        every { manager.getFrame(any()) } returns null
+        every { manager.getFrame(peer.project) } returns peer.frame
+        mockkStatic(WindowManager::class) {
+            every { WindowManager.getInstance() } returns manager
+            eventDispatched(activation)
+        }
+    }
+
+    private suspend fun awaitWindowActivation(
+        ready: StudioApplicationState.Ready,
+        target: StudioTarget.Project,
+        timeout: Duration,
+    ): StudioDocument? =
+        withTimeoutOrNull(timeout) {
+            while (checkNotNull(ready.document?.runtime?.rotation).owner.target != target || !hasItalicSyntax()) {
+                delay(10.milliseconds)
+            }
+            ready.document
+        }
 
     private suspend fun hasItalicSyntax(): Boolean =
         withContext(Dispatchers.EDT) {
