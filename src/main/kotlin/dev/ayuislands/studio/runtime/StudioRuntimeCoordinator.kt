@@ -31,9 +31,20 @@ internal class StudioRotationBindings(
     val scope: CoroutineScope,
     val clock: () -> ClockSample,
     val scheduler: ScheduledExecutorService,
-    val readContext: () -> RotationReadbackContext?,
+    val readContext: (() -> RotationReadbackContext?)? = null,
     val reportFault: (RuntimeFault) -> Unit,
-)
+    val refreshContext: RotationContextRefresh = { _, context -> context },
+) {
+    fun withDefaultReadback(
+        readFocused: () -> RotationReadbackContext?,
+        refreshFocused: RotationContextRefresh,
+    ): StudioRotationBindings =
+        if (readContext == null) {
+            StudioRotationBindings(scope, clock, scheduler, readFocused, reportFault, refreshFocused)
+        } else {
+            this
+        }
+}
 
 /** Drives rotation from the same serialized lane as accepted appearance changes. */
 internal class StudioRuntimeCoordinator(

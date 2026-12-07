@@ -84,11 +84,13 @@ internal class StudioApplication(
         request: StudioProjectOpen,
         operation: UUID,
         lifetime: StudioTargetLifetime<TargetObservation>,
-    ): Submission<StudioDocument> =
+    ): Submission<StudioDocument> = submitWhenReady { it.coordinator.projects.open(request, operation, lifetime) }
+
+    suspend fun <T> submitWhenReady(submit: suspend (StudioApplicationState.Ready) -> Submission<T>): Submission<T> =
         lifecycle.withLock {
             val authority = openLocked(retry = false)
             if (authority is StudioApplicationState.Ready) {
-                authority.coordinator.projects.open(request, operation, lifetime)
+                submit(authority)
             } else {
                 val unavailable = authority as? StudioApplicationState.Unavailable
                 val recovering = unavailable?.reason is StudioBootstrapResult.Recovering

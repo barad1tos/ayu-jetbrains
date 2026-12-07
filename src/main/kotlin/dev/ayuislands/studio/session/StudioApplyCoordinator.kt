@@ -94,7 +94,14 @@ internal class StudioApplyCoordinator(
 
     /** Bind the Studio scheduler and its writer to this coordinator's authority and queue. */
     fun bindRotation(bindings: StudioRotationBindings): StudioRuntimeCoordinator {
-        val readback = StudioRotationReadback(store, ioDispatcher, bindings.readContext)
+        val readContext = checkNotNull(bindings.readContext)
+        val readback =
+            StudioRotationReadback(
+                store,
+                ioDispatcher,
+                readContext,
+                refreshContext = bindings.refreshContext,
+            )
         val commands =
             StudioRotationCommands(
                 store = store,
@@ -102,7 +109,7 @@ internal class StudioApplyCoordinator(
                 ioDispatcher = ioDispatcher,
                 observe = readback::observe,
                 submitStep = { prepare ->
-                    submitRotation(prepare, readContext = bindings.readContext) { bindings.clock().epochMillis }
+                    submitRotation(prepare, readContext = readContext) { bindings.clock().epochMillis }
                 },
             )
         return StudioRuntimeCoordinator(

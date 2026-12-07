@@ -4,6 +4,7 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.wm.WindowManager
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.resolveActiveProject
@@ -14,6 +15,7 @@ import dev.ayuislands.studio.model.TargetPresence
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.awt.Window
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.CoroutineContext
 
@@ -31,10 +33,23 @@ internal class StudioPlatformTargets(
 
     suspend fun focusedTarget(): StudioTarget.Project? {
         val context = nativeContext ?: Dispatchers.EDT
-        val project = withContext(context) { focusedProject() } ?: return null
+        val project = withContext(context) { activeProject() } ?: return null
+        return observeFocusedProject(project)?.target as? StudioTarget.Project
+    }
+
+    @RequiresEdt
+    fun activeProject(): Project? = focusedProject()
+
+    @RequiresEdt
+    fun projectForWindow(window: Window): Project? {
+        val manager = WindowManager.getInstance()
+        return openProjects().singleOrNull { !it.isDefault && !it.isDisposed && manager.getFrame(it) === window }
+    }
+
+    suspend fun observeFocusedProject(project: Project): TargetObservation? {
+        val context = nativeContext ?: Dispatchers.EDT
         val opened = openProjectTargets().singleOrNull { it.project === project } ?: return null
-        val observed = withContext(context) { observeOpenProject(opened) }
-        return opened.target.takeIf { observed?.presence == TargetPresence.ACTIVE }
+        return withContext(context) { observeOpenProject(opened)?.takeIf { it.presence == TargetPresence.ACTIVE } }
     }
 
     suspend fun openProjectTargets(): List<OpenProject> {

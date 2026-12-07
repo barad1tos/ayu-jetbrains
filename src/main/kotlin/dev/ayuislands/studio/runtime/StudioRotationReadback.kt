@@ -20,6 +20,9 @@ import dev.ayuislands.studio.session.StudioTargets
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 
+internal typealias RotationContextRefresh =
+    suspend (StudioDocument, RotationReadbackContext) -> RotationReadbackContext?
+
 internal data class RotationReadbackContext(
     val target: TargetObservation,
     val capabilityRevision: Long,
@@ -33,6 +36,7 @@ internal class StudioRotationReadback(
     private val ioDispatcher: CoroutineDispatcher,
     private val readContext: suspend () -> RotationReadbackContext?,
     private val reportUnavailable: (StoreIssue) -> Unit = ::logUnavailableRotationStore,
+    private val refreshContext: RotationContextRefresh = { _, context -> context },
 ) {
     suspend fun observe(): RotationObservation? {
         val context = readContext() ?: return null
@@ -46,8 +50,9 @@ internal class StudioRotationReadback(
                 }
                 StoreLoad.Empty, is StoreLoad.Recovering -> return null
             }
-        if (readContext() != context) return null
-        return rotationObservation(accepted, context)
+        val refreshed = refreshContext(accepted, context) ?: return null
+        if (readContext() != refreshed) return null
+        return rotationObservation(accepted, refreshed)
     }
 }
 
