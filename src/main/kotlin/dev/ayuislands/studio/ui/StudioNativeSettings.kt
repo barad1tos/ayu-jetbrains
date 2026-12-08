@@ -120,7 +120,12 @@ internal fun studioSettingsApplyNotice(submission: Submission<ApplyExecution>): 
         is Submission.Blocked ->
             when (submission.reason) {
                 AcceptanceBlock.ENTITLEMENT_REQUIRED -> "Ayu Islands Pro is required for the selected changes."
-                AcceptanceBlock.TARGET_REPLACED -> "Settings changed while you were editing. Review and retry Apply."
+                AcceptanceBlock.ACTIVATE_TARGET ->
+                    "Return to the IDE window where you opened Settings, then retry Apply."
+                AcceptanceBlock.TARGET_REPLACED ->
+                    "The project changed while Settings was open. Reopen Settings to continue."
+                AcceptanceBlock.TARGET_UNAVAILABLE ->
+                    "The original project is unavailable. Reopen Settings to continue."
                 else -> "Changes could not be applied. Review your settings and try again."
             }
         is Submission.Review -> "Review your pending changes to finish applying them."

@@ -246,6 +246,25 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.keepSettingsProject()
 
     @Test
+    fun `Settings restores its project draft after focus moves away`() =
+        StudioAccentSettingsScenarios.restoreSettingsProjectDraft()
+
+    @Test
+    fun `Restore qualifies the opening project and generation`() {
+        val target = StudioTarget.Project(StudioProjectKey("/workspace/settings"))
+        val captured = TargetObservation(target, 1, TargetPresence.ACTIVE)
+        val inactive = captured.copy(presence = TargetPresence.INACTIVE)
+        val unavailable = captured.copy(presence = TargetPresence.UNAVAILABLE)
+        assertEquals(inactive, qualifyDraftRestoreTarget(captured, inactive))
+        assertEquals(unavailable, qualifyDraftRestoreTarget(captured, captured.copy(generation = 2)))
+        assertEquals(unavailable, qualifyDraftRestoreTarget(captured, captured.copy(target = StudioTarget.Global)))
+    }
+
+    @Test
+    fun `Restore stops if Settings becomes busy during target lookup`() =
+        StudioAccentSettingsScenarios.stopRestoreWhenTargetLookupIsPending()
+
+    @Test
     fun `Settings reports modal cancellation and unconfirmed discard without undoing an accepted change`() =
         StudioAccentSettingsScenarios.settingsDialogCancellation()
 
@@ -257,9 +276,13 @@ class StudioAccentSettingsFlowTest {
                 Submission.NoChanges to null,
                 Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED) to
                     "Ayu Islands Pro is required for the selected changes.",
+                Submission.Blocked(AcceptanceBlock.ACTIVATE_TARGET) to
+                    "Return to the IDE window where you opened Settings, then retry Apply.",
                 Submission.Blocked(AcceptanceBlock.TARGET_REPLACED) to
-                    "Settings changed while you were editing. Review and retry Apply.",
+                    "The project changed while Settings was open. Reopen Settings to continue.",
                 Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE) to
+                    "The original project is unavailable. Reopen Settings to continue.",
+                Submission.Blocked(AcceptanceBlock.INVALID_REQUEST) to
                     "Changes could not be applied. Review your settings and try again.",
                 Submission.Review(StudioList(listOf(AcceptanceReview.LiveSession("settings-session")))) to
                     "Review your pending changes to finish applying them.",
@@ -482,7 +505,7 @@ internal object StudioAccentSettingsScenarios {
                 accentElements = StudioElementContext(isIslandsUi = { true }, blockedElements = { emptyMap() }),
             )
         val expanded = !StudioDisclosure.SYSTEM.expanded(before.auxiliary.ui)
-        applicationHost(ready, bindings).use { host ->
+        applicationHost(ready, bindings, target).use { host ->
             host.toggleDisclosure("System")
             withTimeout(5.seconds) {
                 while (StudioDisclosure.SYSTEM.expanded(assertNotNull(ready.document).auxiliary.ui) != expanded) yield()
@@ -498,7 +521,7 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(SessionAvailability.RETIRED, records.getValue(live.id).availability)
         }
 
-        applicationHost(ready, bindings).use { reopened ->
+        applicationHost(ready, bindings, target).use { reopened ->
             assertEquals(expanded, reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
             assertFalse(reopened.isModified)
         }
@@ -508,11 +531,12 @@ internal object StudioAccentSettingsScenarios {
     private fun applicationHost(
         ready: StudioApplicationState.Ready,
         bindings: StudioSettingsBindings,
+        target: TargetObservation,
     ): StudioSettingsHost =
         StudioSettingsHost(
             assertNotNull(ready.document),
             AyuVariant.MIRAGE,
-            TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
+            target,
             ready.coordinator,
             bindings,
             createAccentSection = { editAccent, revealSystemRule ->
@@ -1537,6 +1561,92 @@ internal object StudioAccentSettingsScenarios {
             }
         }
 
+    fun restoreSettingsProjectDraft() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val target = StudioTarget.Project(StudioProjectKey("/workspace/settings-recovery"))
+            val initialAccent = AYU_ACCENT_PRESETS.first().hex
+            val current = fixture.saveProjectAppearance(initialAccent, target.key)
+            val draftAccent = AYU_ACCENT_PRESETS[1].hex
+            val projectDraft = fixture.saveRecoverableDraft(draftAccent, baseline = current, target = target)
+            val saved = fixture.saveRecoverableDraft(draftAccent, id = "global-draft", baseline = projectDraft)
+            fixture.observedTarget = target
+            fixture.readDraftTarget = { requested ->
+                assertEquals(target, requested)
+                TargetObservation(requested, GENERATION, TargetPresence.INACTIVE)
+            }
+            fixture.host(saved).use { host ->
+                assertEquals(initialAccent, previewHex(host))
+                fixture.observedTarget = StudioTarget.Global
+                val restore = assertIs<JMenu>(host.profileAction("Restore saved draft"))
+                assertEquals(1, restore.itemCount)
+                host.restoreAndPreview(restore.getItem(0), draftAccent)
+                assertTrue(host.isModified)
+                val restored = fixture.stored()
+                assertEquals(saved.currents, restored.currents)
+                assertEquals(target, restored.sessions.single { it.availability == SessionAvailability.LIVE }.target)
+            }
+        }
+
+    fun keepDraftForReplacedProject(key: StudioProjectKey) =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val target = StudioTarget.Project(key)
+            val initialAccent = AYU_ACCENT_PRESETS.first().hex
+            val current = fixture.saveProjectAppearance(initialAccent, target.key)
+            val saved = fixture.saveRecoverableDraft(AYU_ACCENT_PRESETS[1].hex, baseline = current, target = target)
+            fixture.observedTarget = target
+            fixture.readDraftTarget = { requested ->
+                TargetObservation(requested, fixture.observedTargetGeneration, TargetPresence.ACTIVE)
+            }
+            fixture.host(saved).use { host ->
+                fixture.observedTargetGeneration++
+                val restore = assertIs<JMenu>(host.profileAction("Restore saved draft"))
+                assertEquals("Could not restore the saved draft. Try again.", restoreError(restore.getItem(0)))
+                assertEquals(saved, fixture.stored())
+                assertTrue(restore.isVisible)
+                assertFalse(host.isModified)
+                assertEquals(initialAccent, previewHex(host))
+            }
+        }
+
+    fun stopRestoreWhenTargetLookupIsPending() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val saved = fixture.saveRecoverableDraft(AYU_ACCENT_PRESETS.first().hex)
+            val target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE)
+            val lookupStarted = CompletableDeferred<Unit>()
+            val currentTarget = CompletableDeferred<TargetObservation>()
+            val attachCalled = CompletableDeferred<Unit>()
+            val binding =
+                StudioDraftRecoveryBinding(
+                    scope = CoroutineScope(edt),
+                    observeTarget = {
+                        lookupStarted.complete(Unit)
+                        currentTarget.await()
+                    },
+                    restore = { _, _ -> error("The test checks the restore action before issuing a store request") },
+                    discard = { _, _ -> error("Discard was not requested") },
+                )
+            StudioDraftRecoveryControls(binding, target, retire = { error("Discard was not requested") }) {
+                attachCalled.complete(Unit)
+                false
+            }.use { controls ->
+                controls.render(saved, emptySet(), isEnabled = true)
+                controls
+                    .menus
+                    .first()
+                    .getItem(0)
+                    .doClick()
+                withTimeout(5.seconds) { lookupStarted.await() }
+                controls.render(saved, emptySet(), isEnabled = false)
+                currentTarget.complete(target)
+                yield()
+                assertFalse(attachCalled.isCompleted)
+                assertEquals(saved, fixture.stored())
+            }
+        }
+
     fun refreshStaleRecoveryMenu() =
         exercise { fixture, initialHost ->
             initialHost.close()
@@ -2364,6 +2474,25 @@ internal object StudioAccentSettingsScenarios {
             }
             fixture.host(fixture.reopen(), overrideContext = context).use { reopened ->
                 assertFalse(reopened.button(label).isSelected)
+            }
+        }
+
+    fun pinGlobalAccentFromProjectSettings(project: Project) =
+        exercise { fixture, _ ->
+            val key = checkNotNull(AccentResolver.projectKey(project))
+            val target = StudioTarget.Project(StudioProjectKey(key))
+            val projectAccent = AYU_ACCENT_PRESETS.first().hex
+            val accepted = fixture.saveProjectAppearance(projectAccent, target.key)
+            val overrides = StudioOverrideContext(project, isLicensed = { true })
+            fixture.observedTarget = target
+            fixture.host(accepted, overrideContext = overrides).use { host ->
+                assertEquals(projectAccent, previewHex(host))
+                host.toggleDisclosure("Overrides")
+                host.pinAction("Pin Current Project")
+                val projects = host.visiblePinTable()
+                val pinned = projects.projectKeys().indexOf(key)
+                assertTrue(pinned >= 0)
+                assertEquals(MIGRATED_ACCENT, projects.getValueAt(pinned, 0))
             }
         }
 
@@ -3722,6 +3851,7 @@ internal object StudioAccentSettingsScenarios {
         var observedTarget: StudioTarget = StudioTarget.Global
         var observedTargetGeneration = GENERATION
         var observedTargetPresence = TargetPresence.ACTIVE
+        var readDraftTarget: suspend (StudioTarget) -> TargetObservation = { observeTarget() }
         var fontAvailability: FontAvailability? = null
         var enteredProfileName: String? = null
         var hiddenDraftPrompt: HiddenDraftPrompt? = null
@@ -4099,7 +4229,7 @@ internal object StudioAccentSettingsScenarios {
                     draftRecovery =
                         StudioDraftRecoveryBinding(
                             scope = CoroutineScope(edt),
-                            observeTarget = ::observeTarget,
+                            observeTarget = readDraftTarget,
                             restore = { request, attached -> write { drafts.restoreWithReadback(request, attached) } },
                             discard = { request, attached -> write { drafts.discardWithReadback(request, attached) } },
                         ),
@@ -4125,9 +4255,12 @@ internal object StudioAccentSettingsScenarios {
         suspend fun saveRecoverableDraft(
             color: String,
             id: String = "session",
+            baseline: StudioDocument = document,
+            target: StudioTarget = StudioTarget.Global,
         ): StudioDocument =
             write {
-                val session = journalRecord(document).copy(id = id)
+                val session =
+                    assertNotNull(StudioSessionRecords.current(baseline, target, id, DraftId("journal-draft")))
                 val draft = session.work.drafts.single()
                 val selected = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, AccentHex.unsafeOf(color))
                 val saved =

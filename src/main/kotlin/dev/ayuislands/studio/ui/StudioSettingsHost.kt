@@ -29,6 +29,7 @@ import dev.ayuislands.studio.model.StudioOverrideEdit
 import dev.ayuislands.studio.model.StudioProfileChoice
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioSettingsView
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.persistence.StudioSettingsPersistence
@@ -87,7 +88,7 @@ internal data class StudioSettingsBindings(
 /** Disclosure saves outlive an individual Settings window on the application EDT scope. */
 internal fun StudioSettingsPersistence.settingsBindings(
     scope: CoroutineScope,
-    observeTarget: () -> TargetObservation,
+    observeTarget: suspend (StudioTarget) -> TargetObservation,
 ): StudioSettingsBindings =
     StudioSettingsBindings(
         retireDraft = ::retireDraft,
@@ -137,6 +138,7 @@ internal class StudioSettingsHost(
         bindings.draftRecovery?.let { binding ->
             StudioDraftRecoveryControls(
                 binding,
+                capturedTarget,
                 retire = { request ->
                     if (!canManageSavedDrafts) {
                         false
@@ -629,7 +631,7 @@ internal class StudioSettingsHost(
         overrides?.render(
             StudioOverrideView(
                 StudioMappingsSnapshot(document.shared.mappings, work.shared),
-                globalAccent(accepted.appearance, acceptedPolicy, variant),
+                globalAccent(document.currents.global.appearance, acceptedPolicy, variant),
                 globalAccent(selected.appearance, draftPolicy, variant),
                 themeSettings.projectIconAccent,
                 isEditable,
@@ -646,7 +648,6 @@ internal class StudioSettingsHost(
         profileMenu.render(selected.id, destination, work.catalog, isEditable)
         recovery?.render(
             document,
-            session.target,
             coordinator.liveSettings.attachedIds(),
             canManageSavedDrafts,
         )

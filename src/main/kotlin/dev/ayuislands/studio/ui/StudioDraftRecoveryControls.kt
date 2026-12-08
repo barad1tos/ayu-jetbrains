@@ -8,6 +8,7 @@ import dev.ayuislands.studio.model.DraftRestoreReadback
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioDraftRecovery
 import kotlinx.coroutines.CoroutineScope
@@ -21,13 +22,14 @@ import javax.swing.JMenuItem
 /** The supplied Settings scope resumes native work on the EDT. Restore runs on the application writer queue. */
 internal class StudioDraftRecoveryBinding(
     val scope: CoroutineScope,
-    val observeTarget: () -> TargetObservation,
+    val observeTarget: suspend (StudioTarget) -> TargetObservation,
     val restore: suspend (DraftRestore, Set<String>) -> DraftRestoreReadback,
     val discard: suspend (DraftDiscard, Set<String>) -> DraftDiscardReadback,
 )
 
 internal class StudioDraftRecoveryControls(
     private val binding: StudioDraftRecoveryBinding,
+    private val capturedTarget: TargetObservation,
     private val retire: suspend (DraftDiscard) -> Boolean,
     private val attach: suspend (DraftRestore) -> Boolean,
 ) : AutoCloseable {
@@ -42,14 +44,13 @@ internal class StudioDraftRecoveryControls(
 
     fun render(
         document: StudioDocument,
-        target: StudioTarget,
         attached: Set<String>,
         isEnabled: Boolean,
     ) {
         val entries =
             StudioDraftRecovery
                 .offers(document, attached)
-                .filter { it.target == target && StudioApplyCandidate.hasPending(it.work) }
+                .filter { it.target == capturedTarget.target && StudioApplyCandidate.hasPending(it.work) }
                 .map { record ->
                     val draft = record.work.drafts.single { it.id == record.work.selected }
                     RecoveryEntry(record.id, record.generation, draft.sourceName ?: "Saved draft")
@@ -97,9 +98,10 @@ internal class StudioDraftRecoveryControls(
         if (!restoreMenu.isEnabled) return
         scope.launch {
             if (!restoreMenu.isEnabled) return@launch
-            val target = binding.observeTarget()
+            val target = qualifyDraftRestoreTarget(capturedTarget, binding.observeTarget(capturedTarget.target))
+            if (!restoreMenu.isEnabled) return@launch
             val request =
-                pending?.takeIf { it.source == source && it.target == target }
+                pending?.takeIf { it.source == source }?.copy(target = target)
                     ?: DraftRestore(source, UUID.randomUUID().toString(), UUID.randomUUID().toString(), target)
             pending = request
             if (attach(request)) pending = null
@@ -128,6 +130,16 @@ internal class StudioDraftRecoveryControls(
         }
     }
 }
+
+internal fun qualifyDraftRestoreTarget(
+    captured: TargetObservation,
+    observed: TargetObservation,
+): TargetObservation =
+    if (observed.target == captured.target && observed.generation == captured.generation) {
+        observed
+    } else {
+        captured.copy(presence = TargetPresence.UNAVAILABLE)
+    }
 
 private data class RecoveryEntry(
     val id: String,

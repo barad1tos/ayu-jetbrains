@@ -22,6 +22,9 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
 
     fun testNativeOverridePinsDraftAndApply() = StudioAccentSettingsScenarios.editOverridePins(project)
 
+    fun testPinFromProjectSettingsKeepsTheGlobalAccent() =
+        StudioAccentSettingsScenarios.pinGlobalAccentFromProjectSettings(project)
+
     fun testProjectIconAccentFollowsTheSettingsDraft() = StudioAccentSettingsScenarios.editProjectIconAccent(project)
 
     fun testOverridesExplainAccentAndStageActions() = StudioAccentSettingsScenarios.editProjectAccentRules(project)
@@ -81,6 +84,11 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testRemovingBrowsedProfileDoesNotActivateIt() = StudioAccentSettingsScenarios.removeBrowsedProfile()
 
     fun testRestoringSavedDraftLeavesCurrentUntilApply() = StudioAccentSettingsScenarios.restoreSavedDraft()
+
+    fun testRestoreKeepsTheDraftWhenTheProjectWasReplaced() {
+        val key = StudioProjectKey(checkNotNull(AccentResolver.projectKey(project)))
+        StudioAccentSettingsScenarios.keepDraftForReplacedProject(key)
+    }
 
     fun testRestoredDraftDisappearsFromAnotherSettingsWindow() =
         StudioAccentSettingsScenarios.refreshStaleRecoveryMenu()
