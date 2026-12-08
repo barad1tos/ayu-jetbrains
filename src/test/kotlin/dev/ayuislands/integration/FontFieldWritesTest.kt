@@ -195,20 +195,30 @@ class FontFieldWritesTest {
         verifyOnboardingSelection(FontOwnershipStatus.ONE_SHOT)
 
     @Test
-    fun onboardingSelectionKeepsTheManagedPresetChoice() = verifyOnboardingSelection(FontOwnershipStatus.OWNED)
+    fun onboardingSelectionUsesTheRecordedAliasAndKeepsTheManagedPresetChoice() =
+        verifyOnboardingSelection(FontOwnershipStatus.OWNED, family = "Maple Mono NF")
 
     @Test
     fun onboardingSelectionRestoresTheEditorWhenAcceptanceFails() = verifyOnboardingSelection(null)
 
-    private fun verifyOnboardingSelection(expectedStatus: FontOwnershipStatus?) =
+    private fun verifyOnboardingSelection(
+        expectedStatus: FontOwnershipStatus?,
+        family: String = FontPreset.AMBIENT.fontFamily,
+    ) {
         withFontCensus { environment ->
             val preset = FontPreset.AMBIENT
             val shouldCommit = expectedStatus != null
-            every { environment.availableFontFamilyNames } returns arrayOf(preset.fontFamily)
+            every { environment.availableFontFamilyNames } returns arrayOf(family)
             runBlocking {
                 val config = directory.newFolder().toPath()
                 val path = config.resolve("ayu-islands/studio")
-                val inventory = recordInstalledFont(catalogTestDocument(), preset, directory.newFile("onboarding.otf"))
+                val inventory =
+                    recordInstalledFont(
+                        catalogTestDocument(),
+                        preset,
+                        directory.newFile("onboarding.otf"),
+                        family = family,
+                    )
                 val current = inventory.currents.global
                 val managed = expectedStatus == FontOwnershipStatus.OWNED
                 val appearance =
@@ -269,7 +279,7 @@ class FontFieldWritesTest {
                             assertEquals(console, FontSurface.CONSOLE.captureExact(scheme))
                             if (shouldCommit) {
                                 val editor = FontSurface.EDITOR.read(scheme)
-                                assertEquals(preset.fontFamily, editor.families.first().name)
+                                assertEquals(family, editor.families.first().name)
                                 val id = UUID.fromString(scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY))
                                 val owner = StudioFontOwner(id, FontSurface.EDITOR)
                                 assertEquals(expectedStatus, StudioFontOwnership(accepted.runtime).read(owner)?.status)
@@ -300,6 +310,7 @@ class FontFieldWritesTest {
                 }
             }
         }
+    }
 
     @Test
     fun firstPlatformOpenRecordsExistingFontsOnlyOnce() =
@@ -804,8 +815,8 @@ class FontFieldWritesTest {
         document: StudioDocument,
         preset: FontPreset,
         vararg files: File,
+        family: String = preset.fontAliases.first(),
     ): StudioDocument {
-        val family = preset.fontAliases.first()
         val installation = RawValue.Entry(family, RawValue.Text(AyuIslandsState.encodeFontPaths(files.asList())))
         val values =
             mapOf(

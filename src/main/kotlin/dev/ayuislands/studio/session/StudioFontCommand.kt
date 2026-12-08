@@ -1,6 +1,5 @@
 package dev.ayuislands.studio.session
 
-import dev.ayuislands.font.FontCatalog
 import dev.ayuislands.font.FontPreset
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
@@ -52,7 +51,6 @@ internal fun planFontSelection(
 }
 
 internal fun StudioDocument.hasInstalledFont(preset: FontPreset): Boolean {
-    val entry = FontCatalog.forPreset(preset) ?: return false
     val inventory = StudioLegacyProjection.project(this, StudioTarget.Global)?.settings ?: return false
-    return entry.familyName in inventory.installedFonts
+    return preset.fontAliases.any(inventory.installedFonts::contains)
 }
