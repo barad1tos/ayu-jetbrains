@@ -31,6 +31,7 @@ import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyInputs
+import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioProjectOpen
@@ -43,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -94,13 +96,14 @@ internal fun createStudioPlatformApplication(
                         ioDispatcher,
                         observeEntitlement,
                         storage.editorSchemes,
-                        accent::observe,
+                        accent,
                     ).withPlatformWorkspaceEffects(observeEntitlement)
                     .withPlatformGlowEffects(targets, accent, observeEntitlement),
             transactionId = { UUID.randomUUID().toString() },
             rotationBindings = rotationBindings?.withDefaultReadback(focus::readContext, focus::refreshRotationContext),
         )
-    return StudioPlatformApplication(studio, targets, focus)
+    val projectClose = StudioPlatformProjectClose(targets, focus, studio::confirmedDocument, accent::closingAccent)
+    return StudioPlatformApplication(studio, targets, focus, projectClose)
 }
 
 /** The IDE project and the native Apply owners observe the same project lifetime. */
@@ -108,6 +111,7 @@ internal class StudioPlatformApplication(
     val studio: StudioApplication,
     private val targets: StudioPlatformTargets,
     private val focus: StudioPlatformFocus,
+    private val projectClose: StudioPlatformProjectClose,
 ) {
     private val lifecycle = Mutex()
     private var focusWatcher: Job? = null
@@ -117,15 +121,19 @@ internal class StudioPlatformApplication(
         retry: Boolean = false,
     ): StudioApplicationState =
         lifecycle.withLock {
+            withContext(Dispatchers.EDT) { projectClose.listen() }
             val authority = if (retry) studio.retry() else studio.start()
             if (authority is StudioApplicationState.Ready && focusWatcher?.isActive != true) {
                 focusWatcher?.join()
                 focusWatcher =
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                        focus.watch(
-                            activate = { applyFocus(refreshFocus = false) },
-                            refreshRotation = { studio.retry() },
-                        )
+                        coroutineScope {
+                            launch(start = CoroutineStart.UNDISPATCHED) { projectClose.watch(authority) }
+                            focus.watch(
+                                activate = { applyFocus(refreshFocus = false) },
+                                refreshRotation = { studio.retry() },
+                            )
+                        }
                     }
             }
             authority
@@ -136,16 +144,21 @@ internal class StudioPlatformApplication(
             lifecycle.withLock {
                 focusWatcher?.cancelAndJoin()
                 focusWatcher = null
+                withContext(Dispatchers.EDT) { projectClose.stop() }
                 studio.close()
             }
         }
     }
 
-    suspend fun projectActivated(): Submission<ApplyExecution> = applyFocus(refreshFocus = true)
+    suspend fun projectActivated(): Submission<ApplyExecution> {
+        withContext(Dispatchers.EDT) { projectClose.listen() }
+        return applyFocus(refreshFocus = true)
+    }
 
     private suspend fun applyFocus(refreshFocus: Boolean): Submission<ApplyExecution> {
         val submission = studio.submitWhenReady { focus.activate(it, refreshFocus) }
-        if (submission == Submission.NoChanges) studio.retry()
+        val settlement = (submission as? Submission.Admitted)?.result?.settlement
+        if (submission == Submission.NoChanges || settlement == ApplySettlement.NotAccepted) studio.retry()
         return submission
     }
 

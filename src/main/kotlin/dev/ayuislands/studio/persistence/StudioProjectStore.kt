@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Project lifecycle metadata uses the same store and queue as native appearance acceptance. */
 internal class StudioProjectStore(
-    store: StudioAppearanceStore,
+    private val store: StudioAppearanceStore,
     private val queue: Mutex,
     private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -52,17 +52,42 @@ internal class StudioProjectStore(
         request: StudioLastProjectClose,
         operation: UUID,
         lifetime: StudioTargetLifetime<StudioLastProjectObservation>,
+        onAccepted: () -> Unit = {},
     ): Submission<StudioDocument> =
-        submit(admits = { lifetime.admits { it == request.observation } }) { document ->
-            if (lifetime.observe() != request.observation) {
-                ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
-            } else {
-                planLastProjectClose(document, request, operation)
-            }
+        closeLast(operation, { lifetime.admits { it == request.observation } }, onAccepted) { request }
+
+    /** Read the accepted appearance after any earlier native transaction has left the queue. */
+    suspend fun closeLast(
+        operation: UUID,
+        admits: () -> Boolean,
+        onAccepted: () -> Unit,
+        capture: (StudioDocument) -> StudioLastProjectClose?,
+    ): Submission<StudioDocument> =
+        submit(
+            admits = admits,
+            onResult = { result ->
+                val id = operation.toString()
+                val settled =
+                    if (result == Submission.Recovery(id)) {
+                        val recovered = withContext(ioDispatcher) { (metadata.load() as? StoreLoad.Ready)?.document }
+                        recovered?.let { saved ->
+                            if (saved.header.transactionId == id) Submission.Admitted(saved) else Submission.NoChanges
+                        } ?: result
+                    } else {
+                        result
+                    }
+                if (settled is Submission.Admitted || store.confirmedDocument?.header?.transactionId == id) onAccepted()
+                settled
+            },
+        ) { document ->
+            val request = document.takeIf { admits() }?.let(capture)
+            request?.let { planLastProjectClose(document, it, operation) }
+                ?: ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
         }
 
     private suspend fun submit(
         admits: () -> Boolean,
+        onResult: suspend (Submission<StudioDocument>) -> Submission<StudioDocument> = { it },
         plan: (StudioDocument) -> ProjectMetadataPlan,
     ): Submission<StudioDocument> =
         queue.withLock {
@@ -85,7 +110,7 @@ internal class StudioProjectStore(
                             publish = { replace -> admits() && publishImmediately(replace) },
                         )
                 }
-            }
+            }.let { onResult(it) }
         }
 }
 

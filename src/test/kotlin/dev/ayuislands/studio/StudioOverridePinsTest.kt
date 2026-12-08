@@ -6,12 +6,14 @@ import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.SharedIntent
+import dev.ayuislands.studio.model.StudioAcceptedInput
 import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioOverrideEdit
 import dev.ayuislands.studio.model.StudioPinKind
 import dev.ayuislands.studio.model.StudioPinRow
 import dev.ayuislands.studio.model.SystemAccentPolicy
+import dev.ayuislands.studio.session.LANGUAGE_FALLBACK_ACCENT
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioOverrideEdits
 import kotlin.test.Test
@@ -71,6 +73,22 @@ class StudioOverridePinsTest {
 
         val reverse = StudioOverrideEdit.PutProject("/work/old", "Old", AccentHex.require("#FFCD66"))
         assertEquals(empty(), StudioOverrideEdits.edit(accepted, pending, reverse))
+    }
+
+    @Test
+    fun `a blank saved language fallback is ignored while its exact stored value is recorded`() {
+        val defaults = catalogTestDocument().shared.mappings
+        val original = defaults.records.single { it.key.name == LANGUAGE_FALLBACK_ACCENT }
+        val raw = FieldValue.Present(RawValue.Text("  "))
+        val accepted = StudioFieldEdits.edit(original, FieldPart.Value, raw)
+        val fields = defaults.copy(records = StudioList(defaults.records.map { if (it == original) accepted else it }))
+        val dependencies = mutableListOf<StudioAcceptedInput>()
+        val mappings = StudioMappingsSnapshot(fields, empty(), dependencies::add)
+
+        assertNull(mappings.languageFallbackAccent)
+        val observed = dependencies.single()
+        assertEquals(accepted.key, observed.address.field)
+        assertEquals(raw, observed.value)
     }
 
     @Test

@@ -2,10 +2,12 @@ package dev.ayuislands.studio.session
 
 import dev.ayuislands.accent.AccentMappingsView
 import dev.ayuislands.studio.fields.StudioFieldEdits
+import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.SharedIntent
+import dev.ayuislands.studio.model.StudioAcceptedInput
 import dev.ayuislands.studio.model.StudioField
 import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioList
@@ -18,6 +20,7 @@ import dev.ayuislands.studio.model.StudioPinRow
 private const val PROJECT_NAMES = "projectDisplayNames"
 private const val PROJECT_FALLBACKS = "projectFallbackAccents"
 private const val FORCED_LANGUAGES = "forcedProjectLanguages"
+internal const val LANGUAGE_FALLBACK_ACCENT = "languageFallbackAccent"
 
 /** Retains each accepted field as its edit's conflict base. */
 internal object StudioOverrideEdits {
@@ -70,11 +73,12 @@ internal object StudioOverrideEdits {
 internal class StudioMappingsSnapshot(
     accepted: StudioFields,
     pending: List<SharedIntent>,
+    private val recordInput: ((StudioAcceptedInput) -> Unit)? = null,
 ) : AccentMappingsView {
     private val values =
         run {
             val edits = pending.filterIsInstance<SharedIntent.Field>().associate { it.after.key to it.after.value }
-            accepted.records.associate { it.key.name to (edits[it.key] ?: it.value) }
+            accepted.records.associate { it.key.name to it.copy(value = edits[it.key] ?: it.value) }
         }
 
     fun rows(kind: StudioPinKind): List<StudioPinRow> {
@@ -102,7 +106,11 @@ internal class StudioMappingsSnapshot(
         get() = entries(LANGUAGE.fieldName).isNotEmpty()
 
     override val languageFallbackAccent: String?
-        get() = (values["languageFallbackAccent"] as? RawValue.Text)?.value?.trim()?.takeIf { it.isNotEmpty() }
+        get() {
+            val value = values[LANGUAGE_FALLBACK_ACCENT]?.value
+            record(LANGUAGE_FALLBACK_ACCENT, FieldPart.Value, value)
+            return (value as? RawValue.Text)?.value?.trim()?.takeIf { it.isNotEmpty() }
+        }
 
     override fun projectFallbackAccent(projectKey: String): String? = mappedText(PROJECT_FALLBACKS, projectKey)
 
@@ -112,9 +120,25 @@ internal class StudioMappingsSnapshot(
     private fun mappedText(
         name: String,
         key: String,
-    ): String? = entries(name).lastOrNull { it.key == key }?.text()
+    ): String? {
+        val entry = entries(name).lastOrNull { it.key == key }
+        record(name, FieldPart.MapEntry(key), entry?.value)
+        return entry?.text()
+    }
 
-    private fun entries(name: String): List<RawValue.Entry> = (values.getValue(name) as RawValue.OrderedMap).entries
+    private fun record(
+        name: String,
+        part: FieldPart,
+        raw: RawValue?,
+    ) {
+        val observe = recordInput ?: return
+        val field = values[name] ?: return
+        val value = raw?.let(FieldValue::Present) ?: FieldValue.Absent
+        observe(StudioAcceptedInput(FieldAddress(field.key, part), value))
+    }
+
+    private fun entries(name: String): List<RawValue.Entry> =
+        (values.getValue(name).value as RawValue.OrderedMap).entries
 
     private fun RawValue.Entry.text(): String = (value as RawValue.Text).value
 }
