@@ -20,6 +20,9 @@ enum class FontStatus {
     CORRUPTED,
 }
 
+internal fun readJvmFontFamilies(): Array<String> =
+    GraphicsEnvironment.getLocalGraphicsEnvironment().availableFontFamilyNames
+
 /** Detects installed Nerd Fonts via GraphicsEnvironment. Caches results for the session. */
 object FontDetector {
     private val LOG = logger<FontDetector>()
@@ -40,8 +43,7 @@ object FontDetector {
         if (!refresh) cache?.let { return Result.success(it) }
         val names =
             try {
-                val environment = GraphicsEnvironment.getLocalGraphicsEnvironment()
-                environment.availableFontFamilyNames.mapTo(mutableSetOf()) { it.lowercase() }
+                readJvmFontFamilies().mapTo(mutableSetOf()) { it.lowercase() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: RuntimeException) {
@@ -70,10 +72,9 @@ object FontDetector {
     @Synchronized
     fun listMonospaceFonts(): List<String> {
         monospaceCache?.let { return it }
-        val environment = GraphicsEnvironment.getLocalGraphicsEnvironment()
         val frc = FontRenderContext(null, true, true)
         val result =
-            environment.availableFontFamilyNames
+            readJvmFontFamilies()
                 .filter { name ->
                     val font = Font(name, Font.PLAIN, MONOSPACE_PROBE_SIZE)
                     val narrowWidth = font.getStringBounds("i", frc).width

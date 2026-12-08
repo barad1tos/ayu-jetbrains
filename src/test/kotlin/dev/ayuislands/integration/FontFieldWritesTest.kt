@@ -143,6 +143,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -186,6 +187,77 @@ class FontFieldWritesTest {
 
     @Test
     fun platformApplyRefreshesRestoredEditorFont() = verifyPlatformFontApply(shouldCommit = false)
+
+    @Test
+    fun firstPlatformOpenRecordsExistingFontsOnlyOnce() =
+        verifyPlatformFontDiscovery(
+            arrayOf("Victor Mono", "Maple Mono", "Monaspace Xenon", "MONASPACE NEON", "Unrelated font"),
+        )
+
+    @Test
+    fun unavailableFontCensusPreservesExistingRecords() = verifyPlatformFontDiscovery(null)
+
+    private fun verifyPlatformFontDiscovery(census: Array<String>?) =
+        withFontCensus { environment ->
+            if (census == null) {
+                every { environment.availableFontFamilyNames } throws
+                    IllegalStateException("Font inventory unavailable")
+            } else {
+                every { environment.availableFontFamilyNames } returns census
+            }
+            runBlocking {
+                val config = directory.newFolder().toPath()
+                val storePath = config.resolve("ayu-islands/studio")
+                val existing = directory.newFile("existing-font.otf")
+                val installed = recordInstalledFont(catalogTestDocument(), FontPreset.WHISPER, existing)
+                val initial = withRemovedAmbientFont(installed)
+                val expected = if (census == null) listOf("Victor Mono") else listOf("Victor Mono", "Monaspace Xenon")
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    withContext(io) {
+                        StudioAppearanceStore(openStudioFiles(storePath)).use { initializeStudioStore(it, initial) }
+                    }
+                    repeat(2) {
+                        val platform =
+                            createStudioPlatformApplication(
+                                storage = StudioPlatformStorage(io, config),
+                                observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                                observeEntitlement = { LicenseEntitlement.UNKNOWN },
+                                applyLeases = platformFontLeases(shouldCommit = true),
+                            )
+                        try {
+                            val ready = assertIs<StudioApplicationState.Ready>(platform.open(this))
+                            val accepted = assertNotNull(ready.document)
+                            val view = StudioLegacyProjection.project(accepted, StudioTarget.Global)
+                            val settings = assertNotNull(view).settings
+                            assertTrue(settings.installedFontsSeeded)
+                            assertEquals(expected, settings.installedFonts.toList())
+                            assertEquals(mapOf("Victor Mono" to encodeFontFile(existing)), settings.installedFontFiles)
+                            assertEquals(setOf("Maple Mono"), settings.explicitlyUninstalledFonts)
+                            assertEquals(initial.currents, accepted.currents)
+                        } finally {
+                            platform.close()
+                        }
+                    }
+                }
+                verify(exactly = 1) { environment.availableFontFamilyNames }
+            }
+        }
+
+    private fun withRemovedAmbientFont(document: StudioDocument): StudioDocument {
+        val resources = document.auxiliary.resources
+        val family = FontPreset.AMBIENT.fontAliases.first()
+        val guarded =
+            StudioList(
+                resources.records.map { field ->
+                    if (field.key.name != "explicitlyUninstalledFonts") return@map field
+                    field.copy(
+                        value = RawValue.OrderedSet(StudioList(listOf(family))),
+                        origin = FieldOrigin(SourcePresence.VALUE),
+                    )
+                },
+            )
+        return document.copy(auxiliary = document.auxiliary.copy(resources = resources.copy(records = guarded)))
+    }
 
     @Test
     fun platformFontResourcesUseAcceptedInventoryWithoutAcceptingTheDraft(): Unit =
