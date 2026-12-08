@@ -3374,7 +3374,10 @@ internal object StudioAccentSettingsScenarios {
                 val chosen = AYU_ACCENT_PRESETS.first().hex
                 host.clickSwatch(chosen)
                 Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { caller ->
-                    modal.beforeAction = { throw ProcessCanceledException() }
+                    modal.beforeAction = { cancellation ->
+                        assertIs<TaskCancellation.Cancellable>(cancellation)
+                        throw ProcessCanceledException()
+                    }
                     val early = assertFailsWith<ConfigurationException> { withContext(caller) { settings.apply() } }
                     assertEquals("Apply was canceled. Your draft remains available.", early.messageHtml.toString())
                     assertEquals(initial, fixture.stored())
@@ -3404,6 +3407,7 @@ internal object StudioAccentSettingsScenarios {
                     fixture.afterEffects = { error("The runtime projection failed") }
                     assertFailsWith<ConfigurationException> { withContext(caller) { settings.apply() } }
                     fixture.failRetirementReadback()
+                    modal.beforeAction = { assertIs<TaskCancellation.NonCancellable>(it) }
                     withContext(caller) { settings.cancel() }
                     assertEquals(1, discardWarnings)
                     assertEquals(chosen, previewHex(host))
@@ -3414,7 +3418,7 @@ internal object StudioAccentSettingsScenarios {
         }
 
     private class TestModal : StudioSettingsModal {
-        var beforeAction: () -> Unit = {}
+        var beforeAction: (TaskCancellation) -> Unit = {}
         var afterAction: () -> Unit = {}
 
         override fun <T> run(
@@ -3423,7 +3427,7 @@ internal object StudioAccentSettingsScenarios {
             cancellation: TaskCancellation,
             action: suspend () -> T,
         ): T {
-            beforeAction()
+            beforeAction(cancellation)
             return runBlocking(edt) { action() }.also { afterAction() }
         }
     }
