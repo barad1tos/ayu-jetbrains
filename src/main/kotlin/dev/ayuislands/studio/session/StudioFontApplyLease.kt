@@ -52,8 +52,8 @@ internal class StudioFontApplyLease(
 
     override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
         if (owner != EffectOwner.FONT) return delegate.capture(owner)
-        val removedFamily = plan.route.removedFontFamily
-        if (removedFamily != null) return captureRelease(owner, removedFamily)
+        val removal = plan.route.fontRemoval
+        if (removal != null) return captureRelease(owner, removal.removal.family)
         val current = checkNotNull(StudioTargets.current(plan.document, plan.target))
         val font = StudioFontProjection.settings(current.appearance)
         if (!font.enabled) return if (isFontEdit) captureRelease(owner) else delegate.capture(owner)

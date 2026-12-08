@@ -141,14 +141,14 @@ internal class StudioApplyCoordinator(
         )
 
     suspend fun submitFontRemoval(
-        family: String,
+        removal: StudioNativeChange.FontRemoval,
         operation: UUID,
     ): Submission<ApplyExecution> =
         queue.withLock {
             settlePrior(null, operation)?.let { return@withLock it }
             val loaded = withContext(ioDispatcher) { metadata.load() }
             if (loaded !is StoreLoad.Ready) return@withLock checkNotNull(blockedSubmission(loaded))
-            val plan = planFontRemoval(loaded.document, family, operation)
+            val plan = planFontRemoval(loaded.document, removal, operation)
             Submission.Admitted(execute(null, operation, plan))
         }
 
@@ -373,7 +373,7 @@ internal class StudioApplyCoordinator(
                                 val native = leases.acquire(admitted)
                                 val lease =
                                     if (qualifyTarget == null) native else QualifiedApplyLease(native, qualifyTarget)
-                                val purpose = admitted.trigger.recoveryPurpose(operation)
+                                val purpose = admitted.recoveryPurpose(operation)
                                 ActiveApply(request, operation, admitted, lease, purpose).also { activeApply = it }
                             }
                         work.failure = apply(work)
@@ -792,13 +792,13 @@ private suspend fun AcceptancePlan.submitAutomatic(
         is AcceptancePlan.Review -> error("An automatic appearance change has no editable draft")
     }
 
-private fun AcceptanceTrigger.recoveryPurpose(operation: UUID): RecoveryPurpose =
-    when (this) {
+private fun AcceptancePlan.Commit.recoveryPurpose(operation: UUID): RecoveryPurpose =
+    when (trigger) {
         AcceptanceTrigger.USER_APPLY -> RecoveryPurpose.UserAcceptance
         AcceptanceTrigger.FOCUS_HANDOFF -> RecoveryPurpose.ContextHandoff(operation, RotationHandoffKind.FOCUS)
         AcceptanceTrigger.ENTITLEMENT_CHANGE -> RecoveryPurpose.NativeChange(operation, StudioNativeChange.Appearance)
         AcceptanceTrigger.ROTATION_STEP -> RecoveryPurpose.RotationStep(operation)
-        AcceptanceTrigger.FONT_REMOVAL -> RecoveryPurpose.NativeChange(operation, StudioNativeChange.FontRemoval)
+        AcceptanceTrigger.FONT_REMOVAL -> RecoveryPurpose.NativeChange(operation, checkNotNull(route.fontRemoval))
     }
 
 internal fun PendingJournal.applyRecoveryId(): UUID? {
@@ -819,7 +819,7 @@ private fun PendingJournal.matchesApplyRecovery(operation: UUID): Boolean {
         is RecoveryPurpose.ContextHandoff -> purpose.operationId == operation
         is RecoveryPurpose.NativeChange ->
             purpose.operationId == operation &&
-                (purpose.change == StudioNativeChange.Appearance || purpose.change == StudioNativeChange.FontRemoval)
+                (purpose.change == StudioNativeChange.Appearance || purpose.change is StudioNativeChange.FontRemoval)
         else -> false
     }
 }

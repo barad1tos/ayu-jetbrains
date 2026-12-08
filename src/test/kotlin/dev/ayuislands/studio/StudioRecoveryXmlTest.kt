@@ -1,6 +1,8 @@
 package dev.ayuislands.studio
 
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.font.FontRemovalFile
+import dev.ayuislands.font.FontRemovalFiles
 import dev.ayuislands.rotation.AccentRotationMode
 import dev.ayuislands.rotation.RotationCandidate
 import dev.ayuislands.rotation.RotationHandoffKind
@@ -147,7 +149,15 @@ class StudioRecoveryXmlTest {
                 RecoveryPurpose.ContextHandoff(operation, RotationHandoffKind.CONTINUITY),
                 RecoveryPurpose.NativeChange(operation, StudioNativeChange.Appearance),
                 RecoveryPurpose.NativeChange(operation, StudioNativeChange.AccentContext),
-                RecoveryPurpose.NativeChange(operation, StudioNativeChange.FontRemoval),
+                RecoveryPurpose.NativeChange(
+                    operation,
+                    StudioNativeChange.FontRemoval(
+                        FontRemovalFiles(
+                            "Maple Mono",
+                            listOf(FontRemovalFile("/fonts/Maple Mono.otf", "file identity")),
+                        ),
+                    ),
+                ),
                 RecoveryPurpose.NativeChange(operation, StudioNativeChange.Theme(StudioThemeChange.FollowSystem)),
                 RecoveryPurpose.NativeChange(
                     operation,

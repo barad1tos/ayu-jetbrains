@@ -10,6 +10,7 @@ import dev.ayuislands.font.FontStatus
 import dev.ayuislands.font.FontUninstaller
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.model.FontAvailability
+import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.StudioFontInventoryStore
@@ -55,10 +56,12 @@ internal fun createStudioPlatformFontContext(
                 preset,
                 removeProject,
                 read = { readFontRemoval(authority, it) },
-                record = { family, recorded ->
+                record = { removal, recorded ->
                     scope.confirmInventory(recorded) {
-                        val result = authority.coordinator.submitFontRemoval(family, UUID.randomUUID())
-                        result is Submission.Admitted && result.result.settlement is ApplySettlement.Accepted
+                        val change = StudioNativeChange.FontRemoval(removal)
+                        val result = authority.coordinator.submitFontRemoval(change, UUID.randomUUID())
+                        val settlement = (result as? Submission.Admitted)?.result?.settlement
+                        settlement is ApplySettlement.Accepted || settlement is ApplySettlement.AcceptedCleanupPending
                     }
                 },
                 onComplete = complete,

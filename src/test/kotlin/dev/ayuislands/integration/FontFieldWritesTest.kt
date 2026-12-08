@@ -1,6 +1,7 @@
 package dev.ayuislands.integration
 
 import com.intellij.notification.Notification
+import com.intellij.notification.NotificationType
 import com.intellij.notification.Notifications
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
@@ -38,6 +39,7 @@ import dev.ayuislands.font.FontSettings
 import dev.ayuislands.font.FontSnapshot
 import dev.ayuislands.font.FontStatus
 import dev.ayuislands.font.FontSurface
+import dev.ayuislands.font.captureFontRemoval
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
@@ -71,6 +73,7 @@ import dev.ayuislands.studio.model.SourcePresence
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioRuntimeState
@@ -84,6 +87,7 @@ import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.PrepareResult
 import dev.ayuislands.studio.persistence.RecoveryPlan
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
@@ -126,6 +130,7 @@ import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowMembershipReceiptId
 import dev.ayuislands.studio.session.observeStudioProcess
 import dev.ayuislands.studio.session.planFocusHandoff
+import dev.ayuislands.studio.session.planFontRemoval
 import dev.ayuislands.studio.session.planProjectOpen
 import dev.ayuislands.studio.session.withFont
 import dev.ayuislands.studio.session.withGlow
@@ -245,6 +250,7 @@ class FontFieldWritesTest {
         authority: StudioApplicationState.Ready,
         file: File,
         io: CoroutineDispatcher,
+        expectFileRemoved: Boolean = true,
     ): StudioDocument {
         val entry = FontCatalog.requirePreset(FontPreset.AMBIENT)
         val root = file.parentFile
@@ -270,7 +276,7 @@ class FontFieldWritesTest {
             }
             withContext(io) { withTimeout(10.seconds) { task.await() }.run(mockk(relaxed = true)) }
             withTimeout(10.seconds) { refreshed.await() }
-            assertFalse(file.exists())
+            assertEquals(!expectFileRemoved, file.exists())
             assertTrue(legacy.explicitlyUninstalledFonts.isEmpty())
             return assertNotNull(authority.document)
         } finally {
@@ -285,7 +291,63 @@ class FontFieldWritesTest {
     @Test
     fun failedFontDeletionAcceptanceRestoresItsPreviousPreferences() = verifyManagedFontDeletion(shouldCommit = false)
 
-    private fun verifyManagedFontDeletion(shouldCommit: Boolean): Unit =
+    @Test
+    fun committedFontRemovalReportsSuccessWhileJournalCleanupIsPending() =
+        verifyManagedFontDeletion(shouldCommit = true, leaveCleanupPending = true)
+
+    @Test
+    fun reopeningCommittedFontRemovalKeepsAReplacementFile(): Unit =
+        runBlocking {
+            val config = directory.newFolder().toPath()
+            val path = config.resolve("ayu-islands/studio")
+            val removed = directory.newFile("managed-font.otf")
+            val replaced = directory.newFile("replaced-font.otf")
+            val preset = FontPreset.AMBIENT
+            val paths = listOf(removed.absolutePath, replaced.absolutePath)
+            val captured = captureFontRemoval(preset.fontAliases.first(), paths)
+            val change = StudioNativeChange.FontRemoval(captured)
+            val initial = recordInstalledFont(catalogTestDocument(), preset, removed, replaced)
+            val operation = UUID.randomUUID()
+            val plan = planFontRemoval(initial, change, operation)
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                withContext(io) {
+                    StudioAppearanceStore(openStudioFiles(path)).use { store ->
+                        initializeStudioStore(store, initial)
+                        val recovered = RecoveryPurpose.NativeChange(operation, change)
+                        val prepared = assertIs<PrepareResult.Prepared>(store.prepare(plan, recovered))
+                        assertIs<CommitResult.Committed>(store.commit(prepared.token, plan.document.runtime))
+                    }
+                }
+                assertTrue(removed.exists())
+                replaced.writeText("User-installed replacement")
+                mockkObject(FontInstaller)
+                try {
+                    every { FontInstaller.platformFontDir() } returns directory.root
+                    val platform =
+                        createStudioPlatformApplication(
+                            storage = StudioPlatformStorage(io, config),
+                            observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                            observeEntitlement = { LicenseEntitlement.UNKNOWN },
+                            applyLeases = platformFontLeases(shouldCommit = true),
+                        ).studio
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.start())
+                        assertEquals(plan.document, ready.document)
+                        assertFalse(removed.exists())
+                        assertEquals("User-installed replacement", replaced.readText())
+                    } finally {
+                        platform.close()
+                    }
+                } finally {
+                    unmockkObject(FontInstaller)
+                }
+            }
+        }
+
+    private fun verifyManagedFontDeletion(
+        shouldCommit: Boolean,
+        leaveCleanupPending: Boolean = false,
+    ): Unit =
         runBlocking {
             val config = directory.newFolder().toPath()
             val path = config.resolve("ayu-islands/studio")
@@ -306,7 +368,12 @@ class FontFieldWritesTest {
             val initial = installed.copy(runtime = runtime)
             val manager = ApplicationManager.getApplication()
             val services = Disposer.newDisposable()
+            val notifications = mutableListOf<NotificationType>()
+            mockkStatic(Notifications.Bus::class)
             try {
+                every { Notifications.Bus.notify(any<Notification>(), isNull<Project>()) } answers {
+                    notifications.add(firstArg<Notification>().type)
+                }
                 withContext(Dispatchers.EDT) {
                     scheme.name = "Studio removable font"
                     manager.replaceService(EditorColorsManager::class.java, platformFontSchemes(scheme), services)
@@ -320,12 +387,12 @@ class FontFieldWritesTest {
                             storage = StudioPlatformStorage(io, config),
                             observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
                             observeEntitlement = { LicenseEntitlement.UNKNOWN },
-                            applyLeases = platformFontLeases(shouldCommit),
+                            applyLeases = platformFontLeases(shouldCommit, leaveCleanupPending),
                         ).studio
                     val accepted =
                         try {
                             val ready = assertIs<StudioApplicationState.Ready>(platform.start())
-                            deleteThroughSettings(this, ready, file, io)
+                            deleteThroughSettings(this, ready, file, io, expectFileRemoved = shouldCommit)
                         } finally {
                             platform.close()
                         }
@@ -338,10 +405,20 @@ class FontFieldWritesTest {
                     assertEquals(removed.takeUnless { shouldCommit }, owners.read(editor))
                     assertEquals(retained, owners.read(console))
                     assertEquals(initial.currents, accepted.currents)
-                    if (!shouldCommit) assertEquals(initial.auxiliary.resources, accepted.auxiliary.resources)
+                    if (shouldCommit) {
+                        val inventory = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
+                        assertFalse(family in inventory.settings.installedFonts)
+                        assertFalse(family in inventory.settings.installedFontFiles)
+                        assertTrue(family in inventory.settings.explicitlyUninstalledFonts)
+                        assertEquals(listOf(NotificationType.INFORMATION), notifications)
+                    } else {
+                        assertEquals(initial.auxiliary.resources, accepted.auxiliary.resources)
+                        assertEquals(listOf(NotificationType.ERROR), notifications)
+                    }
                 }
             } finally {
                 withContext(Dispatchers.EDT) { Disposer.dispose(services) }
+                unmockkStatic(Notifications.Bus::class)
             }
         }
 
@@ -473,10 +550,10 @@ class FontFieldWritesTest {
     private fun recordInstalledFont(
         document: StudioDocument,
         preset: FontPreset,
-        file: File,
+        vararg files: File,
     ): StudioDocument {
         val family = preset.fontAliases.first()
-        val installation = RawValue.Entry(family, RawValue.Text(encodeFontFile(file)))
+        val installation = RawValue.Entry(family, RawValue.Text(AyuIslandsState.encodeFontPaths(files.asList())))
         val values =
             mapOf(
                 "installedFonts" to RawValue.OrderedSet(StudioList(listOf(family))),
@@ -607,13 +684,20 @@ class FontFieldWritesTest {
             }
         }
 
-    private fun platformFontLeases(shouldCommit: Boolean): StudioApplyLeases =
+    private fun platformFontLeases(
+        shouldCommit: Boolean,
+        leaveCleanupPending: Boolean = false,
+    ): StudioApplyLeases =
         StudioApplyLeases(
             acquire = {
                 object : StudioApplyLease by noNativeFontLease {
                     override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
                         check(shouldCommit) { "Stop before durable acceptance" }
                         return candidate.runtime
+                    }
+
+                    override suspend fun release(accepted: StudioDocument?) {
+                        check(accepted == null || !leaveCleanupPending) { "Stop before journal cleanup" }
                     }
                 }
             },
