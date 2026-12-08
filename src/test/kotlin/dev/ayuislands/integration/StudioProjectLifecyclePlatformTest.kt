@@ -5,15 +5,23 @@ import com.intellij.ide.ui.LafManagerListener
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.WindowManager
+import com.intellij.platform.ide.progress.ModalTaskOwner
+import com.intellij.platform.ide.progress.TaskCancellation
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.testFramework.replaceService
+import com.intellij.util.ui.UIUtil
 import dev.ayuislands.AyuLaf
+import dev.ayuislands.accent.AYU_ACCENT_PRESETS
+import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
@@ -21,6 +29,7 @@ import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.ClockSample
+import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioBootstrapResult
 import dev.ayuislands.studio.StudioPlatformApplication
@@ -30,10 +39,14 @@ import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.DraftRecord
+import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.SessionAvailability
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.model.StudioSyntaxEdit
 import dev.ayuislands.studio.model.StudioTarget
@@ -44,12 +57,16 @@ import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioOwnerOperation
+import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioSyntaxEditing
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.ui.StudioAccentSection
+import dev.ayuislands.studio.ui.StudioNativeSettings
 import dev.ayuislands.syntax.FontStyleOverride
 import dev.ayuislands.syntax.PrimitiveCategory
 import dev.ayuislands.syntax.SyntaxIntensityService
@@ -71,6 +88,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.AWTEvent
+import java.awt.Component
 import java.awt.Frame
 import java.awt.Toolkit
 import java.awt.Window
@@ -81,7 +99,11 @@ import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
+import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JFrame
+import javax.swing.JMenu
+import javax.swing.JToggleButton
 import kotlin.io.path.createTempDirectory
 import kotlin.test.assertIs
 import kotlin.time.Duration
@@ -453,6 +475,227 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 (listener as? AWTEventListenerProxy)?.listener ?: listener
             }
         }
+
+    fun testSettingsAppliesToTheAcceptedOpeningProject(): Unit =
+        runBlocking {
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                verifySettingsOpening(io, this)
+            }
+        }
+
+    private suspend fun verifySettingsOpening(
+        io: CoroutineDispatcher,
+        scope: CoroutineScope,
+    ) {
+        val config = withContext(io) { createTempDirectory("ayu-studio-settings") }
+        val platform =
+            createStudioPlatformApplication(
+                storage = StudioPlatformStorage(io, config),
+                observeEffects = { _, _ -> EffectObservation(capabilityRevision = 0) },
+                observeEntitlement = { LicenseEntitlement.UNLICENSED },
+                applyLeases =
+                    StudioApplyLeases(
+                        acquire = { plan ->
+                            assertTrue(plan.route.owners.isEmpty())
+                            object : StudioApplyLease {
+                                override suspend fun qualifies(): Boolean = true
+
+                                override suspend fun capture(owner: EffectOwner): Nothing =
+                                    error("Inactive project settings do not write native surfaces")
+
+                                override suspend fun settledRuntime(candidate: StudioDocument) = candidate.runtime
+
+                                override suspend fun release(accepted: StudioDocument?) = Unit
+                            }
+                        },
+                        recover = { _, _ -> null },
+                    ),
+            )
+        val createAccentSection: ((DraftRecord) -> Unit, () -> Unit) -> StudioAccentSection = { edit, reveal ->
+            StudioAccentSection(edit, { null }, { error("Shuffle was not requested") }, revealSystemRule = reveal)
+        }
+
+        suspend fun open(context: SettingsOpenContext) =
+            platform.openSettings(
+                applicationScope = scope,
+                variant = AyuVariant.MIRAGE,
+                createAccentSection = createAccentSection,
+                openCommunityLink = { error("No community link was clicked") },
+                captureContext = {
+                    assertTrue(ApplicationManager.getApplication().isDispatchThread)
+                    context
+                },
+            )
+
+        mockkStatic(::resolveActiveProject)
+        try {
+            every { resolveActiveProject() } returns null
+            val context = SettingsOpenContext(project, activeFile = null)
+            assertNull(open(context))
+            assertFalse(withContext(io) { Files.exists(config.resolve("ayu-islands/studio")) })
+
+            val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+            val before = checkNotNull(ready.document)
+            assertNull(open(context))
+            val template = withContext(Dispatchers.EDT) { ProjectManager.getInstance().defaultProject }
+            assertNull(open(context.copy(project = template)))
+            assertEquals(before, ready.document)
+            val accepted = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(project)).result
+            val delayedView = checkNotNull(open(context))
+            val settings = checkNotNull(open(context))
+            val color = AYU_ACCENT_PRESETS.first().hex
+            withContext(Dispatchers.EDT) {
+                try {
+                    val component = settings.createComponent()
+                    settings.reset()
+                    assertFalse(settings.isModified())
+                    visibleAccentSwatch(component, color).doClick()
+                    assertTrue(settings.isModified())
+                    settings.apply()
+                    assertFalse(settings.isModified())
+                } finally {
+                    settings.disposeUIResources()
+                }
+            }
+            val after = checkNotNull(ready.document)
+            val projectCurrent =
+                after.currents.projects
+                    .single()
+                    .current
+            assertEquals(color, StudioAccentEditing.stored(projectCurrent.appearance, AyuVariant.MIRAGE))
+            assertEquals(accepted.currents.global, after.currents.global)
+            assertEquals(accepted.shared, after.shared)
+            val key = withContext(io) { StudioProjectKey(checkNotNull(AccentResolver.projectKey(project))) }
+            val observation = StudioPlatformTargets(ioDispatcher = io).observe(StudioTarget.Project(key))
+            verifyAcceptedSettingsRefresh(delayedView, ready, observation, color)
+
+            val global =
+                checkNotNull(platform.openSettings(scope, AyuVariant.MIRAGE, createAccentSection, {}))
+            withContext(Dispatchers.EDT) {
+                try {
+                    assertFalse(
+                        "The global view must not fall back to the open project",
+                        visibleAccentSwatch(global.createComponent(), color).isSelected,
+                    )
+                } finally {
+                    global.disposeUIResources()
+                }
+            }
+            val savedColor = AYU_ACCENT_PRESETS[2].hex
+            val currents = checkNotNull(ready.document).currents
+            saveAccentDraft(ready, StudioTarget.Project(key), savedColor)
+            verifyModalDraftRestore(checkNotNull(open(context)), savedColor)
+            assertEquals(currents, ready.document?.currents)
+        } finally {
+            try {
+                platform.close()
+            } finally {
+                unmockkStatic(::resolveActiveProject)
+                withContext(io) { config.toFile().deleteRecursively() }
+            }
+        }
+    }
+
+    private suspend fun verifyAcceptedSettingsRefresh(
+        settings: StudioNativeSettings,
+        ready: StudioApplicationState.Ready,
+        target: TargetObservation,
+        initialAccent: String,
+    ) = withContext(Dispatchers.EDT) {
+        try {
+            val panel = settings.createComponent()
+            assertTrue(
+                "Use the accepted appearance at component creation",
+                visibleAccentSwatch(panel, initialAccent).isSelected,
+            )
+            val current = checkNotNull(ready.document)
+            val popup = StudioQuickSwitcherSession(current, target, ready.coordinator) { _, _, _ -> null }
+            val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+            val next = AccentHex.unsafeOf(AYU_ACCENT_PRESETS[1].hex)
+            val result = assertIs<Submission.Admitted<ApplyExecution>>(popup.chooseAccent(context, next))
+            assertIs<ApplySettlement.Accepted>(result.result.settlement)
+            withTimeout(5.seconds) {
+                while (!visibleAccentSwatch(panel, next.value).isSelected) delay(10.milliseconds)
+            }
+            assertFalse(settings.isModified())
+
+            val draft = AYU_ACCENT_PRESETS[2].hex
+            visibleAccentSwatch(panel, draft).doClick()
+            val blocked = popup.chooseAccent(context, AccentHex.unsafeOf(initialAccent))
+            assertIs<Submission.Review>(blocked)
+            assertTrue(settings.isModified())
+            assertTrue(visibleAccentSwatch(panel, draft).isSelected)
+        } finally {
+            settings.disposeUIResources()
+        }
+    }
+
+    private suspend fun saveAccentDraft(
+        ready: StudioApplicationState.Ready,
+        target: StudioTarget.Project,
+        color: String,
+    ) {
+        val document = checkNotNull(ready.document)
+        val record =
+            checkNotNull(StudioSessionRecords.current(document, target, "saved-settings", DraftId("accent")))
+        val original = record.work.drafts.single()
+        val changed = StudioAccentEditing.choose(original, AyuVariant.MIRAGE, AccentHex.unsafeOf(color))
+        val saved =
+            record.copy(
+                generation = record.generation + 1,
+                availability = SessionAvailability.RECOVERED,
+                work = record.work.copy(drafts = StudioList(listOf(changed))),
+            )
+        assertIs<DraftWriteResult.Saved>(ready.settings.saveDraft(saved))
+    }
+
+    private suspend fun verifyModalDraftRestore(
+        settings: StudioNativeSettings,
+        color: String,
+    ) = withContext(Dispatchers.EDT) {
+        runWithModalProgressBlocking(
+            ModalTaskOwner.project(project),
+            "Restore saved Ayu draft",
+            TaskCancellation.cancellable(),
+        ) {
+            withContext(Dispatchers.EDT) {
+                assertFalse(ModalityState.current() == ModalityState.nonModal())
+                try {
+                    val panel = settings.createComponent()
+                    val swatch = visibleAccentSwatch(panel, color)
+                    assertFalse(swatch.isSelected)
+                    val actions =
+                        UIUtil
+                            .uiTraverser(panel)
+                            .filter(JButton::class.java)
+                            .single { it.accessibleContext.accessibleName == "Profile actions" }
+                    val restore =
+                        actions.componentPopupMenu.components
+                            .filterIsInstance<JMenu>()
+                            .single { it.text == "Restore saved draft" }
+                    restore.getItem(0).doClick()
+                    withTimeout(5.seconds) {
+                        while (!swatch.isSelected) delay(10.milliseconds)
+                    }
+                    assertTrue(settings.isModified())
+                } finally {
+                    settings.disposeUIResources()
+                }
+            }
+        }
+    }
+
+    private fun visibleAccentSwatch(
+        component: JComponent,
+        color: String,
+    ): JToggleButton =
+        UIUtil
+            .uiTraverser(component)
+            .filter(JToggleButton::class.java)
+            .single { button ->
+                button.accessibleContext.accessibleName?.endsWith("($color)") == true &&
+                    generateSequence<Component>(button) { it.parent }.all { it.isVisible }
+            }
 
     fun testProjectOpenUsesTheRetainedApplicationStore(): Unit =
         runBlocking {

@@ -45,6 +45,7 @@ internal sealed interface StudioApplicationState {
         val settings: StudioSettingsPersistence,
     ) : StudioApplicationState {
         val document: StudioDocument? get() = store.confirmedDocument
+        val appearanceSettlements get() = store.appearanceSettlements
     }
 
     data class Unavailable(
@@ -85,6 +86,10 @@ internal class StudioApplication(
     suspend fun retry(): StudioApplicationState = open(retry = true)
 
     fun confirmedDocument(): StudioDocument? = store?.confirmedDocument
+
+    /** Opens no store. View creation uses only the authority already published by startup. */
+    suspend fun readyAuthority(): StudioApplicationState.Ready? =
+        lifecycle.withLock { state as? StudioApplicationState.Ready }
 
     suspend fun openProject(
         request: StudioProjectOpen,

@@ -8,6 +8,7 @@ import com.intellij.openapi.options.UnnamedConfigurable
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.TaskCancellation
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.ui.components.JBLabel
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.session.ApplyExecution
@@ -21,14 +22,16 @@ import javax.swing.JComponent
 
 /** Wraps the Settings host with the native dialog's synchronous lifecycle. */
 internal class StudioNativeSettings(
-    private val createHost: () -> StudioSettingsHost,
+    private val createHost: () -> StudioSettingsHost?,
     private val reportDiscardFailure: () -> Unit = ::notifyDiscardFailure,
     private val modal: StudioSettingsModal = IdeSettingsModal,
 ) : UnnamedConfigurable {
     private var host: StudioSettingsHost? = null
     private var needsInitialReset = true
 
-    override fun createComponent(): JComponent = (host ?: createHost().also { host = it }).panel
+    override fun createComponent(): JComponent =
+        (host ?: createHost().also { host = it })?.panel
+            ?: JBLabel("Settings are unavailable. Reopen Settings to continue.")
 
     override fun isModified(): Boolean = host?.isModified == true
 

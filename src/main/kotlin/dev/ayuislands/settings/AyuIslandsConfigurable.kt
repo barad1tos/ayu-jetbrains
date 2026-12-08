@@ -28,7 +28,7 @@ import javax.swing.JPanel
 import javax.swing.Timer
 
 /** Settings page at Appearance > Ayu Islands with Accent / Glow tabs. */
-private fun resolvePluginVersion(): String =
+internal fun resolvePluginVersion(): String =
     AyuPlugin
         .findLoadedPlugin(AyuPlugin.ID)
         ?.version ?: "unknown"
