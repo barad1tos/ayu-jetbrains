@@ -45,6 +45,7 @@ internal sealed interface StudioApplicationState {
         val settings: StudioSettingsPersistence,
     ) : StudioApplicationState {
         val document: StudioDocument? get() = store.confirmedDocument
+        val appearanceSettlements get() = store.appearanceSettlements
     }
 
     data class Unavailable(

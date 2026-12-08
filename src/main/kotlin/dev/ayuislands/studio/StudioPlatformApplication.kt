@@ -58,6 +58,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -184,16 +185,25 @@ internal class StudioPlatformApplication(
         if (StudioTargets.current(document, target.target) == null) return null
 
         return StudioNativeSettings(
-            createHost = {
+            createHost = opening@{
+                val latest = authority.document ?: return@opening null
+                if (StudioTargets.current(latest, target.target) == null) return@opening null
                 val modality = ModalityState.current().asContextElement()
                 val settingsScope = CoroutineScope(applicationScope.coroutineContext + Dispatchers.EDT + modality)
                 val bindings =
                     authority.settings.settingsBindings(settingsScope, targets::observe).copy(
                         overrides = StudioOverrideContext(context.project),
                         syntaxContext = context,
+                        watchAccepted = { refresh ->
+                            settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                authority.appearanceSettlements.onSubscription { emit(Unit) }.collect {
+                                    authority.document?.let(refresh)
+                                }
+                            }
+                        },
                     )
                 StudioSettingsHost(
-                    initial = document,
+                    initial = latest,
                     variant = variant,
                     capturedTarget = target,
                     coordinator = authority.coordinator,

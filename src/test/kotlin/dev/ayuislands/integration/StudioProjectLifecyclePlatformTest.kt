@@ -20,6 +20,7 @@ import com.intellij.testFramework.replaceService
 import com.intellij.util.ui.UIUtil
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
+import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
@@ -60,6 +61,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioOwnerOperation
+import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioSyntaxEditing
 import dev.ayuislands.studio.session.Submission
@@ -539,6 +541,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             assertNull(open(context.copy(project = template)))
             assertEquals(before, ready.document)
             val accepted = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(project)).result
+            val delayedView = checkNotNull(open(context))
             val settings = checkNotNull(open(context))
             val color = AYU_ACCENT_PRESETS.first().hex
             withContext(Dispatchers.EDT) {
@@ -562,6 +565,10 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             assertEquals(color, StudioAccentEditing.stored(projectCurrent.appearance, AyuVariant.MIRAGE))
             assertEquals(accepted.currents.global, after.currents.global)
             assertEquals(accepted.shared, after.shared)
+            val key = withContext(io) { StudioProjectKey(checkNotNull(AccentResolver.projectKey(project))) }
+            val observation = StudioPlatformTargets(ioDispatcher = io).observe(StudioTarget.Project(key))
+            verifyAcceptedSettingsRefresh(delayedView, ready, observation, color)
+
             val global =
                 checkNotNull(platform.openSettings(scope, AyuVariant.MIRAGE, createAccentSection, {}))
             withContext(Dispatchers.EDT) {
@@ -574,11 +581,11 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     global.disposeUIResources()
                 }
             }
-            val savedColor = AYU_ACCENT_PRESETS[1].hex
-            val key = withContext(io) { StudioProjectKey(checkNotNull(AccentResolver.projectKey(project))) }
+            val savedColor = AYU_ACCENT_PRESETS[2].hex
+            val currents = checkNotNull(ready.document).currents
             saveAccentDraft(ready, StudioTarget.Project(key), savedColor)
             verifyModalDraftRestore(checkNotNull(open(context)), savedColor)
-            assertEquals(after.currents, ready.document?.currents)
+            assertEquals(currents, ready.document?.currents)
         } finally {
             try {
                 platform.close()
@@ -586,6 +593,40 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 unmockkStatic(::resolveActiveProject)
                 withContext(io) { config.toFile().deleteRecursively() }
             }
+        }
+    }
+
+    private suspend fun verifyAcceptedSettingsRefresh(
+        settings: StudioNativeSettings,
+        ready: StudioApplicationState.Ready,
+        target: TargetObservation,
+        initialAccent: String,
+    ) = withContext(Dispatchers.EDT) {
+        try {
+            val panel = settings.createComponent()
+            assertTrue(
+                "Use the accepted appearance at component creation",
+                visibleAccentSwatch(panel, initialAccent).isSelected,
+            )
+            val current = checkNotNull(ready.document)
+            val popup = StudioQuickSwitcherSession(current, target, ready.coordinator) { _, _, _ -> null }
+            val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+            val next = AccentHex.unsafeOf(AYU_ACCENT_PRESETS[1].hex)
+            val result = assertIs<Submission.Admitted<ApplyExecution>>(popup.chooseAccent(context, next))
+            assertIs<ApplySettlement.Accepted>(result.result.settlement)
+            withTimeout(5.seconds) {
+                while (!visibleAccentSwatch(panel, next.value).isSelected) delay(10.milliseconds)
+            }
+            assertFalse(settings.isModified())
+
+            val draft = AYU_ACCENT_PRESETS[2].hex
+            visibleAccentSwatch(panel, draft).doClick()
+            val blocked = popup.chooseAccent(context, AccentHex.unsafeOf(initialAccent))
+            assertIs<Submission.Review>(blocked)
+            assertTrue(settings.isModified())
+            assertTrue(visibleAccentSwatch(panel, draft).isSelected)
+        } finally {
+            settings.disposeUIResources()
         }
     }
 

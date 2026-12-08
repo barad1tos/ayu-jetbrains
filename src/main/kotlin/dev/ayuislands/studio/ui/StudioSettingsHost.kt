@@ -59,6 +59,7 @@ import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -83,6 +84,7 @@ internal data class StudioSettingsBindings(
     val draftRecovery: StudioDraftRecoveryBinding? = null,
     val hiddenDraftPrompt: HiddenDraftPrompt = ::askHiddenDraft,
     val conflictPrompt: PersistedConflictPrompt = ::askPersistedConflicts,
+    val watchAccepted: ((StudioDocument) -> Unit) -> Job? = { null },
 )
 
 /** Disclosure saves outlive an individual Settings window on the application EDT scope. */
@@ -330,6 +332,16 @@ internal class StudioSettingsHost(
             profileActions = profileMenu,
         ).also { render(it) }
 
+    private val acceptedWatcher =
+        bindings.watchAccepted { latest ->
+            if (canManageSavedDrafts && latest.header.revision > document.header.revision) {
+                val mode = preview
+                refreshDraftOffers(latest)
+                preview = mode
+                render()
+            }
+        }
+
     val isModified: Boolean
         get() = hasDraftChanges || isBusy || authority == AuthorityStatus.RECOVERY
 
@@ -341,6 +353,7 @@ internal class StudioSettingsHost(
 
     override fun close() {
         isClosed = true
+        acceptedWatcher?.cancel()
         runCleanupSteps(fonts::close, syntax::close, { overrides?.close() }, { recovery?.close() }, registration::close)
     }
 
