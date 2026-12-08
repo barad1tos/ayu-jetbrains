@@ -2,6 +2,7 @@ package dev.ayuislands.studio.session
 
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.studio.fields.StudioFieldValues
 import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.ApplyCandidate
@@ -23,10 +24,18 @@ internal object StudioAccentContinuationPolicy {
         document: StudioDocument,
         target: StudioTarget,
         variant: AyuVariant?,
-    ): AccentHex? {
+    ): AccentHex? = AccentHex.of(retainedAccent(document, target, variant)?.hex)
+
+    fun retainedAccent(
+        document: StudioDocument,
+        target: StudioTarget,
+        variant: AyuVariant?,
+    ): ResolvedAccent? {
         if (target != StudioTarget.Global) return null
         val held = document.runtime.effectiveContinuation?.accent ?: return null
-        return if (held.variant == variant) AccentHex.of(held.resolved.hex) else null
+        if (held.variant != variant) return null
+        val color = AccentHex.of(held.resolved.hex) ?: return null
+        return held.resolved.copy(hex = color.value)
     }
 
     fun afterApply(

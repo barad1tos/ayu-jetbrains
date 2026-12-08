@@ -8,14 +8,20 @@ import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentDetectorLookup
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentHexPolicy
+import dev.ayuislands.accent.AccentOverrideTrace
+import dev.ayuislands.accent.AccentResolutionChain
 import dev.ayuislands.accent.AccentResolutionChainBuilder
 import dev.ayuislands.accent.AccentResolutionRequest
+import dev.ayuislands.accent.AccentResolutionStep
 import dev.ayuislands.accent.AccentResolver
+import dev.ayuislands.accent.AccentResolver.Source
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ExternalAccentSource
 import dev.ayuislands.accent.ProjectLanguageDetector
 import dev.ayuislands.accent.ProjectLanguageVerdict
 import dev.ayuislands.accent.ResolvedAccent
+import dev.ayuislands.accent.StepOutcome
 import dev.ayuislands.accent.SystemAccentProvider
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.glow.GlowTabMode
@@ -24,6 +30,7 @@ import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
+import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioAcceptedInput
@@ -119,16 +126,12 @@ internal class StudioPlatformAccent(
         context: AccentContext?,
         selected: PaletteAccent?,
     ) {
-        val mapped = selected?.mapping
-        val hex = selected?.hex
+        val retained = selected?.continuation(context)
         acceptedProjectAccent =
-            if (project == null || mapped == null || hex == null) {
+            if (project == null || retained == null) {
                 null
             } else {
-                AcceptedProjectAccent(
-                    WeakReference(project.project),
-                    StudioAccentContinuation(context?.variant, mapped.accent.copy(hex = hex.value), mapped.inputs),
-                )
+                AcceptedProjectAccent(WeakReference(project.project), retained)
             }
     }
 
@@ -157,6 +160,25 @@ internal class StudioPlatformAccent(
         return { selected(it).hex }
     }
 
+    /** A trace of the same palette that supplies native colors for this confirmed document. */
+    suspend fun chains(
+        document: StudioDocument,
+        project: OpenProject?,
+        licensed: Boolean,
+    ): (AccentContext) -> AccentResolutionChain? {
+        val target = project?.target ?: StudioTarget.Global
+        if (StudioTargets.current(document, target) == null) return { null }
+        val externalEnabled = appearanceSettings(document, target).externalThemeEnhancementsEnabled
+        val selected = palette(document, project, licensed, captureInputs = false)
+        return { context ->
+            if (context == AccentContext.External && !externalEnabled) {
+                null
+            } else {
+                selected(context).chain()
+            }
+        }
+    }
+
     private suspend fun palette(
         document: StudioDocument,
         project: OpenProject?,
@@ -179,14 +201,11 @@ internal class StudioPlatformAccent(
         val rotation = output?.takeIf { !followsSystem && it.owner == owner }
         val nativeColors =
             AyuVariant.entries.associateWith { variant ->
-                val retained = StudioAccentContinuationPolicy.retainedColor(document, target, variant)
-                val rotated = rotation?.takeIf { it.variant == variant }
-                val fallback =
-                    systemColor ?: AccentHex.of(rotated?.hex)
-                        ?: StudioAccentEditing.sample(current.appearance, variant)
-                NativeColors(retained, fallback)
+                val retained = StudioAccentContinuationPolicy.retainedAccent(document, target, variant)
+                val rotated = AccentHex.of(rotation?.takeIf { it.variant == variant }?.hex)
+                NativeColors(retained, nativeFallback(current.appearance, variant, systemColor, rotated))
             }
-        val retainedExternal = StudioAccentContinuationPolicy.retainedColor(document, target, null)
+        val retainedExternal = StudioAccentContinuationPolicy.retainedAccent(document, target, null)
         val externalSource = settings.externalThemeAccentSource
         val externalFallback = settings.externalThemeAccent
         return { context ->
@@ -194,27 +213,36 @@ internal class StudioPlatformAccent(
                 is AccentContext.Ayu -> {
                     val native = nativeColors.getValue(context.ayuVariant)
                     if (native.retained != null) {
-                        PaletteAccent(native.retained)
+                        PaletteAccent(native.retained.step("Retained from the previous project"))
                     } else {
                         val mapped = mappings(AccentHexPolicy.LENIENT)
-                        PaletteAccent(AccentHex.of(mapped?.accent?.hex ?: native.fallback.value), mapped)
+                        PaletteAccent(mapped.trace.winner ?: native.fallback, mapped)
                     }
                 }
 
-                AccentContext.External -> {
-                    if (retainedExternal != null) {
-                        PaletteAccent(retainedExternal)
-                    } else {
-                        var mapped: MappedAccent? = null
-                        val accent =
-                            AccentResolver.resolveExternal(externalSource, externalFallback) {
-                                mappings(AccentHexPolicy.STRICT).also { mapped = it }?.accent
-                            }
-                        PaletteAccent(AccentHex.of(accent.hex), mapped)
-                    }
-                }
+                AccentContext.External -> externalPalette(retainedExternal, externalSource, externalFallback, mappings)
             }
         }
+    }
+
+    private fun externalPalette(
+        retained: ResolvedAccent?,
+        source: String?,
+        fallback: String?,
+        mappings: (AccentHexPolicy) -> MappedAccent,
+    ): PaletteAccent {
+        if (retained != null) return PaletteAccent(retained.step("Retained from the previous project"))
+        var mapped: MappedAccent? = null
+        val accent =
+            AccentResolver.resolveExternal(source, fallback) {
+                mappings(AccentHexPolicy.STRICT).also { mapped = it }.accent
+            }
+        val manual = ExternalAccentSource.fromName(source) == ExternalAccentSource.MANUAL
+        return PaletteAccent(
+            mapped?.trace?.winner ?: accent.step(externalDetail(accent.source, manual)),
+            mapped,
+            if (manual) emptyList() else externalFallbackSteps(accent.source),
+        )
     }
 
     private suspend fun mappingSource(
@@ -222,20 +250,26 @@ internal class StudioPlatformAccent(
         project: OpenProject?,
         licensed: Boolean,
         captureInputs: Boolean,
-    ): (AccentHexPolicy) -> MappedAccent? {
-        if (project == null || !licensed) return { null }
+    ): (AccentHexPolicy) -> MappedAccent {
         val view = StudioMappingsSnapshot(document.shared.mappings, emptyList())
+        if (project == null || !licensed) {
+            val request =
+                AccentResolutionRequest(view, AccentDetectorLookup.CacheOnlyLookup, AccentHexPolicy.STRICT) { licensed }
+            val trace =
+                AccentResolutionChainBuilder.traceOverrides(project?.project, request, project?.target?.key?.value)
+            val empty = MappedAccent(trace, StudioList(emptyList()))
+            return { empty }
+        }
         val projectKey = project.target.key.value
 
-        fun winner(
+        fun request(
             policy: AccentHexPolicy,
             lookup: AccentDetectorLookup,
             record: ((StudioAcceptedInput) -> Unit)? = null,
-        ): ResolvedAccent? {
+        ): AccentResolutionRequest {
             val mapping =
                 if (record == null) view else StudioMappingsSnapshot(document.shared.mappings, emptyList(), record)
-            val request = AccentResolutionRequest(mapping, lookup, policy, isLicensed = { true })
-            return AccentResolutionChainBuilder.overrideWinner(project.project, request, projectKey)
+            return AccentResolutionRequest(mapping, lookup, policy, isLicensed = { true })
         }
 
         val initialVerdict =
@@ -244,8 +278,19 @@ internal class StudioPlatformAccent(
                     AccentDetectorLookup.SnapshotLookup(shouldReadFallbackEarly = true) {
                         ProjectLanguageDetector.verdict(it, warmCache = true)
                     }
-                val native = winner(AccentHexPolicy.LENIENT, warming)
-                if (native != null && AccentHex.of(native.hex) == null) winner(AccentHexPolicy.STRICT, warming)
+                val native =
+                    AccentResolutionChainBuilder.overrideWinner(
+                        project.project,
+                        request(AccentHexPolicy.LENIENT, warming),
+                        projectKey,
+                    )
+                if (native != null && AccentHex.of(native.hex) == null) {
+                    AccentResolutionChainBuilder.overrideWinner(
+                        project.project,
+                        request(AccentHexPolicy.STRICT, warming),
+                        projectKey,
+                    )
+                }
                 ProjectLanguageDetector.cachedVerdict(projectKey) ?: ProjectLanguageVerdict.Cold
             }
         // A scan can evict the cache before it has a replacement. Keep rendering the last completed verdict.
@@ -257,14 +302,14 @@ internal class StudioPlatformAccent(
                 }
             val inputs = if (captureInputs) linkedMapOf<FieldAddress, StudioAcceptedInput>() else null
             val record = inputs?.let { seen -> { input: StudioAcceptedInput -> seen[input.address] = input } }
-            winner(policy, cached, record)?.let { resolved ->
-                val dependencies =
-                    inputs?.values.orEmpty().filter { input ->
-                        input.address.field.name != LANGUAGE_FALLBACK_ACCENT ||
-                            resolved.source == AccentResolver.Source.LANGUAGE_FALLBACK_OVERRIDE
-                    }
-                MappedAccent(resolved, StudioList(dependencies))
-            }
+            val resolutionRequest = request(policy, cached, record)
+            val trace = AccentResolutionChainBuilder.traceOverrides(project.project, resolutionRequest, projectKey)
+            val dependencies =
+                inputs?.values.orEmpty().filter { input ->
+                    input.address.field.name != LANGUAGE_FALLBACK_ACCENT ||
+                        trace.winner?.source == Source.LANGUAGE_FALLBACK_OVERRIDE
+                }
+            MappedAccent(trace, StudioList(dependencies))
         }
     }
 
@@ -274,20 +319,96 @@ internal class StudioPlatformAccent(
     )
 
     private data class MappedAccent(
-        val accent: ResolvedAccent,
+        val trace: AccentOverrideTrace,
         val inputs: StudioList<StudioAcceptedInput>,
-    )
+    ) {
+        val accent: ResolvedAccent?
+            get() = trace.winner?.let { winner -> winner.hex?.let { ResolvedAccent(winner.source, it) } }
+    }
 
     private data class PaletteAccent(
-        val hex: AccentHex?,
+        val winner: AccentResolutionStep,
         val mapping: MappedAccent? = null,
-    )
+        val fallbacks: List<AccentResolutionStep> = emptyList(),
+    ) {
+        val hex = AccentHex.of(winner.hex)
+
+        fun continuation(context: AccentContext?): StudioAccentContinuation? {
+            val captured = mapping ?: return null
+            val resolved = captured.accent ?: return null
+            val color = hex ?: return null
+            return StudioAccentContinuation(context?.variant, resolved.copy(hex = color.value), captured.inputs)
+        }
+
+        fun chain(): AccentResolutionChain? {
+            if (hex == null) return null
+            val trace = mapping?.trace
+            val considered = trace?.steps.orEmpty()
+            val steps =
+                if (winner in considered) {
+                    considered
+                } else {
+                    buildList {
+                        addAll(considered)
+                        addAll(fallbacks)
+                        add(winner)
+                    }
+                }
+            return AccentResolutionChain(steps, winner, trace?.verdict)
+        }
+    }
 
     private data class NativeColors(
-        val retained: AccentHex?,
-        val fallback: AccentHex,
+        val retained: ResolvedAccent?,
+        val fallback: AccentResolutionStep,
     )
 }
+
+private fun nativeFallback(
+    appearance: AppearanceSnapshot,
+    variant: AyuVariant,
+    systemColor: AccentHex?,
+    rotated: AccentHex?,
+): AccentResolutionStep =
+    when {
+        systemColor != null -> winningStep(Source.GLOBAL, systemColor.value, "System accent color")
+        rotated != null -> winningStep(Source.GLOBAL, rotated.value, "Scheduled accent rotation")
+        else ->
+            winningStep(
+                Source.GLOBAL,
+                StudioAccentEditing.sample(appearance, variant).value,
+                "Default accent for ${variant.name.lowercase()}",
+            )
+    }
+
+private fun ResolvedAccent.step(detail: String): AccentResolutionStep = winningStep(source, hex, detail)
+
+private fun winningStep(
+    source: Source,
+    hex: String,
+    detail: String,
+): AccentResolutionStep = AccentResolutionStep(source, hex, StepOutcome.WON, detail)
+
+private fun externalDetail(
+    source: Source,
+    manual: Boolean,
+): String =
+    when (source) {
+        Source.MATERIAL_THEME -> "Material Theme accent found"
+        Source.IDE_ACCENT -> "IDE accent found"
+        else -> if (manual) "Manual accent selection" else "Stored external accent"
+    }
+
+private fun externalFallbackSteps(winner: Source): List<AccentResolutionStep> =
+    when (winner) {
+        Source.IDE_ACCENT -> listOf(missingMaterialAccent)
+        Source.EXTERNAL_ACCENT -> listOf(missingMaterialAccent, missingIdeAccent)
+        else -> emptyList()
+    }
+
+private val missingMaterialAccent =
+    AccentResolutionStep(Source.MATERIAL_THEME, null, StepOutcome.NOT_SET, "No Material Theme accent")
+private val missingIdeAccent = AccentResolutionStep(Source.IDE_ACCENT, null, StepOutcome.NOT_SET, "No IDE accent")
 
 private fun paletteInput(
     context: AccentContext,
