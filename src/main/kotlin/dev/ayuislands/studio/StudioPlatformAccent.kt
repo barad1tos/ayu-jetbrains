@@ -112,10 +112,7 @@ internal class StudioPlatformAccent(
     ) = withContext(Dispatchers.EDT) {
         val project = targets.openProjectTargets().singleOrNull { it.target == target }
         val context = AccentContext.detect { appearanceSettings(document, target).externalThemeEnhancementsEnabled }
-        val entitlement =
-            observeEntitlement().takeUnless { it == LicenseEntitlement.UNKNOWN }
-                ?: document.runtime.confirmedEntitlement()
-        val licensed = entitlement == LicenseEntitlement.LICENSED
+        val licensed = isLicensed(document)
         val selected = context?.let { palette(document, project, licensed, captureInputs = true)(it) }
         publish(project, context, selected)
     }
@@ -164,7 +161,7 @@ internal class StudioPlatformAccent(
     suspend fun chains(
         document: StudioDocument,
         project: OpenProject?,
-        licensed: Boolean,
+        licensed: Boolean = isLicensed(document),
     ): (AccentContext) -> AccentResolutionChain? {
         val target = project?.target ?: StudioTarget.Global
         if (StudioTargets.current(document, target) == null) return { null }
@@ -177,6 +174,13 @@ internal class StudioPlatformAccent(
                 selected(context).chain()
             }
         }
+    }
+
+    private fun isLicensed(document: StudioDocument): Boolean {
+        val entitlement =
+            observeEntitlement().takeUnless { it == LicenseEntitlement.UNKNOWN }
+                ?: document.runtime.confirmedEntitlement()
+        return entitlement == LicenseEntitlement.LICENSED
     }
 
     private suspend fun palette(

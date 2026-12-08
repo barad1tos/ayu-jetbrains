@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.asContextElement
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ProjectManagerListener
@@ -11,6 +12,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider
+import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.SettingsOpenContext
@@ -42,6 +44,7 @@ import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioProjectOpen
+import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.withSystemAppearance
@@ -64,6 +67,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
+
+private val LOG = logger<StudioPlatformApplication>()
 
 internal fun createStudioPlatformApplication(
     storage: StudioPlatformStorage,
@@ -117,7 +122,7 @@ internal fun createStudioPlatformApplication(
             rotationBindings = rotationBindings?.withDefaultReadback(focus::readContext, focus::refreshRotationContext),
         )
     val projectClose = StudioPlatformProjectClose(targets, focus, studio::confirmedDocument, accent::closingAccent)
-    return StudioPlatformApplication(studio, targets, focus, projectClose)
+    return StudioPlatformApplication(studio, targets, focus, projectClose, accent)
 }
 
 /** The IDE project and the native Apply owners observe the same project lifetime. */
@@ -126,6 +131,7 @@ internal class StudioPlatformApplication(
     private val targets: StudioPlatformTargets,
     private val focus: StudioPlatformFocus,
     private val projectClose: StudioPlatformProjectClose,
+    private val accent: StudioPlatformAccent,
 ) {
     private val lifecycle = Mutex()
     private var focusWatcher: Job? = null
@@ -175,12 +181,7 @@ internal class StudioPlatformApplication(
     ): StudioNativeSettings? {
         val context = withContext(Dispatchers.EDT) { captureContext() }
         val authority = studio.readyAuthority() ?: return null
-        val target =
-            if (context.project == null) {
-                targets.observe(StudioTarget.Global)
-            } else {
-                targets.observeProjectInstance(context.project) ?: return null
-            }
+        val target = observeOpeningTarget(context.project) ?: return null
         val document = authority.document ?: return null
         if (StudioTargets.current(document, target.target) == null) return null
 
@@ -215,6 +216,36 @@ internal class StudioPlatformApplication(
             },
         )
     }
+
+    /** Captures one opening project and prepares its accepted accent before showing the popup. */
+    suspend fun openQuickSwitcher(
+        captureProject: () -> Project? = targets::activeProject,
+    ): StudioQuickSwitcherSession? {
+        val project = withContext(Dispatchers.EDT) { captureProject() }
+        val authority = studio.readyAuthority() ?: return null
+        val target = observeOpeningTarget(project) ?: return null
+        val document = authority.document ?: return null
+        if (StudioTargets.current(document, target.target) == null) return null
+        val opened = project?.let { StudioPlatformTargets.OpenProject(it, target.target as StudioTarget.Project) }
+        return StudioQuickSwitcherSession.open(document, target, authority.coordinator) prepare@{ accepted ->
+            val readback =
+                try {
+                    withContext(Dispatchers.EDT) { accent.chains(accepted, opened) }
+                } catch (failure: RuntimeException) {
+                    failure.rethrowIfCancelled()
+                    LOG.warn("Could not prepare the confirmed Quick Switcher accent", failure)
+                    return@prepare { null }
+                }
+            { context ->
+                val sameRevision = authority.document?.header == accepted.header
+                val sameProject = project == null || targets.matchesLifetime(project, target.generation)
+                if (sameRevision && sameProject) readback(context) else null
+            }
+        }
+    }
+
+    private suspend fun observeOpeningTarget(project: Project?): TargetObservation? =
+        if (project == null) targets.observe(StudioTarget.Global) else targets.observeProjectInstance(project)
 
     suspend fun projectActivated(): Submission<ApplyExecution> {
         withContext(Dispatchers.EDT) { projectClose.listen() }

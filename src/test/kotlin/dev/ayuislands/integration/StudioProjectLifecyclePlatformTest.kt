@@ -532,11 +532,13 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             every { resolveActiveProject() } returns null
             val context = SettingsOpenContext(project, activeFile = null)
             assertNull(open(context))
+            assertNull(platform.openQuickSwitcher { project })
             assertFalse(withContext(io) { Files.exists(config.resolve("ayu-islands/studio")) })
 
             val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
             val before = checkNotNull(ready.document)
             assertNull(open(context))
+            assertNull(platform.openQuickSwitcher { project })
             val template = withContext(Dispatchers.EDT) { ProjectManager.getInstance().defaultProject }
             assertNull(open(context.copy(project = template)))
             assertEquals(before, ready.document)
@@ -566,8 +568,16 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             assertEquals(accepted.currents.global, after.currents.global)
             assertEquals(accepted.shared, after.shared)
             val key = withContext(io) { StudioProjectKey(checkNotNull(AccentResolver.projectKey(project))) }
-            val observation = StudioPlatformTargets(ioDispatcher = io).observe(StudioTarget.Project(key))
-            verifyAcceptedSettingsRefresh(delayedView, ready, observation, color)
+            val popup = checkNotNull(platform.openQuickSwitcher { project })
+            assertTrue(popup.hasProject)
+            verifyAcceptedSettingsRefresh(delayedView, popup, color)
+
+            val globalPopup = checkNotNull(platform.openQuickSwitcher())
+            assertFalse(globalPopup.hasProject)
+            assertEquals(
+                StudioAccentEditing.sample(accepted.currents.global.appearance, AyuVariant.MIRAGE).value,
+                globalPopup.confirmedAccent(AccentContext.Ayu(AyuVariant.MIRAGE))?.winner?.hex,
+            )
 
             val global =
                 checkNotNull(platform.openSettings(scope, AyuVariant.MIRAGE, createAccentSection, {}))
@@ -598,8 +608,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
 
     private suspend fun verifyAcceptedSettingsRefresh(
         settings: StudioNativeSettings,
-        ready: StudioApplicationState.Ready,
-        target: TargetObservation,
+        popup: StudioQuickSwitcherSession,
         initialAccent: String,
     ) = withContext(Dispatchers.EDT) {
         try {
@@ -608,12 +617,12 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 "Use the accepted appearance at component creation",
                 visibleAccentSwatch(panel, initialAccent).isSelected,
             )
-            val current = checkNotNull(ready.document)
-            val popup = StudioQuickSwitcherSession(current, target, ready.coordinator) { _, _, _ -> null }
             val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+            assertEquals(initialAccent, popup.confirmedAccent(context)?.winner?.hex)
             val next = AccentHex.unsafeOf(AYU_ACCENT_PRESETS[1].hex)
             val result = assertIs<Submission.Admitted<ApplyExecution>>(popup.chooseAccent(context, next))
             assertIs<ApplySettlement.Accepted>(result.result.settlement)
+            assertEquals(next.value, popup.confirmedAccent(context)?.winner?.hex)
             withTimeout(5.seconds) {
                 while (!visibleAccentSwatch(panel, next.value).isSelected) delay(10.milliseconds)
             }
@@ -623,6 +632,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             visibleAccentSwatch(panel, draft).doClick()
             val blocked = popup.chooseAccent(context, AccentHex.unsafeOf(initialAccent))
             assertIs<Submission.Review>(blocked)
+            assertEquals(next.value, popup.confirmedAccent(context)?.winner?.hex)
             assertTrue(settings.isModified())
             assertTrue(visibleAccentSwatch(panel, draft).isSelected)
         } finally {
