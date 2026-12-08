@@ -235,6 +235,7 @@ class StudioSystemSettingsTest {
                     }
                     val ready = assertIs<StudioApplicationState.Ready>(application.start())
                     val target = StudioPlatformTargets(ioDispatcher = io).observe(StudioTarget.Global)
+                    StudioAccentSettingsScenarios.useApplicationStorage(ready, target)
                     val document = assertNotNull(ready.document)
                     val popup = StudioQuickSwitcherSession(document, target, ready.coordinator) { _, _, _ -> null }
                     val result = popup.chooseTheme(StudioThemeChoice(themes.mirage.name, themes.dark.name))

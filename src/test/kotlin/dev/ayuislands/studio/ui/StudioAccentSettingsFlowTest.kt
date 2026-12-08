@@ -52,8 +52,11 @@ import dev.ayuislands.studio.FaultingStudioFiles
 import dev.ayuislands.studio.IoBoundary
 import dev.ayuislands.studio.IoEvent
 import dev.ayuislands.studio.IoOperation
+import dev.ayuislands.studio.StudioApplication
+import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioBootstrapResult
+import dev.ayuislands.studio.StudioObservations
 import dev.ayuislands.studio.StudioTestThemeHost
 import dev.ayuislands.studio.journalRecord
 import dev.ayuislands.studio.model.AcceptanceBlock
@@ -125,6 +128,7 @@ import dev.ayuislands.studio.session.StudioAccentUiOperation
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioFontTerminal
 import dev.ayuislands.studio.session.StudioGlowProjection
@@ -204,6 +208,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -221,6 +226,10 @@ class StudioAccentSettingsFlowTest {
         SwingUtilities.invokeAndWait {}
         unmockkStatic(ActionManager::class)
     }
+
+    @Test
+    fun `application storage restores drafts and keeps disclosure after Cancel`() =
+        StudioAccentSettingsScenarios.useApplicationStorage()
 
     @Test
     fun `Quick Switcher reviews an unsaved edit in open Settings`() = StudioAccentSettingsScenarios.reviewOpenSettings()
@@ -368,6 +377,114 @@ internal object StudioAccentSettingsScenarios {
                 block: Runnable,
             ) = SwingUtilities.invokeLater(block)
         }
+
+    fun useApplicationStorage() {
+        val root = createTempDirectory("studio-settings")
+        try {
+            val options = Files.createDirectory(root.resolve("options"))
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                runBlocking {
+                    val application =
+                        StudioApplication(
+                            openStore = { StudioAppearanceStore(openStudioFiles(root.resolve("studio"))) },
+                            optionsDirectory = options,
+                            userHome = root.toString(),
+                            ioDispatcher = io,
+                            observations =
+                                StudioObservations(applyInputs = { _, _ -> error("Apply was not requested") }),
+                            applyLeases = StudioApplyLeases({ error("No native writes expected") }, { _, _ -> null }),
+                            transactionId = { UUID.randomUUID().toString() },
+                        )
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                        val target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE)
+                        useApplicationStorage(ready, target)
+                    } finally {
+                        application.close()
+                    }
+                }
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    suspend fun useApplicationStorage(
+        ready: StudioApplicationState.Ready,
+        target: TargetObservation,
+    ) = withContext(edt) {
+        val before = assertNotNull(ready.document)
+        val source =
+            assertNotNull(
+                StudioSessionRecords.current(
+                    before,
+                    StudioTarget.Global,
+                    "detached-settings",
+                    DraftId("detached-accent"),
+                ),
+            )
+        val color = "#F07178"
+        val changed =
+            StudioAccentEditing.choose(source.work.drafts.single(), AyuVariant.MIRAGE, AccentHex.unsafeOf(color))
+        val saved =
+            source.copy(
+                generation = source.generation + 1,
+                availability = SessionAvailability.RECOVERED,
+                work = source.work.copy(drafts = StudioList(listOf(changed))),
+            )
+        assertIs<DraftWriteResult.Saved>(ready.settings.saveDraft(saved))
+
+        val bindings =
+            ready.settings.settingsBindings(this) { target }.copy(
+                chromeSupport = { ChromeSupport.Unsupported.NativeMacTitleBar },
+                isAppearanceLicensed = { false },
+                accentElements = StudioElementContext(isIslandsUi = { true }, blockedElements = { emptyMap() }),
+            )
+        val expanded = !StudioDisclosure.SYSTEM.expanded(before.auxiliary.ui)
+        applicationHost(ready, bindings).use { host ->
+            host.toggleDisclosure("System")
+            withTimeout(5.seconds) {
+                while (StudioDisclosure.SYSTEM.expanded(assertNotNull(ready.document).auxiliary.ui) != expanded) yield()
+            }
+            val menu = assertIs<JMenu>(host.profileAction("Restore saved draft"))
+            host.restoreAndPreview(menu.getItem(0), color)
+            assertTrue(host.isModified)
+            val live = assertNotNull(ready.document).sessions.single { it.availability == SessionAvailability.LIVE }
+            assertEquals(saved.work, live.work)
+            assertIs<DraftWriteResult.Saved>(host.cancel())
+            val records = assertNotNull(ready.document).sessions.associateBy { it.id }
+            assertEquals(SessionAvailability.RETIRED, records.getValue(source.id).availability)
+            assertEquals(SessionAvailability.RETIRED, records.getValue(live.id).availability)
+        }
+
+        applicationHost(ready, bindings).use { reopened ->
+            assertEquals(expanded, reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
+            assertFalse(reopened.isModified)
+        }
+        assertEquals(before.currents, assertNotNull(ready.document).currents)
+    }
+
+    private fun applicationHost(
+        ready: StudioApplicationState.Ready,
+        bindings: StudioSettingsBindings,
+    ): StudioSettingsHost =
+        StudioSettingsHost(
+            assertNotNull(ready.document),
+            AyuVariant.MIRAGE,
+            ready.coordinator,
+            bindings,
+            createAccentSection = { editAccent, revealSystemRule ->
+                StudioAccentSection(
+                    editAccent,
+                    chooseCustom = { null },
+                    shuffleColor = { error("Shuffle was not requested") },
+                    systemAppearanceAvailable = true,
+                    revealSystemRule = revealSystemRule,
+                )
+            },
+            version = "3.0",
+            openCommunityLink = { error("Community link was not requested") },
+        )
 
     fun editEditorSchemeSync() =
         exercise { fixture, host ->

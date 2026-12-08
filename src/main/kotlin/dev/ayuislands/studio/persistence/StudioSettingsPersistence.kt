@@ -1,0 +1,51 @@
+package dev.ayuislands.studio.persistence
+
+import dev.ayuislands.studio.model.DraftDiscard
+import dev.ayuislands.studio.model.DraftDiscardReadback
+import dev.ayuislands.studio.model.DraftRestore
+import dev.ayuislands.studio.model.DraftRestoreReadback
+import dev.ayuislands.studio.model.DraftWriteResult
+import dev.ayuislands.studio.model.SessionAvailability
+import dev.ayuislands.studio.model.StudioSessionRecord
+import dev.ayuislands.studio.session.StudioDisclosure
+import dev.ayuislands.studio.session.StudioDisclosureSave
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+/** Shares the application writer and keeps pending draft decisions across Settings calls. */
+internal class StudioSettingsPersistence(
+    store: StudioAppearanceStore,
+    private val queue: Mutex,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val transactionId: () -> String,
+) {
+    private val drafts = StudioDraftStore(store)
+    private val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher, drafts)
+
+    suspend fun saveDraft(record: StudioSessionRecord): DraftWriteResult =
+        writeDraft { drafts.save(record, transactionId()) }
+
+    suspend fun retireDraft(sessionId: String): DraftWriteResult =
+        writeDraft { drafts.finish(sessionId, SessionAvailability.RETIRED, transactionId()) }
+
+    suspend fun restoreDraft(
+        request: DraftRestore,
+        attached: Set<String>,
+    ): DraftRestoreReadback = writeDraft { drafts.restoreWithReadback(request, attached) }
+
+    suspend fun discardDraft(
+        request: DraftDiscard,
+        attached: Set<String>,
+    ): DraftDiscardReadback = writeDraft { drafts.discardWithReadback(request, attached) }
+
+    suspend fun setExpanded(
+        disclosure: StudioDisclosure,
+        expanded: Boolean,
+        operation: UUID,
+    ): StudioDisclosureSave = preferences.setExpanded(disclosure, expanded, operation)
+
+    private suspend fun <T> writeDraft(write: () -> T): T = queue.withLock { withContext(ioDispatcher) { write() } }
+}

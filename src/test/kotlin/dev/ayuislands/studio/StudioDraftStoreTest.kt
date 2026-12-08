@@ -21,10 +21,18 @@ import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
 import dev.ayuislands.studio.persistence.StudioFiles
+import dev.ayuislands.studio.persistence.StudioSettingsPersistence
 import dev.ayuislands.studio.persistence.openStudioFiles
+import dev.ayuislands.studio.session.StudioDisclosure
+import dev.ayuislands.studio.session.StudioDisclosureSave
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.Path
+import java.util.UUID
+import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -71,6 +79,51 @@ class StudioDraftStoreTest {
             val newer = record.copy(generation = 2)
             assertIs<DraftWriteResult.Saved>(journal.save(newer, "second-draft"))
             assertEquals(newer, assertIs<StoreLoad.Ready>(store.load()).document.sessions.single())
+        }
+    }
+
+    @Test
+    fun `disclosure settles an interrupted draft save and preserves pending Restore`() {
+        val document = catalogTestDocument()
+        val record = editedJournalRecord(document)
+        val files = FaultingStudioFiles(openStudioFiles(directory))
+        StudioAppearanceStore(files).use { store ->
+            initialize(store, document)
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                runBlocking {
+                    val settings = StudioSettingsPersistence(store, Mutex(), io) { "saved-draft" }
+                    files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE))
+                    assertIs<DraftWriteResult.Saved>(settings.saveDraft(record))
+                    assertIs<StoreLoad.Recovering>(store.load())
+
+                    val expanded = !StudioDisclosure.SYSTEM.expanded(document.auxiliary.ui)
+                    assertEquals(
+                        StudioDisclosureSave.Saved(expanded),
+                        settings.setExpanded(StudioDisclosure.SYSTEM, expanded, UUID.randomUUID()),
+                    )
+                    val latest = assertIs<StoreLoad.Ready>(store.load()).document
+                    assertEquals(expanded, StudioDisclosure.SYSTEM.expanded(latest.auxiliary.ui))
+                    assertEquals(record, latest.sessions.single())
+                    assertEquals(document.currents, latest.currents)
+
+                    val restore =
+                        DraftRestore(
+                            record.id,
+                            "restored-draft",
+                            "restore-draft",
+                            TargetObservation(record.target, 1, TargetPresence.ACTIVE),
+                        )
+                    files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE))
+                    assertIs<DraftRestoreReadback.Failed>(settings.restoreDraft(restore, emptySet()))
+                    assertEquals(
+                        StudioDisclosureSave.Pending,
+                        settings.setExpanded(StudioDisclosure.SYSTEM, !expanded, UUID.randomUUID()),
+                    )
+                    val restored = assertIs<DraftRestoreReadback.Restored>(settings.restoreDraft(restore, emptySet()))
+                    assertEquals(record.work, restored.record.work)
+                    assertEquals(expanded, StudioDisclosure.SYSTEM.expanded(restored.document.auxiliary.ui))
+                }
+            }
         }
     }
 
