@@ -17,6 +17,7 @@ import dev.ayuislands.studio.persistence.StudioFontInventoryStore
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.ui.StudioCuratedFont
 import dev.ayuislands.studio.ui.StudioFontAvailability
 import dev.ayuislands.studio.ui.StudioFontContext
 import dev.ayuislands.studio.ui.readFontAvailability
@@ -55,7 +56,7 @@ internal fun createStudioPlatformFontContext(
             FontUninstaller.uninstallFromInventory(
                 preset,
                 removeProject,
-                read = { readFontRemoval(authority, it) },
+                read = { authority.fontSettings()?.managedFontRegistration(it) },
                 record = { removal, recorded ->
                     scope.confirmInventory(recorded) {
                         val change = StudioNativeChange.FontRemoval(removal)
@@ -86,14 +87,12 @@ private fun CoroutineScope.confirmInventory(
     }
 }
 
-private fun readFontRemoval(
-    authority: StudioApplicationState.Ready,
-    preset: FontPreset,
-): FontUninstaller.Registration? {
-    val inventory = authority.fontSettings() ?: return null
-    val family = preset.fontAliases.firstOrNull { it in inventory.installedFonts } ?: return null
-    return FontUninstaller.Registration(family, AyuIslandsState.decodeFontPaths(inventory.installedFontFiles[family]))
-}
+private fun AyuSettingsView.managedFontRegistration(preset: FontPreset): FontUninstaller.Registration? =
+    preset.fontAliases.firstNotNullOfOrNull { family ->
+        if (family !in installedFonts) return@firstNotNullOfOrNull null
+        val paths = AyuIslandsState.decodeFontPaths(installedFontFiles[family])
+        paths.takeIf(List<String>::isNotEmpty)?.let { FontUninstaller.Registration(family, it) }
+    }
 
 private fun StudioApplicationState.Ready.fontSettings(): AyuSettingsView? =
     document?.let { StudioLegacyProjection.project(it, StudioTarget.Global)?.settings }
@@ -101,14 +100,16 @@ private fun StudioApplicationState.Ready.fontSettings(): AyuSettingsView? =
 private fun readAcceptedFonts(authority: StudioApplicationState.Ready): StudioFontAvailability? {
     val inventory = authority.fontSettings() ?: return null
     return readFontAvailability { preset, family ->
-        if (family != null) {
-            FontStatus.HEALTHY
-        } else {
-            when (recordedFontAvailability(preset, inventory)) {
-                FontAvailability.CORRUPTED -> FontStatus.CORRUPTED
-                FontAvailability.MISSING_CURATED -> FontStatus.NOT_INSTALLED
-                else -> FontStatus.HEALTHY
+        val status =
+            if (family != null) {
+                FontStatus.HEALTHY
+            } else {
+                when (recordedFontAvailability(preset, inventory)) {
+                    FontAvailability.CORRUPTED -> FontStatus.CORRUPTED
+                    FontAvailability.MISSING_CURATED -> FontStatus.NOT_INSTALLED
+                    else -> FontStatus.HEALTHY
+                }
             }
-        }
+        StudioCuratedFont(status, family, canDelete = inventory.managedFontRegistration(preset) != null)
     }
 }
