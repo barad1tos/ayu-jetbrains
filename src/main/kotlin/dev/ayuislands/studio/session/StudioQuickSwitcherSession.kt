@@ -198,19 +198,23 @@ internal class StudioQuickSwitcherSession private constructor(
                 ApplyOrigin.QUICK_SWITCHER,
                 themeChoice = themeChoice,
             )
-        val result =
-            try {
-                coordinator.submit(request, operation)
-            } finally {
-                withContext(NonCancellable) { coordinator.acknowledge(operation) }
-            }
-        val acceptedDocument =
-            when (val settlement = (result as? Submission.Admitted)?.result?.settlement) {
-                is ApplySettlement.Accepted -> settlement.document
-                is ApplySettlement.AcceptedCleanupPending -> settlement.document
-                else -> return result
-            }
-        confirmed = ConfirmedAppearance(acceptedDocument, prepareReadback(acceptedDocument))
+        val result: Submission<ApplyExecution>
+        val snapshot: ConfirmedAppearance?
+        try {
+            result = coordinator.submit(request, operation)
+            val acceptedDocument =
+                when (val settlement = (result as? Submission.Admitted)?.result?.settlement) {
+                    is ApplySettlement.Accepted -> settlement.document
+                    is ApplySettlement.AcceptedCleanupPending -> settlement.document
+                    else -> null
+                }
+            // A durable acceptance survives cancellation of the popup's readback.
+            snapshot = acceptedDocument?.let { ConfirmedAppearance(it) { null } }
+            if (snapshot != null) confirmed = snapshot
+        } finally {
+            withContext(NonCancellable) { coordinator.acknowledge(operation) }
+        }
+        if (snapshot != null) confirmed = snapshot.copy(readAccent = prepareReadback(snapshot.document))
         return result
     }
 
