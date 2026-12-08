@@ -9,8 +9,9 @@ import com.intellij.openapi.diagnostic.logger
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAccentProvider
 import dev.ayuislands.font.FontCatalog
+import dev.ayuislands.font.discoverInstalledFontFamilies
+import dev.ayuislands.font.readJvmFontFamilies
 import dev.ayuislands.glow.waveform.WaveformConfig
-import java.awt.GraphicsEnvironment
 
 @Service
 @State(
@@ -57,17 +58,13 @@ class AyuIslandsSettings : SimplePersistentStateComponent<AyuIslandsState>(fresh
     fun seedInstalledFontsFromDiskIfNeeded() {
         if (state.installedFontsSeeded) return
         try {
-            val available =
-                GraphicsEnvironment
-                    .getLocalGraphicsEnvironment()
-                    .availableFontFamilyNames
-                    .toHashSet()
-            for (entry in FontCatalog.entries) {
-                if (state.explicitlyUninstalledFonts.contains(entry.familyName)) continue
-                if (available.contains(entry.familyName) && !state.installedFonts.contains(entry.familyName)) {
-                    state.installedFonts.add(entry.familyName)
-                }
-            }
+            val discovered =
+                discoverInstalledFontFamilies(
+                    readJvmFontFamilies().toHashSet(),
+                    state.installedFonts,
+                    state.explicitlyUninstalledFonts,
+                )
+            state.installedFonts.addAll(discovered)
         } catch (e: java.awt.HeadlessException) {
             LOG.warn("Failed to seed installed fonts (headless environment)", e)
         } catch (e: RuntimeException) {

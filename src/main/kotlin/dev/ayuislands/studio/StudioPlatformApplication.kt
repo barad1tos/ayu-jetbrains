@@ -144,7 +144,11 @@ internal class StudioPlatformApplication(
         lifecycle.withLock {
             withContext(Dispatchers.EDT) { projectClose.listen() }
             val authority = if (retry) studio.retry() else studio.start()
-            if (authority is StudioApplicationState.Ready && focusWatcher?.isActive != true) {
+            if (authority !is StudioApplicationState.Ready) return@withLock authority
+            if (authority.fontInventory.seedDiscoveredFonts() !is Submission.Admitted) {
+                LOG.warn("Could not confirm the discovered fonts in Ayu Islands Settings")
+            }
+            if (focusWatcher?.isActive != true) {
                 focusWatcher?.join()
                 focusWatcher =
                     scope.launch(start = CoroutineStart.UNDISPATCHED) {

@@ -143,6 +143,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -158,6 +159,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.awt.GraphicsEnvironment
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -186,6 +188,133 @@ class FontFieldWritesTest {
 
     @Test
     fun platformApplyRefreshesRestoredEditorFont() = verifyPlatformFontApply(shouldCommit = false)
+
+    @Test
+    fun firstPlatformOpenRecordsExistingFontsOnlyOnce() =
+        verifyPlatformFontDiscovery(
+            arrayOf("Victor Mono", "Maple Mono", "Monaspace Xenon", "MONASPACE NEON", "Unrelated font"),
+        )
+
+    @Test
+    fun unavailableFontCensusPreservesExistingRecords() = verifyPlatformFontDiscovery(null)
+
+    @Test
+    fun reopeningPlatformRetriesRejectedFontDiscovery() =
+        withFontCensus { environment ->
+            runBlocking {
+                val config = directory.newFolder().toPath()
+                val storePath = config.resolve("ayu-islands/studio")
+                val blocked = storePath.resolve("state.previous.xml")
+                val initial = catalogTestDocument()
+                every { environment.availableFontFamilyNames } answers {
+                    if (!Files.exists(blocked)) Files.createDirectory(blocked)
+                    arrayOf("Maple Mono")
+                }
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    withContext(io) {
+                        StudioAppearanceStore(openStudioFiles(storePath)).use { initializeStudioStore(it, initial) }
+                    }
+                    val platform = discoveryPlatform(StudioPlatformStorage(io, config))
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.open(this))
+                        assertEquals(initial, ready.document)
+                        withContext(io) { Files.delete(blocked) }
+                        every { environment.availableFontFamilyNames } returns arrayOf("Maple Mono")
+                        assertEquals(ready, platform.open(this))
+                        val document = assertNotNull(ready.document)
+                        val view = assertNotNull(StudioLegacyProjection.project(document, StudioTarget.Global))
+                        assertTrue(view.settings.installedFontsSeeded)
+                        assertEquals(setOf("Maple Mono"), view.settings.installedFonts)
+                    } finally {
+                        platform.close()
+                    }
+                }
+            }
+        }
+
+    private fun verifyPlatformFontDiscovery(census: Array<String>?) =
+        withFontCensus { environment ->
+            if (census == null) {
+                every { environment.availableFontFamilyNames } throws
+                    IllegalStateException("Font inventory unavailable")
+            } else {
+                every { environment.availableFontFamilyNames } returns census
+            }
+            runBlocking {
+                val config = directory.newFolder().toPath()
+                val storePath = config.resolve("ayu-islands/studio")
+                val existing = directory.newFile("existing-font.otf")
+                val installed = recordInstalledFont(catalogTestDocument(), FontPreset.WHISPER, existing)
+                val initial = withRemovedAmbientFont(installed)
+                val expected = if (census == null) listOf("Victor Mono") else listOf("Victor Mono", "Monaspace Xenon")
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    withContext(io) {
+                        StudioAppearanceStore(openStudioFiles(storePath)).use { initializeStudioStore(it, initial) }
+                    }
+                    repeat(2) { attempt ->
+                        val platform = discoveryPlatform(StudioPlatformStorage(io, config))
+                        try {
+                            val ready = assertIs<StudioApplicationState.Ready>(platform.open(this))
+                            val accepted = assertNotNull(ready.document)
+                            val view = StudioLegacyProjection.project(accepted, StudioTarget.Global)
+                            val settings = assertNotNull(view).settings
+                            assertTrue(settings.installedFontsSeeded)
+                            assertEquals(expected, settings.installedFonts.toList())
+                            assertEquals(mapOf("Victor Mono" to encodeFontFile(existing)), settings.installedFontFiles)
+                            assertEquals(setOf("Maple Mono"), settings.explicitlyUninstalledFonts)
+                            assertEquals(initial.currents, accepted.currents)
+                            if (census != null && attempt == 0) {
+                                val after = submitFontDelete(this, ready, directory.root, io, FontPreset.CYBERPUNK)
+                                assertEquals(accepted, after)
+                            }
+                            if (census != null && attempt == 1) {
+                                verify(exactly = 1) { environment.availableFontFamilyNames }
+                                verifyDiscoveredFontControls(this, ready)
+                            }
+                        } finally {
+                            platform.close()
+                        }
+                    }
+                }
+                if (census == null) verify(exactly = 1) { environment.availableFontFamilyNames }
+            }
+        }
+
+    private suspend fun verifyDiscoveredFontControls(
+        scope: CoroutineScope,
+        ready: StudioApplicationState.Ready,
+    ) {
+        val observed = CompletableDeferred<StudioFontAvailability?>()
+        val context = createStudioPlatformFontContext(null, ready, scope)
+        context.requestAvailability { observed.complete(it) }
+        val fonts = assertNotNull(withTimeout(10.seconds) { observed.await() }).curated
+        assertTrue(fonts.getValue(FontPreset.WHISPER).canDelete)
+        assertFalse(fonts.getValue(FontPreset.CYBERPUNK).canDelete)
+    }
+
+    private fun discoveryPlatform(storage: StudioPlatformStorage) =
+        createStudioPlatformApplication(
+            storage = storage,
+            observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+            observeEntitlement = { LicenseEntitlement.UNKNOWN },
+            applyLeases = platformFontLeases(shouldCommit = true),
+        )
+
+    private fun withRemovedAmbientFont(document: StudioDocument): StudioDocument {
+        val resources = document.auxiliary.resources
+        val family = FontPreset.AMBIENT.fontAliases.first()
+        val guarded =
+            StudioList(
+                resources.records.map { field ->
+                    if (field.key.name != "explicitlyUninstalledFonts") return@map field
+                    field.copy(
+                        value = RawValue.OrderedSet(StudioList(listOf(family))),
+                        origin = FieldOrigin(SourcePresence.VALUE),
+                    )
+                },
+            )
+        return document.copy(auxiliary = document.auxiliary.copy(resources = resources.copy(records = guarded)))
+    }
 
     @Test
     fun platformFontResourcesUseAcceptedInventoryWithoutAcceptingTheDraft(): Unit =
@@ -252,8 +381,19 @@ class FontFieldWritesTest {
         io: CoroutineDispatcher,
         expectFileRemoved: Boolean = true,
     ): StudioDocument {
-        val entry = FontCatalog.requirePreset(FontPreset.AMBIENT)
-        val root = file.parentFile
+        val document = submitFontDelete(scope, authority, file.parentFile, io, FontPreset.AMBIENT)
+        assertEquals(!expectFileRemoved, file.exists())
+        return document
+    }
+
+    private suspend fun submitFontDelete(
+        scope: CoroutineScope,
+        authority: StudioApplicationState.Ready,
+        root: File,
+        io: CoroutineDispatcher,
+        preset: FontPreset,
+    ): StudioDocument {
+        val entry = FontCatalog.requirePreset(preset)
         val task = CompletableDeferred<Task.Backgroundable>()
         val refreshed = CompletableDeferred<Unit>()
         val legacy = AyuIslandsState()
@@ -276,7 +416,6 @@ class FontFieldWritesTest {
             }
             withContext(io) { withTimeout(10.seconds) { task.await() }.run(mockk(relaxed = true)) }
             withTimeout(10.seconds) { refreshed.await() }
-            assertEquals(!expectFileRemoved, file.exists())
             assertTrue(legacy.explicitlyUninstalledFonts.isEmpty())
             return assertNotNull(authority.document)
         } finally {

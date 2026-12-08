@@ -124,9 +124,13 @@ internal class StudioFontControls(
             unavailableLabel.text = "Saved preset unavailable (${state.presetName.orEmpty()})"
             if (resolved != null) renderSettings(resolved, availability)
             val preset = resolved?.preset?.takeIf { state.enabled && it.isCurated }
-            val status = preset?.let { availability.curated[it]?.status }
-            resources.render(preset, status, isEditable)
-            manual.render(preset.takeIf { manualInstall && status == FontStatus.NOT_INSTALLED }, terminal, isEditable)
+            val installed = preset?.let(availability.curated::get)
+            resources.render(preset, installed, isEditable)
+            manual.render(
+                preset.takeIf { manualInstall && installed?.status == FontStatus.NOT_INSTALLED },
+                terminal,
+                isEditable,
+            )
         } finally {
             isRendering = false
         }
@@ -206,10 +210,11 @@ private class FontResourceControls(
 
     fun render(
         preset: FontPreset?,
-        observed: FontStatus?,
+        installed: StudioCuratedFont?,
         editable: Boolean,
     ) {
         this.preset = preset
+        val observed = installed?.status
         isVisible = preset != null && observed != null
         status.text =
             when (observed) {
@@ -220,7 +225,7 @@ private class FontResourceControls(
         status.isVisible = status.text.isNotEmpty()
         install.isVisible = observed == FontStatus.NOT_INSTALLED
         reinstall.isVisible = observed == FontStatus.HEALTHY || observed == FontStatus.CORRUPTED
-        delete.isVisible = observed == FontStatus.HEALTHY
+        delete.isVisible = observed == FontStatus.HEALTHY && installed.canDelete
         for (link in listOf(install, reinstall, delete)) link.isEnabled = editable
     }
 

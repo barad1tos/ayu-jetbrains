@@ -6,7 +6,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
 import dev.ayuislands.font.FontDetector
 import dev.ayuislands.font.FontPreset
-import dev.ayuislands.font.FontStatus
 import dev.ayuislands.font.FontUninstaller
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.PreviewMode
@@ -25,7 +24,7 @@ internal class StudioFontContext(
         fun platform(
             project: Project? = null,
             observeAvailability: () -> StudioFontAvailability? = {
-                readFontAvailability { preset, _ -> FontDetector.status(preset) }
+                readFontAvailability { preset, family -> StudioCuratedFont(FontDetector.status(preset), family) }
             },
             installFont: StudioFontInstall = ::installLegacyStudioFont,
             removeFont: StudioFontRemove = FontUninstaller::uninstall,
@@ -104,14 +103,14 @@ private fun requestFontAvailability(
     }
 }
 
-internal fun readFontAvailability(readStatus: (FontPreset, String?) -> FontStatus): StudioFontAvailability? =
+internal fun readFontAvailability(observe: (FontPreset, String?) -> StudioCuratedFont): StudioFontAvailability? =
     try {
         FontDetector.invalidateCache()
         StudioFontAvailability(
             curated =
                 FontPreset.entries.filter(FontPreset::isCurated).associateWith { preset ->
                     val family = FontDetector.resolveFamily(preset)
-                    StudioCuratedFont(readStatus(preset, family), family)
+                    observe(preset, family)
                 },
             families = FontDetector.listMonospaceFonts(),
         )

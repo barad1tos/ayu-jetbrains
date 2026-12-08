@@ -19,6 +19,7 @@ import java.awt.Color
 internal data class StudioCuratedFont(
     val status: FontStatus,
     val family: String?,
+    val canDelete: Boolean = true,
 )
 
 internal data class StudioFontAvailability(
