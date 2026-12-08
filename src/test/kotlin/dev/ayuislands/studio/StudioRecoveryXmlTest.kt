@@ -149,6 +149,7 @@ class StudioRecoveryXmlTest {
                 RecoveryPurpose.ContextHandoff(operation, RotationHandoffKind.CONTINUITY),
                 RecoveryPurpose.NativeChange(operation, StudioNativeChange.Appearance),
                 RecoveryPurpose.NativeChange(operation, StudioNativeChange.AccentContext),
+                RecoveryPurpose.NativeChange(operation, StudioNativeChange.FontSelection),
                 RecoveryPurpose.NativeChange(
                     operation,
                     StudioNativeChange.FontRemoval(

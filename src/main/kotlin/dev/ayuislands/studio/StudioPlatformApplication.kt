@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
@@ -13,7 +14,11 @@ import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.accent.rethrowIfCancelled
+import dev.ayuislands.font.FontCatalog
+import dev.ayuislands.font.FontInstaller
+import dev.ayuislands.font.FontPreset
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.onboarding.OnboardingFontSelection
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.settings.SettingsOpenContextSource
@@ -43,10 +48,12 @@ import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioFontCommand
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.hasInstalledFont
 import dev.ayuislands.studio.session.withSystemAppearance
 import dev.ayuislands.studio.ui.StudioAccentSection
 import dev.ayuislands.studio.ui.StudioCommunityLink
@@ -252,6 +259,43 @@ internal class StudioPlatformApplication(
 
     private suspend fun observeOpeningTarget(project: Project?): TargetObservation? =
         if (project == null) targets.observe(StudioTarget.Global) else targets.observeProjectInstance(project)
+
+    fun onboardingFontSelection(
+        project: Project?,
+        scope: CoroutineScope,
+    ): OnboardingFontSelection =
+        OnboardingFontSelection(
+            isInstalled = { preset -> studio.confirmedDocument()?.hasInstalledFont(preset) == true },
+            select = { preset ->
+                val entry = FontCatalog.requirePreset(preset)
+                scope.launch(Dispatchers.EDT) {
+                    val submission = selectOnboardingFont(project, preset)
+                    val result = (submission as? Submission.Admitted)?.result
+                    if (project?.isDisposed == true) return@launch
+                    when (result?.settlement) {
+                        is ApplySettlement.Accepted, is ApplySettlement.AcceptedCleanupPending -> Unit
+                        else ->
+                            FontInstaller.notify(
+                                entry,
+                                project,
+                                FontInstaller.FailureKind.APPLY_FAILED,
+                                NotificationType.WARNING,
+                            )
+                    }
+                }
+            },
+        )
+
+    private suspend fun selectOnboardingFont(
+        project: Project?,
+        preset: FontPreset,
+    ): Submission<ApplyExecution> =
+        studio.submitWhenReady { ready ->
+            val target =
+                observeOpeningTarget(project)
+                    ?: return@submitWhenReady Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            ready.coordinator.submitFont(StudioFontCommand.Select(preset, target), UUID.randomUUID())
+        }
 
     suspend fun projectActivated(): Submission<ApplyExecution> {
         withContext(Dispatchers.EDT) { projectClose.listen() }

@@ -169,6 +169,7 @@ internal object StudioRecoveryXml {
             when (change) {
                 StudioNativeChange.Appearance -> mapOf("change" to "appearance")
                 StudioNativeChange.AccentContext -> mapOf("change" to "accent")
+                StudioNativeChange.FontSelection -> mapOf("change" to "font-selection")
                 is StudioNativeChange.FontRemoval ->
                     mapOf("change" to FONT_REMOVAL, "family" to StudioXml.encodeText(change.removal.family))
                 is StudioNativeChange.Theme ->
@@ -215,6 +216,7 @@ internal object StudioRecoveryXml {
         return when (kind) {
             "appearance" -> StudioNativeChange.Appearance
             "accent" -> StudioNativeChange.AccentContext
+            "font-selection" -> StudioNativeChange.FontSelection
             "follow-system" -> StudioNativeChange.Theme(StudioThemeChange.FollowSystem)
             EXPLICIT_THEME ->
                 StudioNativeChange.Theme(StudioThemeChange.Explicit(StudioXml.decodeText(node.attribute("theme"))))

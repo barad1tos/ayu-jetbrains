@@ -140,16 +140,20 @@ internal class StudioApplyCoordinator(
             beforeAdmission = { settlePrior(request, operation) },
         )
 
-    suspend fun submitFontRemoval(
-        removal: StudioNativeChange.FontRemoval,
+    suspend fun submitFont(
+        command: StudioFontCommand,
         operation: UUID,
     ): Submission<ApplyExecution> =
         queue.withLock {
             settlePrior(null, operation)?.let { return@withLock it }
             val loaded = withContext(ioDispatcher) { metadata.load() }
             if (loaded !is StoreLoad.Ready) return@withLock checkNotNull(blockedSubmission(loaded))
-            val plan = planFontRemoval(loaded.document, removal, operation)
-            Submission.Admitted(execute(null, operation, plan))
+            val plan =
+                when (command) {
+                    is StudioFontCommand.Remove -> planFontRemoval(loaded.document, command.change, operation)
+                    is StudioFontCommand.Select -> planFontSelection(loaded.document, command, operation)
+                }
+            plan.submitAutomatic { commit -> Submission.Admitted(execute(null, operation, commit)) }
         }
 
     /** Accepts a change for the retained editor target using the latest in-memory observation. */
@@ -799,6 +803,7 @@ private fun AcceptancePlan.Commit.recoveryPurpose(operation: UUID): RecoveryPurp
         AcceptanceTrigger.ENTITLEMENT_CHANGE -> RecoveryPurpose.NativeChange(operation, StudioNativeChange.Appearance)
         AcceptanceTrigger.ROTATION_STEP -> RecoveryPurpose.RotationStep(operation)
         AcceptanceTrigger.FONT_REMOVAL -> RecoveryPurpose.NativeChange(operation, checkNotNull(route.fontRemoval))
+        AcceptanceTrigger.FONT_SELECTION -> RecoveryPurpose.NativeChange(operation, StudioNativeChange.FontSelection)
     }
 
 internal fun PendingJournal.applyRecoveryId(): UUID? {
@@ -819,7 +824,13 @@ private fun PendingJournal.matchesApplyRecovery(operation: UUID): Boolean {
         is RecoveryPurpose.ContextHandoff -> purpose.operationId == operation
         is RecoveryPurpose.NativeChange ->
             purpose.operationId == operation &&
-                (purpose.change == StudioNativeChange.Appearance || purpose.change is StudioNativeChange.FontRemoval)
+                when (purpose.change) {
+                    StudioNativeChange.Appearance,
+                    StudioNativeChange.FontSelection,
+                    is StudioNativeChange.FontRemoval,
+                    -> true
+                    else -> false
+                }
         else -> false
     }
 }

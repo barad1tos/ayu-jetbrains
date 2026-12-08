@@ -59,6 +59,7 @@ import javax.swing.event.AncestorListener
 internal class PremiumOnboardingPanel(
     private val project: Project,
     private val virtualFile: VirtualFile,
+    private val fontSelection: OnboardingFontSelection = OnboardingFontSelection.legacy(project),
 ) : JPanel(BorderLayout()) {
     private var activeGlowColor: Color? = null
     private var activeGlowWidth: Int = 0
@@ -476,8 +477,7 @@ internal class PremiumOnboardingPanel(
         // is never passed in here. requirePreset encodes that invariant in the
         // type and fails fast if someone ever adds CUSTOM to the curated list.
         val entry = FontCatalog.requirePreset(preset)
-        val state = AyuIslandsSettings.getInstance().state
-        val installed = state.installedFonts.contains(entry.familyName)
+        val installed = fontSelection.isInstalled(preset)
         val installing = installingFonts.contains(preset)
         val tint = FONT_CARD_TINT
 
@@ -572,9 +572,8 @@ internal class PremiumOnboardingPanel(
     private fun handleFontCardClick(preset: FontPreset) {
         if (preset in installingFonts) return
         val entry = FontCatalog.requirePreset(preset)
-        val state = AyuIslandsSettings.getInstance().state
-        if (state.installedFonts.contains(entry.familyName)) {
-            FontInstaller.applyOnly(preset, project)
+        if (fontSelection.isInstalled(preset)) {
+            fontSelection.select(preset)
             return
         }
         if (!LicenseChecker.isLicensedOrGrace()) {

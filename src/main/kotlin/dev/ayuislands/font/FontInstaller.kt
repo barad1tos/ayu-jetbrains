@@ -428,7 +428,7 @@ object FontInstaller {
         }
     }
 
-    private fun notify(
+    internal fun notify(
         entry: FontCatalog.Entry,
         project: Project?,
         kind: FailureKind,

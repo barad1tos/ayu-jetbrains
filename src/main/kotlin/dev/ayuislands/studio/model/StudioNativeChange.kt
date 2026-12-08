@@ -2,7 +2,7 @@ package dev.ayuislands.studio.model
 
 import dev.ayuislands.font.FontRemovalFiles
 
-/** Native context reapplication has no profile activation or raw preference intent. */
+/** Records the native change for recovery without persisting profile or preference intent. */
 internal sealed interface StudioNativeChange {
     data class Theme(
         val selection: StudioThemeChange,
@@ -11,6 +11,8 @@ internal sealed interface StudioNativeChange {
     data object Appearance : StudioNativeChange
 
     data object AccentContext : StudioNativeChange
+
+    data object FontSelection : StudioNativeChange
 
     data class FontRemoval(
         val removal: FontRemovalFiles,
