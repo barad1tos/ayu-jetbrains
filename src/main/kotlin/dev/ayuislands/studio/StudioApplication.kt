@@ -10,8 +10,8 @@ import dev.ayuislands.studio.persistence.StoreDataException
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
-import dev.ayuislands.studio.persistence.StudioDraftStore
 import dev.ayuislands.studio.persistence.StudioEntitlementStore
+import dev.ayuislands.studio.persistence.StudioSettingsPersistence
 import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.runtime.StudioRuntimeCoordinator
@@ -42,6 +42,7 @@ internal sealed interface StudioApplicationState {
         private val store: StudioAppearanceStore,
         val coordinator: StudioApplyCoordinator,
         val entitlement: StudioEntitlementStore,
+        val settings: StudioSettingsPersistence,
     ) : StudioApplicationState {
         val document: StudioDocument? get() = store.confirmedDocument
     }
@@ -75,6 +76,7 @@ internal class StudioApplication(
     @Volatile
     private var store: StudioAppearanceStore? = null
     private var applyCoordinator: StudioApplyCoordinator? = null
+    private var settingsPersistence: StudioSettingsPersistence? = null
     private var rotation: RotationSession? = null
     private var state: StudioApplicationState = StudioApplicationState.Loading
 
@@ -150,6 +152,7 @@ internal class StudioApplication(
                         owner,
                         coordinator,
                         StudioEntitlementStore(owner, transactions, ioDispatcher, transactionId),
+                        retainedSettings(),
                     )
                 }
                 else -> StudioApplicationState.Unavailable(result)
@@ -208,20 +211,20 @@ internal class StudioApplication(
     private fun retainedCoordinator(): StudioApplyCoordinator {
         applyCoordinator?.let { return it }
         val owner = requireNotNull(store)
-        val drafts = StudioDraftStore(owner)
         return StudioApplyCoordinator(
             store = owner,
             queue = transactions,
             ioDispatcher = ioDispatcher,
-            flush = { record ->
-                transactions.withLock {
-                    withContext(ioDispatcher) { drafts.save(record, transactionId()) }
-                }
-            },
+            flush = retainedSettings()::saveDraft,
             observe = observations.applyInputs,
             leases = applyLeases,
         ).also { applyCoordinator = it }
     }
+
+    private fun retainedSettings(): StudioSettingsPersistence =
+        settingsPersistence
+            ?: StudioSettingsPersistence(requireNotNull(store), transactions, ioDispatcher, transactionId)
+                .also { settingsPersistence = it }
 
     private fun loadStore(): StudioBootstrapResult {
         val owner =
@@ -240,6 +243,7 @@ internal class StudioApplication(
         val owner = store
         store = null
         applyCoordinator = null
+        settingsPersistence = null
         owner?.close()
     }
 }

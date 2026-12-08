@@ -30,6 +30,8 @@ import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioSettingsView
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.SystemAccentPolicy
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.persistence.StudioSettingsPersistence
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
@@ -53,9 +55,12 @@ import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.BorderLayout
 import java.util.UUID
@@ -77,6 +82,21 @@ internal data class StudioSettingsBindings(
     val hiddenDraftPrompt: HiddenDraftPrompt = ::askHiddenDraft,
     val conflictPrompt: PersistedConflictPrompt = ::askPersistedConflicts,
 )
+
+/** Disclosure saves outlive an individual Settings window on the application EDT scope. */
+internal fun StudioSettingsPersistence.settingsBindings(
+    scope: CoroutineScope,
+    observeTarget: () -> TargetObservation,
+): StudioSettingsBindings =
+    StudioSettingsBindings(
+        retireDraft = ::retireDraft,
+        rememberExpanded = { disclosure, expanded, completed ->
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                completed(setExpanded(disclosure, expanded, UUID.randomUUID()))
+            }
+        },
+        draftRecovery = StudioDraftRecoveryBinding(scope, observeTarget, ::restoreDraft, ::discardDraft),
+    )
 
 /** Binds native Settings sections to one global draft and acceptance coordinator. */
 internal class StudioSettingsHost(
