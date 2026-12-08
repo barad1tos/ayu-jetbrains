@@ -27,13 +27,20 @@ internal class StudioFontInventoryStore(
     suspend fun recordInstalled(
         family: String,
         encodedFiles: String,
+    ): Submission<StudioDocument> = update(family, encodedFiles)
+
+    suspend fun recordRemoved(family: String): Submission<StudioDocument> = update(family, null)
+
+    private suspend fun update(
+        family: String,
+        encodedFiles: String?,
     ): Submission<StudioDocument> =
         queue.withLock {
             withContext(ioDispatcher) {
                 val loaded = metadata.load()
                 if (loaded !is StoreLoad.Ready) return@withContext checkNotNull(blockedSubmission(loaded))
                 val before = loaded.document
-                val resources = before.auxiliary.resources.recordInstalled(family, encodedFiles)
+                val resources = before.auxiliary.resources.withFontRecord(family, encodedFiles)
                 if (resources == before.auxiliary.resources) return@withContext Submission.Admitted(before)
                 val header = before.header.copy(revision = before.header.revision + 1, transactionId = transactionId())
                 val candidate = before.copy(header = header, auxiliary = before.auxiliary.copy(resources = resources))
@@ -42,32 +49,36 @@ internal class StudioFontInventoryStore(
         }
 }
 
-private fun StudioFields.recordInstalled(
+private fun StudioFields.withFontRecord(
     family: String,
-    encodedFiles: String,
-): StudioFields = copy(records = StudioList(records.map { it.recordInstalled(family, encodedFiles) }))
+    encodedFiles: String?,
+): StudioFields = copy(records = StudioList(records.map { it.withFontRecord(family, encodedFiles) }))
 
-private fun StudioField.recordInstalled(
+private fun StudioField.withFontRecord(
     family: String,
-    encodedFiles: String,
+    encodedFiles: String?,
 ): StudioField {
     val updated =
         when (key.name) {
-            "installedFonts" ->
-                RawValue.OrderedSet(StudioList(((value as RawValue.OrderedSet).values + family).distinct()))
+            "installedFonts" -> (value as RawValue.OrderedSet).withFamily(family, present = encodedFiles != null)
             "installedFontFiles" -> (value as RawValue.OrderedMap).withFileRecord(family, encodedFiles)
             "explicitlyUninstalledFonts" ->
-                RawValue.OrderedSet(StudioList((value as RawValue.OrderedSet).values - family))
+                (value as RawValue.OrderedSet).withFamily(family, present = encodedFiles == null)
             else -> return this
         }
     return if (updated == value) this else copy(value = updated, origin = FieldOrigin(SourcePresence.VALUE))
 }
 
+private fun RawValue.OrderedSet.withFamily(
+    family: String,
+    present: Boolean,
+): RawValue.OrderedSet = copy(values = StudioList(if (present) (values + family).distinct() else values - family))
+
 private fun RawValue.OrderedMap.withFileRecord(
     family: String,
-    encodedFiles: String,
+    encodedFiles: String?,
 ): RawValue.OrderedMap {
     val files = entries.associateTo(linkedMapOf()) { it.key to it.value }
-    files[family] = RawValue.Text(encodedFiles)
+    if (encodedFiles == null) files.remove(family) else files[family] = RawValue.Text(encodedFiles)
     return RawValue.OrderedMap(StudioList(files.map { (key, value) -> RawValue.Entry(key, value) }))
 }

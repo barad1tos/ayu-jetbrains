@@ -7,6 +7,7 @@ import com.intellij.openapi.util.SystemInfo
 import dev.ayuislands.font.FontDetector
 import dev.ayuislands.font.FontPreset
 import dev.ayuislands.font.FontStatus
+import dev.ayuislands.font.FontUninstaller
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.SharedIntent
@@ -27,12 +28,13 @@ internal class StudioFontContext(
                 readFontAvailability { preset, _ -> FontDetector.status(preset) }
             },
             installFont: StudioFontInstall = ::installLegacyStudioFont,
+            removeFont: StudioFontRemove = FontUninstaller::uninstall,
         ): StudioFontContext =
             StudioFontContext(
                 showManualInstall = SystemInfo.isMac,
                 requestAvailability = { completed -> requestFontAvailability(observeAvailability, completed) },
                 handleResource = { action, inventoryChanged ->
-                    StudioFontResources(installFont, inventoryChanged).handle(project, action)
+                    StudioFontResources(installFont, removeFont, inventoryChanged).handle(project, action)
                 },
             )
     }

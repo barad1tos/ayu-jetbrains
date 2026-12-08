@@ -10,6 +10,8 @@ import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.FontPreferences
 import com.intellij.openapi.editor.colors.ModifiableFontPreferences
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl
+import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.JDOMUtil
@@ -38,6 +40,7 @@ import dev.ayuislands.font.FontSurface
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformStorage
@@ -135,6 +138,7 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -178,13 +182,13 @@ class FontFieldWritesTest {
     fun platformApplyRefreshesRestoredEditorFont() = verifyPlatformFontApply(shouldCommit = false)
 
     @Test
-    fun platformFontInstallationRecordsActualFilesWithoutAcceptingTheDraft(): Unit =
+    fun platformFontResourcesUseAcceptedInventoryWithoutAcceptingTheDraft(): Unit =
         runBlocking {
             val config = directory.newFolder().toPath()
             val studioPath = config.resolve("ayu-islands/studio")
             val existingFile = directory.newFile("existing-font.otf")
             val installedFile = directory.newFile("installed-font.otf")
-            val replacementFile = directory.newFile("replacement-font.otf")
+            val replacement = directory.newFile("replacement-font.otf")
             val existing = FontPreset.WHISPER
             val initial = recordInstalledFont(catalogTestDocument(), existing, existingFile)
             val draft = studioPresetRequest(initial, applyToConsole = false, fontSize = 18f).session
@@ -200,7 +204,7 @@ class FontFieldWritesTest {
                         observeEntitlement = { LicenseEntitlement.UNKNOWN },
                         applyLeases = StudioApplyLeases(acquire = { noNativeFontLease }, recover = { _, _ -> null }),
                     ).studio
-                val accepted =
+                val (accepted, removed) =
                     try {
                         val ready = assertIs<StudioApplicationState.Ready>(platform.start())
                         assertIs<DraftWriteResult.Saved>(ready.settings.saveDraft(draft))
@@ -208,7 +212,9 @@ class FontFieldWritesTest {
                         val view = StudioLegacyProjection.project(installed, StudioTarget.Global)
                         val files = assertNotNull(view).settings.installedFontFiles
                         assertEquals(encodeFontFile(installedFile), files[installedFamily])
-                        recordThroughSettings(this, ready, replacementFile, StudioFontOperation.REINSTALL)
+                        val reinstalled = recordThroughSettings(this, ready, replacement, StudioFontOperation.REINSTALL)
+                        val deleted = deleteThroughSettings(this, ready, replacement, io)
+                        reinstalled to deleted
                     } finally {
                         platform.close()
                     }
@@ -216,16 +222,61 @@ class FontFieldWritesTest {
                 val existingFamily = existing.fontAliases.first()
                 assertEquals(listOf(existingFamily, installedFamily), settings.installedFonts.toList())
                 assertEquals(encodeFontFile(existingFile), settings.installedFontFiles[existingFamily])
-                assertEquals(encodeFontFile(replacementFile), settings.installedFontFiles[installedFamily])
+                assertEquals(encodeFontFile(replacement), settings.installedFontFiles[installedFamily])
                 assertEquals(initial.currents, accepted.currents)
                 assertEquals(listOf(draft), accepted.sessions)
+                val remaining = assertNotNull(StudioLegacyProjection.project(removed, StudioTarget.Global)).settings
+                assertEquals(setOf(existingFamily), remaining.installedFonts)
+                assertEquals(mapOf(existingFamily to encodeFontFile(existingFile)), remaining.installedFontFiles)
+                assertTrue(installedFamily in remaining.explicitlyUninstalledFonts)
+                assertEquals(accepted.currents, removed.currents)
+                assertEquals(accepted.sessions, removed.sessions)
                 withContext(io) {
                     StudioAppearanceStore(openStudioFiles(studioPath)).use { store ->
-                        assertEquals(StoreLoad.Ready(accepted), store.load())
+                        assertEquals(StoreLoad.Ready(removed), store.load())
                     }
                 }
             }
         }
+
+    private suspend fun deleteThroughSettings(
+        scope: CoroutineScope,
+        authority: StudioApplicationState.Ready,
+        file: File,
+        io: CoroutineDispatcher,
+    ): StudioDocument {
+        val entry = FontCatalog.requirePreset(FontPreset.AMBIENT)
+        val root = file.parentFile
+        val task = CompletableDeferred<Task.Backgroundable>()
+        val refreshed = CompletableDeferred<Unit>()
+        val legacy = AyuIslandsState()
+        mockkStatic(ProgressManager::class)
+        mockkObject(FontInstaller, FontInstallConsent, AyuIslandsSettings.Companion)
+        try {
+            val progress = mockk<ProgressManager>()
+            val settings = mockk<AyuIslandsSettings>()
+            every { ProgressManager.getInstance() } returns progress
+            every { progress.run(any<Task.Backgroundable>()) } answers { task.complete(firstArg()) }
+            every { AyuIslandsSettings.getInstance() } returns settings
+            every { settings.state } returns legacy
+            every { FontInstaller.platformFontDir() } returns root
+            every { FontInstallConsent.confirmUninstall(entry, null, root.absolutePath) } returns true
+            withContext(Dispatchers.EDT) {
+                val fonts = createStudioPlatformFontContext(null, authority, scope)
+                fonts.handleResource(StudioFontAction.ManageFont(entry.preset, StudioFontOperation.DELETE)) {
+                    refreshed.complete(Unit)
+                }
+            }
+            withContext(io) { withTimeout(10.seconds) { task.await() }.run(mockk(relaxed = true)) }
+            withTimeout(10.seconds) { refreshed.await() }
+            assertFalse(file.exists())
+            assertTrue(legacy.explicitlyUninstalledFonts.isEmpty())
+            return assertNotNull(authority.document)
+        } finally {
+            unmockkObject(FontInstaller, FontInstallConsent, AyuIslandsSettings.Companion)
+            unmockkStatic(ProgressManager::class)
+        }
+    }
 
     private suspend fun recordThroughSettings(
         scope: CoroutineScope,

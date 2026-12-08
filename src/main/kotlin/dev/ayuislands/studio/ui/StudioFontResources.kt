@@ -23,6 +23,8 @@ internal typealias StudioFontInstall = (
     (FontInstaller.InstallResult) -> Unit,
 ) -> Unit
 
+internal typealias StudioFontRemove = (FontPreset, Project?, (FontUninstaller.UninstallResult) -> Unit) -> Unit
+
 internal fun installLegacyStudioFont(
     entry: FontCatalog.Entry,
     consent: FontInstallConsent.InstallConsent,
@@ -36,6 +38,7 @@ internal fun fontInstallCommand(preset: FontPreset): String? =
 /** Resource completion refreshes inventory independently of the draft that opened the dialog. */
 internal class StudioFontResources(
     private val installFont: StudioFontInstall = ::installLegacyStudioFont,
+    private val removeFont: StudioFontRemove = FontUninstaller::uninstall,
     private val inventoryChanged: () -> Unit,
 ) {
     fun handle(
@@ -80,7 +83,7 @@ internal class StudioFontResources(
     ) {
         val directory = FontInstaller.platformFontDir().absolutePath
         if (!FontInstallConsent.confirmUninstall(entry, project, directory)) return
-        FontUninstaller.uninstall(entry.preset, project) { inventoryChanged() }
+        removeFont(entry.preset, project) { inventoryChanged() }
     }
 
     private fun copyCommand(preset: FontPreset): Boolean {

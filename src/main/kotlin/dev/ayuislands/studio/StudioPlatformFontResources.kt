@@ -5,10 +5,14 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.font.FontInstaller
+import dev.ayuislands.font.FontPreset
 import dev.ayuislands.font.FontStatus
+import dev.ayuislands.font.FontUninstaller
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.model.FontAvailability
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.StudioFontInventoryStore
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.session.Submission
@@ -37,33 +41,58 @@ internal fun createStudioPlatformFontContext(
                 consent,
                 installProject,
                 record = { registration, recorded ->
-                    scope.launch(Dispatchers.EDT, start = CoroutineStart.UNDISPATCHED) {
-                        var confirmed = false
-                        try {
-                            confirmed = authority.fontInventory.record(registration)
-                        } finally {
-                            recorded(confirmed)
-                        }
+                    scope.confirmInventory(recorded) {
+                        val files = AyuIslandsState.encodeFontPaths(registration.files)
+                        authority.fontInventory.recordInstalled(registration.family, files)
                     }
+                },
+                onComplete = complete,
+            )
+        },
+        removeFont = { preset, removeProject, complete ->
+            FontUninstaller.uninstallFromInventory(
+                preset,
+                removeProject,
+                read = { readFontRemoval(authority, it) },
+                record = { family, recorded ->
+                    scope.confirmInventory(recorded) { authority.fontInventory.recordRemoved(family) }
                 },
                 onComplete = complete,
             )
         },
     )
 
-private suspend fun StudioFontInventoryStore.record(registration: FontInstaller.Registration): Boolean =
-    try {
-        val files = AyuIslandsState.encodeFontPaths(registration.files)
-        recordInstalled(registration.family, files) is Submission.Admitted
-    } catch (failure: RuntimeException) {
-        failure.rethrowIfCancelled()
-        LOG.warn("Could not record the installed font in Ayu Islands Settings", failure)
-        false
+private fun CoroutineScope.confirmInventory(
+    recorded: (Boolean) -> Unit,
+    record: suspend () -> Submission<StudioDocument>,
+) {
+    launch(Dispatchers.EDT, start = CoroutineStart.UNDISPATCHED) {
+        var confirmed = false
+        try {
+            confirmed = record() is Submission.Admitted
+        } catch (failure: RuntimeException) {
+            failure.rethrowIfCancelled()
+            LOG.warn("Could not update the font inventory in Ayu Islands Settings", failure)
+        } finally {
+            recorded(confirmed)
+        }
     }
+}
+
+private fun readFontRemoval(
+    authority: StudioApplicationState.Ready,
+    preset: FontPreset,
+): FontUninstaller.Registration? {
+    val inventory = authority.fontSettings() ?: return null
+    val family = preset.fontAliases.firstOrNull { it in inventory.installedFonts } ?: return null
+    return FontUninstaller.Registration(family, AyuIslandsState.decodeFontPaths(inventory.installedFontFiles[family]))
+}
+
+private fun StudioApplicationState.Ready.fontSettings(): AyuSettingsView? =
+    document?.let { StudioLegacyProjection.project(it, StudioTarget.Global)?.settings }
 
 private fun readAcceptedFonts(authority: StudioApplicationState.Ready): StudioFontAvailability? {
-    val document = authority.document ?: return null
-    val inventory = StudioLegacyProjection.project(document, StudioTarget.Global)?.settings ?: return null
+    val inventory = authority.fontSettings() ?: return null
     return readFontAvailability { preset, family ->
         if (family != null) {
             FontStatus.HEALTHY
