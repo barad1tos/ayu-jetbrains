@@ -6,6 +6,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
 import dev.ayuislands.font.FontDetector
 import dev.ayuislands.font.FontPreset
+import dev.ayuislands.font.FontStatus
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.SharedIntent
@@ -20,12 +21,18 @@ internal class StudioFontContext(
     val handleResource: (StudioFontAction.Resource, () -> Unit) -> Unit,
 ) {
     companion object {
-        fun platform(project: Project? = null): StudioFontContext =
+        fun platform(
+            project: Project? = null,
+            observeAvailability: () -> StudioFontAvailability? = {
+                readFontAvailability { preset, _ -> FontDetector.status(preset) }
+            },
+            installFont: StudioFontInstall = ::installLegacyStudioFont,
+        ): StudioFontContext =
             StudioFontContext(
                 showManualInstall = SystemInfo.isMac,
-                requestAvailability = ::requestFontAvailability,
+                requestAvailability = { completed -> requestFontAvailability(observeAvailability, completed) },
                 handleResource = { action, inventoryChanged ->
-                    StudioFontResources(inventoryChanged).handle(project, action)
+                    StudioFontResources(installFont, inventoryChanged).handle(project, action)
                 },
             )
     }
@@ -84,21 +91,25 @@ internal class StudioFontComposition(
     }
 }
 
-private fun requestFontAvailability(completed: (StudioFontAvailability?) -> Unit) {
+private fun requestFontAvailability(
+    observeAvailability: () -> StudioFontAvailability?,
+    completed: (StudioFontAvailability?) -> Unit,
+) {
     val application = ApplicationManager.getApplication() ?: return completed(null)
     application.executeOnPooledThread {
-        val inventory = readFontAvailability()
+        val inventory = observeAvailability()
         SwingUtilities.invokeLater { completed(inventory) }
     }
 }
 
-private fun readFontAvailability(): StudioFontAvailability? =
+internal fun readFontAvailability(readStatus: (FontPreset, String?) -> FontStatus): StudioFontAvailability? =
     try {
         FontDetector.invalidateCache()
         StudioFontAvailability(
             curated =
                 FontPreset.entries.filter(FontPreset::isCurated).associateWith { preset ->
-                    StudioCuratedFont(FontDetector.status(preset), FontDetector.resolveFamily(preset))
+                    val family = FontDetector.resolveFamily(preset)
+                    StudioCuratedFont(readStatus(preset, family), family)
                 },
             families = FontDetector.listMonospaceFonts(),
         )

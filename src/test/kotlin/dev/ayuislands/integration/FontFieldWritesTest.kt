@@ -17,12 +17,15 @@ import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
+import dev.ayuislands.font.FontCatalog
 import dev.ayuislands.font.FontData
 import dev.ayuislands.font.FontDetector
 import dev.ayuislands.font.FontFamily
 import dev.ayuislands.font.FontFieldChange
 import dev.ayuislands.font.FontFieldCheckpoint
 import dev.ayuislands.font.FontFieldRollback
+import dev.ayuislands.font.FontInstallConsent
+import dev.ayuislands.font.FontInstaller
 import dev.ayuislands.font.FontOwnershipPolicy
 import dev.ayuislands.font.FontOwnershipStatus
 import dev.ayuislands.font.FontPreferenceField
@@ -30,7 +33,9 @@ import dev.ayuislands.font.FontPreset
 import dev.ayuislands.font.FontSchemeCensus
 import dev.ayuislands.font.FontSettings
 import dev.ayuislands.font.FontSnapshot
+import dev.ayuislands.font.FontStatus
 import dev.ayuislands.font.FontSurface
+import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.AyuIslandsState
@@ -38,6 +43,7 @@ import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.createStudioPlatformApplication
+import dev.ayuislands.studio.createStudioPlatformFontContext
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceObservation
@@ -47,6 +53,7 @@ import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
@@ -77,6 +84,7 @@ import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.RotationReadbackContext
 import dev.ayuislands.studio.session.ApplyExecution
@@ -117,16 +125,24 @@ import dev.ayuislands.studio.session.planFocusHandoff
 import dev.ayuislands.studio.session.planProjectOpen
 import dev.ayuislands.studio.session.withFont
 import dev.ayuislands.studio.session.withGlow
+import dev.ayuislands.studio.ui.StudioFontAction
+import dev.ayuislands.studio.ui.StudioFontAvailability
+import dev.ayuislands.studio.ui.StudioFontOperation
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -144,6 +160,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class FontFieldWritesTest {
     @get:Rule
@@ -159,6 +176,99 @@ class FontFieldWritesTest {
 
     @Test
     fun platformApplyRefreshesRestoredEditorFont() = verifyPlatformFontApply(shouldCommit = false)
+
+    @Test
+    fun platformFontInstallationRecordsActualFilesWithoutAcceptingTheDraft(): Unit =
+        runBlocking {
+            val config = directory.newFolder().toPath()
+            val studioPath = config.resolve("ayu-islands/studio")
+            val existingFile = directory.newFile("existing-font.otf")
+            val installedFile = directory.newFile("installed-font.otf")
+            val replacementFile = directory.newFile("replacement-font.otf")
+            val existing = FontPreset.WHISPER
+            val initial = recordInstalledFont(catalogTestDocument(), existing, existingFile)
+            val draft = studioPresetRequest(initial, applyToConsole = false, fontSize = 18f).session
+            val installedFamily = FontPreset.AMBIENT.fontAliases.first()
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                withContext(io) {
+                    StudioAppearanceStore(openStudioFiles(studioPath)).use { initializeStudioStore(it, initial) }
+                }
+                val platform =
+                    createStudioPlatformApplication(
+                        storage = StudioPlatformStorage(io, config),
+                        observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                        observeEntitlement = { LicenseEntitlement.UNKNOWN },
+                        applyLeases = StudioApplyLeases(acquire = { noNativeFontLease }, recover = { _, _ -> null }),
+                    ).studio
+                val accepted =
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.start())
+                        assertIs<DraftWriteResult.Saved>(ready.settings.saveDraft(draft))
+                        val installed = recordThroughSettings(this, ready, installedFile, StudioFontOperation.INSTALL)
+                        val view = StudioLegacyProjection.project(installed, StudioTarget.Global)
+                        val files = assertNotNull(view).settings.installedFontFiles
+                        assertEquals(encodeFontFile(installedFile), files[installedFamily])
+                        recordThroughSettings(this, ready, replacementFile, StudioFontOperation.REINSTALL)
+                    } finally {
+                        platform.close()
+                    }
+                val settings = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global)).settings
+                val existingFamily = existing.fontAliases.first()
+                assertEquals(listOf(existingFamily, installedFamily), settings.installedFonts.toList())
+                assertEquals(encodeFontFile(existingFile), settings.installedFontFiles[existingFamily])
+                assertEquals(encodeFontFile(replacementFile), settings.installedFontFiles[installedFamily])
+                assertEquals(initial.currents, accepted.currents)
+                assertEquals(listOf(draft), accepted.sessions)
+                withContext(io) {
+                    StudioAppearanceStore(openStudioFiles(studioPath)).use { store ->
+                        assertEquals(StoreLoad.Ready(accepted), store.load())
+                    }
+                }
+            }
+        }
+
+    private suspend fun recordThroughSettings(
+        scope: CoroutineScope,
+        authority: StudioApplicationState.Ready,
+        file: File,
+        operation: StudioFontOperation,
+    ): StudioDocument {
+        val preset = FontPreset.AMBIENT
+        val entry = FontCatalog.requirePreset(preset)
+        val registration = FontInstaller.Registration(preset.fontAliases.first(), listOf(file), availableInJvm = true)
+        val consent = mockk<FontInstallConsent.InstallConsent>()
+        val refreshed = CompletableDeferred<Unit>()
+        mockkObject(FontDetector, FontInstaller, FontInstallConsent, LicenseChecker)
+        try {
+            every { LicenseChecker.isLicensedOrGrace() } returns true
+            every { FontInstallConsent.confirmInstall(entry, null, compact = true) } returns consent
+            every { FontDetector.resolveFamily(any()) } returns null
+            every { FontDetector.listMonospaceFonts() } returns listOf("Monospaced")
+            every { FontInstaller.installForInventory(entry, consent, null, any(), any()) } answers {
+                val record = arg<(FontInstaller.Registration, (Boolean) -> Unit) -> Unit>(3)
+                val complete = lastArg<(FontInstaller.InstallResult) -> Unit>()
+                record(registration) { saved ->
+                    assertTrue(saved)
+                    complete(FontInstaller.InstallResult.Success(registration.family))
+                }
+            }
+            val fonts = withContext(Dispatchers.EDT) { createStudioPlatformFontContext(null, authority, scope) }
+            withContext(Dispatchers.EDT) {
+                fonts.handleResource(StudioFontAction.ManageFont(preset, operation)) { refreshed.complete(Unit) }
+            }
+            withTimeout(10.seconds) { refreshed.await() }
+            val observed = CompletableDeferred<StudioFontAvailability?>()
+            withContext(Dispatchers.EDT) { fonts.requestAvailability { observed.complete(it) } }
+            val inventory = assertNotNull(withTimeout(10.seconds) { observed.await() })
+            assertEquals(FontStatus.HEALTHY, inventory.curated.getValue(preset).status)
+            assertEquals(FontStatus.NOT_INSTALLED, inventory.curated.getValue(FontPreset.NEON).status)
+            return assertNotNull(authority.document)
+        } finally {
+            unmockkObject(FontDetector, FontInstaller, FontInstallConsent, LicenseChecker)
+        }
+    }
+
+    private fun encodeFontFile(file: File): String = AyuIslandsState.encodeFontPaths(listOf(file))
 
     @Test
     fun platformApplyAsksToSelectAnAvailableCustomFont() =
@@ -229,7 +339,7 @@ class FontFieldWritesTest {
         file: File,
     ): StudioDocument {
         val family = preset.fontAliases.first()
-        val installation = RawValue.Entry(family, RawValue.Text(AyuIslandsState.encodeFontPaths(listOf(file))))
+        val installation = RawValue.Entry(family, RawValue.Text(encodeFontFile(file)))
         val values =
             mapOf(
                 "installedFonts" to RawValue.OrderedSet(StudioList(listOf(family))),

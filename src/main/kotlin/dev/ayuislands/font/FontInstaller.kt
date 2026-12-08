@@ -29,15 +29,16 @@ import java.nio.file.StandardCopyOption
 import java.util.zip.ZipException
 import javax.net.ssl.SSLException
 
+private typealias CompleteFontRegistration = (FontInstaller.Registration, (FontInstaller.InstallResult) -> Unit) -> Unit
+
 /**
  * Runtime font installer. Downloads a font archive from GitHub (or a direct URL),
  * extracts the required TTF/OTF file, copies it into the platform user-level
- * font directory, registers it with the JVM so the editor can use it without a
- * restart, persists the family name in [AyuIslandsSettings] state, and delegates
- * the actual "apply" to [FontPresetApplicator].
+ * font directory, and registers it with the JVM. The legacy Settings path
+ * records the family in [AyuIslandsSettings] and applies it through [FontPresetApplicator].
  *
- * The entire pipeline (download + extract + copy + register) runs on a
- * [Task.Backgroundable] pool thread. Only the final apply step hops to the EDT.
+ * Download, extraction, copying and registration run in a [Task.Backgroundable].
+ * The caller's completion path starts on the EDT and records the installation.
  *
  * Runtime pipeline failures map to distinct notifications. Invalid caller
  * preconditions, such as a non-canonical catalog entry or mismatched install
@@ -48,7 +49,6 @@ object FontInstaller {
 
     private const val NOTIFICATION_GROUP = "Ayu Islands"
     private const val NOTIFICATION_TITLE = "Ayu Islands — Font install"
-    private const val GH_ISSUES_URL = "https://github.com/AyuIslands/ayu-jetbrains/issues"
 
     enum class FailureKind {
         OFFLINE,
@@ -59,6 +59,7 @@ object FontInstaller {
         PERMISSION_DENIED,
         DROPDOWN_STALE,
         APPLY_FAILED,
+        INVENTORY_UNCONFIRMED,
         PREMIUM_REQUIRED,
         BUSY,
         UNKNOWN,
@@ -104,6 +105,36 @@ object FontInstaller {
         project: Project?,
         applyPreset: Boolean,
         onComplete: (InstallResult) -> Unit,
+    ) = queueInstall(entry, consent, project, onComplete) { registration, complete ->
+        completeRegistration(entry, project, registration, applyPreset, complete)
+    }
+
+    /** Keeps the resource task until the caller confirms the registration from its own inventory. */
+    internal fun installForInventory(
+        entry: FontCatalog.Entry,
+        consent: FontInstallConsent.InstallConsent,
+        project: Project?,
+        record: (Registration, (Boolean) -> Unit) -> Unit,
+        onComplete: (InstallResult) -> Unit,
+    ) = queueInstall(entry, consent, project, onComplete) { registration, complete ->
+        ApplicationManager.getApplication().invokeLater {
+            record(registration) { recorded ->
+                FontDetector.invalidateCache()
+                if (recorded) {
+                    complete(InstallResult.Success(registration.family))
+                } else {
+                    fail(entry, project, FailureKind.INVENTORY_UNCONFIRMED, complete, null)
+                }
+            }
+        }
+    }
+
+    private fun queueInstall(
+        entry: FontCatalog.Entry,
+        consent: FontInstallConsent.InstallConsent,
+        project: Project?,
+        onComplete: (InstallResult) -> Unit,
+        register: CompleteFontRegistration,
     ) {
         FontCatalog.requireCanonicalEntry(entry)
         require(consent.matches(entry)) {
@@ -115,7 +146,7 @@ object FontInstaller {
         }
         val onBusy = { fail(entry, project, FailureKind.BUSY, onComplete, null) }
         queueFontOperation(project, "Installing ${entry.displayName}…", onComplete, onBusy) { indicator, complete ->
-            runPipeline(entry, project, indicator, applyPreset, complete)
+            runPipeline(entry, project, indicator, register, complete)
         }
     }
 
@@ -161,7 +192,7 @@ object FontInstaller {
         entry: FontCatalog.Entry,
         project: Project?,
         indicator: ProgressIndicator,
-        applyPreset: Boolean,
+        register: CompleteFontRegistration,
         onComplete: (InstallResult) -> Unit,
     ) {
         val preset = entry.preset
@@ -221,7 +252,10 @@ object FontInstaller {
                 installedFiles,
                 entry.familyName in families || canonicalFamily in families,
             )
-        completeRegistration(entry, project, registration, applyPreset, onComplete)
+        if (!registration.availableInJvm) {
+            notify(entry, project, FailureKind.DROPDOWN_STALE, NotificationType.WARNING)
+        }
+        register(registration, onComplete)
     }
 
     @TestOnly
@@ -338,9 +372,6 @@ object FontInstaller {
         onComplete: (InstallResult) -> Unit,
     ) {
         val (family, files, availableInJvm) = registration
-        if (!availableInJvm) {
-            notify(entry, project, FailureKind.DROPDOWN_STALE, NotificationType.WARNING)
-        }
 
         ApplicationManager.getApplication().invokeLater {
             if (!applyPreset || !availableInJvm) {
@@ -403,7 +434,7 @@ object FontInstaller {
         kind: FailureKind,
         type: NotificationType,
     ): String {
-        val base = messageFor(kind, entry)
+        val base = installMessage(kind, entry)
         val full =
             if (SystemInfo.isMac && kind in BREW_HINT_KINDS) {
                 "$base\n\nAlternative: run `brew install --cask ${entry.brewCaskSlug}` in Terminal."
@@ -414,43 +445,6 @@ object FontInstaller {
         Notifications.Bus.notify(notification, project)
         return full
     }
-
-    private fun messageFor(
-        kind: FailureKind,
-        entry: FontCatalog.Entry,
-    ): String =
-        when (kind) {
-            FailureKind.OFFLINE ->
-                "Can't reach GitHub. Check your connection and try again."
-            FailureKind.HTTP_ERROR ->
-                "GitHub didn't return the expected asset. Report at $GH_ISSUES_URL — we'll ship a fix."
-            FailureKind.ASSET_NOT_FOUND ->
-                "GitHub didn't return the expected asset. Report at $GH_ISSUES_URL — we'll ship a fix."
-            FailureKind.EXTRACTION_FAILED ->
-                "Download was corrupted. Try again, or report at $GH_ISSUES_URL."
-            FailureKind.REGISTER_FAILED ->
-                "Font file rejected by the JVM. Please report at $GH_ISSUES_URL."
-            FailureKind.PERMISSION_DENIED ->
-                "Can't write to ${platformFontDir().absolutePath}. Check folder permissions."
-            FailureKind.DROPDOWN_STALE ->
-                "Font installed. Restart IDE to use it in the editor."
-            FailureKind.APPLY_FAILED ->
-                "Installed, but couldn't apply automatically. " +
-                    "Open Settings → Editor → Font to pick ${entry.familyName}."
-            FailureKind.PREMIUM_REQUIRED ->
-                "Ayu Islands Pro license is required to install or reinstall fonts from Settings."
-            FailureKind.BUSY -> FONT_OPERATION_BUSY
-            FailureKind.UNKNOWN ->
-                "Unexpected error. Please report at $GH_ISSUES_URL."
-        }
-
-    private val BREW_HINT_KINDS =
-        setOf(
-            FailureKind.OFFLINE,
-            FailureKind.HTTP_ERROR,
-            FailureKind.ASSET_NOT_FOUND,
-            FailureKind.EXTRACTION_FAILED,
-        )
 
     @TestOnly
     internal fun platformFontDir(): File {
@@ -465,3 +459,44 @@ object FontInstaller {
         }
     }
 }
+
+private const val GH_ISSUES_URL = "https://github.com/AyuIslands/ayu-jetbrains/issues"
+
+private val BREW_HINT_KINDS =
+    setOf(
+        FontInstaller.FailureKind.OFFLINE,
+        FontInstaller.FailureKind.HTTP_ERROR,
+        FontInstaller.FailureKind.ASSET_NOT_FOUND,
+        FontInstaller.FailureKind.EXTRACTION_FAILED,
+    )
+
+private fun installMessage(
+    kind: FontInstaller.FailureKind,
+    entry: FontCatalog.Entry,
+): String =
+    when (kind) {
+        FontInstaller.FailureKind.OFFLINE ->
+            "Can't reach GitHub. Check your connection and try again."
+        FontInstaller.FailureKind.HTTP_ERROR ->
+            "GitHub didn't return the expected asset. Report at $GH_ISSUES_URL — we'll ship a fix."
+        FontInstaller.FailureKind.ASSET_NOT_FOUND ->
+            "GitHub didn't return the expected asset. Report at $GH_ISSUES_URL — we'll ship a fix."
+        FontInstaller.FailureKind.EXTRACTION_FAILED ->
+            "Download was corrupted. Try again, or report at $GH_ISSUES_URL."
+        FontInstaller.FailureKind.REGISTER_FAILED ->
+            "Font file rejected by the JVM. Please report at $GH_ISSUES_URL."
+        FontInstaller.FailureKind.PERMISSION_DENIED ->
+            "Can't write to ${FontInstaller.platformFontDir().absolutePath}. Check folder permissions."
+        FontInstaller.FailureKind.DROPDOWN_STALE ->
+            "Font installed. Restart IDE to use it in the editor."
+        FontInstaller.FailureKind.APPLY_FAILED ->
+            "Installed, but couldn't apply automatically. " +
+                "Open Settings → Editor → Font to pick ${entry.familyName}."
+        FontInstaller.FailureKind.INVENTORY_UNCONFIRMED ->
+            "Font files were installed. Reopen Ayu Islands Settings to check the installation record."
+        FontInstaller.FailureKind.PREMIUM_REQUIRED ->
+            "Ayu Islands Pro license is required to install or reinstall fonts from Settings."
+        FontInstaller.FailureKind.BUSY -> FONT_OPERATION_BUSY
+        FontInstaller.FailureKind.UNKNOWN ->
+            "Unexpected error. Please report at $GH_ISSUES_URL."
+    }
