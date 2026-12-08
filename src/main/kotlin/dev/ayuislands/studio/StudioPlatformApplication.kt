@@ -2,6 +2,8 @@ package dev.ayuislands.studio
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ProjectManagerListener
@@ -11,16 +13,21 @@ import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.settings.SettingsOpenContext
+import dev.ayuislands.settings.SettingsOpenContextSource
+import dev.ayuislands.settings.resolvePluginVersion
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
+import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
@@ -38,6 +45,12 @@ import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.withSystemAppearance
+import dev.ayuislands.studio.ui.StudioAccentSection
+import dev.ayuislands.studio.ui.StudioCommunityLink
+import dev.ayuislands.studio.ui.StudioNativeSettings
+import dev.ayuislands.studio.ui.StudioOverrideContext
+import dev.ayuislands.studio.ui.StudioSettingsHost
+import dev.ayuislands.studio.ui.settingsBindings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -148,6 +161,49 @@ internal class StudioPlatformApplication(
                 studio.close()
             }
         }
+    }
+
+    /** Keeps Settings on its opening target and lets disclosure saves outlive the view. */
+    suspend fun openSettings(
+        applicationScope: CoroutineScope,
+        variant: AyuVariant,
+        createAccentSection: ((DraftRecord) -> Unit, () -> Unit) -> StudioAccentSection,
+        openCommunityLink: (StudioCommunityLink) -> Unit,
+        captureContext: () -> SettingsOpenContext =
+            SettingsOpenContextSource(focusedProject = targets::activeProject)::capture,
+    ): StudioNativeSettings? {
+        val context = withContext(Dispatchers.EDT) { captureContext() }
+        val authority = studio.readyAuthority() ?: return null
+        val target =
+            if (context.project == null) {
+                targets.observe(StudioTarget.Global)
+            } else {
+                targets.observeProjectInstance(context.project) ?: return null
+            }
+        val document = authority.document ?: return null
+        if (StudioTargets.current(document, target.target) == null) return null
+
+        return StudioNativeSettings(
+            createHost = {
+                val modality = ModalityState.current().asContextElement()
+                val settingsScope = CoroutineScope(applicationScope.coroutineContext + Dispatchers.EDT + modality)
+                val bindings =
+                    authority.settings.settingsBindings(settingsScope, targets::observe).copy(
+                        overrides = StudioOverrideContext(context.project),
+                        syntaxContext = context,
+                    )
+                StudioSettingsHost(
+                    initial = document,
+                    variant = variant,
+                    capturedTarget = target,
+                    coordinator = authority.coordinator,
+                    bindings = bindings,
+                    createAccentSection = createAccentSection,
+                    version = resolvePluginVersion(),
+                    openCommunityLink = openCommunityLink,
+                )
+            },
+        )
     }
 
     suspend fun projectActivated(): Submission<ApplyExecution> {

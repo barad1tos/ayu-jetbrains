@@ -55,10 +55,13 @@ internal class StudioPlatformTargets(
     fun isLastOpenProject(project: Project): Boolean =
         openProjects().singleOrNull { !it.isDefault && !it.isDisposed } === project
 
-    suspend fun observeFocusedProject(project: Project): TargetObservation? {
+    suspend fun observeFocusedProject(project: Project): TargetObservation? =
+        observeProjectInstance(project)?.takeIf { it.presence == TargetPresence.ACTIVE }
+
+    suspend fun observeProjectInstance(project: Project): TargetObservation? {
         val context = nativeContext ?: Dispatchers.EDT
         val opened = openProjectTargets().singleOrNull { it.project === project } ?: return null
-        return withContext(context) { observeOpenProject(opened)?.takeIf { it.presence == TargetPresence.ACTIVE } }
+        return withContext(context) { observeOpenProject(opened) }
     }
 
     suspend fun openProjectTargets(): List<OpenProject> {

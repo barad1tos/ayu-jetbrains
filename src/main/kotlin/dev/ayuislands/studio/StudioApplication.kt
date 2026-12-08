@@ -86,6 +86,10 @@ internal class StudioApplication(
 
     fun confirmedDocument(): StudioDocument? = store?.confirmedDocument
 
+    /** Opens no store. View creation uses only the authority already published by startup. */
+    suspend fun readyAuthority(): StudioApplicationState.Ready? =
+        lifecycle.withLock { state as? StudioApplicationState.Ready }
+
     suspend fun openProject(
         request: StudioProjectOpen,
         operation: UUID,
