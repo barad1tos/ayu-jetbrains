@@ -119,9 +119,7 @@ import dev.ayuislands.studio.session.withFont
 import dev.ayuislands.studio.session.withGlow
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -132,6 +130,7 @@ import kotlinx.coroutines.withContext
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.awt.GraphicsEnvironment
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executor
@@ -163,7 +162,26 @@ class FontFieldWritesTest {
 
     @Test
     fun platformApplyAsksToSelectAnAvailableCustomFont() =
-        verifyPlatformFontUnavailable(FontPreset.CUSTOM, AcceptanceBlock.FONT_SELECT)
+        withFontCensus { environment ->
+            every { environment.availableFontFamilyNames } returns arrayOf("Monospaced")
+            verifyPlatformFontUnavailable(FontPreset.CUSTOM, AcceptanceBlock.FONT_SELECT)
+        }
+
+    @Test
+    fun platformApplyRechecksTheJVMFontCensus() =
+        withFontCensus { environment ->
+            every { environment.availableFontFamilyNames } returns arrayOf(REQUESTED_CUSTOM_FAMILY)
+            assertTrue(FontDetector.isFamilyInstalled(REQUESTED_CUSTOM_FAMILY))
+            every { environment.availableFontFamilyNames } returns arrayOf("Monospaced")
+            verifyPlatformFontUnavailable(FontPreset.CUSTOM, AcceptanceBlock.FONT_SELECT)
+        }
+
+    @Test
+    fun platformApplyRequestsAnotherCheckWhenTheFontCensusFails() =
+        withFontCensus { environment ->
+            every { environment.availableFontFamilyNames } throws IllegalStateException("Font census unavailable")
+            verifyPlatformFontUnavailable(FontPreset.CUSTOM, AcceptanceBlock.FONT_REFRESH)
+        }
 
     @Test
     fun platformApplyOffersToInstallAnUnavailableCuratedFont() =
@@ -186,12 +204,22 @@ class FontFieldWritesTest {
         val preset = FontPreset.AMBIENT
         val initial = catalogTestDocument()
         val document = recordedFile?.let { recordInstalledFont(initial, preset, it) } ?: initial
-        mockkObject(FontDetector)
-        try {
-            every { FontDetector.resolveFamily(preset) } returns null
+        withFontCensus { environment ->
+            every { environment.availableFontFamilyNames } returns arrayOf("Monospaced")
             verifyPlatformFontUnavailable(preset, requiredAction, document)
+        }
+    }
+
+    private fun withFontCensus(verify: (GraphicsEnvironment) -> Unit) {
+        val environment = mockk<GraphicsEnvironment>()
+        mockkStatic(GraphicsEnvironment::class)
+        try {
+            every { GraphicsEnvironment.getLocalGraphicsEnvironment() } returns environment
+            FontDetector.invalidateCache()
+            verify(environment)
         } finally {
-            unmockkObject(FontDetector)
+            FontDetector.invalidateCache()
+            unmockkStatic(GraphicsEnvironment::class)
         }
     }
 
@@ -224,12 +252,10 @@ class FontFieldWritesTest {
     ): Unit =
         runBlocking {
             val config = directory.newFolder().toPath()
-            val missingFamily = "Ayu Islands unavailable custom font"
-            val settings = FontSettings.fromPreset(preset).copy(fontFamily = missingFamily)
+            val settings = FontSettings.fromPreset(preset).copy(fontFamily = REQUESTED_CUSTOM_FAMILY)
             val request = studioPresetRequest(initial, false, 18f, font = settings)
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
                 withContext(io) {
-                    assertFalse(FontDetector.isFamilyInstalled(missingFamily))
                     val files = openStudioFiles(config.resolve("ayu-islands/studio"))
                     StudioAppearanceStore(files).use { initializeStudioStore(it, initial) }
                 }
@@ -2230,6 +2256,7 @@ class FontFieldWritesTest {
     }
 
     private companion object {
+        const val REQUESTED_CUSTOM_FAMILY = "Studio test custom font"
         val OPERATION_ID: UUID = UUID.fromString("798ec0a4-a367-4c99-a0c5-8e2d96c6cbd1")
         val SCHEME_ID: UUID = UUID.fromString("78a26648-7705-432b-8196-f572e6f3d792")
     }

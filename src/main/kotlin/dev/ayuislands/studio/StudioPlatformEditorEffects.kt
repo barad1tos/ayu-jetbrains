@@ -15,6 +15,7 @@ import dev.ayuislands.studio.model.FontAvailability
 import dev.ayuislands.studio.model.FontObservation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.session.StudioAccentObservations
@@ -53,7 +54,9 @@ internal fun StudioApplyLeases.withPlatformEditorEffects(
     val nativeContext = Dispatchers.EDT
     return withFont(
         nativeContext,
-        resolveFamily = { settings -> withContext(ioDispatcher) { installedFamily(settings) } },
+        resolveFamily = { settings ->
+            withContext(ioDispatcher) { FontDetector.observeInstalledFamily(settings).getOrNull() }
+        },
         observeActive = observeActive,
         observeSchemes = { FontSchemeCensus(observeRegistered()) },
     ).withSyntax(nativeContext, editor, observeEntitlement)
@@ -72,19 +75,27 @@ internal suspend fun EffectObservation.withPlatformFont(
     val appearance = StudioApplyPreflight.fontObservationTarget(request, document, context, this) ?: return this
     val settings = StudioFontProjection.settings(appearance).resolved
     val availability =
-        withContext(ioDispatcher) {
-            when {
-                settings == null -> FontAvailability.UNCONFIRMED
-                installedFamily(settings) != null -> FontAvailability.AVAILABLE
-                !settings.preset.isCurated -> FontAvailability.MISSING_CUSTOM
-                else -> {
-                    val target = context.observation.target.target
-                    val inventory = checkNotNull(StudioLegacyProjection.project(document, target)).settings
-                    recordedFontAvailability(settings.preset, inventory)
-                }
-            }
-        }
+        settings?.let {
+            withContext(ioDispatcher) { observeFontAvailability(it, document, context.observation.target.target) }
+        } ?: FontAvailability.UNCONFIRMED
     return copy(font = FontObservation(appearance.font, availability))
+}
+
+private fun observeFontAvailability(
+    settings: FontSettings,
+    document: StudioDocument,
+    target: StudioTarget,
+): FontAvailability {
+    val family = FontDetector.observeInstalledFamily(settings, refresh = true)
+    return when {
+        family.isFailure -> FontAvailability.UNCONFIRMED
+        family.getOrNull() != null -> FontAvailability.AVAILABLE
+        !settings.preset.isCurated -> FontAvailability.MISSING_CUSTOM
+        else -> {
+            val inventory = checkNotNull(StudioLegacyProjection.project(document, target)).settings
+            recordedFontAvailability(settings.preset, inventory)
+        }
+    }
 }
 
 private fun recordedFontAvailability(
@@ -96,10 +107,3 @@ private fun recordedFontAvailability(
     val files = AyuIslandsState.decodeFontPaths(inventory.installedFontFiles[family])
     return if (files.any { !File(it).exists() }) FontAvailability.CORRUPTED else FontAvailability.RESTART_REQUIRED
 }
-
-private fun installedFamily(settings: FontSettings): String? =
-    if (settings.preset.isCurated) {
-        FontDetector.resolveFamily(settings.preset)
-    } else {
-        settings.fontFamily.takeIf(FontDetector::isFamilyInstalled)
-    }
