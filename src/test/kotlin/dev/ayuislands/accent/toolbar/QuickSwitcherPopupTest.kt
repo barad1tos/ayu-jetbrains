@@ -55,6 +55,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioGlowProjection
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
+import dev.ayuislands.studio.session.StudioQuickToggle
 import dev.ayuislands.studio.session.Submission
 import io.mockk.CapturingSlot
 import io.mockk.Runs
@@ -67,10 +68,12 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import java.awt.Component
 import java.awt.Container
 import java.awt.datatransfer.DataFlavor
@@ -85,8 +88,10 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -113,6 +118,36 @@ class QuickSwitcherPopupTest {
         SwingUtilities.invokeAndWait { QuickSwitcherPopup.closeOpenPopups() }
         unmockkAll()
     }
+
+    @Test
+    fun `cancelled readback preserves the accepted popup change`(): Unit =
+        runBlocking {
+            mockkStatic(ApplicationManager::class)
+            every { ApplicationManager.getApplication() } returns mockk(relaxed = true)
+            val document = catalogTestDocument()
+            val coordinator = mockk<StudioApplyCoordinator>()
+            coEvery { coordinator.submit(any(), any()) } coAnswers {
+                val work = firstArg<ApplyRequest>().session.work
+                val current = document.currents.global.copy(appearance = work.drafts.single().appearance)
+                val saved = document.copy(currents = document.currents.copy(global = current))
+                Submission.Admitted(ApplyExecution(ApplySettlement.Accepted(saved), failure = null))
+            }
+            coEvery { coordinator.acknowledge(any()) } returns true
+            val target = TargetObservation(StudioTarget.Global, 1, TargetPresence.ACTIVE)
+            val session =
+                StudioQuickSwitcherSession.open(document, target, coordinator) { confirmed ->
+                    if (confirmed != document) {
+                        throw CancellationException("Accent readback interrupted")
+                    }
+                    { polyglotFallbackChain() }
+                }
+            val next = !session.toggleSelected(StudioQuickToggle.GLOW)
+
+            assertFailsWith<CancellationException> { session.setToggle(StudioQuickToggle.GLOW, next) }
+
+            assertEquals(next, session.toggleSelected(StudioQuickToggle.GLOW))
+            assertNull(session.confirmedAccent(AccentContext.Ayu(AyuVariant.MIRAGE)))
+        }
 
     @Test
     fun `show is a no-op when AyuVariant detect returns null`() {

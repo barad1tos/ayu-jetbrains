@@ -31,19 +31,36 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+private typealias AccentReadback = (AccentContext) -> AccentResolutionChain?
+
 /** One popup's accepted baseline and captured target for immediate appearance commands. */
-internal class StudioQuickSwitcherSession(
+internal class StudioQuickSwitcherSession private constructor(
     document: StudioDocument,
     private val target: TargetObservation,
     private val coordinator: StudioApplyCoordinator,
-    private val readAccent: (StudioDocument, TargetObservation, AccentContext) -> AccentResolutionChain?,
+    initialReadback: AccentReadback,
+    private val prepareReadback: suspend (StudioDocument) -> AccentReadback,
 ) {
+    constructor(
+        document: StudioDocument,
+        target: TargetObservation,
+        coordinator: StudioApplyCoordinator,
+        readAccent: (StudioDocument, TargetObservation, AccentContext) -> AccentResolutionChain?,
+    ) : this(
+        document,
+        target,
+        coordinator,
+        { context -> readAccent(document, target, context) },
+        { latest -> { context -> readAccent(latest, target, context) } },
+    )
+
     private val current =
         StudioTargets.current(document, target.target).takeUnless {
             target.presence ==
                 TargetPresence.UNAVAILABLE
         }
-    private var accepted = document
+    private var confirmed = ConfirmedAppearance(document, initialReadback)
+    private val accepted get() = confirmed.document
 
     val hasTarget = current != null
     val hasProject = hasTarget && target.target is StudioTarget.Project
@@ -59,7 +76,7 @@ internal class StudioQuickSwitcherSession(
 
     /** The host returns null if the accepted revision and captured target can no longer be confirmed. */
     fun confirmedAccent(context: AccentContext): AccentResolutionChain? =
-        if (hasTarget) readAccent(accepted, target, context) else null
+        if (hasTarget) confirmed.readAccent(context) else null
 
     fun toggleSelected(toggle: StudioQuickToggle): Boolean {
         val appearance = StudioTargets.current(accepted, target.target)?.appearance ?: return false
@@ -181,18 +198,39 @@ internal class StudioQuickSwitcherSession(
                 ApplyOrigin.QUICK_SWITCHER,
                 themeChoice = themeChoice,
             )
-        val result =
-            try {
-                coordinator.submit(request, operation)
-            } finally {
-                withContext(NonCancellable) { coordinator.acknowledge(operation) }
-            }
-        when (val settlement = (result as? Submission.Admitted)?.result?.settlement) {
-            is ApplySettlement.Accepted -> accepted = settlement.document
-            is ApplySettlement.AcceptedCleanupPending -> accepted = settlement.document
-            else -> Unit
+        val result: Submission<ApplyExecution>
+        val snapshot: ConfirmedAppearance?
+        try {
+            result = coordinator.submit(request, operation)
+            val acceptedDocument =
+                when (val settlement = (result as? Submission.Admitted)?.result?.settlement) {
+                    is ApplySettlement.Accepted -> settlement.document
+                    is ApplySettlement.AcceptedCleanupPending -> settlement.document
+                    else -> null
+                }
+            // A durable acceptance survives cancellation of the popup's readback.
+            snapshot = acceptedDocument?.let { ConfirmedAppearance(it) { null } }
+            if (snapshot != null) confirmed = snapshot
+        } finally {
+            withContext(NonCancellable) { coordinator.acknowledge(operation) }
         }
+        if (snapshot != null) confirmed = snapshot.copy(readAccent = prepareReadback(snapshot.document))
         return result
+    }
+
+    private data class ConfirmedAppearance(
+        val document: StudioDocument,
+        val readAccent: AccentReadback,
+    )
+
+    companion object {
+        suspend fun open(
+            document: StudioDocument,
+            target: TargetObservation,
+            coordinator: StudioApplyCoordinator,
+            prepareReadback: suspend (StudioDocument) -> AccentReadback,
+        ): StudioQuickSwitcherSession =
+            StudioQuickSwitcherSession(document, target, coordinator, prepareReadback(document), prepareReadback)
     }
 }
 
