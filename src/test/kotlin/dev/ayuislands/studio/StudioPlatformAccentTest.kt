@@ -8,10 +8,12 @@ import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentApplicator
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ExternalAccentSource
 import dev.ayuislands.accent.ProjectLanguageDetector
 import dev.ayuislands.accent.ProjectLanguageVerdict
+import dev.ayuislands.accent.StepOutcome
 import dev.ayuislands.accent.SystemAccentProvider
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationOutput
@@ -158,6 +160,13 @@ class StudioPlatformAccentTest {
             val focused = checkNotNull(active)
             val observed = accent.observe(projectPlan)
             assertEquals(pin.toColor(), observed.palette?.accent)
+            val opened = StudioPlatformTargets.OpenProject(focused, target)
+            val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+            val pinned = assertNotNull(accent.chains(candidate, opened, licensed = true)(context))
+            assertEquals(pin.value, pinned.winner.hex)
+            assertEquals(AccentResolver.Source.PROJECT_OVERRIDE, pinned.winner.source)
+            assertEquals(listOf(pinned.winner), pinned.steps.filter { it.outcome == StepOutcome.WON })
+            assertNull(accent.chains(document, opened, licensed = true)(context))
             assertNull(accent.closingAccent(focused))
             observed.publish()
             assertEquals(pin.value, accent.closingAccent(focused)?.resolved?.hex)
@@ -166,6 +175,14 @@ class StudioPlatformAccentTest {
             entitlement = LicenseEntitlement.UNLICENSED
             val unlicensed = accent.observe(projectPlan)
             assertEquals(Color(0x73D0FF), unlicensed.palette?.accent)
+            val system = assertNotNull(accent.chains(candidate, opened, licensed = false)(context))
+            assertEquals("#73D0FF", system.winner.hex)
+            assertEquals("System accent color", system.winner.detail)
+            assertTrue(
+                system.steps.any {
+                    it.source == AccentResolver.Source.PROJECT_OVERRIDE && it.outcome == StepOutcome.LICENSE_BLOCKED
+                },
+            )
             unlicensed.publish()
             assertNull(accent.closingAccent(focused))
         }
@@ -214,6 +231,10 @@ class StudioPlatformAccentTest {
             val candidate = document.copy(runtime = document.runtime.copy(rotation = runtime))
 
             assertEquals(Color(0x5CCFE6), accent.observe(plan(candidate)).palette?.accent)
+            val readback = accent.chains(candidate, project = null, licensed = true)
+            val rotated = assertNotNull(readback(AccentContext.Ayu(AyuVariant.MIRAGE)))
+            assertEquals("#5CCFE6", rotated.winner.hex)
+            assertEquals("Scheduled accent rotation", rotated.winner.detail)
             theme = "Ayu Dark (Islands UI)"
             assertEquals(Color.decode(AyuVariant.DARK.defaultAccent), accent.observe(plan(candidate)).palette?.accent)
         }
@@ -249,6 +270,7 @@ class StudioPlatformAccentTest {
             theme = "Darcula"
             val document = catalogTestDocument()
             assertNull(accent.observe(plan(document)).palette)
+            assertNull(accent.chains(document, project = null, licensed = true)(AccentContext.External))
             val color = AccentHex.unsafeOf("#F27983")
             val manual =
                 plugins(
@@ -264,6 +286,15 @@ class StudioPlatformAccentTest {
                 assertEquals(Color.GREEN, automatic.accent)
                 assertFalse(automatic.policy.overrideNative)
                 assertEquals(color.toColor(), accent.observe(plan(manual)).palette?.accent)
+                val automaticTrace =
+                    assertNotNull(accent.chains(external, project = null, licensed = true)(AccentContext.External))
+                assertEquals(AccentResolver.Source.MATERIAL_THEME, automaticTrace.winner.source)
+                assertEquals("#00FF00", automaticTrace.winner.hex)
+                val manualTrace =
+                    assertNotNull(accent.chains(manual, project = null, licensed = true)(AccentContext.External))
+                assertEquals(AccentResolver.Source.EXTERNAL_ACCENT, manualTrace.winner.source)
+                assertEquals(color.value, manualTrace.winner.hex)
+                assertEquals(listOf(manualTrace.winner), manualTrace.steps)
             } finally {
                 UIManager.put("material.accent", previous)
             }

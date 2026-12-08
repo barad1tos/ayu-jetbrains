@@ -9,6 +9,14 @@ import java.util.Locale
 
 private typealias Source = AccentResolver.Source
 
+private val LOG = logger<AccentResolutionChainBuilder>()
+
+internal data class AccentOverrideTrace(
+    val steps: List<AccentResolutionStep>,
+    val verdict: ProjectLanguageVerdict?,
+    val winner: AccentResolutionStep?,
+)
+
 /**
  * The single accent-resolution engine: one walk of the override priority
  * ladder (project override → forced language → language override / fallback →
@@ -28,8 +36,6 @@ private typealias Source = AccentResolver.Source
  * (mapping source, detector consultation, hex validation).
  */
 internal object AccentResolutionChainBuilder {
-    private val LOG = logger<AccentResolutionChainBuilder>()
-
     private const val PROPORTIONS_TOP_N = 3
     private const val NO_WINNER_TOP_N = 2
     private const val PERCENTAGE_SCALE = 100
@@ -123,17 +129,19 @@ internal object AccentResolutionChainBuilder {
         val steps = mutableListOf<AccentResolutionStep>()
         collectOverrideChainSteps(project, steps, request, canonicalProjectKey)
         val winner = steps.firstOrNull { it.outcome == StepOutcome.WON } ?: return null
-        val hex = winner.hex
-        if (hex == null) {
-            // Unreachable today: every WON step built by collectOverrideChainSteps carries a
-            // non-null hex. Lock kept against future step-construction refactors — degrading a
-            // hex-less winner to "no override" keeps callers on their global fallback instead
-            // of pushing a null hex toward the applicator. Source-locked in
-            // `AccentResolutionChainBuilderGuardTest`.
-            LOG.warn("Override winner ${winner.source} carried no hex; treating as no override")
-            return null
-        }
+        val hex = overrideHex(winner) ?: return null
         return ResolvedAccent(winner.source, hex)
+    }
+
+    fun traceOverrides(
+        project: Project?,
+        request: AccentResolutionRequest,
+        canonicalProjectKey: String? = null,
+    ): AccentOverrideTrace {
+        val steps = mutableListOf<AccentResolutionStep>()
+        val verdict = collectOverrideChainSteps(project, steps, request, canonicalProjectKey)
+        val winner = steps.firstOrNull { it.outcome == StepOutcome.WON }?.takeIf { overrideHex(it) != null }
+        return AccentOverrideTrace(steps, verdict, winner)
     }
 
     private fun collectOverrideChainSteps(
@@ -509,22 +517,6 @@ internal object AccentResolutionChainBuilder {
         return false
     }
 
-    private fun collectUiColorStep(
-        steps: MutableList<AccentResolutionStep>,
-        source: Source,
-        hex: String?,
-        foundDetail: String,
-        missingDetail: String,
-    ): AccentResolutionStep? {
-        if (hex != null) {
-            val step = AccentResolutionStep(source, hex, StepOutcome.WON, foundDetail)
-            steps.add(step)
-            return step
-        }
-        steps.add(AccentResolutionStep(source, null, StepOutcome.NOT_SET, missingDetail))
-        return null
-    }
-
     private fun uiColorHex(key: String): String? = AccentResolver.uiColorForDiagnostics(key)?.toHex()
 
     private fun displayNameFor(languageId: String): String =
@@ -566,4 +558,30 @@ internal object AccentResolutionChainBuilder {
     }
 
     private fun Color.toHex(): String = "#%02X%02X%02X".format(Locale.ROOT, red, green, blue)
+}
+
+private fun overrideHex(winner: AccentResolutionStep): String? {
+    val hex = winner.hex
+    if (hex == null) {
+        // Every winning step carries a hex. Fall back safely if a future source violates that contract.
+        LOG.warn("Override winner ${winner.source} carried no hex; treating as no override")
+        return null
+    }
+    return hex
+}
+
+private fun collectUiColorStep(
+    steps: MutableList<AccentResolutionStep>,
+    source: Source,
+    hex: String?,
+    foundDetail: String,
+    missingDetail: String,
+): AccentResolutionStep? {
+    if (hex != null) {
+        val step = AccentResolutionStep(source, hex, StepOutcome.WON, foundDetail)
+        steps.add(step)
+        return step
+    }
+    steps.add(AccentResolutionStep(source, null, StepOutcome.NOT_SET, missingDetail))
+    return null
 }
