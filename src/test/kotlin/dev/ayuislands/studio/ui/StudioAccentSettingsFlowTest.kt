@@ -6,10 +6,13 @@ import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.TextAttributesKey
+import com.intellij.openapi.options.ConfigurationException
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.ui.TestDialogManager
+import com.intellij.platform.ide.progress.TaskCancellation
 import com.intellij.testFramework.TestActionEvent
 import com.intellij.ui.EditorTextField
 import com.intellij.ui.TitledSeparator
@@ -109,6 +112,7 @@ import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
 import dev.ayuislands.studio.persistence.PrepareResult
 import dev.ayuislands.studio.persistence.RecoveryPlan
+import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
@@ -120,6 +124,7 @@ import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentObservation
@@ -205,6 +210,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -230,6 +236,37 @@ class StudioAccentSettingsFlowTest {
     @Test
     fun `application storage restores drafts and keeps disclosure after Cancel`() =
         StudioAccentSettingsScenarios.useApplicationStorage()
+
+    @Test
+    fun `Settings dialog honors the application settlement and retires only unaccepted work`() =
+        StudioAccentSettingsScenarios.settingsDialogLifecycle()
+
+    @Test
+    fun `Settings reports modal cancellation and unconfirmed discard without undoing an accepted change`() =
+        StudioAccentSettingsScenarios.settingsDialogCancellation()
+
+    @Test
+    fun `Settings Apply explains why the dialog stays open`() {
+        val recovery = ApplyExecution(ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed), failure = null)
+        val cases =
+            mapOf(
+                Submission.NoChanges to null,
+                Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED) to
+                    "Ayu Islands Pro is required for the selected changes.",
+                Submission.Blocked(AcceptanceBlock.TARGET_REPLACED) to
+                    "Settings changed while you were editing. Review and retry Apply.",
+                Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE) to
+                    "Changes could not be applied. Review your settings and try again.",
+                Submission.Review(StudioList(listOf(AcceptanceReview.LiveSession("settings-session")))) to
+                    "Review your pending changes to finish applying them.",
+                Submission.Recovery("transaction") to "Settings recovery needs attention. Retry Apply.",
+                Submission.Admitted(recovery) to "Settings recovery needs attention. Retry Apply.",
+                Submission.FlushFailed("save-unconfirmed") to "Draft not saved. Retry Apply.",
+                Submission.StoreUnavailable(StoreIssue.CLOSED) to
+                    "Ayu Islands settings storage is unavailable. Retry Apply.",
+            )
+        cases.forEach { (submission, message) -> assertEquals(message, studioSettingsApplyNotice(submission)) }
+    }
 
     @Test
     fun `Quick Switcher reviews an unsaved edit in open Settings`() = StudioAccentSettingsScenarios.reviewOpenSettings()
@@ -3294,6 +3331,165 @@ internal object StudioAccentSettingsScenarios {
             val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
             assertEquals(chosen, currentAccent(accepted))
         }
+
+    fun nativeDialogApplyAndCancel() =
+        exercise { fixture, host ->
+            val target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE)
+            val settings = StudioNativeSettings(createHost = { host }, observeTarget = { target })
+            verifyDialogLifecycle(fixture, host, settings) { action -> action() }
+        }
+
+    fun settingsDialogLifecycle() =
+        exercise { fixture, host ->
+            val target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE)
+            var created = 0
+            val settings =
+                StudioNativeSettings(
+                    createHost = { host.also { created++ } },
+                    observeTarget = { target },
+                    modal = TestModal(),
+                )
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { caller ->
+                verifyDialogLifecycle(fixture, host, settings) { action -> withContext(caller) { action() } }
+            }
+            assertEquals(1, created)
+        }
+
+    fun settingsDialogCancellation() =
+        exercise { fixture, host ->
+            val target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE)
+            val modal = TestModal()
+            var discardWarnings = 0
+            val settings =
+                StudioNativeSettings(
+                    createHost = { host },
+                    observeTarget = { target },
+                    reportDiscardFailure = { discardWarnings++ },
+                    modal = modal,
+                )
+            try {
+                settings.createComponent()
+                settings.reset()
+                val initial = fixture.stored()
+                val chosen = AYU_ACCENT_PRESETS.first().hex
+                host.clickSwatch(chosen)
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { caller ->
+                    modal.beforeAction = { cancellation ->
+                        assertIs<TaskCancellation.Cancellable>(cancellation)
+                        throw ProcessCanceledException()
+                    }
+                    val early = assertFailsWith<ConfigurationException> { withContext(caller) { settings.apply() } }
+                    assertEquals("Apply was canceled. Your draft remains available.", early.messageHtml.toString())
+                    assertEquals(initial, fixture.stored())
+                    assertEquals(chosen, previewHex(host))
+                    assertTrue(settings.isModified())
+
+                    modal.beforeAction = {}
+                    modal.afterAction = { throw ProcessCanceledException() }
+                    withContext(caller) { settings.apply() }
+                    val accepted = fixture.stored()
+                    assertEquals(chosen, currentAccent(accepted))
+                    assertFalse(settings.isModified())
+
+                    val operation = UUID.randomUUID()
+                    val execution = ApplyExecution(ApplySettlement.Accepted(accepted), failure = null)
+                    val receipt = Submission.Retained(operation, execution)
+                    assertSame(receipt, receipt.forCancelledModal(operation, hasPendingEdits = true))
+                    val nextOperation = UUID.randomUUID()
+                    assertSame(receipt, receipt.forCancelledModal(nextOperation, hasPendingEdits = false))
+                    assertNull(receipt.forCancelledModal(nextOperation, hasPendingEdits = true))
+                    val unsettled = ApplySettlement.AcceptedCleanupPending(accepted, SettlementProblem.Unconfirmed)
+                    val pending = receipt.copy(execution = execution.copy(settlement = unsettled))
+                    assertSame(pending, pending.forCancelledModal(nextOperation, hasPendingEdits = true))
+
+                    modal.afterAction = {}
+                    host.clickSwatch(AYU_ACCENT_PRESETS[1].hex)
+                    fixture.afterEffects = { error("The runtime projection failed") }
+                    assertFailsWith<ConfigurationException> { withContext(caller) { settings.apply() } }
+                    fixture.failRetirementReadback()
+                    modal.beforeAction = { assertIs<TaskCancellation.NonCancellable>(it) }
+                    withContext(caller) { settings.cancel() }
+                    assertEquals(1, discardWarnings)
+                    assertEquals(chosen, previewHex(host))
+                }
+            } finally {
+                settings.disposeUIResources()
+            }
+        }
+
+    private class TestModal : StudioSettingsModal {
+        var beforeAction: (TaskCancellation) -> Unit = {}
+        var afterAction: () -> Unit = {}
+
+        override fun <T> run(
+            panel: JComponent,
+            title: String,
+            cancellation: TaskCancellation,
+            action: suspend () -> T,
+        ): T {
+            beforeAction(cancellation)
+            return runBlocking(edt) { action() }.also { afterAction() }
+        }
+    }
+
+    private suspend fun verifyDialogLifecycle(
+        fixture: Fixture,
+        host: StudioSettingsHost,
+        settings: StudioNativeSettings,
+        invoke: suspend (() -> Unit) -> Unit,
+    ) {
+        try {
+            assertFalse(settings.isModified())
+            val panel = settings.createComponent()
+            assertSame(host.panel, panel)
+            assertSame(panel, settings.createComponent())
+            settings.reset()
+            assertFalse(settings.isModified())
+            val before = fixture.stored()
+            val chosen = AYU_ACCENT_PRESETS.first().hex
+            host.clickSwatch(chosen)
+            assertEquals(chosen, previewHex(host))
+            assertEquals(before, fixture.stored())
+
+            fixture.afterEffects = { throw ProcessCanceledException() }
+            val cancelled = assertFailsWith<ConfigurationException> { invoke(settings::apply) }
+            assertEquals(
+                "Changes could not be applied. Your draft remains available.",
+                cancelled.messageHtml.toString(),
+            )
+            assertEquals(before.currents, fixture.stored().currents)
+            assertEquals(chosen, previewHex(host))
+            assertTrue(settings.isModified())
+
+            fixture.afterEffects = {}
+            fixture.afterRelease = { error("The native lease could not be released") }
+            val failure = assertFailsWith<ConfigurationException> { invoke(settings::apply) }
+            assertEquals("Applied; cleanup needs attention", failure.messageHtml.toString())
+            assertTrue(settings.isModified())
+            invoke(settings::cancel)
+            assertTrue(settings.isModified())
+            assertEquals(chosen, previewHex(host))
+
+            fixture.afterRelease = {}
+            invoke(settings::apply)
+            val accepted = fixture.stored()
+            assertEquals(chosen, currentAccent(accepted))
+            assertFalse(settings.isModified())
+
+            host.clickSwatch(AYU_ACCENT_PRESETS[1].hex)
+            assertTrue(settings.isModified())
+            invoke(settings::cancel)
+            assertFalse(settings.isModified())
+            assertEquals(chosen, previewHex(host))
+
+            host.clickSwatch(AYU_ACCENT_PRESETS[1].hex)
+            invoke(settings::reset)
+            assertFalse(settings.isModified())
+            assertEquals(accepted.currents, fixture.stored().currents)
+        } finally {
+            settings.disposeUIResources()
+        }
+    }
 
     fun resumeAcceptedCleanup() =
         exercise { fixture, host ->
