@@ -17,7 +17,6 @@ import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.font.FontCatalog
 import dev.ayuislands.font.FontInstallConsent
-import dev.ayuislands.font.FontInstaller
 import dev.ayuislands.font.FontPreset
 import dev.ayuislands.font.FontPresetApplicator
 import dev.ayuislands.font.FontSettings
@@ -59,7 +58,7 @@ import javax.swing.event.AncestorListener
 internal class PremiumOnboardingPanel(
     private val project: Project,
     private val virtualFile: VirtualFile,
-    private val fontSelection: OnboardingFontSelection = OnboardingFontSelection.legacy(project),
+    private val fontActions: OnboardingFontActions = OnboardingFontActions.legacy(project),
 ) : JPanel(BorderLayout()) {
     private var activeGlowColor: Color? = null
     private var activeGlowWidth: Int = 0
@@ -477,7 +476,7 @@ internal class PremiumOnboardingPanel(
         // is never passed in here. requirePreset encodes that invariant in the
         // type and fails fast if someone ever adds CUSTOM to the curated list.
         val entry = FontCatalog.requirePreset(preset)
-        val installed = fontSelection.isInstalled(preset)
+        val installed = fontActions.isInstalled(preset)
         val installing = installingFonts.contains(preset)
         val tint = FONT_CARD_TINT
 
@@ -572,8 +571,8 @@ internal class PremiumOnboardingPanel(
     private fun handleFontCardClick(preset: FontPreset) {
         if (preset in installingFonts) return
         val entry = FontCatalog.requirePreset(preset)
-        if (fontSelection.isInstalled(preset)) {
-            fontSelection.select(preset)
+        if (fontActions.isInstalled(preset)) {
+            fontActions.select(preset)
             return
         }
         if (!LicenseChecker.isLicensedOrGrace()) {
@@ -584,7 +583,7 @@ internal class PremiumOnboardingPanel(
         installingFonts.add(preset)
         refreshFontRow()
         try {
-            FontInstaller.install(entry, consent, project) {
+            fontActions.install(entry, consent) {
                 installingFonts.remove(preset)
                 ApplicationManager.getApplication().invokeLater {
                     if (!project.isDisposed) refreshFontRow()

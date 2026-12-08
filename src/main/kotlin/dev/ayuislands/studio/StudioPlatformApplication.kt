@@ -18,7 +18,7 @@ import dev.ayuislands.font.FontCatalog
 import dev.ayuislands.font.FontInstaller
 import dev.ayuislands.font.FontPreset
 import dev.ayuislands.licensing.LicenseEntitlement
-import dev.ayuislands.onboarding.OnboardingFontSelection
+import dev.ayuislands.onboarding.OnboardingFontActions
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.settings.SettingsOpenContextSource
@@ -260,13 +260,12 @@ internal class StudioPlatformApplication(
     private suspend fun observeOpeningTarget(project: Project?): TargetObservation? =
         if (project == null) targets.observe(StudioTarget.Global) else targets.observeProjectInstance(project)
 
-    fun onboardingFontSelection(
+    fun onboardingFontActions(
         project: Project?,
         scope: CoroutineScope,
-    ): OnboardingFontSelection =
-        OnboardingFontSelection(
-            isInstalled = { preset -> studio.confirmedDocument()?.hasInstalledFont(preset) == true },
-            select = { preset ->
+    ): OnboardingFontActions {
+        val select: (FontPreset) -> Unit =
+            { preset ->
                 val entry = FontCatalog.requirePreset(preset)
                 scope.launch(Dispatchers.EDT) {
                     val submission = selectOnboardingFont(project, preset)
@@ -283,8 +282,20 @@ internal class StudioPlatformApplication(
                             )
                     }
                 }
-            },
+            }
+        val install =
+            scope.studioFontInstaller(
+                record = { registration ->
+                    studio.submitWhenReady { it.fontInventory.recordRegistration(registration) }
+                },
+                selectAvailableFont = select,
+            )
+        return OnboardingFontActions(
+            isInstalled = { preset -> studio.confirmedDocument()?.hasInstalledFont(preset) == true },
+            select = select,
+            install = { entry, consent, complete -> install(entry, consent, project, complete) },
         )
+    }
 
     private suspend fun selectOnboardingFont(
         project: Project?,

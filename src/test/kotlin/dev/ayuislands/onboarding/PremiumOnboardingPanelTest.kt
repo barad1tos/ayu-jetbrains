@@ -62,14 +62,28 @@ class PremiumOnboardingPanelTest {
     }
 
     @Test
+    fun `legacy font card forwards the confirmed download to the installer`() {
+        val panel = createRenderedPanel(AyuIslandsState()) { true }
+        val entry = FontCatalog.requirePreset(FontPreset.AMBIENT)
+        val consent = mockk<FontInstallConsent.InstallConsent>()
+        every { FontInstallConsent.confirmInstall(entry, any(), compact = false) } returns consent
+        every { FontInstaller.install(entry, consent, any(), any()) } just Runs
+
+        clickMapleMonoCard(panel)
+
+        verify(exactly = 1) { FontInstaller.install(entry, consent, any(), any()) }
+    }
+
+    @Test
     fun `installed font card uses the supplied selection without requesting a license`() {
         val selected = mutableListOf<FontPreset>()
-        val selection =
-            OnboardingFontSelection(
+        val actions =
+            OnboardingFontActions(
                 isInstalled = { it == FontPreset.AMBIENT },
                 select = { selected.add(it) },
+                install = { _, _, _ -> error("Installed font must not be downloaded") },
             )
-        val panel = createRenderedPanel(AyuIslandsState(), selection) { false }
+        val panel = createRenderedPanel(AyuIslandsState(), actions) { false }
 
         clickMapleMonoCard(panel)
 
@@ -81,7 +95,7 @@ class PremiumOnboardingPanelTest {
 
     private fun createRenderedPanel(
         state: AyuIslandsState,
-        selection: OnboardingFontSelection? = null,
+        actions: OnboardingFontActions? = null,
         licensed: () -> Boolean,
     ): PremiumOnboardingPanel {
         mockkObject(AyuVariant.Companion)
@@ -98,33 +112,37 @@ class PremiumOnboardingPanelTest {
         every { settings.state } returns state
         val project = mockk<Project>(relaxed = true)
         every { project.isDisposed } returns false
-        lateinit var panel: PremiumOnboardingPanel
-        SwingUtilities.invokeAndWait {
-            val file = mockk<VirtualFile>(relaxed = true)
-            panel = PremiumOnboardingPanel(project, file, selection ?: OnboardingFontSelection.legacy(project))
-            panel.ancestorListeners.forEach {
-                it.ancestorAdded(AncestorEvent(panel, AncestorEvent.ANCESTOR_ADDED, panel, panel))
-            }
-        }
-        SwingUtilities.invokeAndWait {}
-        return panel
+        return renderPremiumOnboarding(project, actions ?: OnboardingFontActions.legacy(project))
     }
-
-    private fun clickMapleMonoCard(panel: PremiumOnboardingPanel) {
-        SwingUtilities.invokeAndWait {
-            val fontCard =
-                panel
-                    .descendants()
-                    .filterIsInstance<JPanel>()
-                    .first { it.toolTipText?.contains("Maple Mono") == true }
-            val event = MouseEvent(fontCard, MouseEvent.MOUSE_CLICKED, 0L, 0, 1, 1, 1, false)
-            fontCard.mouseListeners.forEach { it.mouseClicked(event) }
-        }
-    }
-
-    private fun java.awt.Container.descendants(): Sequence<java.awt.Component> =
-        components.asSequence().flatMap { component ->
-            sequenceOf(component) +
-                if (component is java.awt.Container) component.descendants() else emptySequence()
-        }
 }
+
+internal fun renderPremiumOnboarding(
+    project: Project,
+    actions: OnboardingFontActions,
+): PremiumOnboardingPanel {
+    lateinit var panel: PremiumOnboardingPanel
+    SwingUtilities.invokeAndWait {
+        val file = mockk<VirtualFile>(relaxed = true)
+        panel = PremiumOnboardingPanel(project, file, actions)
+        panel.ancestorListeners.forEach {
+            it.ancestorAdded(AncestorEvent(panel, AncestorEvent.ANCESTOR_ADDED, panel, panel))
+        }
+    }
+    SwingUtilities.invokeAndWait {}
+    return panel
+}
+
+internal fun clickMapleMonoCard(panel: PremiumOnboardingPanel) {
+    SwingUtilities.invokeAndWait {
+        val fontCard =
+            panel.descendants().filterIsInstance<JPanel>().first { it.toolTipText?.contains("Maple Mono") == true }
+        val event = MouseEvent(fontCard, MouseEvent.MOUSE_CLICKED, 0L, 0, 1, 1, 1, false)
+        fontCard.mouseListeners.forEach { it.mouseClicked(event) }
+    }
+}
+
+private fun java.awt.Container.descendants(): Sequence<java.awt.Component> =
+    components.asSequence().flatMap { component ->
+        sequenceOf(component) +
+            if (component is java.awt.Container) component.descendants() else emptySequence()
+    }

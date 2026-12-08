@@ -42,6 +42,9 @@ import dev.ayuislands.font.FontSurface
 import dev.ayuislands.font.captureFontRemoval
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.onboarding.OnboardingFontActions
+import dev.ayuislands.onboarding.clickMapleMonoCard
+import dev.ayuislands.onboarding.renderPremiumOnboarding
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
@@ -192,33 +195,48 @@ class FontFieldWritesTest {
 
     @Test
     fun onboardingSelectionRecordsOwnershipWithoutAcceptingTheDraft() =
-        verifyOnboardingSelection(FontOwnershipStatus.ONE_SHOT)
+        verifyOnboardingFont(FontOwnershipStatus.ONE_SHOT)
 
     @Test
     fun onboardingSelectionUsesTheRecordedAliasAndKeepsTheManagedPresetChoice() =
-        verifyOnboardingSelection(FontOwnershipStatus.OWNED, family = "Maple Mono NF")
+        verifyOnboardingFont(FontOwnershipStatus.OWNED, family = "Maple Mono NF")
 
     @Test
-    fun onboardingSelectionRestoresTheEditorWhenAcceptanceFails() = verifyOnboardingSelection(null)
+    fun onboardingSelectionRestoresTheEditorWhenAcceptanceFails() = verifyOnboardingFont(null)
 
-    private fun verifyOnboardingSelection(
+    @Test
+    fun onboardingInstallRecordsTheFontAndAppliesTheAvailableFamily() =
+        verifyOnboardingFont(FontOwnershipStatus.ONE_SHOT, install = OnboardingInstall.AVAILABLE)
+
+    @Test
+    fun onboardingInstallRecordsTheFontWithoutApplyingUntilItIsAvailable() =
+        verifyOnboardingFont(null, install = OnboardingInstall.RESTART_REQUIRED)
+
+    private enum class OnboardingInstall {
+        AVAILABLE,
+        RESTART_REQUIRED,
+    }
+
+    private fun verifyOnboardingFont(
         expectedStatus: FontOwnershipStatus?,
         family: String = FontPreset.AMBIENT.fontFamily,
+        install: OnboardingInstall? = null,
     ) {
         withFontCensus { environment ->
             val preset = FontPreset.AMBIENT
-            val shouldCommit = expectedStatus != null
-            every { environment.availableFontFamilyNames } returns arrayOf(family)
+            val shouldCommit = expectedStatus != null || install != null
+            val availableFamilies =
+                if (install == OnboardingInstall.RESTART_REQUIRED) arrayOf("Monospaced") else arrayOf(family)
+            every { environment.availableFontFamilyNames } returns availableFamilies
             runBlocking {
                 val config = directory.newFolder().toPath()
                 val path = config.resolve("ayu-islands/studio")
-                val inventory =
-                    recordInstalledFont(
-                        catalogTestDocument(),
-                        preset,
-                        directory.newFile("onboarding.otf"),
-                        family = family,
-                    )
+                val file = directory.newFile("onboarding.otf")
+                val base = catalogTestDocument()
+                val installed = recordInstalledFont(base, preset, file, family = family)
+                val inventory = if (install == null) installed else base
+                val registration =
+                    install?.let { FontInstaller.Registration(family, listOf(file), it == OnboardingInstall.AVAILABLE) }
                 val current = inventory.currents.global
                 val managed = expectedStatus == FontOwnershipStatus.OWNED
                 val appearance =
@@ -264,10 +282,8 @@ class FontFieldWritesTest {
                                 val before = assertNotNull(ready.document)
                                 withTimeout(10.seconds) {
                                     coroutineScope {
-                                        val selection = platform.onboardingFontSelection(null, this)
-                                        assertTrue(selection.isInstalled(preset))
-                                        assertFalse(selection.isInstalled(FontPreset.WHISPER))
-                                        selection.select(preset)
+                                        val actions = platform.onboardingFontActions(null, this)
+                                        useOnboardingFont(actions, preset, registration)
                                     }
                                 }
                                 verify(exactly = 0) { AyuIslandsSettings.getInstance() }
@@ -277,7 +293,7 @@ class FontFieldWritesTest {
                             }
                         withContext(Dispatchers.EDT) {
                             assertEquals(console, FontSurface.CONSOLE.captureExact(scheme))
-                            if (shouldCommit) {
+                            if (expectedStatus != null) {
                                 val editor = FontSurface.EDITOR.read(scheme)
                                 assertEquals(family, editor.families.first().name)
                                 val id = UUID.fromString(scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY))
@@ -296,7 +312,7 @@ class FontFieldWritesTest {
                         }
                         assertEquals(initial.currents, accepted.currents)
                         assertEquals(listOf(draft), accepted.sessions)
-                        assertEquals(initial.auxiliary.resources, accepted.auxiliary.resources)
+                        assertEquals(installed.auxiliary.resources, accepted.auxiliary.resources)
                         withContext(io) {
                             StudioAppearanceStore(openStudioFiles(path)).use { store ->
                                 assertEquals(StoreLoad.Ready(accepted), store.load())
@@ -309,6 +325,44 @@ class FontFieldWritesTest {
                     unmockkObject(AyuIslandsSettings.Companion)
                 }
             }
+        }
+    }
+
+    private fun useOnboardingFont(
+        actions: OnboardingFontActions,
+        preset: FontPreset,
+        registration: FontInstaller.Registration?,
+    ) {
+        assertFalse(actions.isInstalled(FontPreset.WHISPER))
+        if (registration == null) {
+            assertTrue(actions.isInstalled(preset))
+            actions.select(preset)
+            return
+        }
+        assertFalse(actions.isInstalled(preset))
+        val entry = FontCatalog.requirePreset(preset)
+        val project = mockk<Project>(relaxed = true)
+        val consent = mockk<FontInstallConsent.InstallConsent>()
+        mockkObject(AyuVariant.Companion, FontInstaller, FontInstallConsent, LicenseChecker)
+        try {
+            every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+            every { LicenseChecker.isLicensedOrGrace() } returns true
+            every { FontInstallConsent.confirmInstall(entry, project, compact = false) } returns consent
+            every { FontInstaller.installForInventory(entry, consent, null, any(), any()) } answers {
+                val record = arg<(FontInstaller.Registration, (Boolean) -> Unit) -> Unit>(3)
+                val complete = lastArg<(FontInstaller.InstallResult) -> Unit>()
+                record(registration) { saved ->
+                    assertTrue(saved)
+                    assertTrue(actions.isInstalled(entry.preset))
+                    complete(FontInstaller.InstallResult.Success(registration.family))
+                }
+            }
+            val panel = renderPremiumOnboarding(project, actions)
+            clickMapleMonoCard(panel)
+            verify(exactly = 1) { FontInstallConsent.confirmInstall(entry, project, compact = false) }
+            verify(exactly = 1) { FontInstaller.installForInventory(entry, consent, null, any(), any()) }
+        } finally {
+            unmockkObject(AyuVariant.Companion, FontInstaller, FontInstallConsent, LicenseChecker)
         }
     }
 
@@ -799,10 +853,12 @@ class FontFieldWritesTest {
     }
 
     private fun withFontCensus(verify: (GraphicsEnvironment) -> Unit) {
+        val localEnvironment = GraphicsEnvironment.getLocalGraphicsEnvironment()
         val environment = mockk<GraphicsEnvironment>()
         mockkStatic(GraphicsEnvironment::class)
         try {
             every { GraphicsEnvironment.getLocalGraphicsEnvironment() } returns environment
+            every { environment.createGraphics(any()) } answers { localEnvironment.createGraphics(firstArg()) }
             FontDetector.invalidateCache()
             verify(environment)
         } finally {
