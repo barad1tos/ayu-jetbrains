@@ -242,6 +242,29 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.settingsDialogLifecycle()
 
     @Test
+    fun `Settings keeps the project captured when the dialog opened`() =
+        StudioAccentSettingsScenarios.keepSettingsProject()
+
+    @Test
+    fun `Settings restores its project draft after focus moves away`() =
+        StudioAccentSettingsScenarios.restoreSettingsProjectDraft()
+
+    @Test
+    fun `Restore qualifies the opening project and generation`() {
+        val target = StudioTarget.Project(StudioProjectKey("/workspace/settings"))
+        val captured = TargetObservation(target, 1, TargetPresence.ACTIVE)
+        val inactive = captured.copy(presence = TargetPresence.INACTIVE)
+        val unavailable = captured.copy(presence = TargetPresence.UNAVAILABLE)
+        assertEquals(inactive, qualifyDraftRestoreTarget(captured, inactive))
+        assertEquals(unavailable, qualifyDraftRestoreTarget(captured, captured.copy(generation = 2)))
+        assertEquals(unavailable, qualifyDraftRestoreTarget(captured, captured.copy(target = StudioTarget.Global)))
+    }
+
+    @Test
+    fun `Restore stops if Settings becomes busy during target lookup`() =
+        StudioAccentSettingsScenarios.stopRestoreWhenTargetLookupIsPending()
+
+    @Test
     fun `Settings reports modal cancellation and unconfirmed discard without undoing an accepted change`() =
         StudioAccentSettingsScenarios.settingsDialogCancellation()
 
@@ -253,9 +276,13 @@ class StudioAccentSettingsFlowTest {
                 Submission.NoChanges to null,
                 Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED) to
                     "Ayu Islands Pro is required for the selected changes.",
+                Submission.Blocked(AcceptanceBlock.ACTIVATE_TARGET) to
+                    "Return to the IDE window where you opened Settings, then retry Apply.",
                 Submission.Blocked(AcceptanceBlock.TARGET_REPLACED) to
-                    "Settings changed while you were editing. Review and retry Apply.",
+                    "The project changed while Settings was open. Reopen Settings to continue.",
                 Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE) to
+                    "The original project is unavailable. Reopen Settings to continue.",
+                Submission.Blocked(AcceptanceBlock.INVALID_REQUEST) to
                     "Changes could not be applied. Review your settings and try again.",
                 Submission.Review(StudioList(listOf(AcceptanceReview.LiveSession("settings-session")))) to
                     "Review your pending changes to finish applying them.",
@@ -478,7 +505,7 @@ internal object StudioAccentSettingsScenarios {
                 accentElements = StudioElementContext(isIslandsUi = { true }, blockedElements = { emptyMap() }),
             )
         val expanded = !StudioDisclosure.SYSTEM.expanded(before.auxiliary.ui)
-        applicationHost(ready, bindings).use { host ->
+        applicationHost(ready, bindings, target).use { host ->
             host.toggleDisclosure("System")
             withTimeout(5.seconds) {
                 while (StudioDisclosure.SYSTEM.expanded(assertNotNull(ready.document).auxiliary.ui) != expanded) yield()
@@ -494,7 +521,7 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(SessionAvailability.RETIRED, records.getValue(live.id).availability)
         }
 
-        applicationHost(ready, bindings).use { reopened ->
+        applicationHost(ready, bindings, target).use { reopened ->
             assertEquals(expanded, reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
             assertFalse(reopened.isModified)
         }
@@ -504,10 +531,12 @@ internal object StudioAccentSettingsScenarios {
     private fun applicationHost(
         ready: StudioApplicationState.Ready,
         bindings: StudioSettingsBindings,
+        target: TargetObservation,
     ): StudioSettingsHost =
         StudioSettingsHost(
             assertNotNull(ready.document),
             AyuVariant.MIRAGE,
+            target,
             ready.coordinator,
             bindings,
             createAccentSection = { editAccent, revealSystemRule ->
@@ -583,7 +612,7 @@ internal object StudioAccentSettingsScenarios {
 
             statusBar.doClick()
             fixture.appearanceLicensed = false
-            val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
+            val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
             assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
             assertFalse(master.isEnabled)
             assertFalse(statusBar.isEnabled)
@@ -769,7 +798,7 @@ internal object StudioAccentSettingsScenarios {
                 val intended = !button.isSelected
                 button.doClick()
                 fixture.appearanceLicensed = false
-                val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
+                val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
                 assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
                 assertEquals(before, fixture.stored())
                 assertTrue(host.isModified)
@@ -843,7 +872,7 @@ internal object StudioAccentSettingsScenarios {
                 control.doClick()
                 val intended = control.isSelected
                 fixture.appearanceLicensed = false
-                val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
+                val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
                 assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
                 assertEquals(before, fixture.stored())
                 assertTrue(host.isModified)
@@ -1000,7 +1029,7 @@ internal object StudioAccentSettingsScenarios {
             dimComments.doClick()
             assertTrue(host.isModified)
             fixture.appearanceLicensed = false
-            val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID(), GENERATION))
+            val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
             assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
             assertEquals(before, fixture.stored())
             assertEquals(!initial, dimComments.isSelected)
@@ -1169,7 +1198,7 @@ internal object StudioAccentSettingsScenarios {
                     }
                 val applied =
                     try {
-                        assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                        assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                         assertEquals(before.catalog, fixture.stored().catalog)
                         assertEquals(before.currents, fixture.stored().currents)
                         assertTrue(host.isModified)
@@ -1231,7 +1260,7 @@ internal object StudioAccentSettingsScenarios {
                         1
                     }
                 try {
-                    assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                    assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                 } finally {
                     TestDialogManager.setTestDialog(previous)
                 }
@@ -1262,14 +1291,14 @@ internal object StudioAccentSettingsScenarios {
                 host.clickSwatch(editedColor)
                 picker.selectedIndex = 0
 
-                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                 assertEquals(listOf(factory), rows.map(HiddenDraftRow::name))
                 assertNull(rows.single().update)
                 assertEquals(0, picker.selectedIndex)
                 assertEquals(before.currents, fixture.stored().currents)
 
                 choice = HiddenDraftAction.EDIT
-                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                 assertEquals(1, picker.selectedIndex)
                 assertEquals(editedColor, previewHex(host))
                 assertEquals(before.currents, fixture.stored().currents)
@@ -1283,9 +1312,9 @@ internal object StudioAccentSettingsScenarios {
                         confirmation
                     }
                 try {
-                    assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                    assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                     confirmation = Messages.YES
-                    assertIs<Submission.NoChanges>(host.apply(UUID.randomUUID(), GENERATION))
+                    assertIs<Submission.NoChanges>(host.apply(UUID.randomUUID()))
                 } finally {
                     TestDialogManager.setTestDialog(previous)
                 }
@@ -1326,7 +1355,7 @@ internal object StudioAccentSettingsScenarios {
                     assertEquals(customId, rows.last().update)
                     chooseHiddenDraft(parent, rows, 1, HiddenDraftAction.UPDATE)
                 }
-                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                 assertEquals(before.catalog, fixture.stored().catalog)
                 assertEquals(before.currents, fixture.stored().currents)
 
@@ -1375,14 +1404,14 @@ internal object StudioAccentSettingsScenarios {
                         if (!dialog.isDisposed) dialog.close(DialogWrapper.CANCEL_EXIT_CODE)
                     }
                 }
-                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                 val pending = fixture.stored()
                 assertEquals(before.catalog, pending.catalog)
                 val work = pending.sessions.single().work
                 assertTrue(work.catalog.isEmpty())
                 assertTrue(work.drafts.any { draft -> draft.tracking.reapply.isNotEmpty() })
                 action = HiddenDraftAction.EDIT
-                assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                 assertEquals(0, picker.selectedIndex)
                 assertTrue(host.isModified)
 
@@ -1434,7 +1463,7 @@ internal object StudioAccentSettingsScenarios {
                     }
                 val applied =
                     try {
-                        assertIs<Submission.Review>(host.apply(UUID.randomUUID(), GENERATION))
+                        assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                         val pending = fixture.stored()
                         assertEquals(before.catalog, pending.catalog)
                         assertEquals(before.currents, pending.currents)
@@ -1529,6 +1558,92 @@ internal object StudioAccentSettingsScenarios {
                 val applied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
                 assertEquals(editedColor, currentAccent(applied))
                 assertEquals(applied, fixture.reopen())
+            }
+        }
+
+    fun restoreSettingsProjectDraft() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val target = StudioTarget.Project(StudioProjectKey("/workspace/settings-recovery"))
+            val initialAccent = AYU_ACCENT_PRESETS.first().hex
+            val current = fixture.saveProjectAppearance(initialAccent, target.key)
+            val draftAccent = AYU_ACCENT_PRESETS[1].hex
+            val projectDraft = fixture.saveRecoverableDraft(draftAccent, baseline = current, target = target)
+            val saved = fixture.saveRecoverableDraft(draftAccent, id = "global-draft", baseline = projectDraft)
+            fixture.observedTarget = target
+            fixture.readDraftTarget = { requested ->
+                assertEquals(target, requested)
+                TargetObservation(requested, GENERATION, TargetPresence.INACTIVE)
+            }
+            fixture.host(saved).use { host ->
+                assertEquals(initialAccent, previewHex(host))
+                fixture.observedTarget = StudioTarget.Global
+                val restore = assertIs<JMenu>(host.profileAction("Restore saved draft"))
+                assertEquals(1, restore.itemCount)
+                host.restoreAndPreview(restore.getItem(0), draftAccent)
+                assertTrue(host.isModified)
+                val restored = fixture.stored()
+                assertEquals(saved.currents, restored.currents)
+                assertEquals(target, restored.sessions.single { it.availability == SessionAvailability.LIVE }.target)
+            }
+        }
+
+    fun keepDraftForReplacedProject(key: StudioProjectKey) =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val target = StudioTarget.Project(key)
+            val initialAccent = AYU_ACCENT_PRESETS.first().hex
+            val current = fixture.saveProjectAppearance(initialAccent, target.key)
+            val saved = fixture.saveRecoverableDraft(AYU_ACCENT_PRESETS[1].hex, baseline = current, target = target)
+            fixture.observedTarget = target
+            fixture.readDraftTarget = { requested ->
+                TargetObservation(requested, fixture.observedTargetGeneration, TargetPresence.ACTIVE)
+            }
+            fixture.host(saved).use { host ->
+                fixture.observedTargetGeneration++
+                val restore = assertIs<JMenu>(host.profileAction("Restore saved draft"))
+                assertEquals("Could not restore the saved draft. Try again.", restoreError(restore.getItem(0)))
+                assertEquals(saved, fixture.stored())
+                assertTrue(restore.isVisible)
+                assertFalse(host.isModified)
+                assertEquals(initialAccent, previewHex(host))
+            }
+        }
+
+    fun stopRestoreWhenTargetLookupIsPending() =
+        exercise { fixture, initialHost ->
+            initialHost.close()
+            val saved = fixture.saveRecoverableDraft(AYU_ACCENT_PRESETS.first().hex)
+            val target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE)
+            val lookupStarted = CompletableDeferred<Unit>()
+            val currentTarget = CompletableDeferred<TargetObservation>()
+            val attachCalled = CompletableDeferred<Unit>()
+            val binding =
+                StudioDraftRecoveryBinding(
+                    scope = CoroutineScope(edt),
+                    observeTarget = {
+                        lookupStarted.complete(Unit)
+                        currentTarget.await()
+                    },
+                    restore = { _, _ -> error("The test checks the restore action before issuing a store request") },
+                    discard = { _, _ -> error("Discard was not requested") },
+                )
+            StudioDraftRecoveryControls(binding, target, retire = { error("Discard was not requested") }) {
+                attachCalled.complete(Unit)
+                false
+            }.use { controls ->
+                controls.render(saved, emptySet(), isEnabled = true)
+                controls
+                    .menus
+                    .first()
+                    .getItem(0)
+                    .doClick()
+                withTimeout(5.seconds) { lookupStarted.await() }
+                controls.render(saved, emptySet(), isEnabled = false)
+                currentTarget.complete(target)
+                yield()
+                assertFalse(attachCalled.isCompleted)
+                assertEquals(saved, fixture.stored())
             }
         }
 
@@ -2304,7 +2419,7 @@ internal object StudioAccentSettingsScenarios {
             licensed = false
             assertEquals(
                 Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED),
-                host.apply(UUID.randomUUID(), GENERATION),
+                host.apply(UUID.randomUUID()),
             )
             assertEquals(disclosed, fixture.stored())
             assertTrue(host.isModified)
@@ -2336,7 +2451,7 @@ internal object StudioAccentSettingsScenarios {
             licensed = false
             assertEquals(
                 Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED),
-                host.apply(UUID.randomUUID(), GENERATION),
+                host.apply(UUID.randomUUID()),
             )
             assertEquals(disclosed, fixture.stored())
             licensed = true
@@ -2359,6 +2474,25 @@ internal object StudioAccentSettingsScenarios {
             }
             fixture.host(fixture.reopen(), overrideContext = context).use { reopened ->
                 assertFalse(reopened.button(label).isSelected)
+            }
+        }
+
+    fun pinGlobalAccentFromProjectSettings(project: Project) =
+        exercise { fixture, _ ->
+            val key = checkNotNull(AccentResolver.projectKey(project))
+            val target = StudioTarget.Project(StudioProjectKey(key))
+            val projectAccent = AYU_ACCENT_PRESETS.first().hex
+            val accepted = fixture.saveProjectAppearance(projectAccent, target.key)
+            val overrides = StudioOverrideContext(project, isLicensed = { true })
+            fixture.observedTarget = target
+            fixture.host(accepted, overrideContext = overrides).use { host ->
+                assertEquals(projectAccent, previewHex(host))
+                host.toggleDisclosure("Overrides")
+                host.pinAction("Pin Current Project")
+                val projects = host.visiblePinTable()
+                val pinned = projects.projectKeys().indexOf(key)
+                assertTrue(pinned >= 0)
+                assertEquals(MIGRATED_ACCENT, projects.getValueAt(pinned, 0))
             }
         }
 
@@ -2976,7 +3110,7 @@ internal object StudioAccentSettingsScenarios {
 
             original.clickSwatch(MIGRATED_ACCENT)
             assertEquals(MIGRATED_ACCENT, previewHex(original))
-            val reviewed = assertIs<Submission.Review>(original.apply(UUID.randomUUID(), GENERATION))
+            val reviewed = assertIs<Submission.Review>(original.apply(UUID.randomUUID()))
             val conflict = assertIs<AcceptanceReview.Field>(reviewed.items.single()).conflict
             assertEquals(FieldAddress(LegacyFieldKey(LegacyStore.SETTINGS, "mirageAccent")), conflict.address)
             assertEquals(FieldValue.Present(RawValue.Text(coral)), conflict.latest)
@@ -3018,7 +3152,7 @@ internal object StudioAccentSettingsScenarios {
                         }
                     }
 
-                    assertIs<Submission.Review>(original.apply(UUID.randomUUID(), GENERATION))
+                    assertIs<Submission.Review>(original.apply(UUID.randomUUID()))
                     assertTrue(opened)
                     assertTrue(original.isModified)
                     assertEquals(latest.currents, fixture.stored().currents)
@@ -3334,19 +3468,66 @@ internal object StudioAccentSettingsScenarios {
 
     fun nativeDialogApplyAndCancel() =
         exercise { fixture, host ->
-            val target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE)
-            val settings = StudioNativeSettings(createHost = { host }, observeTarget = { target })
+            val settings = StudioNativeSettings(createHost = { host })
             verifyDialogLifecycle(fixture, host, settings) { action -> action() }
+        }
+
+    fun keepSettingsProject(key: StudioProjectKey = StudioProjectKey("/workspace/settings")) =
+        exercise { fixture, _ ->
+            val target = StudioTarget.Project(key)
+            val openingAccent = AYU_ACCENT_PRESETS.first().hex
+            val document = fixture.saveProjectAppearance(openingAccent, target.key)
+            fixture.observedTarget = target
+            fixture.host(document).use { settings ->
+                assertEquals(openingAccent, previewHex(settings))
+                val chosen = AYU_ACCENT_PRESETS[1].hex
+                settings.clickSwatch(chosen)
+                settings.schemeSyncButton().doClick()
+                fixture.observedTargetPresence = TargetPresence.INACTIVE
+                assertEquals(
+                    Submission.Blocked(AcceptanceBlock.ACTIVATE_TARGET),
+                    settings.apply(UUID.randomUUID()),
+                )
+                val whileInactive = fixture.stored()
+                assertEquals(document.currents, whileInactive.currents)
+                assertEquals(document.shared, whileInactive.shared)
+                assertEquals(chosen, previewHex(settings))
+
+                fixture.observedTargetPresence = TargetPresence.ACTIVE
+                val accepted = assertIs<ApplySettlement.Accepted>(settings.applyDraft().settlement).document
+                assertEquals(chosen, currentAccent(accepted, target))
+                assertEquals(document.currents.global, accepted.currents.global)
+
+                val visibleAccent = UIManager.get(AccentUiKeys.TAB_UNDERLINE)
+                fixture.observedTargetPresence = TargetPresence.INACTIVE
+                settings.clickSwatch(openingAccent)
+                val projectOnly = assertIs<ApplySettlement.Accepted>(settings.applyDraft().settlement).document
+                assertEquals(openingAccent, currentAccent(projectOnly, target))
+                assertEquals(accepted.currents.global, projectOnly.currents.global)
+                assertEquals(accepted.shared, projectOnly.shared)
+                assertSame(visibleAccent, UIManager.get(AccentUiKeys.TAB_UNDERLINE))
+
+                fixture.observedTargetPresence = TargetPresence.ACTIVE
+                settings.clickSwatch(chosen)
+                fixture.observedTargetGeneration++
+                assertEquals(
+                    Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
+                    settings.apply(UUID.randomUUID()),
+                )
+                val whileReplaced = fixture.stored()
+                assertEquals(projectOnly.currents, whileReplaced.currents)
+                assertEquals(projectOnly.shared, whileReplaced.shared)
+                assertEquals(chosen, previewHex(settings))
+                assertTrue(settings.isModified)
+            }
         }
 
     fun settingsDialogLifecycle() =
         exercise { fixture, host ->
-            val target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE)
             var created = 0
             val settings =
                 StudioNativeSettings(
                     createHost = { host.also { created++ } },
-                    observeTarget = { target },
                     modal = TestModal(),
                 )
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { caller ->
@@ -3357,13 +3538,11 @@ internal object StudioAccentSettingsScenarios {
 
     fun settingsDialogCancellation() =
         exercise { fixture, host ->
-            val target = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE)
             val modal = TestModal()
             var discardWarnings = 0
             val settings =
                 StudioNativeSettings(
                     createHost = { host },
-                    observeTarget = { target },
                     reportDiscardFailure = { discardWarnings++ },
                     modal = modal,
                 )
@@ -3671,6 +3850,8 @@ internal object StudioAccentSettingsScenarios {
         var observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() }
         var observedTarget: StudioTarget = StudioTarget.Global
         var observedTargetGeneration = GENERATION
+        var observedTargetPresence = TargetPresence.ACTIVE
+        var readDraftTarget: suspend (StudioTarget) -> TargetObservation = { observeTarget() }
         var fontAvailability: FontAvailability? = null
         var enteredProfileName: String? = null
         var hiddenDraftPrompt: HiddenDraftPrompt? = null
@@ -3684,6 +3865,9 @@ internal object StudioAccentSettingsScenarios {
         }
 
         private var settingsCoordinator = coordinator()
+
+        private fun observeTarget() =
+            TargetObservation(observedTarget, observedTargetGeneration, observedTargetPresence)
 
         private fun coordinator(
             rotation: RotationAvailabilityObservation? = null,
@@ -3706,7 +3890,7 @@ internal object StudioAccentSettingsScenarios {
                         ApplyContext(
                             AcceptanceObservation(
                                 AuthorityStatus.READY,
-                                TargetObservation(observedTarget, observedTargetGeneration, TargetPresence.ACTIVE),
+                                observeTarget(),
                             ),
                             StudioList(emptyList()),
                         ),
@@ -4016,6 +4200,7 @@ internal object StudioAccentSettingsScenarios {
             StudioSettingsHost(
                 document,
                 AyuVariant.MIRAGE,
+                observeTarget(),
                 if (observeRotation) coordinator(rotationAvailability) else settingsCoordinator,
                 StudioSettingsBindings(
                     retireDraft = { id ->
@@ -4044,9 +4229,7 @@ internal object StudioAccentSettingsScenarios {
                     draftRecovery =
                         StudioDraftRecoveryBinding(
                             scope = CoroutineScope(edt),
-                            observeTarget = {
-                                TargetObservation(observedTarget, observedTargetGeneration, TargetPresence.ACTIVE)
-                            },
+                            observeTarget = readDraftTarget,
                             restore = { request, attached -> write { drafts.restoreWithReadback(request, attached) } },
                             discard = { request, attached -> write { drafts.discardWithReadback(request, attached) } },
                         ),
@@ -4072,9 +4255,12 @@ internal object StudioAccentSettingsScenarios {
         suspend fun saveRecoverableDraft(
             color: String,
             id: String = "session",
+            baseline: StudioDocument = document,
+            target: StudioTarget = StudioTarget.Global,
         ): StudioDocument =
             write {
-                val session = journalRecord(document).copy(id = id)
+                val session =
+                    assertNotNull(StudioSessionRecords.current(baseline, target, id, DraftId("journal-draft")))
                 val draft = session.work.drafts.single()
                 val selected = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, AccentHex.unsafeOf(color))
                 val saved =
@@ -4147,8 +4333,13 @@ internal object StudioAccentSettingsScenarios {
         </component></application>
         """.trimIndent()
 
-    private fun currentAccent(document: StudioDocument): String =
-        StudioAccentEditing.sample(document.currents.global.appearance, AyuVariant.MIRAGE).value
+    private fun currentAccent(
+        document: StudioDocument,
+        target: StudioTarget = StudioTarget.Global,
+    ): String {
+        val current = assertNotNull(StudioTargets.current(document, target))
+        return StudioAccentEditing.sample(current.appearance, AyuVariant.MIRAGE).value
+    }
 
     private fun accentInput(
         document: StudioDocument,
@@ -4185,7 +4376,7 @@ internal object StudioAccentSettingsScenarios {
     }
 
     private suspend fun StudioSettingsHost.applyDraft(): ApplyExecution {
-        val result = apply(UUID.randomUUID(), GENERATION)
+        val result = apply(UUID.randomUUID())
         val reason = (result as? Submission.Blocked)?.reason?.name
         return assertIs<Submission.Admitted<ApplyExecution>>(result, reason).result
     }

@@ -32,14 +32,14 @@ internal class StudioProfilePresentation(
     private val work: SessionWork,
     private val currentDraft: DraftId,
     private val restoredDrafts: Set<DraftId>,
+    private val activeProfile: ProfileId?,
 ) {
     fun view(
         preview: PreviewMode,
         isEditable: Boolean,
         isBusy: Boolean,
     ): StudioProfileView {
-        val current = document.currents.global
-        val currentName = document.catalog.singleOrNull { it.id == current.source?.id }?.name ?: "Current appearance"
+        val currentName = document.catalog.singleOrNull { it.id == activeProfile }?.name ?: "Current appearance"
         val intents = work.catalog.groupBy(CatalogIntent::profileId)
         val profiles =
             availableProfiles(document, work).map { definition ->
@@ -65,7 +65,7 @@ internal class StudioProfilePresentation(
                     ),
                 )
                 profiles.mapTo(this) {
-                    it.row(names.getValue(it.displayName) > 1, it.definition.id == current.source?.id, isEditable)
+                    it.row(names.getValue(it.displayName) > 1, it.definition.id == activeProfile, isEditable)
                 }
                 detached.mapTo(this) { draft ->
                     val name = draft.sourceName ?: "Draft without a saved profile"

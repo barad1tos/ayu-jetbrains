@@ -1,6 +1,8 @@
 package dev.ayuislands.integration
 
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import dev.ayuislands.accent.AccentResolver
+import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.ui.StudioAccentSettingsScenarios
 
 class StudioSettingsHostTest : BasePlatformTestCase() {
@@ -13,7 +15,15 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testNativeDialogApplyAndCancelPreserveAcceptedAppearance() =
         StudioAccentSettingsScenarios.nativeDialogApplyAndCancel()
 
+    fun testSettingsUsesTheProjectCapturedAtOpen() {
+        val key = StudioProjectKey(checkNotNull(AccentResolver.projectKey(project)))
+        StudioAccentSettingsScenarios.keepSettingsProject(key)
+    }
+
     fun testNativeOverridePinsDraftAndApply() = StudioAccentSettingsScenarios.editOverridePins(project)
+
+    fun testPinFromProjectSettingsKeepsTheGlobalAccent() =
+        StudioAccentSettingsScenarios.pinGlobalAccentFromProjectSettings(project)
 
     fun testProjectIconAccentFollowsTheSettingsDraft() = StudioAccentSettingsScenarios.editProjectIconAccent(project)
 
@@ -74,6 +84,11 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
     fun testRemovingBrowsedProfileDoesNotActivateIt() = StudioAccentSettingsScenarios.removeBrowsedProfile()
 
     fun testRestoringSavedDraftLeavesCurrentUntilApply() = StudioAccentSettingsScenarios.restoreSavedDraft()
+
+    fun testRestoreKeepsTheDraftWhenTheProjectWasReplaced() {
+        val key = StudioProjectKey(checkNotNull(AccentResolver.projectKey(project)))
+        StudioAccentSettingsScenarios.keepDraftForReplacedProject(key)
+    }
 
     fun testRestoredDraftDisappearsFromAnotherSettingsWindow() =
         StudioAccentSettingsScenarios.refreshStaleRecoveryMenu()

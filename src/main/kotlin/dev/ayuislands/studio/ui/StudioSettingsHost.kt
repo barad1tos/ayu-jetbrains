@@ -9,6 +9,7 @@ import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.settings.runCleanupSteps
 import dev.ayuislands.studio.model.AcceptanceBlock
+import dev.ayuislands.studio.model.AcceptedAppearance
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.CatalogCommand
@@ -51,6 +52,7 @@ import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioRotationEditing
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioSyntaxEditing
+import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
@@ -86,7 +88,7 @@ internal data class StudioSettingsBindings(
 /** Disclosure saves outlive an individual Settings window on the application EDT scope. */
 internal fun StudioSettingsPersistence.settingsBindings(
     scope: CoroutineScope,
-    observeTarget: () -> TargetObservation,
+    observeTarget: suspend (StudioTarget) -> TargetObservation,
 ): StudioSettingsBindings =
     StudioSettingsBindings(
         retireDraft = ::retireDraft,
@@ -98,10 +100,11 @@ internal fun StudioSettingsPersistence.settingsBindings(
         draftRecovery = StudioDraftRecoveryBinding(scope, observeTarget, ::restoreDraft, ::discardDraft),
     )
 
-/** Binds native Settings sections to one global draft and acceptance coordinator. */
+/** Binds native Settings sections to the target captured when the view opens. */
 internal class StudioSettingsHost(
     initial: StudioDocument,
     private val variant: AyuVariant,
+    private val capturedTarget: TargetObservation,
     private val coordinator: StudioApplyCoordinator,
     private val bindings: StudioSettingsBindings,
     createAccentSection: (replaceDraft: (DraftRecord) -> Unit, revealSystemRule: () -> Unit) -> StudioAccentSection,
@@ -109,6 +112,9 @@ internal class StudioSettingsHost(
     openCommunityLink: (StudioCommunityLink) -> Unit,
 ) : AutoCloseable {
     private var document = initial
+    private val acceptedAppearance: AcceptedAppearance
+        get() = checkNotNull(StudioTargets.current(document, capturedTarget.target))
+
     private var session = newSession()
         set(value) {
             field = value
@@ -132,6 +138,7 @@ internal class StudioSettingsHost(
         bindings.draftRecovery?.let { binding ->
             StudioDraftRecoveryControls(
                 binding,
+                capturedTarget,
                 retire = { request ->
                     if (!canManageSavedDrafts) {
                         false
@@ -339,7 +346,6 @@ internal class StudioSettingsHost(
 
     suspend fun apply(
         operation: UUID,
-        targetGeneration: Long,
         onSettlement: (UUID, ApplyExecution) -> Unit = { _, _ -> },
     ): Submission<ApplyExecution> =
         whileBusy {
@@ -350,7 +356,7 @@ internal class StudioSettingsHost(
                 if (retirement is DraftWriteResult.Failed) return@whileBusy Submission.FlushFailed(retirement.code)
             }
             reconcileCancellation(operation, onSettlement) {
-                val request = ApplyRequest(session, targetGeneration)
+                val request = ApplyRequest(session, capturedTarget.generation)
                 val result =
                     submitWithReview(
                         StudioReviewDialogs(
@@ -506,7 +512,7 @@ internal class StudioSettingsHost(
 
     private fun newSession() =
         requireNotNull(
-            StudioSessionRecords.current(document, StudioTarget.Global, UUID.randomUUID().toString(), newDraftId()),
+            StudioSessionRecords.current(document, capturedTarget.target, UUID.randomUUID().toString(), newDraftId()),
         )
 
     private fun replaceDraft(draft: DraftRecord) {
@@ -579,7 +585,7 @@ internal class StudioSettingsHost(
                 is StudioProfileChoice.Draft -> work.copy(selected = choice.id)
                 is StudioProfileChoice.Profile -> {
                     val definition = availableProfiles(document, work).single { it.id == choice.id }
-                    StudioDraftPolicy.select(work, definition, newDraftId(), document.currents.global)
+                    StudioDraftPolicy.select(work, definition, newDraftId(), acceptedAppearance)
                 }
             }
         update(selected)
@@ -594,10 +600,10 @@ internal class StudioSettingsHost(
     private fun render(target: StudioSettingsPanel = panel) {
         val work = session.work
         val selected = work.drafts.single { it.id == work.selected }
-        val accepted = document.currents.global
+        val accepted = acceptedAppearance
         val isEditable = canEdit
         resetAccent.isEnabled = isEditable
-        val retainedAccent = StudioAccentContinuationPolicy.retainedColor(document, StudioTarget.Global, variant)
+        val retainedAccent = StudioAccentContinuationPolicy.retainedColor(document, capturedTarget.target, variant)
         val acceptedPolicy = document.shared.systemAccentPolicy
         val draftPolicy = StudioAccentPolicy.draftPolicy(acceptedPolicy, work.shared)
         val accentView =
@@ -625,13 +631,14 @@ internal class StudioSettingsHost(
         overrides?.render(
             StudioOverrideView(
                 StudioMappingsSnapshot(document.shared.mappings, work.shared),
-                globalAccent(accepted.appearance, acceptedPolicy, variant),
+                globalAccent(document.currents.global.appearance, acceptedPolicy, variant),
                 globalAccent(selected.appearance, draftPolicy, variant),
                 themeSettings.projectIconAccent,
                 isEditable,
             ),
         )
-        val profilePresentation = StudioProfilePresentation(document, work, currentDraft, restoredDrafts)
+        val profilePresentation =
+            StudioProfilePresentation(document, work, currentDraft, restoredDrafts, accepted.source?.id)
         val profiles = profilePresentation.view(preview, isEditable, isBusy)
         val destination =
             selected.source?.let { source ->
@@ -641,7 +648,6 @@ internal class StudioSettingsHost(
         profileMenu.render(selected.id, destination, work.catalog, isEditable)
         recovery?.render(
             document,
-            session.target,
             coordinator.liveSettings.attachedIds(),
             canManageSavedDrafts,
         )

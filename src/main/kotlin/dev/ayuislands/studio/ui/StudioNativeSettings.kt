@@ -10,7 +10,6 @@ import com.intellij.platform.ide.progress.TaskCancellation
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.DraftWriteResult
-import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.Submission
@@ -23,7 +22,6 @@ import javax.swing.JComponent
 /** Wraps the Settings host with the native dialog's synchronous lifecycle. */
 internal class StudioNativeSettings(
     private val createHost: () -> StudioSettingsHost,
-    private val observeTarget: suspend () -> TargetObservation,
     private val reportDiscardFailure: () -> Unit = ::notifyDiscardFailure,
     private val modal: StudioSettingsModal = IdeSettingsModal,
 ) : UnnamedConfigurable {
@@ -43,7 +41,7 @@ internal class StudioNativeSettings(
             try {
                 modal.run(settings.panel, "Applying Ayu Islands", TaskCancellation.cancellable()) {
                     settings
-                        .apply(operation, observeTarget().generation) { id, execution ->
+                        .apply(operation) { id, execution ->
                             settlement = Submission.Retained(id, execution)
                         }.also { result = it }
                 }
@@ -122,7 +120,12 @@ internal fun studioSettingsApplyNotice(submission: Submission<ApplyExecution>): 
         is Submission.Blocked ->
             when (submission.reason) {
                 AcceptanceBlock.ENTITLEMENT_REQUIRED -> "Ayu Islands Pro is required for the selected changes."
-                AcceptanceBlock.TARGET_REPLACED -> "Settings changed while you were editing. Review and retry Apply."
+                AcceptanceBlock.ACTIVATE_TARGET ->
+                    "Return to the IDE window where you opened Settings, then retry Apply."
+                AcceptanceBlock.TARGET_REPLACED ->
+                    "The project changed while Settings was open. Reopen Settings to continue."
+                AcceptanceBlock.TARGET_UNAVAILABLE ->
+                    "The original project is unavailable. Reopen Settings to continue."
                 else -> "Changes could not be applied. Review your settings and try again."
             }
         is Submission.Review -> "Review your pending changes to finish applying them."
