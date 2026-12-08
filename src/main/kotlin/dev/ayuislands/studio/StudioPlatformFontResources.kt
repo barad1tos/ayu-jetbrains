@@ -16,6 +16,7 @@ import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.StudioFontInventoryStore
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.StudioFontCommand
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.ui.StudioCuratedFont
 import dev.ayuislands.studio.ui.StudioFontAvailability
@@ -59,8 +60,8 @@ internal fun createStudioPlatformFontContext(
                 read = { authority.fontSettings()?.managedFontRegistration(it) },
                 record = { removal, recorded ->
                     scope.confirmInventory(recorded) {
-                        val change = StudioNativeChange.FontRemoval(removal)
-                        val result = authority.coordinator.submitFontRemoval(change, UUID.randomUUID())
+                        val command = StudioFontCommand.Remove(StudioNativeChange.FontRemoval(removal))
+                        val result = authority.coordinator.submitFont(command, UUID.randomUUID())
                         val settlement = (result as? Submission.Admitted)?.result?.settlement
                         settlement is ApplySettlement.Accepted || settlement is ApplySettlement.AcceptedCleanupPending
                     }

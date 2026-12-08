@@ -23,6 +23,7 @@ import javax.swing.SwingUtilities
 import javax.swing.event.AncestorEvent
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 
 class PremiumOnboardingPanelTest {
     @AfterTest
@@ -60,8 +61,27 @@ class PremiumOnboardingPanelTest {
         }
     }
 
+    @Test
+    fun `installed font card uses the supplied selection without requesting a license`() {
+        val selected = mutableListOf<FontPreset>()
+        val selection =
+            OnboardingFontSelection(
+                isInstalled = { it == FontPreset.AMBIENT },
+                select = { selected.add(it) },
+            )
+        val panel = createRenderedPanel(AyuIslandsState(), selection) { false }
+
+        clickMapleMonoCard(panel)
+
+        assertEquals(listOf(FontPreset.AMBIENT), selected)
+        verify(exactly = 0) { FontInstaller.applyOnly(any(), any()) }
+        verify(exactly = 0) { LicenseChecker.requestLicense(any()) }
+        verify(exactly = 0) { FontInstallConsent.confirmInstall(any<FontCatalog.Entry>(), any(), any()) }
+    }
+
     private fun createRenderedPanel(
         state: AyuIslandsState,
+        selection: OnboardingFontSelection? = null,
         licensed: () -> Boolean,
     ): PremiumOnboardingPanel {
         mockkObject(AyuVariant.Companion)
@@ -80,7 +100,8 @@ class PremiumOnboardingPanelTest {
         every { project.isDisposed } returns false
         lateinit var panel: PremiumOnboardingPanel
         SwingUtilities.invokeAndWait {
-            panel = PremiumOnboardingPanel(project, mockk<VirtualFile>(relaxed = true))
+            val file = mockk<VirtualFile>(relaxed = true)
+            panel = PremiumOnboardingPanel(project, file, selection ?: OnboardingFontSelection.legacy(project))
             panel.ancestorListeners.forEach {
                 it.ancestorAdded(AncestorEvent(panel, AncestorEvent.ANCESTOR_ADDED, panel, panel))
             }

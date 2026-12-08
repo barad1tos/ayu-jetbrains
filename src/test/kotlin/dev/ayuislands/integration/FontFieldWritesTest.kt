@@ -149,6 +149,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -188,6 +189,117 @@ class FontFieldWritesTest {
 
     @Test
     fun platformApplyRefreshesRestoredEditorFont() = verifyPlatformFontApply(shouldCommit = false)
+
+    @Test
+    fun onboardingSelectionRecordsOwnershipWithoutAcceptingTheDraft() =
+        verifyOnboardingSelection(FontOwnershipStatus.ONE_SHOT)
+
+    @Test
+    fun onboardingSelectionKeepsTheManagedPresetChoice() = verifyOnboardingSelection(FontOwnershipStatus.OWNED)
+
+    @Test
+    fun onboardingSelectionRestoresTheEditorWhenAcceptanceFails() = verifyOnboardingSelection(null)
+
+    private fun verifyOnboardingSelection(expectedStatus: FontOwnershipStatus?) =
+        withFontCensus { environment ->
+            val preset = FontPreset.AMBIENT
+            val shouldCommit = expectedStatus != null
+            every { environment.availableFontFamilyNames } returns arrayOf(preset.fontFamily)
+            runBlocking {
+                val config = directory.newFolder().toPath()
+                val path = config.resolve("ayu-islands/studio")
+                val inventory = recordInstalledFont(catalogTestDocument(), preset, directory.newFile("onboarding.otf"))
+                val current = inventory.currents.global
+                val managed = expectedStatus == FontOwnershipStatus.OWNED
+                val appearance =
+                    studioPresetRequest(
+                        inventory,
+                        applyToConsole = false,
+                        fontSize = 19f,
+                        enabled = managed,
+                        font = FontSettings.fromPreset(FontPreset.WHISPER),
+                    ).session.work.drafts.single().appearance
+                val initial =
+                    inventory.copy(currents = inventory.currents.copy(global = current.copy(appearance = appearance)))
+                val draft = studioPresetRequest(initial, applyToConsole = false, fontSize = 18f).session
+                val scheme = withContext(Dispatchers.EDT) { scheme().also { it.name = "Onboarding Font" } }
+                val (fontBefore, ownerBefore, console) =
+                    withContext(Dispatchers.EDT) {
+                        Triple(
+                            FontSurface.EDITOR.captureExact(scheme),
+                            scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY),
+                            FontSurface.CONSOLE.captureExact(scheme),
+                        )
+                    }
+                val services = Disposer.newDisposable()
+                val legacy = AyuIslandsSettings().apply { state.fontPresetEnabled = !managed }
+                mockkObject(AyuIslandsSettings.Companion)
+                mockkStatic(Notifications.Bus::class)
+                try {
+                    every { AyuIslandsSettings.getInstance() } returns legacy
+                    every { Notifications.Bus.notify(any<Notification>(), isNull<Project>()) } answers { }
+                    withContext(Dispatchers.EDT) {
+                        val manager = ApplicationManager.getApplication()
+                        manager.replaceService(EditorColorsManager::class.java, platformFontSchemes(scheme), services)
+                    }
+                    Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                        withContext(io) {
+                            StudioAppearanceStore(openStudioFiles(path)).use { initializeStudioStore(it, initial) }
+                        }
+                        val platform = discoveryPlatform(StudioPlatformStorage(io, config), shouldCommit)
+                        val accepted =
+                            try {
+                                val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                                assertIs<DraftWriteResult.Saved>(ready.settings.saveDraft(draft))
+                                val before = assertNotNull(ready.document)
+                                withTimeout(10.seconds) {
+                                    coroutineScope {
+                                        val selection = platform.onboardingFontSelection(null, this)
+                                        assertTrue(selection.isInstalled(preset))
+                                        assertFalse(selection.isInstalled(FontPreset.WHISPER))
+                                        selection.select(preset)
+                                    }
+                                }
+                                verify(exactly = 0) { AyuIslandsSettings.getInstance() }
+                                assertNotNull(ready.document).also { if (!shouldCommit) assertEquals(before, it) }
+                            } finally {
+                                platform.close()
+                            }
+                        withContext(Dispatchers.EDT) {
+                            assertEquals(console, FontSurface.CONSOLE.captureExact(scheme))
+                            if (shouldCommit) {
+                                val editor = FontSurface.EDITOR.read(scheme)
+                                assertEquals(preset.fontFamily, editor.families.first().name)
+                                val id = UUID.fromString(scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY))
+                                val owner = StudioFontOwner(id, FontSurface.EDITOR)
+                                assertEquals(expectedStatus, StudioFontOwnership(accepted.runtime).read(owner)?.status)
+                            } else {
+                                assertEquals(fontBefore, FontSurface.EDITOR.captureExact(scheme))
+                                assertEquals(ownerBefore, scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY))
+                            }
+                        }
+                        verify(exactly = if (shouldCommit) 0 else 1) {
+                            Notifications.Bus.notify(
+                                match<Notification> { it.type == NotificationType.WARNING },
+                                isNull<Project>(),
+                            )
+                        }
+                        assertEquals(initial.currents, accepted.currents)
+                        assertEquals(listOf(draft), accepted.sessions)
+                        assertEquals(initial.auxiliary.resources, accepted.auxiliary.resources)
+                        withContext(io) {
+                            StudioAppearanceStore(openStudioFiles(path)).use { store ->
+                                assertEquals(StoreLoad.Ready(accepted), store.load())
+                            }
+                        }
+                    }
+                } finally {
+                    withContext(Dispatchers.EDT) { Disposer.dispose(services) }
+                    unmockkStatic(Notifications.Bus::class)
+                    unmockkObject(AyuIslandsSettings.Companion)
+                }
+            }
+        }
 
     @Test
     fun firstPlatformOpenRecordsExistingFontsOnlyOnce() =
@@ -292,13 +404,15 @@ class FontFieldWritesTest {
         assertFalse(fonts.getValue(FontPreset.CYBERPUNK).canDelete)
     }
 
-    private fun discoveryPlatform(storage: StudioPlatformStorage) =
-        createStudioPlatformApplication(
-            storage = storage,
-            observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
-            observeEntitlement = { LicenseEntitlement.UNKNOWN },
-            applyLeases = platformFontLeases(shouldCommit = true),
-        )
+    private fun discoveryPlatform(
+        storage: StudioPlatformStorage,
+        shouldCommit: Boolean = true,
+    ) = createStudioPlatformApplication(
+        storage = storage,
+        observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+        observeEntitlement = { LicenseEntitlement.UNKNOWN },
+        applyLeases = platformFontLeases(shouldCommit),
+    )
 
     private fun withRemovedAmbientFont(document: StudioDocument): StudioDocument {
         val resources = document.auxiliary.resources
