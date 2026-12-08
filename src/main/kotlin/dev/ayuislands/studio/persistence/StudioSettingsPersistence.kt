@@ -23,7 +23,7 @@ internal class StudioSettingsPersistence(
     private val transactionId: () -> String,
 ) {
     private val drafts = StudioDraftStore(store)
-    private val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
+    private val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher, drafts)
 
     suspend fun saveDraft(record: StudioSessionRecord): DraftWriteResult =
         writeDraft { drafts.save(record, transactionId()) }

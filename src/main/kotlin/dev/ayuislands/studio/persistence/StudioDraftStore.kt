@@ -25,6 +25,7 @@ internal class StudioDraftStore(
         val recovery: RecoveryPlan,
         val token: PreparedToken? = null,
         val restore: DraftRestore? = null,
+        val allowMetadataAfterSettlement: Boolean,
     ) {
         fun matches(journal: PendingJournal): Boolean =
             journal.candidate == candidate && journal.recovery == recovery && (token == null || journal.token == token)
@@ -45,7 +46,8 @@ internal class StudioDraftStore(
             is StoreLoad.Ready -> {
                 pendingWrite = null
                 when (val plan = StudioJournalPolicy.save(ready.document, record, transactionId)) {
-                    is DraftWritePlan.Write -> write(ready.document, plan.candidate, record)
+                    is DraftWritePlan.Write ->
+                        write(ready.document, plan.candidate, record, allowMetadataAfterSettlement = true)
                     is DraftWritePlan.Unchanged -> DraftWriteResult.Saved(plan.revision)
                     is DraftWritePlan.Rejected -> DraftWriteResult.Failed("draft-${plan.issue.name.lowercase()}")
                 }
@@ -215,14 +217,32 @@ internal class StudioDraftStore(
         }
     }
 
+    /** Restore and discard keep their transaction identity available for explicit readback. */
+    fun settleSaveBeforeMetadata(loaded: StoreLoad): StoreLoad =
+        if (loaded is StoreLoad.Recovering &&
+            pendingWrite?.allowMetadataAfterSettlement == true &&
+            settleOwnWrite(loaded, null) == null
+        ) {
+            store.load()
+        } else {
+            loaded
+        }
+
     private fun write(
         latest: StudioDocument,
         candidate: StudioDocument,
         record: StudioSessionRecord,
         restore: DraftRestore? = null,
+        allowMetadataAfterSettlement: Boolean = false,
     ): DraftWriteResult {
         val recovery = RecoveryPlan(record.target, StudioList(emptyList()), purpose = RecoveryPurpose.DraftWrite)
-        val attempt = DraftWrite(candidate, recovery, restore = restore)
+        val attempt =
+            DraftWrite(
+                candidate,
+                recovery,
+                restore = restore,
+                allowMetadataAfterSettlement = allowMetadataAfterSettlement,
+            )
         pendingWrite = attempt
         val prepared = store.prepare(latest.header.revision, candidate, recovery)
         if (prepared is PrepareResult.Rejected) {

@@ -16,6 +16,7 @@ internal class StudioUiPreferenceStore(
     store: StudioAppearanceStore,
     private val queue: Mutex,
     private val ioDispatcher: CoroutineDispatcher,
+    private val drafts: StudioDraftStore? = null,
 ) {
     private val metadata = StudioMetadataPublisher(store)
 
@@ -26,8 +27,9 @@ internal class StudioUiPreferenceStore(
     ): StudioDisclosureSave =
         queue.withLock {
             withContext(ioDispatcher) {
-                when (val loaded = metadata.load()) {
-                    is StoreLoad.Ready -> save(loaded.document, disclosure, expanded, operation)
+                val loaded = metadata.load()
+                when (val ready = drafts?.settleSaveBeforeMetadata(loaded) ?: loaded) {
+                    is StoreLoad.Ready -> save(ready.document, disclosure, expanded, operation)
                     is StoreLoad.Recovering -> StudioDisclosureSave.Pending
                     else -> StudioDisclosureSave.Failed(null)
                 }
