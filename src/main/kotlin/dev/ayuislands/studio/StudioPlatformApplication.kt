@@ -97,7 +97,8 @@ internal fun createStudioPlatformApplication(
                                 AcceptanceObservation(AuthorityStatus.READY, target),
                                 StudioList(emptyList()),
                             )
-                        val effects = observeEffects(request, document)
+                        val effects =
+                            observeEffects(request, document).withPlatformFont(request, document, context, ioDispatcher)
                         val observed =
                             withContext(Dispatchers.EDT) {
                                 effects.withPlatformRotation(document, target, observeEntitlement)

@@ -33,9 +33,11 @@ object FontDetector {
     @Volatile
     private var monospaceCache: List<String>? = null
 
+    private fun installedFonts(): Set<String> = observeFamilies(refresh = false).getOrNull().orEmpty()
+
     @Synchronized
-    private fun installedFonts(): Set<String> {
-        cache?.let { return it }
+    private fun observeFamilies(refresh: Boolean): Result<Set<String>> {
+        if (!refresh) cache?.let { return Result.success(it) }
         val names =
             try {
                 val environment = GraphicsEnvironment.getLocalGraphicsEnvironment()
@@ -44,11 +46,25 @@ object FontDetector {
                 throw cancelled
             } catch (failure: RuntimeException) {
                 LOG.warn("Could not read the installed font families", failure)
-                return emptySet()
+                cache = null
+                return Result.failure(failure)
             }
         cache = names
-        return names
+        return Result.success(names)
     }
+
+    /** A successful null means the requested family is absent from the JVM census. */
+    internal fun observeInstalledFamily(
+        settings: FontSettings,
+        refresh: Boolean = false,
+    ): Result<String?> =
+        observeFamilies(refresh).map { names ->
+            if (settings.preset.isCurated) {
+                resolveFamily(settings.preset, names)
+            } else {
+                settings.fontFamily.takeIf { it.lowercase() in names }
+            }
+        }
 
     /** Return all monospace font families installed on the system (sorted). */
     @Synchronized
@@ -167,11 +183,14 @@ object FontDetector {
 
     /** Return the actual installed font family name (first matching alias), or null. */
     fun resolveFamily(preset: FontPreset): String? {
-        val aliases = preset.fontAliases
-        if (aliases.isEmpty()) return null
-        val names = installedFonts()
-        return aliases.firstOrNull { it.lowercase() in names }
+        if (preset.fontAliases.isEmpty()) return null
+        return resolveFamily(preset, installedFonts())
     }
+
+    private fun resolveFamily(
+        preset: FontPreset,
+        families: Set<String>,
+    ): String? = preset.fontAliases.firstOrNull { it.lowercase() in families }
 
     /** Clear the cached font list so the next check re-queries the system. */
     fun invalidateCache() {

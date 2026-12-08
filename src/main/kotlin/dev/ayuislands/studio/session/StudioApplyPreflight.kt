@@ -3,6 +3,7 @@ package dev.ayuislands.studio.session
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceReview
+import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyPreflight
@@ -16,7 +17,6 @@ import dev.ayuislands.studio.model.GlowDependency
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
-import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioGlowSelection
 import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
@@ -25,6 +25,19 @@ import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 
 internal object StudioApplyPreflight {
+    fun fontObservationTarget(
+        request: ApplyRequest,
+        latest: StudioDocument,
+        context: ApplyContext,
+        effects: EffectObservation,
+    ): AppearanceSnapshot? {
+        val candidate = StudioApplyCandidate.plan(request, latest, context) as? ApplyCandidate.Ready ?: return null
+        val target = context.observation.target
+        val requested = StudioEffectPolicy.route(latest, candidate, target, request.themeChoice)
+        val limitations = effects.limitations.filter { it.owner in requested.owners }
+        return fontAppearance(candidate, allowedRoute(requested, limitations), target.target)
+    }
+
     fun plan(
         request: ApplyRequest,
         latest: StudioDocument,
@@ -51,7 +64,7 @@ internal object StudioApplyPreflight {
         if (request.themeChoice != null && EffectOwner.SYSTEM !in route.owners) {
             return ApplyPreflight.Blocked(AcceptanceBlock.INVALID_REQUEST)
         }
-        val font = requestedFont(candidate, route, target.target)
+        val font = fontAppearance(candidate, route, target.target)?.font
         if (font != null && (effects.font == null || StudioAcceptanceMerge.changed(effects.font.requested, font))) {
             return ApplyPreflight.Blocked(AcceptanceBlock.FONT_REFRESH)
         }
@@ -130,16 +143,16 @@ internal object StudioApplyPreflight {
     private fun requiresGlow(selection: StudioGlowSelection): Boolean =
         selection.fields.isNotEmpty() || selection.dependencies.isNotEmpty()
 
-    private fun requestedFont(
+    private fun fontAppearance(
         candidate: ApplyCandidate.Ready,
         route: StudioEffectRoute,
         target: StudioTarget,
-    ): StudioFields? {
+    ): AppearanceSnapshot? {
         if (EffectOwner.FONT !in route.owners || route.themeChoice != null) return null
-        val font = requireNotNull(StudioTargets.current(candidate.document, target)).appearance.font
-        return font.takeIf {
-            it.records.single { field -> field.key.name == "fontPresetEnabled" }.value == RawValue.BooleanValue(true)
-        }
+        val appearance = requireNotNull(StudioTargets.current(candidate.document, target)).appearance
+        val font = appearance.font
+        val enabled = font.records.single { field -> field.key == StudioFontFields.enabled }.value
+        return appearance.takeIf { enabled == RawValue.BooleanValue(true) }
     }
 
     private fun fontRequirement(availability: FontAvailability): AcceptanceBlock? =

@@ -33,10 +33,12 @@ import dev.ayuislands.font.FontSnapshot
 import dev.ayuislands.font.FontSurface
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationAvailability
+import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.createStudioPlatformApplication
+import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
@@ -48,11 +50,13 @@ import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.FieldOrigin
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.FontAvailability
 import dev.ayuislands.studio.model.FontObservation
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
+import dev.ayuislands.studio.model.SourcePresence
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
@@ -126,6 +130,8 @@ import kotlinx.coroutines.withContext
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.awt.GraphicsEnvironment
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -153,6 +159,123 @@ class FontFieldWritesTest {
 
     @Test
     fun platformApplyRefreshesRestoredEditorFont() = verifyPlatformFontApply(shouldCommit = false)
+
+    @Test
+    fun platformApplyAsksToSelectAnAvailableCustomFont() =
+        withFontCensus { environment ->
+            every { environment.availableFontFamilyNames } returns arrayOf("Monospaced")
+            verifyPlatformFontUnavailable(FontPreset.CUSTOM, AcceptanceBlock.FONT_SELECT)
+        }
+
+    @Test
+    fun platformApplyRechecksTheJVMFontCensus() =
+        withFontCensus { environment ->
+            every { environment.availableFontFamilyNames } returns arrayOf(REQUESTED_CUSTOM_FAMILY)
+            assertTrue(FontDetector.isFamilyInstalled(REQUESTED_CUSTOM_FAMILY))
+            every { environment.availableFontFamilyNames } returns arrayOf("Monospaced")
+            verifyPlatformFontUnavailable(FontPreset.CUSTOM, AcceptanceBlock.FONT_SELECT)
+        }
+
+    @Test
+    fun platformApplyRequestsAnotherCheckWhenTheFontCensusFails() =
+        withFontCensus { environment ->
+            every { environment.availableFontFamilyNames } throws IllegalStateException("Font census unavailable")
+            verifyPlatformFontUnavailable(FontPreset.CUSTOM, AcceptanceBlock.FONT_REFRESH)
+        }
+
+    @Test
+    fun platformApplyOffersToInstallAnUnavailableCuratedFont() =
+        verifyPlatformCuratedFontUnavailable(AcceptanceBlock.FONT_INSTALL)
+
+    @Test
+    fun platformApplyAsksToRestartWhenTheInstalledFontIsNotVisibleYet() =
+        verifyPlatformCuratedFontUnavailable(AcceptanceBlock.FONT_RESTART, directory.newFile("recorded-font.otf"))
+
+    @Test
+    fun platformApplyOffersToReinstallWhenTheRecordedFontFileIsMissing() {
+        val missingFile = directory.newFolder().resolve("missing-font.otf")
+        verifyPlatformCuratedFontUnavailable(AcceptanceBlock.FONT_REINSTALL, missingFile)
+    }
+
+    private fun verifyPlatformCuratedFontUnavailable(
+        requiredAction: AcceptanceBlock,
+        recordedFile: File? = null,
+    ) {
+        val preset = FontPreset.AMBIENT
+        val initial = catalogTestDocument()
+        val document = recordedFile?.let { recordInstalledFont(initial, preset, it) } ?: initial
+        withFontCensus { environment ->
+            every { environment.availableFontFamilyNames } returns arrayOf("Monospaced")
+            verifyPlatformFontUnavailable(preset, requiredAction, document)
+        }
+    }
+
+    private fun withFontCensus(verify: (GraphicsEnvironment) -> Unit) {
+        val environment = mockk<GraphicsEnvironment>()
+        mockkStatic(GraphicsEnvironment::class)
+        try {
+            every { GraphicsEnvironment.getLocalGraphicsEnvironment() } returns environment
+            FontDetector.invalidateCache()
+            verify(environment)
+        } finally {
+            FontDetector.invalidateCache()
+            unmockkStatic(GraphicsEnvironment::class)
+        }
+    }
+
+    private fun recordInstalledFont(
+        document: StudioDocument,
+        preset: FontPreset,
+        file: File,
+    ): StudioDocument {
+        val family = preset.fontAliases.first()
+        val installation = RawValue.Entry(family, RawValue.Text(AyuIslandsState.encodeFontPaths(listOf(file))))
+        val values =
+            mapOf(
+                "installedFonts" to RawValue.OrderedSet(StudioList(listOf(family))),
+                "installedFontFiles" to RawValue.OrderedMap(StudioList(listOf(installation))),
+            )
+        val resources = document.auxiliary.resources
+        val records =
+            resources.records.map { field ->
+                val value = values[field.key.name] ?: return@map field
+                field.copy(value = value, origin = FieldOrigin(SourcePresence.VALUE))
+            }
+        val auxiliary = document.auxiliary.copy(resources = resources.copy(records = StudioList(records)))
+        return document.copy(auxiliary = auxiliary)
+    }
+
+    private fun verifyPlatformFontUnavailable(
+        preset: FontPreset,
+        requiredAction: AcceptanceBlock,
+        initial: StudioDocument = catalogTestDocument(),
+    ): Unit =
+        runBlocking {
+            val config = directory.newFolder().toPath()
+            val settings = FontSettings.fromPreset(preset).copy(fontFamily = REQUESTED_CUSTOM_FAMILY)
+            val request = studioPresetRequest(initial, false, 18f, font = settings)
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                withContext(io) {
+                    val files = openStudioFiles(config.resolve("ayu-islands/studio"))
+                    StudioAppearanceStore(files).use { initializeStudioStore(it, initial) }
+                }
+                val platform =
+                    createStudioPlatformApplication(
+                        storage = StudioPlatformStorage(io, config),
+                        observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                        observeEntitlement = { LicenseEntitlement.UNKNOWN },
+                        applyLeases = StudioApplyLeases(acquire = { noNativeFontLease }, recover = { _, _ -> null }),
+                    ).studio
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.start())
+                    val submission = ready.coordinator.submit(request.copy(targetGeneration = 0), UUID.randomUUID())
+                    assertEquals(Submission.Blocked(requiredAction), submission)
+                    assertEquals(initial.currents, ready.document?.currents)
+                } finally {
+                    platform.close()
+                }
+            }
+        }
 
     private fun verifyPlatformFontApply(shouldCommit: Boolean): Unit =
         runBlocking {
@@ -189,9 +312,9 @@ class FontFieldWritesTest {
                     val platform =
                         createStudioPlatformApplication(
                             storage = StudioPlatformStorage(io, config),
-                            observeEffects = { pending, document ->
+                            observeEffects = { _, document ->
                                 autosaved = document
-                                fontEffects(pending)
+                                EffectObservation(capabilityRevision = 1)
                             },
                             observeEntitlement = { LicenseEntitlement.UNKNOWN },
                             applyLeases = platformFontLeases(shouldCommit),
@@ -1916,22 +2039,22 @@ class FontFieldWritesTest {
         applyToConsole: Boolean,
         fontSize: Float,
         enabled: Boolean = true,
+        font: FontSettings = FontSettings.fromPreset(FontPreset.CUSTOM).copy(fontFamily = "Monospaced"),
     ): ApplyRequest {
         val sessionId = UUID.randomUUID().toString()
         val draftId = DraftId(sessionId)
         val session = checkNotNull(StudioSessionRecords.current(initial, StudioTarget.Global, sessionId, draftId))
         val settings =
-            FontSettings.fromPreset(FontPreset.CUSTOM).copy(
-                fontFamily = "Monospaced",
+            font.copy(
                 fontSize = fontSize,
                 lineSpacing = 1.6f,
                 enableLigatures = true,
             )
-        val customization = RawValue.Entry(FontPreset.CUSTOM.name, RawValue.Text(settings.encode()))
+        val customization = RawValue.Entry(font.preset.name, RawValue.Text(settings.encode()))
         val fields =
             listOf(
                 StudioFontFields.enabled to RawValue.BooleanValue(enabled),
-                StudioFontFields.presetName to RawValue.Text(FontPreset.CUSTOM.name),
+                StudioFontFields.presetName to RawValue.Text(font.preset.name),
                 StudioFontFields.console to RawValue.BooleanValue(applyToConsole),
                 StudioFontFields.customizations to RawValue.OrderedMap(StudioList(listOf(customization))),
             )
@@ -2133,6 +2256,7 @@ class FontFieldWritesTest {
     }
 
     private companion object {
+        const val REQUESTED_CUSTOM_FAMILY = "Studio test custom font"
         val OPERATION_ID: UUID = UUID.fromString("798ec0a4-a367-4c99-a0c5-8e2d96c6cbd1")
         val SCHEME_ID: UUID = UUID.fromString("78a26648-7705-432b-8196-f572e6f3d792")
     }
