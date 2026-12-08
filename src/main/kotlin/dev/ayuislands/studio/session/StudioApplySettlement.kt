@@ -1,8 +1,11 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.font.completeFontRemoval
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.JournalResult
+import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
@@ -109,7 +112,13 @@ internal class StudioApplySettlement(
     private suspend fun releaseScope(outcome: ApplySettlement.Finished): SettlementProblem.Release? =
         try {
             currentCoroutineContext().ensureActive()
-            release((outcome as? ApplySettlement.Accepted)?.document)
+            val accepted = (outcome as? ApplySettlement.Accepted)?.document
+            val native = work.journal.recovery.purpose as? RecoveryPurpose.NativeChange
+            val font = native?.change as? StudioNativeChange.FontRemoval
+            if (accepted != null && font != null) {
+                withContext(ioDispatcher) { completeFontRemoval(font.removal) }
+            }
+            release(accepted)
             null
         } catch (cancelled: CancellationException) {
             throw cancelled

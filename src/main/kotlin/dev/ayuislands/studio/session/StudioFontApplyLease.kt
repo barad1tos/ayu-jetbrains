@@ -52,9 +52,11 @@ internal class StudioFontApplyLease(
 
     override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
         if (owner != EffectOwner.FONT) return delegate.capture(owner)
+        val removal = plan.route.fontRemoval
+        if (removal != null) return captureRelease(owner, removal.removal.family)
         val current = checkNotNull(StudioTargets.current(plan.document, plan.target))
         val font = StudioFontProjection.settings(current.appearance)
-        if (!font.enabled) return captureDisabled(owner)
+        if (!font.enabled) return if (isFontEdit) captureRelease(owner) else delegate.capture(owner)
         val origin = if (isFontEdit) FontApplyOrigin.EXPLICIT else FontApplyOrigin.AUTOMATIC
         val settings = font.resolved
         if (settings == null && origin == FontApplyOrigin.AUTOMATIC) return null
@@ -95,15 +97,18 @@ internal class StudioFontApplyLease(
         }
     }
 
-    private suspend fun captureDisabled(owner: EffectOwner): StudioOwnerOperation? {
-        if (!isFontEdit) return delegate.capture(owner)
+    private suspend fun captureRelease(
+        owner: EffectOwner,
+        family: String? = null,
+    ): StudioOwnerOperation? {
         val release =
             withContext(nativeContext) {
-                captureStudioFontDisable(
+                captureStudioFontRelease(
                     StudioFontOwnership(plan.document.runtime),
                     UUID.fromString(plan.document.header.transactionId),
                     nativeContext,
                     observeSchemes,
+                    family,
                 )
             } ?: return delegate.capture(owner)
         prepared = PreparedFont(null, release.schemes)

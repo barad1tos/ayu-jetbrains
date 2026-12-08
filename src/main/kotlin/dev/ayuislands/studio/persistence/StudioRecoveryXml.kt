@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.persistence
 
+import dev.ayuislands.font.FontRemovalFile
+import dev.ayuislands.font.FontRemovalFiles
 import dev.ayuislands.rotation.RotationHandoffKind
 import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectOwner
@@ -17,6 +19,8 @@ internal object StudioRecoveryXml {
     private const val DRAFT_PURPOSE = "draft-purpose"
     private const val METADATA_PURPOSE = "metadata-purpose"
     private const val EXPLICIT_THEME = "explicit-theme"
+    private const val FONT_REMOVAL = "font-removal"
+    private const val FONT_FILE = "font-file"
 
     fun write(plan: RecoveryPlan): StudioXmlNode =
         StudioXmlNode(
@@ -112,16 +116,20 @@ internal object StudioRecoveryXml {
                     },
                     purpose.operationId,
                 )
-            is RecoveryPurpose.NativeChange ->
-                writeRuntime("native", purpose.operationId, writeNativeChange(purpose.change))
+            is RecoveryPurpose.NativeChange -> writeNativeChange(purpose)
         }
 
     private fun writeRuntime(
         kind: String,
         operation: UUID,
         attributes: Map<String, String> = emptyMap(),
+        children: List<StudioXmlNode> = emptyList(),
     ): StudioXmlNode =
-        StudioXmlNode(RUNTIME_PURPOSE, mapOf("kind" to kind, "operation" to operation.toString()) + attributes)
+        StudioXmlNode(
+            RUNTIME_PURPOSE,
+            mapOf("kind" to kind, "operation" to operation.toString()) + attributes,
+            children = children,
+        )
 
     private fun readPurpose(node: StudioXmlNode): RecoveryPurpose {
         val metadata = node.optionalChild(METADATA_PURPOSE)
@@ -155,21 +163,54 @@ internal object StudioRecoveryXml {
         }
     }
 
-    private fun writeNativeChange(change: StudioNativeChange): Map<String, String> =
-        when (change) {
-            StudioNativeChange.Appearance -> mapOf("change" to "appearance")
-            StudioNativeChange.AccentContext -> mapOf("change" to "accent")
-            is StudioNativeChange.Theme ->
-                when (val selection = change.selection) {
-                    StudioThemeChange.FollowSystem -> mapOf("change" to "follow-system")
-                    is StudioThemeChange.Explicit ->
-                        mapOf("change" to EXPLICIT_THEME, "theme" to StudioXml.encodeText(selection.name))
+    private fun writeNativeChange(purpose: RecoveryPurpose.NativeChange): StudioXmlNode {
+        val change = purpose.change
+        val attributes =
+            when (change) {
+                StudioNativeChange.Appearance -> mapOf("change" to "appearance")
+                StudioNativeChange.AccentContext -> mapOf("change" to "accent")
+                is StudioNativeChange.FontRemoval ->
+                    mapOf("change" to FONT_REMOVAL, "family" to StudioXml.encodeText(change.removal.family))
+                is StudioNativeChange.Theme ->
+                    when (val selection = change.selection) {
+                        StudioThemeChange.FollowSystem -> mapOf("change" to "follow-system")
+                        is StudioThemeChange.Explicit ->
+                            mapOf("change" to EXPLICIT_THEME, "theme" to StudioXml.encodeText(selection.name))
+                    }
+            }
+        val files =
+            (change as? StudioNativeChange.FontRemoval)
+                ?.removal
+                ?.files
+                .orEmpty()
+                .map { file ->
+                    StudioXmlNode(
+                        FONT_FILE,
+                        mapOf(
+                            "path" to StudioXml.encodeText(file.path),
+                            "identity" to StudioXml.encodeText(file.identity),
+                        ),
+                    )
                 }
-        }
+        return writeRuntime("native", purpose.operationId, attributes, files)
+    }
 
     private fun readNativeChange(node: StudioXmlNode): StudioNativeChange {
         val kind = node.attribute("change")
         val common = setOf("kind", "operation", "change")
+        if (kind == FONT_REMOVAL) {
+            node.requireShape(common + "family", childNames = setOf(FONT_FILE))
+            val files =
+                node.children.map { file ->
+                    file.requireShape(setOf("path", "identity"))
+                    FontRemovalFile(
+                        StudioXml.decodeText(file.attribute("path")),
+                        StudioXml.decodeText(file.attribute("identity")),
+                    )
+                }
+            val family = StudioXml.decodeText(node.attribute("family"))
+            return StudioNativeChange.FontRemoval(FontRemovalFiles(family, files))
+        }
         node.requireShape(if (kind == EXPLICIT_THEME) common + "theme" else common)
         return when (kind) {
             "appearance" -> StudioNativeChange.Appearance

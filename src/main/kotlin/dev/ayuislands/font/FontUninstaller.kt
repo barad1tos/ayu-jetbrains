@@ -113,7 +113,7 @@ object FontUninstaller {
         preset: FontPreset,
         project: Project?,
         read: (FontPreset) -> Registration?,
-        record: (String, (Boolean) -> Unit) -> Unit,
+        record: (FontRemovalFiles, (Boolean) -> Unit) -> Unit,
         onComplete: (UninstallResult) -> Unit,
     ) = queueRemoval(preset, project, onComplete) removal@{ entry, indicator, complete ->
         val registration = read(preset)
@@ -121,20 +121,33 @@ object FontUninstaller {
             finishUninstallFailure(entry, project, complete, "No installed files are recorded in Ayu Islands Settings.")
             return@removal
         }
-        removeFiles(
-            registration,
-            indicator,
-            onFailure = { finishUninstallFailure(entry, project, complete, it) },
-        ) { removed ->
-            ApplicationManager.getApplication().invokeLater {
-                record(registration.family) { recorded ->
-                    FontDetector.invalidateCache()
-                    if (recorded) {
-                        finishUninstall(entry, project, removed, complete)
-                    } else {
-                        val message = "Could not confirm removal. Reopen Ayu Islands Settings to check."
-                        finishUninstallFailure(entry, project, complete, message)
+        indicator.text = "Locating installed files…"
+        val onFailure = { message: String -> finishUninstallFailure(entry, project, complete, message) }
+        val paths = validateRemovalPaths(registration, onFailure) ?: return@removal
+        val removal =
+            try {
+                captureFontRemoval(registration.family, paths)
+            } catch (failure: IOException) {
+                LOG.warn("Could not capture installed Font files", failure)
+                onFailure("Could not read the installed font files")
+                return@removal
+            } catch (failure: SecurityException) {
+                LOG.warn("Access denied reading installed Font files", failure)
+                onFailure("Could not read the installed font files")
+                return@removal
+            }
+        val application = ApplicationManager.getApplication()
+        application.invokeLater {
+            record(removal) { accepted ->
+                if (accepted) {
+                    application.executeOnPooledThread {
+                        val remaining = remainingFontFiles(removal)
+                        FontDetector.invalidateCache()
+                        val removed = RemovedFiles(removal.family, removal.files.size, remaining)
+                        application.invokeLater { finishUninstall(entry, project, removed, complete) }
                     }
+                } else {
+                    onFailure("Could not confirm removal. Reopen Ayu Islands Settings to check.")
                 }
             }
         }
@@ -212,6 +225,16 @@ object FontUninstaller {
         onRemoved: (RemovedFiles) -> Unit,
     ) {
         indicator.text = "Locating installed files…"
+        val safePaths = validateRemovalPaths(registration, onFailure) ?: return
+        indicator.text = "Removing files…"
+        val failed = deleteSafely(safePaths)
+        onRemoved(RemovedFiles(registration.family, safePaths.size, failed))
+    }
+
+    private fun validateRemovalPaths(
+        registration: Registration,
+        onFailure: (String) -> Unit,
+    ): List<String>? {
         // Path-traversal guard: reject any path that escapes platformFontDir.
         // Runs BEFORE any File.delete() call so a malicious ayuIslands.xml can
         // never make us touch /etc/passwd or anywhere else.
@@ -221,7 +244,7 @@ object FontUninstaller {
             } catch (e: IOException) {
                 LOG.warn("Could not canonicalize platformFontDir", e)
                 onFailure("Could not resolve platform font directory")
-                return
+                return null
             }
 
         val (safePaths, rejectedPaths) = partitionSafePaths(registration.paths, platformDirCanonical)
@@ -235,12 +258,9 @@ object FontUninstaller {
                 "Installation record contained paths outside the font directory. " +
                     "State was not modified. Please report at $GH_ISSUES_URL.",
             )
-            return
+            return null
         }
-
-        indicator.text = "Removing files…"
-        val failed = deleteSafely(safePaths)
-        onRemoved(RemovedFiles(registration.family, safePaths.size, failed))
+        return safePaths
     }
 
     private fun finishUninstall(
