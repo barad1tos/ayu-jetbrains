@@ -140,6 +140,18 @@ internal class StudioApplyCoordinator(
             beforeAdmission = { settlePrior(request, operation) },
         )
 
+    suspend fun submitFontRemoval(
+        family: String,
+        operation: UUID,
+    ): Submission<ApplyExecution> =
+        queue.withLock {
+            settlePrior(null, operation)?.let { return@withLock it }
+            val loaded = withContext(ioDispatcher) { metadata.load() }
+            if (loaded !is StoreLoad.Ready) return@withLock checkNotNull(blockedSubmission(loaded))
+            val plan = planFontRemoval(loaded.document, family, operation)
+            Submission.Admitted(execute(null, operation, plan))
+        }
+
     /** Accepts a change for the retained editor target using the latest in-memory observation. */
     suspend fun submitEntitlement(
         operation: UUID,
@@ -549,7 +561,12 @@ internal class StudioApplyCoordinator(
             } ?: return ApplyExecution(ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed), null)
         val recovered =
             try {
-                withContext(NonCancellable) { attachRecovery(operation, journal, decision) }
+                withContext(NonCancellable) {
+                    val lease = leases.recover(journal, decision) ?: return@withContext null
+                    val work = StudioOwnerWork(journal, lease::recover)
+                    val settlement = StudioApplySettlement(store, owners, ioDispatcher, work, release = lease::release)
+                    RecoveredApply(operation, journal.recovery.purpose, settlement).also { activeApply = it }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: RuntimeException) {
@@ -558,17 +575,6 @@ internal class StudioApplyCoordinator(
             } ?: return ApplyExecution(outcome.pending(SettlementProblem.RecoveryLeaseUnavailable), null)
         currentCoroutineContext().ensureActive()
         return settle(recovered)
-    }
-
-    private suspend fun attachRecovery(
-        operation: UUID,
-        journal: PendingJournal,
-        decision: CommitResolution,
-    ): RecoveredApply? {
-        val lease = leases.recover(journal, decision) ?: return null
-        val work = StudioOwnerWork(journal, lease::recover)
-        val settlement = StudioApplySettlement(store, owners, ioDispatcher, work, release = lease::release)
-        return RecoveredApply(operation, journal.recovery.purpose, settlement).also { activeApply = it }
     }
 
     private suspend fun settle(work: ActiveOperation): ApplyExecution {
@@ -792,6 +798,7 @@ private fun AcceptanceTrigger.recoveryPurpose(operation: UUID): RecoveryPurpose 
         AcceptanceTrigger.FOCUS_HANDOFF -> RecoveryPurpose.ContextHandoff(operation, RotationHandoffKind.FOCUS)
         AcceptanceTrigger.ENTITLEMENT_CHANGE -> RecoveryPurpose.NativeChange(operation, StudioNativeChange.Appearance)
         AcceptanceTrigger.ROTATION_STEP -> RecoveryPurpose.RotationStep(operation)
+        AcceptanceTrigger.FONT_REMOVAL -> RecoveryPurpose.NativeChange(operation, StudioNativeChange.FontRemoval)
     }
 
 internal fun PendingJournal.applyRecoveryId(): UUID? {
@@ -811,7 +818,8 @@ private fun PendingJournal.matchesApplyRecovery(operation: UUID): Boolean {
         is RecoveryPurpose.RotationStep -> purpose.operationId == operation
         is RecoveryPurpose.ContextHandoff -> purpose.operationId == operation
         is RecoveryPurpose.NativeChange ->
-            purpose.operationId == operation && purpose.change == StudioNativeChange.Appearance
+            purpose.operationId == operation &&
+                (purpose.change == StudioNativeChange.Appearance || purpose.change == StudioNativeChange.FontRemoval)
         else -> false
     }
 }

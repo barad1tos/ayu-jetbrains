@@ -29,6 +29,7 @@ import dev.ayuislands.font.FontFieldRollback
 import dev.ayuislands.font.FontInstallConsent
 import dev.ayuislands.font.FontInstaller
 import dev.ayuislands.font.FontOwnershipPolicy
+import dev.ayuislands.font.FontOwnershipRecord
 import dev.ayuislands.font.FontOwnershipStatus
 import dev.ayuislands.font.FontPreferenceField
 import dev.ayuislands.font.FontPreset
@@ -276,6 +277,91 @@ class FontFieldWritesTest {
             unmockkObject(FontInstaller, FontInstallConsent, AyuIslandsSettings.Companion)
             unmockkStatic(ProgressManager::class)
         }
+    }
+
+    @Test
+    fun deletingInstalledFontRestoresOnlyItsManagedPreferences() = verifyManagedFontDeletion(shouldCommit = true)
+
+    @Test
+    fun failedFontDeletionAcceptanceRestoresItsPreviousPreferences() = verifyManagedFontDeletion(shouldCommit = false)
+
+    private fun verifyManagedFontDeletion(shouldCommit: Boolean): Unit =
+        runBlocking {
+            val config = directory.newFolder().toPath()
+            val path = config.resolve("ayu-islands/studio")
+            val file = directory.newFile("managed-font.otf")
+            val preset = FontPreset.AMBIENT
+            val family = preset.fontAliases.first()
+            val scheme = studioScheme()
+            val editor = StudioFontOwner(SCHEME_ID, FontSurface.EDITOR)
+            val console = StudioFontOwner(SCHEME_ID, FontSurface.CONSOLE)
+            val (removed, retained) =
+                withContext(Dispatchers.EDT) {
+                    val editorRecord = captureManagedFont(scheme, editor.surface, family)
+                    val consoleRecord = captureManagedFont(scheme, console.surface, "Monospaced")
+                    editorRecord to consoleRecord.copy(status = FontOwnershipStatus.OWNED)
+                }
+            val installed = recordInstalledFont(catalogTestDocument(), preset, file)
+            val runtime = StudioFontOwnership(installed.runtime).replace(mapOf(editor to removed, console to retained))
+            val initial = installed.copy(runtime = runtime)
+            val manager = ApplicationManager.getApplication()
+            val services = Disposer.newDisposable()
+            try {
+                withContext(Dispatchers.EDT) {
+                    scheme.name = "Studio removable font"
+                    manager.replaceService(EditorColorsManager::class.java, platformFontSchemes(scheme), services)
+                }
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    withContext(io) {
+                        StudioAppearanceStore(openStudioFiles(path)).use { initializeStudioStore(it, initial) }
+                    }
+                    val platform =
+                        createStudioPlatformApplication(
+                            storage = StudioPlatformStorage(io, config),
+                            observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                            observeEntitlement = { LicenseEntitlement.UNKNOWN },
+                            applyLeases = platformFontLeases(shouldCommit),
+                        ).studio
+                    val accepted =
+                        try {
+                            val ready = assertIs<StudioApplicationState.Ready>(platform.start())
+                            deleteThroughSettings(this, ready, file, io)
+                        } finally {
+                            platform.close()
+                        }
+                    withContext(Dispatchers.EDT) {
+                        val expected = if (shouldCommit) removed.baseline else removed.applied
+                        assertEquals(expected, editor.surface.captureExact(scheme))
+                        assertEquals(retained.applied, console.surface.captureExact(scheme))
+                    }
+                    val owners = StudioFontOwnership(accepted.runtime)
+                    assertEquals(removed.takeUnless { shouldCommit }, owners.read(editor))
+                    assertEquals(retained, owners.read(console))
+                    assertEquals(initial.currents, accepted.currents)
+                    if (!shouldCommit) assertEquals(initial.auxiliary.resources, accepted.auxiliary.resources)
+                }
+            } finally {
+                withContext(Dispatchers.EDT) { Disposer.dispose(services) }
+            }
+        }
+
+    private fun captureManagedFont(
+        scheme: EditorColorsScheme,
+        surface: FontSurface,
+        family: String,
+    ): FontOwnershipRecord {
+        val before = surface.read(scheme)
+        val changed =
+            before.copy(
+                families = listOf(FontFamily(family, 18f)),
+                effectiveFamilies = listOf(family),
+            )
+        surface.write(scheme, FontSnapshot.Explicit(changed))
+        return FontOwnershipRecord(
+            FontOwnershipStatus.ONE_SHOT,
+            FontSnapshot.Explicit(before),
+            surface.captureExact(scheme),
+        )
     }
 
     private suspend fun recordThroughSettings(

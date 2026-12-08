@@ -10,11 +10,11 @@ import dev.ayuislands.font.FontStatus
 import dev.ayuislands.font.FontUninstaller
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.model.FontAvailability
-import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.StudioFontInventoryStore
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
+import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.ui.StudioFontAvailability
 import dev.ayuislands.studio.ui.StudioFontContext
@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 private val LOG = logger<StudioFontInventoryStore>()
 
@@ -43,7 +44,7 @@ internal fun createStudioPlatformFontContext(
                 record = { registration, recorded ->
                     scope.confirmInventory(recorded) {
                         val files = AyuIslandsState.encodeFontPaths(registration.files)
-                        authority.fontInventory.recordInstalled(registration.family, files)
+                        authority.fontInventory.recordInstalled(registration.family, files) is Submission.Admitted
                     }
                 },
                 onComplete = complete,
@@ -55,7 +56,10 @@ internal fun createStudioPlatformFontContext(
                 removeProject,
                 read = { readFontRemoval(authority, it) },
                 record = { family, recorded ->
-                    scope.confirmInventory(recorded) { authority.fontInventory.recordRemoved(family) }
+                    scope.confirmInventory(recorded) {
+                        val result = authority.coordinator.submitFontRemoval(family, UUID.randomUUID())
+                        result is Submission.Admitted && result.result.settlement is ApplySettlement.Accepted
+                    }
                 },
                 onComplete = complete,
             )
@@ -64,12 +68,12 @@ internal fun createStudioPlatformFontContext(
 
 private fun CoroutineScope.confirmInventory(
     recorded: (Boolean) -> Unit,
-    record: suspend () -> Submission<StudioDocument>,
+    record: suspend () -> Boolean,
 ) {
     launch(Dispatchers.EDT, start = CoroutineStart.UNDISPATCHED) {
         var confirmed = false
         try {
-            confirmed = record() is Submission.Admitted
+            confirmed = record()
         } catch (failure: RuntimeException) {
             failure.rethrowIfCancelled()
             LOG.warn("Could not update the font inventory in Ayu Islands Settings", failure)

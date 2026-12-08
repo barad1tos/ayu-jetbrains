@@ -14,23 +14,24 @@ internal data class StudioFontSchemeChanges(
     val preservedManualPreferences: Boolean,
 )
 
-internal data class StudioFontDisable(
+internal data class StudioFontRelease(
     val schemes: List<StudioFontSchemeChanges>,
     val operation: StudioOwnerOperation?,
 )
 
-/** Captures releases on confirmed native schemes from the Font ownership records. */
-internal fun captureStudioFontDisable(
+/** Captures releases on confirmed native schemes, optionally limited to the deleted family. */
+internal fun captureStudioFontRelease(
     ownership: StudioFontOwnership,
     transaction: UUID,
     nativeContext: CoroutineContext,
     observeSchemes: () -> FontSchemeCensus,
-): StudioFontDisable? {
+    family: String?,
+): StudioFontRelease? {
     val captured = mutableListOf<StudioFontSchemeChanges>()
     val operations = mutableListOf<StudioOwnerOperation>()
     for ((id, scheme) in observeSchemes().uniqueSchemes()) {
         val target = StudioFontSchemeTarget(UUID.fromString(id), scheme)
-        val releases = captureFontReleases(target, ownership)
+        val releases = captureFontReleases(target, ownership, family)
         if (releases.isEmpty()) continue
         val fields = releases.values.mapNotNull(StudioFontReleasePlan::fields)
         val fieldOperation =
@@ -64,18 +65,20 @@ internal fun captureStudioFontDisable(
     }
     if (captured.isEmpty()) return null
     val operation = operations.takeIf { it.isNotEmpty() }?.let(::StudioOwnerOperations)
-    return StudioFontDisable(captured.toList(), operation)
+    return StudioFontRelease(captured.toList(), operation)
 }
 
 private fun captureFontReleases(
     target: StudioFontSchemeTarget,
     ownership: StudioFontOwnership,
+    family: String?,
 ): Map<FontSurface, StudioFontReleasePlan> =
     buildMap {
         for (surface in FontSurface.entries.asReversed()) {
             val record = ownership.read(StudioFontOwner(target.id, surface)) ?: continue
             if (!surface.isAvailable(target.scheme)) continue
-            val release = planStudioFontRelease(surface, record, surface.captureExact(target.scheme)) ?: continue
+            val current = surface.captureExact(target.scheme)
+            val release = planStudioFontRelease(surface, record, current, family) ?: continue
             put(surface, release)
         }
     }

@@ -9,6 +9,8 @@ internal sealed interface StudioNativeChange {
     data object Appearance : StudioNativeChange
 
     data object AccentContext : StudioNativeChange
+
+    data object FontRemoval : StudioNativeChange
 }
 
 /** Explicit user selection and a still-enabled system follower share the native theme owner. */

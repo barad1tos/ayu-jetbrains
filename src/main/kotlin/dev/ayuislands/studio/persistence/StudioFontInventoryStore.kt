@@ -27,26 +27,28 @@ internal class StudioFontInventoryStore(
     suspend fun recordInstalled(
         family: String,
         encodedFiles: String,
-    ): Submission<StudioDocument> = update(family, encodedFiles)
-
-    suspend fun recordRemoved(family: String): Submission<StudioDocument> = update(family, null)
-
-    private suspend fun update(
-        family: String,
-        encodedFiles: String?,
     ): Submission<StudioDocument> =
         queue.withLock {
             withContext(ioDispatcher) {
                 val loaded = metadata.load()
                 if (loaded !is StoreLoad.Ready) return@withContext checkNotNull(blockedSubmission(loaded))
                 val before = loaded.document
-                val resources = before.auxiliary.resources.withFontRecord(family, encodedFiles)
-                if (resources == before.auxiliary.resources) return@withContext Submission.Admitted(before)
+                val updated = before.withFontRecord(family, encodedFiles)
+                if (updated == before) return@withContext Submission.Admitted(before)
                 val header = before.header.copy(revision = before.header.revision + 1, transactionId = transactionId())
-                val candidate = before.copy(header = header, auxiliary = before.auxiliary.copy(resources = resources))
-                metadata.write(before.header.revision, candidate, StudioTarget.Global)
+                metadata.write(before.header.revision, updated.copy(header = header), StudioTarget.Global)
             }
         }
+}
+
+internal fun StudioDocument.removeInstalledFont(family: String): StudioDocument = withFontRecord(family, null)
+
+private fun StudioDocument.withFontRecord(
+    family: String,
+    encodedFiles: String?,
+): StudioDocument {
+    val resources = auxiliary.resources.withFontRecord(family, encodedFiles)
+    return copy(auxiliary = auxiliary.copy(resources = resources))
 }
 
 private fun StudioFields.withFontRecord(

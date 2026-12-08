@@ -113,10 +113,11 @@ internal fun planStudioFontRelease(
     surface: FontSurface,
     record: FontOwnershipRecord?,
     current: FontSnapshot?,
+    family: String? = null,
 ): StudioFontReleasePlan? {
     if (record == null || current == null) return null
     val decision =
-        when (val plan = FontOwnershipPolicy.prepareRestore(record, family = null)) {
+        when (val plan = FontOwnershipPolicy.prepareRestore(record, family)) {
             FontRestorePlan.Skip -> return null
             is FontRestorePlan.Release -> plan.decision
             is FontRestorePlan.CheckCurrent -> plan.decide(current)
