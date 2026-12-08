@@ -10,6 +10,9 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
 
     fun testNativeAccentRollbackRetainsForeignChanges() = StudioAccentSettingsScenarios.restoreOwnedValues()
 
+    fun testNativeDialogApplyAndCancelPreserveAcceptedAppearance() =
+        StudioAccentSettingsScenarios.nativeDialogApplyAndCancel()
+
     fun testNativeOverridePinsDraftAndApply() = StudioAccentSettingsScenarios.editOverridePins(project)
 
     fun testProjectIconAccentFollowsTheSettingsDraft() = StudioAccentSettingsScenarios.editProjectIconAccent(project)

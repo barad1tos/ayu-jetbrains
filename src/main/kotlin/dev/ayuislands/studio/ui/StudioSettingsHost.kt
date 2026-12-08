@@ -340,15 +340,16 @@ internal class StudioSettingsHost(
     suspend fun apply(
         operation: UUID,
         targetGeneration: Long,
+        onSettlement: (UUID, ApplyExecution) -> Unit = { _, _ -> },
     ): Submission<ApplyExecution> =
         whileBusy {
-            resumePending(operation)?.let { return@whileBusy it }
+            resumePending(operation, onSettlement)?.let { return@whileBusy it }
             if (!canApplyPremiumEdits()) return@whileBusy Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
             pendingRetirement?.let { abandonedId ->
                 val retirement = finishRetirement(abandonedId)
                 if (retirement is DraftWriteResult.Failed) return@whileBusy Submission.FlushFailed(retirement.code)
             }
-            reconcileCancellation(operation) {
+            reconcileCancellation(operation, onSettlement) {
                 val request = ApplyRequest(session, targetGeneration)
                 val result =
                     submitWithReview(
@@ -366,8 +367,8 @@ internal class StudioSettingsHost(
                         },
                     ) { reviewed -> submitDraft(reviewed, operation) }
                 when (result) {
-                    is Submission.Admitted -> result.also { settle(operation, it.result) }
-                    is Submission.Retained -> result.also { settle(it.operation, it.execution) }
+                    is Submission.Admitted -> result.also { settle(operation, it.result, onSettlement) }
+                    is Submission.Retained -> result.also { settle(it.operation, it.execution, onSettlement) }
                     is Submission.StoreUnavailable -> result.also { authority = AuthorityStatus.READ_ONLY }
                     is Submission.Recovery -> result.also { authority = AuthorityStatus.RECOVERY }
                     else -> result
@@ -385,12 +386,17 @@ internal class StudioSettingsHost(
             Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
         }
 
-    private suspend fun resumePending(operation: UUID): Submission<ApplyExecution>? {
+    private suspend fun resumePending(
+        operation: UUID,
+        onSettlement: (UUID, ApplyExecution) -> Unit,
+    ): Submission<ApplyExecution>? {
         val retained = pendingAcceptance ?: return null
         val existingOperation = retained.operation
         val execution =
-            reconcileCancellation(existingOperation) {
-                requireNotNull(coordinator.retry(existingOperation)?.also { settle(existingOperation, it) })
+            reconcileCancellation(existingOperation, onSettlement) {
+                requireNotNull(coordinator.retry(existingOperation)).also {
+                    settle(existingOperation, it, onSettlement)
+                }
             }
         return when {
             execution.settlement !is ApplySettlement.Finished || !hasDraftChanges -> Submission.Admitted(execution)
@@ -401,13 +407,14 @@ internal class StudioSettingsHost(
 
     private suspend fun <T> reconcileCancellation(
         operation: UUID,
+        onSettlement: (UUID, ApplyExecution) -> Unit,
         action: suspend () -> T,
     ): T =
         try {
             action()
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) {
-                coordinator.outcome(operation)?.let { settle(operation, it) }
+                coordinator.outcome(operation)?.let { settle(operation, it, onSettlement) }
             }
             throw cancelled
         }
@@ -469,6 +476,7 @@ internal class StudioSettingsHost(
     private suspend fun settle(
         operation: UUID,
         execution: ApplyExecution,
+        onSettlement: (UUID, ApplyExecution) -> Unit,
     ) {
         val outcome = execution.settlement
         when (outcome) {
@@ -479,6 +487,7 @@ internal class StudioSettingsHost(
         val isFinished = outcome is ApplySettlement.Finished
         pendingAcceptance = if (isFinished) null else Submission.Retained(operation, execution)
         authority = if (isFinished) AuthorityStatus.READY else AuthorityStatus.RECOVERY
+        onSettlement(operation, execution)
         if (isFinished) coordinator.acknowledge(operation)
     }
 
