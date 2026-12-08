@@ -98,7 +98,7 @@ private fun observeFontAvailability(
     }
 }
 
-private fun recordedFontAvailability(
+internal fun recordedFontAvailability(
     preset: FontPreset,
     inventory: AyuSettingsView,
 ): FontAvailability {

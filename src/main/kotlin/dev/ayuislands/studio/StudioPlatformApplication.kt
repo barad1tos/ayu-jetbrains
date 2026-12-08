@@ -195,6 +195,7 @@ internal class StudioPlatformApplication(
                 val bindings =
                     authority.settings.settingsBindings(settingsScope, targets::observe).copy(
                         overrides = StudioOverrideContext(context.project),
+                        fonts = createStudioPlatformFontContext(context.project, authority, settingsScope),
                         syntaxContext = context,
                         watchAccepted = { refresh ->
                             settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {

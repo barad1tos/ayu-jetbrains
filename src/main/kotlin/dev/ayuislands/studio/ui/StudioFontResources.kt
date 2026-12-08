@@ -16,11 +16,29 @@ import dev.ayuislands.studio.session.StudioFontTerminal
 import java.awt.datatransfer.StringSelection
 import java.io.IOException
 
+internal typealias StudioFontInstall = (
+    FontCatalog.Entry,
+    FontInstallConsent.InstallConsent,
+    Project?,
+    (FontInstaller.InstallResult) -> Unit,
+) -> Unit
+
+internal typealias StudioFontRemove = (FontPreset, Project?, (FontUninstaller.UninstallResult) -> Unit) -> Unit
+
+internal fun installLegacyStudioFont(
+    entry: FontCatalog.Entry,
+    consent: FontInstallConsent.InstallConsent,
+    project: Project?,
+    onComplete: (FontInstaller.InstallResult) -> Unit,
+) = FontInstaller.install(entry, consent, project, applyPreset = false, onComplete)
+
 internal fun fontInstallCommand(preset: FontPreset): String? =
     FontCatalog.forPreset(preset)?.let { "brew install --cask ${it.brewCaskSlug}" }
 
 /** Resource completion refreshes inventory independently of the draft that opened the dialog. */
 internal class StudioFontResources(
+    private val installFont: StudioFontInstall = ::installLegacyStudioFont,
+    private val removeFont: StudioFontRemove = FontUninstaller::uninstall,
     private val inventoryChanged: () -> Unit,
 ) {
     fun handle(
@@ -56,7 +74,7 @@ internal class StudioFontResources(
             return
         }
         val consent = FontInstallConsent.confirmInstall(entry, project, compact = true) ?: return
-        FontInstaller.install(entry, consent, project, applyPreset = false) { inventoryChanged() }
+        installFont(entry, consent, project) { inventoryChanged() }
     }
 
     private fun remove(
@@ -65,7 +83,7 @@ internal class StudioFontResources(
     ) {
         val directory = FontInstaller.platformFontDir().absolutePath
         if (!FontInstallConsent.confirmUninstall(entry, project, directory)) return
-        FontUninstaller.uninstall(entry.preset, project) { inventoryChanged() }
+        removeFont(entry.preset, project) { inventoryChanged() }
     }
 
     private fun copyCommand(preset: FontPreset): Boolean {

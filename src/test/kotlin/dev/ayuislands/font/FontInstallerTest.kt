@@ -40,6 +40,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -393,6 +394,54 @@ class FontInstallerTest {
         return graphics
     }
 
+    @Test
+    fun `inventory installation keeps the resource task until the registration is recorded`() {
+        val legacy = registrationState()
+        val family = whisper.familyName
+        val tasks = captureCachedInstallTasks()
+        mockInstalledFamily(family)
+        val consent = acceptedInstallConsent(whisper)
+        val recorded = mutableListOf<(Boolean) -> Unit>()
+        val results = mutableListOf<FontInstaller.InstallResult>()
+
+        fun install() =
+            FontInstaller.installForInventory(
+                whisper,
+                consent,
+                project = null,
+                record = { registration, complete ->
+                    assertEquals(family, registration.family)
+                    assertEquals(listOf(installedFont), registration.files)
+                    recorded.add(complete)
+                },
+                onComplete = { results.add(it) },
+            )
+
+        install()
+        tasks.single().run(mockk(relaxed = true))
+        try {
+            assertTrue(results.isEmpty())
+            assertTrue(legacy.installedFontFiles.isEmpty())
+            val overlapping = mutableListOf<FontInstaller.InstallResult>()
+            FontInstaller.install(whisper, consent, project = null) { overlapping.add(it) }
+            tasks.last().run(mockk(relaxed = true))
+            val failure = assertIs<FontInstaller.InstallResult.Failure>(overlapping.single())
+            assertEquals(FontInstaller.FailureKind.BUSY, failure.kind)
+        } finally {
+            recorded.single()(true)
+        }
+        assertEquals(FontInstaller.InstallResult.Success(family), results.single())
+
+        install()
+        tasks.last().run(mockk(relaxed = true))
+        recorded.last()(false)
+        val unconfirmed = assertIs<FontInstaller.InstallResult.Failure>(results.last())
+        assertEquals(FontInstaller.FailureKind.INVENTORY_UNCONFIRMED, unconfirmed.kind)
+        assertTrue(installedFont.isFile)
+        assertTrue(legacy.installedFonts.isEmpty())
+        verify(exactly = 0) { FontPresetApplicator.applyInstalled(any()) }
+    }
+
     private fun captureCachedInstallTasks(): List<Task.Backgroundable> {
         makeZip("ayu-fonts/VictorMonoAll.zip", mapOf(installedFont.name to archiveContents))
         val tasks = mutableListOf<Task.Backgroundable>()
@@ -458,32 +507,26 @@ class FontInstallerTest {
 
     @Test
     fun `install with matching consent queues background task`() {
-        mockkStatic(com.intellij.openapi.progress.ProgressManager::class)
-        val progressMgr = mockk<com.intellij.openapi.progress.ProgressManager>(relaxed = true)
-        every {
-            com.intellij.openapi.progress.ProgressManager
-                .getInstance()
-        } returns progressMgr
+        mockkStatic(ProgressManager::class)
+        val progressMgr = mockk<ProgressManager>(relaxed = true)
+        every { ProgressManager.getInstance() } returns progressMgr
         val entry = FontCatalog.requirePreset(FontPreset.AMBIENT)
         val consent = acceptedInstallConsent(entry)
 
         FontInstaller.install(entry, consent, project = null) { }
 
-        verify(exactly = 1) { progressMgr.run(any<com.intellij.openapi.progress.Task.Backgroundable>()) }
+        verify(exactly = 1) { progressMgr.run(any<Task.Backgroundable>()) }
     }
 
     @Test
     fun `install without a license reports premium required without queuing work`() {
         every { LicenseChecker.isLicensedOrGrace() } returns false
-        mockkStatic(com.intellij.openapi.progress.ProgressManager::class)
+        mockkStatic(ProgressManager::class)
         mockkStatic(ApplicationManager::class)
         mockkStatic(Notifications.Bus::class)
-        val progressManager = mockk<com.intellij.openapi.progress.ProgressManager>(relaxed = true)
+        val progressManager = mockk<ProgressManager>(relaxed = true)
         val application = mockk<Application>(relaxed = true)
-        every {
-            com.intellij.openapi.progress.ProgressManager
-                .getInstance()
-        } returns progressManager
+        every { ProgressManager.getInstance() } returns progressManager
         every { ApplicationManager.getApplication() } returns application
         every { application.invokeLater(any()) } answers { firstArg<Runnable>().run() }
         every { Notifications.Bus.notify(any<Notification>(), null) } answers { }
@@ -496,24 +539,21 @@ class FontInstallerTest {
         val failure = assertNotNull(result) as FontInstaller.InstallResult.Failure
         assertEquals(FontInstaller.FailureKind.PREMIUM_REQUIRED, failure.kind)
         assertTrue(failure.message.contains("license", ignoreCase = true))
-        verify(exactly = 0) { progressManager.run(any<com.intellij.openapi.progress.Task.Backgroundable>()) }
+        verify(exactly = 0) { progressManager.run(any<Task.Backgroundable>()) }
     }
 
     @Test
     fun `install queued task reports asset missing when cached archive lacks font file`() {
-        mockkStatic(com.intellij.openapi.progress.ProgressManager::class)
+        mockkStatic(ProgressManager::class)
         mockkStatic(PathManager::class)
         mockkStatic(ApplicationManager::class)
         mockkStatic(Notifications.Bus::class)
-        val progressMgr = mockk<com.intellij.openapi.progress.ProgressManager>(relaxed = true)
+        val progressMgr = mockk<ProgressManager>(relaxed = true)
         val appMock = mockk<Application>(relaxed = true)
-        val capturedTasks = mutableListOf<com.intellij.openapi.progress.Task.Backgroundable>()
-        every {
-            com.intellij.openapi.progress.ProgressManager
-                .getInstance()
-        } returns progressMgr
-        every { progressMgr.run(any<com.intellij.openapi.progress.Task.Backgroundable>()) } answers {
-            capturedTasks += firstArg<com.intellij.openapi.progress.Task.Backgroundable>()
+        val capturedTasks = mutableListOf<Task.Backgroundable>()
+        every { ProgressManager.getInstance() } returns progressMgr
+        every { progressMgr.run(any<Task.Backgroundable>()) } answers {
+            capturedTasks += firstArg<Task.Backgroundable>()
         }
         every { PathManager.getTempPath() } returns tmpRoot.absolutePath
         every { ApplicationManager.getApplication() } returns appMock
@@ -549,12 +589,9 @@ class FontInstallerTest {
 
     @Test
     fun `install with mismatched consent fails before queuing background task`() {
-        mockkStatic(com.intellij.openapi.progress.ProgressManager::class)
-        val progressMgr = mockk<com.intellij.openapi.progress.ProgressManager>(relaxed = true)
-        every {
-            com.intellij.openapi.progress.ProgressManager
-                .getInstance()
-        } returns progressMgr
+        mockkStatic(ProgressManager::class)
+        val progressMgr = mockk<ProgressManager>(relaxed = true)
+        every { ProgressManager.getInstance() } returns progressMgr
         val entry = FontCatalog.requirePreset(FontPreset.AMBIENT)
         val consent = acceptedInstallConsent(FontCatalog.requirePreset(FontPreset.WHISPER))
 
@@ -564,17 +601,14 @@ class FontInstallerTest {
             }
 
         assertContains(error.message.orEmpty(), "Install consent does not match")
-        verify(exactly = 0) { progressMgr.run(any<com.intellij.openapi.progress.Task.Backgroundable>()) }
+        verify(exactly = 0) { progressMgr.run(any<Task.Backgroundable>()) }
     }
 
     @Test
     fun `install rejects copied catalog entry before queuing background task`() {
-        mockkStatic(com.intellij.openapi.progress.ProgressManager::class)
-        val progressMgr = mockk<com.intellij.openapi.progress.ProgressManager>(relaxed = true)
-        every {
-            com.intellij.openapi.progress.ProgressManager
-                .getInstance()
-        } returns progressMgr
+        mockkStatic(ProgressManager::class)
+        val progressMgr = mockk<ProgressManager>(relaxed = true)
+        every { ProgressManager.getInstance() } returns progressMgr
         val entry = FontCatalog.requirePreset(FontPreset.AMBIENT)
         val copiedEntry = entry.copy()
         val consent = acceptedInstallConsent(entry)
@@ -585,7 +619,7 @@ class FontInstallerTest {
             }
 
         assertContains(error.message.orEmpty(), "canonical entry")
-        verify(exactly = 0) { progressMgr.run(any<com.intellij.openapi.progress.Task.Backgroundable>()) }
+        verify(exactly = 0) { progressMgr.run(any<Task.Backgroundable>()) }
     }
 
     @Test
