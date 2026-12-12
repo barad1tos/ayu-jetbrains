@@ -15,6 +15,7 @@ import dev.ayuislands.accent.AYU_ACCENT_PRESETS
 import dev.ayuislands.accent.AccentColor
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.onboarding.OnboardingCardChrome.CARD_BORDER_COLOR
 import java.awt.BorderLayout
 import java.awt.Color
@@ -56,6 +57,7 @@ internal class FreeOnboardingPanel(
 
     /** Accent chosen via swatch click, or null = use variant default accent for card dots. */
     private var selectedAccentHex: String? = null
+    private val pendingChoices = ArrayDeque<FreeOnboardingChoice>()
     private var applyingAppearance = false
 
     /** Variant cards kept in sync with [selectedAccentHex] and committed variant. */
@@ -337,10 +339,7 @@ internal class FreeOnboardingPanel(
 
     /** The hero keeps the confirmed variant when Apply is rejected. */
     private fun commitVariant(variant: AyuVariant) {
-        applyChoice(FreeOnboardingChoice.Theme(variant)) { accepted ->
-            if (accepted) committedVariant = variant
-            revertVariantPreview()
-        }
+        queueChoice(FreeOnboardingChoice.Theme(variant))
     }
 
     /** Rebuild the trial headline HTML so it picks up the per-variant text color. */
@@ -449,26 +448,56 @@ internal class FreeOnboardingPanel(
     }
 
     private fun applyAccentPreset(preset: AccentColor) {
-        val variant = AyuVariant.detect() ?: return
-        val color = AccentHex.unsafeOf(preset.hex)
-        applyChoice(FreeOnboardingChoice.Accent(variant, color)) { accepted ->
-            if (accepted) {
-                selectedAccentHex = color.value
-                variantCards.forEach { it.repaint() }
-                refreshTrialHeadlineForVariant()
+        queueChoice(FreeOnboardingChoice.Accent(AccentHex.unsafeOf(preset.hex)))
+    }
+
+    private fun queueChoice(choice: FreeOnboardingChoice) {
+        if (project.isDisposed) return
+        pendingChoices.addLast(choice)
+        applyNextChoice()
+    }
+
+    private fun applyNextChoice() {
+        if (applyingAppearance || project.isDisposed) return
+        val choice = pendingChoices.removeFirstOrNull() ?: return
+        applyingAppearance = true
+        var completed = false
+
+        fun complete(accepted: Boolean) {
+            if (completed) return
+            completed = true
+            applyingAppearance = false
+            if (project.isDisposed) {
+                pendingChoices.clear()
+                return
             }
+            showChoice(choice, accepted)
+            if (pendingChoices.isNotEmpty()) SwingUtilities.invokeLater(::applyNextChoice)
+        }
+        try {
+            appearance.apply(choice, ::complete)
+        } catch (failure: RuntimeException) {
+            complete(false)
+            failure.rethrowIfCancelled()
+            LOG.warn("Could not submit the onboarding choice", failure)
         }
     }
 
-    private fun applyChoice(
+    private fun showChoice(
         choice: FreeOnboardingChoice,
-        completed: (Boolean) -> Unit,
+        accepted: Boolean,
     ) {
-        if (applyingAppearance) return
-        applyingAppearance = true
-        appearance.apply(choice) { accepted ->
-            applyingAppearance = false
-            if (!project.isDisposed) completed(accepted)
+        when (choice) {
+            is FreeOnboardingChoice.Theme -> {
+                if (accepted) committedVariant = choice.variant
+                revertVariantPreview()
+            }
+            is FreeOnboardingChoice.Accent ->
+                if (accepted) {
+                    selectedAccentHex = choice.color.value
+                    variantCards.forEach { it.repaint() }
+                    refreshTrialHeadlineForVariant()
+                }
         }
     }
 

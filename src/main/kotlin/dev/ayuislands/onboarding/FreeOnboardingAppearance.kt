@@ -5,9 +5,9 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentApplicator
-import dev.ayuislands.accent.AccentApplyOutcome
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.accent.toolbar.VariantThemeNameResolver
 import dev.ayuislands.settings.AyuIslandsSettings
 
@@ -17,7 +17,6 @@ internal sealed interface FreeOnboardingChoice {
     ) : FreeOnboardingChoice
 
     data class Accent(
-        val variant: AyuVariant,
         val color: AccentHex,
     ) : FreeOnboardingChoice
 }
@@ -32,33 +31,41 @@ internal fun interface FreeOnboardingAppearance {
 
 internal val legacyFreeOnboardingAppearance =
     FreeOnboardingAppearance { choice, completed ->
-        when (choice) {
-            is FreeOnboardingChoice.Theme ->
-                AyuLaf.switchToThemeByName(
-                    VariantThemeNameResolver.resolveThemeName(choice.variant, islandsUi = true),
-                    shouldLockEditorScheme = true,
-                    shouldApplyLater = true,
-                )
-            is FreeOnboardingChoice.Accent -> applyLegacyAccent(choice)
+        ApplicationManager.getApplication().invokeLater {
+            var accepted = false
+            try {
+                accepted =
+                    when (choice) {
+                        is FreeOnboardingChoice.Theme -> applyLegacyTheme(choice.variant)
+                        is FreeOnboardingChoice.Accent -> applyLegacyAccent(choice.color)
+                    }
+            } catch (failure: RuntimeException) {
+                failure.rethrowIfCancelled()
+                LOG.warn("Could not apply the legacy onboarding appearance", failure)
+            } finally {
+                completed(accepted)
+            }
         }
-        completed(true)
     }
 
 private val LOG = logger<FreeOnboardingAppearance>()
 
-private fun applyLegacyAccent(choice: FreeOnboardingChoice.Accent) {
+private fun applyLegacyTheme(variant: AyuVariant): Boolean {
+    val name = VariantThemeNameResolver.resolveThemeName(variant, islandsUi = true)
+    return AyuLaf.switchToThemeByName(name, shouldLockEditorScheme = true, shouldApplyLater = false) &&
+        AyuVariant.currentThemeName() == name
+}
+
+private fun applyLegacyAccent(color: AccentHex): Boolean {
+    val variant = AyuVariant.detect() ?: return false
     val settings = AyuIslandsSettings.getInstance().state
-    val hex = choice.color.value
-    when (choice.variant) {
+    val hex = color.value
+    when (variant) {
         AyuVariant.MIRAGE -> settings.mirageAccent = hex
         AyuVariant.DARK -> settings.darkAccent = hex
         AyuVariant.LIGHT -> settings.lightAccent = hex
     }
-    ApplicationManager.getApplication().invokeLater {
-        when (AccentApplicator.applyFromHexString(hex)) {
-            is AccentApplyOutcome.Applied -> Unit
-            is AccentApplyOutcome.Rejected -> LOG.warn("Onboarding preset apply rejected (hex='$hex')")
-            is AccentApplyOutcome.Torn -> LOG.warn("Onboarding preset apply incomplete (hex='$hex')")
-        }
-    }
+    val outcome = AccentApplicator.applyFromHexString(hex)
+    if (!outcome.isClean) LOG.warn("Onboarding preset apply did not complete (hex='$hex')")
+    return outcome.isClean
 }

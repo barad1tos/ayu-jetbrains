@@ -38,8 +38,9 @@ internal data class ApplyRequest(
     val themeChoice: StudioThemeChoice? = null,
 ) : StudioApplyCommand
 
+/** An explicit source pins a rendered choice. Otherwise the lease captures the native source at admission. */
 internal data class StudioThemeChoice(
-    val source: String,
+    val source: String?,
     val selected: String,
 )
 

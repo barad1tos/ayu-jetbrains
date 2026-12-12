@@ -335,7 +335,10 @@ internal class StudioPlatformApplication(
     ): FreeOnboardingAppearance =
         FreeOnboardingAppearance { choice, completed ->
             scope.applyOnboarding(project, completed, { reportFreeAppearanceFailure(project) }) {
-                submitOnboarding(project, studioChoice(choice))
+                val selection =
+                    studioChoice(choice)
+                        ?: return@applyOnboarding Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+                submitOnboarding(project, selection)
             }
         }
 
@@ -399,13 +402,13 @@ internal class StudioPlatformApplication(
 }
 
 @RequiresEdt
-private fun studioChoice(choice: FreeOnboardingChoice): StudioOnboardingChoice =
+private fun studioChoice(choice: FreeOnboardingChoice): StudioOnboardingChoice? =
     when (choice) {
         is FreeOnboardingChoice.Theme -> {
             val name = VariantThemeNameResolver.resolveThemeName(choice.variant, islandsUi = true)
-            StudioOnboardingChoice.Theme(StudioThemeChoice(AyuVariant.currentThemeName(), name))
+            StudioOnboardingChoice.Theme(StudioThemeChoice(source = null, selected = name))
         }
-        is FreeOnboardingChoice.Accent -> StudioOnboardingChoice.Accent(choice.variant, choice.color)
+        is FreeOnboardingChoice.Accent -> AyuVariant.detect()?.let { StudioOnboardingChoice.Accent(it, choice.color) }
     }
 
 @RequiresEdt
