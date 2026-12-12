@@ -3,6 +3,7 @@ package dev.ayuislands.onboarding
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.font.FontPreset
 import dev.ayuislands.font.FontPresetApplicator
 import dev.ayuislands.font.FontSettings
@@ -11,6 +12,7 @@ import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.settings.AyuIslandsSettings
 
 internal fun interface OnboardingAppearance {
+    @RequiresEdt
     fun apply(
         glow: GlowPreset,
         font: FontPreset,

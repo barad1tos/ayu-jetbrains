@@ -36,6 +36,7 @@ import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
+import dev.ayuislands.studio.model.StudioApplyCommand
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
@@ -58,7 +59,6 @@ import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.hasInstalledFont
-import dev.ayuislands.studio.session.onboardingPresetRequest
 import dev.ayuislands.studio.session.withSystemAppearance
 import dev.ayuislands.studio.ui.StudioAccentSection
 import dev.ayuislands.studio.ui.StudioCommunityLink
@@ -73,6 +73,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -318,9 +320,10 @@ internal class StudioPlatformApplication(
         scope: CoroutineScope,
     ): OnboardingAppearance =
         OnboardingAppearance { glow, font, completed ->
-            scope.launch(Dispatchers.EDT) {
+            scope.launch(Dispatchers.EDT, start = CoroutineStart.UNDISPATCHED) {
                 var accepted = false
                 try {
+                    currentCoroutineContext().ensureActive()
                     val result = applyOnboardingPreset(project, glow, font)
                     val settlement = (result as? Submission.Admitted)?.result?.settlement
                     accepted = result == Submission.NoChanges ||
@@ -346,13 +349,9 @@ internal class StudioPlatformApplication(
             val target =
                 observeOpeningTarget(project)
                     ?: return@submitWhenReady Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-            val document = ready.document ?: return@submitWhenReady Submission.Blocked(AcceptanceBlock.RECOVERY)
             val operation = UUID.randomUUID()
-            val request =
-                onboardingPresetRequest(document, target, operation, glow, font)
-                    ?: return@submitWhenReady Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
             try {
-                ready.coordinator.submit(request, operation)
+                ready.coordinator.submit(StudioApplyCommand.OnboardingPreset(target, glow, font), operation)
             } finally {
                 withContext(NonCancellable) { ready.coordinator.acknowledge(operation) }
             }

@@ -45,19 +45,40 @@ internal class StudioSubmitAdmission(
                 null
             }
 
-        return queue.withLock {
-            beforeAdmission()?.let { return@withLock it }
-            when (val loaded = load()) {
-                is StoreLoad.Ready ->
-                    if (flushed is DraftWriteResult.Failed) {
-                        Submission.FlushFailed(flushed.code)
-                    } else {
-                        admit(request, operation, loaded.document, consume)
-                    }
-                else -> checkNotNull(blockedSubmission(loaded))
+        return withReadyDocument(beforeAdmission) { latest ->
+            if (flushed is DraftWriteResult.Failed) {
+                Submission.FlushFailed(flushed.code)
+            } else {
+                admit(request, operation, latest, consume)
             }
         }
     }
+
+    /** Builds immediate intent from the accepted state after earlier operations have settled. */
+    suspend fun <T> submitImmediate(
+        operation: UUID,
+        createRequest: (StudioDocument) -> ApplyRequest?,
+        beforeAdmission: suspend () -> Submission<T>?,
+        consume: suspend (AcceptancePlan.Commit) -> T,
+    ): Submission<T> =
+        withReadyDocument(beforeAdmission) { latest ->
+            val request =
+                createRequest(latest)
+                    ?: return@withReadyDocument Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            admit(request, operation, latest, consume)
+        }
+
+    private suspend fun <T> withReadyDocument(
+        beforeAdmission: suspend () -> Submission<T>?,
+        submit: suspend (StudioDocument) -> Submission<T>,
+    ): Submission<T> =
+        queue.withLock {
+            beforeAdmission()?.let { return@withLock it }
+            when (val loaded = load()) {
+                is StoreLoad.Ready -> submit(loaded.document)
+                else -> checkNotNull(blockedSubmission(loaded))
+            }
+        }
 
     private suspend fun <T> admit(
         request: ApplyRequest,

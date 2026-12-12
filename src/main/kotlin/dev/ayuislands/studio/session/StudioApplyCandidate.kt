@@ -72,7 +72,7 @@ internal object StudioApplyCandidate {
         val session = request.session
         val work = session.work
         val review = mutableListOf<AcceptanceReview>()
-        if (request.origin != ApplyOrigin.SETTINGS) {
+        if (request.origin == ApplyOrigin.QUICK_SWITCHER) {
             context.liveSessions
                 .filter { it.id != session.id && it.availability == SessionAvailability.LIVE && hasPending(it.work) }
                 .mapTo(review) { AcceptanceReview.LiveSession(it.id) }

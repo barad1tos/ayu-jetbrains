@@ -80,6 +80,7 @@ import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.SourcePresence
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
+import dev.ayuislands.studio.model.StudioGlowEdit
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.model.StudioProcess
@@ -128,6 +129,7 @@ import dev.ayuislands.studio.session.StudioFontOwnership
 import dev.ayuislands.studio.session.StudioFontRecovery
 import dev.ayuislands.studio.session.StudioFontSchemeEnrollment
 import dev.ayuislands.studio.session.StudioFontSchemeTarget
+import dev.ayuislands.studio.session.StudioGlowEditing
 import dev.ayuislands.studio.session.StudioNativeEvidence
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerOperations
@@ -137,6 +139,7 @@ import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowMembershipReceiptId
 import dev.ayuislands.studio.session.observeStudioProcess
+import dev.ayuislands.studio.session.onboardingPresetRequest
 import dev.ayuislands.studio.session.planFocusHandoff
 import dev.ayuislands.studio.session.planFontRemoval
 import dev.ayuislands.studio.session.planProjectOpen
@@ -156,7 +159,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -221,6 +226,31 @@ class FontFieldWritesTest {
     fun onboardingPresetRecordsGlowAndFontTogether() = verifyOnboardingPreset(PresetResult.ACCEPTED)
 
     @Test
+    fun onboardingPresetUsesTheAppearanceAcceptedByAnEarlierApply() = verifyOnboardingPreset(PresetResult.QUEUED)
+
+    @Test
+    fun cancelledOnboardingScopeCompletesTheCardWithFailure() =
+        runBlocking {
+            val scope = CoroutineScope(Job().apply { cancel() })
+            val completed = mutableListOf<Boolean>()
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                val platform = discoveryPlatform(StudioPlatformStorage(io, directory.newFolder().toPath()))
+                try {
+                    val appearance = platform.onboardingAppearance(null, scope)
+                    clickOnboardingPreset(platform.onboardingFontActions(null, scope)) { glow, font, done ->
+                        appearance.apply(glow, font) {
+                            completed.add(it)
+                            done(it)
+                        }
+                    }
+                    withContext(Dispatchers.EDT) { assertEquals(listOf(false), completed) }
+                } finally {
+                    platform.close()
+                }
+            }
+        }
+
+    @Test
     fun onboardingPresetRestoresTheEditorAndKeepsTheWizardOnRejectedAcceptance() =
         verifyOnboardingPreset(PresetResult.REJECTED)
 
@@ -238,8 +268,10 @@ class FontFieldWritesTest {
 
     private enum class PresetResult(
         val help: String? = null,
+        val accepts: Boolean = false,
     ) {
-        ACCEPTED,
+        ACCEPTED(accepts = true),
+        QUEUED(accepts = true),
         REJECTED,
         FONT_MISSING("Install Maple Mono"),
         FONT_RESTART("Restart the IDE"),
@@ -278,11 +310,14 @@ class FontFieldWritesTest {
                         withContext(io) {
                             StudioAppearanceStore(openStudioFiles(path)).use { initializeStudioStore(it, initial) }
                         }
+                        val priorAdmitted = CompletableDeferred<Unit>()
+                        val releasePrior = CompletableDeferred<Unit>()
                         val platform =
                             discoveryPlatform(
                                 StudioPlatformStorage(io, config),
                                 shouldCommit = result != PresetResult.REJECTED,
                             ) { _, _ ->
+                                if (result == PresetResult.QUEUED && priorAdmitted.complete(Unit)) releasePrior.await()
                                 check(result != PresetResult.PREFLIGHT_FAILED) { "Appearance observation unavailable" }
                                 EffectObservation(capabilityRevision = 1)
                             }
@@ -290,19 +325,38 @@ class FontFieldWritesTest {
                             val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
                             assertIs<DraftWriteResult.Saved>(ready.settings.saveDraft(draft))
                             val before = assertNotNull(ready.document)
+                            val live =
+                                if (result == PresetResult.ACCEPTED) {
+                                    ready.coordinator.liveSettings.track(draft)
+                                } else {
+                                    null
+                                }
                             val files =
-                                withTimeout(10.seconds) {
-                                    coroutineScope {
-                                        clickOnboardingPreset(
-                                            platform.onboardingFontActions(null, this),
-                                            platform.onboardingAppearance(null, this),
-                                        )
+                                live.use {
+                                    withTimeout(10.seconds) {
+                                        val click = {
+                                            clickOnboardingPreset(
+                                                platform.onboardingFontActions(null, this),
+                                                platform.onboardingAppearance(null, this),
+                                            )
+                                        }
+                                        if (result == PresetResult.QUEUED) {
+                                            clickQueuedPreset(
+                                                ready.coordinator,
+                                                before,
+                                                priorAdmitted,
+                                                releasePrior,
+                                                click,
+                                            )
+                                        } else {
+                                            click()
+                                        }
                                     }
                                 }
                             val accepted = assertNotNull(ready.document)
                             assertEquals(listOf(draft), accepted.sessions)
                             assertEquals(initial.catalog, accepted.catalog)
-                            if (result == PresetResult.ACCEPTED) {
+                            if (result.accepts) {
                                 assertAcceptedOnboardingPreset(before, accepted, scheme)
                             } else {
                                 assertEquals(before, accepted)
@@ -310,7 +364,7 @@ class FontFieldWritesTest {
                                     assertEquals(editorBefore, FontSurface.EDITOR.captureExact(scheme))
                                 }
                             }
-                            verify(exactly = if (result == PresetResult.ACCEPTED) 1 else 0) { files.closeFile(any()) }
+                            verify(exactly = if (result.accepts) 1 else 0) { files.closeFile(any()) }
                         } finally {
                             platform.close()
                         }
@@ -329,6 +383,29 @@ class FontFieldWritesTest {
                 }
             }
         }
+
+    private suspend fun CoroutineScope.clickQueuedPreset(
+        coordinator: StudioApplyCoordinator,
+        document: StudioDocument,
+        priorAdmitted: CompletableDeferred<Unit>,
+        releasePrior: CompletableDeferred<Unit>,
+        click: () -> FileEditorManager,
+    ): FileEditorManager {
+        val prior =
+            async {
+                val operation = UUID.randomUUID()
+                val target = TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE)
+                val draft = onboardingPresetRequest(document, target, operation, GlowPreset.NEON, FontPreset.AMBIENT)
+                val submitted = coordinator.submit(assertNotNull(draft), operation)
+                val applied = assertIs<Submission.Admitted<ApplyExecution>>(submitted)
+                assertIs<ApplySettlement.Accepted>(applied.result.settlement)
+            }
+        priorAdmitted.await()
+        val files = click()
+        withContext(Dispatchers.EDT) { releasePrior.complete(Unit) }
+        prior.await()
+        return files
+    }
 
     private fun onboardingPresetBaseline(
         preset: FontPreset,
@@ -353,8 +430,14 @@ class FontFieldWritesTest {
                 FieldAddress(StudioFontFields.customizations, FieldPart.MapEntry(preset.name)),
                 FieldValue.Present(RawValue.Text("${font.encode()}|Imported Font")),
             )
+        val appearance =
+            if (result == PresetResult.QUEUED) {
+                StudioGlowEditing.edit(draft, StudioGlowEdit.Preset(GlowPreset.AMBIENT)).appearance
+            } else {
+                draft.appearance
+            }
         val current = initial.currents.global
-        val global = current.copy(appearance = draft.appearance)
+        val global = current.copy(appearance = appearance)
         return initial.copy(currents = initial.currents.copy(global = global))
     }
 
