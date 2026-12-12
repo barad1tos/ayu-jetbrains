@@ -87,6 +87,7 @@ import dev.ayuislands.studio.model.LimitationReason
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
+import dev.ayuislands.studio.model.SETTINGS_SELECTED_TAB
 import dev.ayuislands.studio.model.SessionAvailability
 import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.SharedIntent
@@ -108,6 +109,7 @@ import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.model.selectedSettingsSection
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
 import dev.ayuislands.studio.persistence.PrepareResult
@@ -538,6 +540,7 @@ internal object StudioAccentSettingsScenarios {
 
                 review.doClick()
                 val accepted = fixture.stored()
+                assertEquals(StudioSettingsSection.PLUGINS, accepted.auxiliary.ui.selectedSettingsSection())
                 assertFalse(tabBadge().orEmpty().contains("new settings"))
                 assertEquals(before.currents, accepted.currents)
                 assertEquals(before.sessions, accepted.sessions)
@@ -848,7 +851,7 @@ internal object StudioAccentSettingsScenarios {
             assertTrue(host.hasVisibleText("Stock VCS colors"))
             host.button("Draft").doClick()
             assertFalse(host.hasVisibleText("Stock VCS colors"))
-            assertEquals(before, fixture.stored())
+            assertOnlyTabVisitChanged(before, fixture.stored(), StudioSettingsSection.VCS)
             host.cancel()
             assertTrue(glow.isSelected)
             assertFalse(vcs.isSelected)
@@ -914,7 +917,7 @@ internal object StudioAccentSettingsScenarios {
                 fixture.appearanceLicensed = false
                 val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
                 assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
-                assertEquals(before, fixture.stored())
+                assertOnlyTabVisitChanged(before, fixture.stored(), section)
                 assertTrue(host.isModified)
                 assertFalse(button.isEnabled)
                 assertEquals(intended, button.isSelected)
@@ -943,7 +946,7 @@ internal object StudioAccentSettingsScenarios {
             host.profilePicker().selectedIndex = 1
             assertTrue(scrollbar.isSelected)
             assertFalse(ignore.isSelected)
-            assertEquals(before, fixture.stored())
+            assertOnlyTabVisitChanged(before, fixture.stored(), StudioSettingsSection.PLUGINS)
             host.cancel()
             assertFalse(scrollbar.isSelected)
             assertTrue(ignore.isSelected)
@@ -988,7 +991,7 @@ internal object StudioAccentSettingsScenarios {
                 fixture.appearanceLicensed = false
                 val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
                 assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
-                assertEquals(before, fixture.stored())
+                assertOnlyTabVisitChanged(before, fixture.stored(), section)
                 assertTrue(host.isModified)
                 assertFalse(control.isEnabled)
                 assertEquals(intended, control.isSelected)
@@ -1020,7 +1023,7 @@ internal object StudioAccentSettingsScenarios {
             assertFalse(enable.isSelected)
             enable.doClick()
             assertTrue(host.isModified)
-            assertEquals(before, fixture.stored())
+            assertOnlyTabVisitChanged(before, fixture.stored(), StudioSettingsSection.FONT)
             assertIs<DraftWriteResult.Saved>(host.cancel())
             assertFalse(enable.isSelected)
             assertFalse(host.isModified)
@@ -1089,7 +1092,7 @@ internal object StudioAccentSettingsScenarios {
                     ),
                     requests,
                 )
-                assertEquals(before, fixture.stored())
+                assertOnlyTabVisitChanged(before, fixture.stored(), StudioSettingsSection.FONT)
 
                 host.cancel()
                 assertFalse(enable.isSelected)
@@ -1145,7 +1148,8 @@ internal object StudioAccentSettingsScenarios {
             fixture.appearanceLicensed = false
             val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
             assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
-            assertEquals(before, fixture.stored())
+            val afterNavigation = fixture.stored()
+            assertOnlyTabVisitChanged(before, afterNavigation, StudioSettingsSection.SYNTAX)
             assertEquals(!initial, dimComments.isSelected)
             assertFalse(dimComments.isEnabled)
             host.cancel()
@@ -1168,7 +1172,7 @@ internal object StudioAccentSettingsScenarios {
             assertSame(editor, field.getEditor(true))
             assertSame(global, manager.globalScheme)
             assertEquals(original, global.getAttributes(keyword))
-            assertEquals(before, fixture.stored())
+            assertEquals(afterNavigation, fixture.stored())
             val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
             assertEquals(
                 listOf("selectedPreset", "subordinatePreset"),
@@ -1977,6 +1981,32 @@ internal object StudioAccentSettingsScenarios {
         before.records.zip(after.records).mapNotNull { (old, new) ->
             old.key.name.takeIf { old != new }
         }
+
+    private fun assertOnlyTabVisitChanged(
+        before: StudioDocument,
+        after: StudioDocument,
+        section: StudioSettingsSection,
+    ) {
+        val previousTab =
+            before.auxiliary.ui.records
+                .single { it.key.name == SETTINGS_SELECTED_TAB }
+        val visitedUi = after.auxiliary.ui
+        val visitedTab = visitedUi.records.single { it.key == previousTab.key }
+        assertEquals(RawValue.Integer(section.ordinal), visitedTab.value)
+        assertTrue(after.header.revision > before.header.revision)
+        val restoredRecords = visitedUi.records.map { if (it.key == previousTab.key) previousTab else it }
+        assertEquals(
+            before,
+            after.copy(
+                header =
+                    after.header.copy(
+                        revision = before.header.revision,
+                        transactionId = before.header.transactionId,
+                    ),
+                auxiliary = after.auxiliary.copy(ui = visitedUi.copy(records = StudioList(restoredRecords))),
+            ),
+        )
+    }
 
     private fun StudioSettingsHost.profilePicker(): JComboBox<*> {
         val controls = components(panel).filterIsInstance<StudioProfileControls>().single()
