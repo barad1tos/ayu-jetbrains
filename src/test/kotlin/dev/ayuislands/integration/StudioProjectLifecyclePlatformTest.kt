@@ -48,10 +48,12 @@ import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioRuntimeState
+import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioSyntaxEdit
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.persistence.StoreIssue
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.runtime.StudioPlatformFocus
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioRotationBindings
@@ -103,6 +105,7 @@ import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.JMenu
+import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
 import kotlin.io.path.createTempDirectory
 import kotlin.test.assertIs
@@ -553,6 +556,15 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     assertFalse(settings.isModified())
                     visibleAccentSwatch(component, color).doClick()
                     assertTrue(settings.isModified())
+                    val tabs = checkNotNull(UIUtil.uiTraverser(component).filter(JTabbedPane::class.java).single())
+                    val workspace = StudioSettingsSection.WORKSPACE.ordinal
+                    tabs.selectedIndex = workspace
+                    withTimeout(5.seconds) {
+                        while (ready.document?.let(::savedTab) != workspace) delay(10.milliseconds)
+                    }
+                    assertTrue(settings.isModified())
+                    tabs.selectedIndex = StudioSettingsSection.GLOW.ordinal
+                    tabs.selectedIndex = StudioSettingsSection.ACCENT.ordinal
                     settings.apply()
                     assertFalse(settings.isModified())
                 } finally {
@@ -560,6 +572,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 }
             }
             val after = checkNotNull(ready.document)
+            assertEquals(StudioSettingsSection.ACCENT.ordinal, savedTab(after))
             val projectCurrent =
                 after.currents.projects
                     .single()
@@ -706,6 +719,9 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 button.accessibleContext.accessibleName?.endsWith("($color)") == true &&
                     generateSequence<Component>(button) { it.parent }.all { it.isVisible }
             }
+
+    private fun savedTab(document: StudioDocument): Int =
+        requireNotNull(StudioLegacyProjection.project(document, StudioTarget.Global)).settings.settingsSelectedTab
 
     fun testProjectOpenUsesTheRetainedApplicationStore(): Unit =
         runBlocking {

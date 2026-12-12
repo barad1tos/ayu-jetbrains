@@ -34,6 +34,8 @@ internal class StudioGlowSection(
     private var mode = PreviewMode.CURRENT
     val content = StudioSectionContent(StudioSettingsSection.GLOW, controls, ::preview)
 
+    fun visibleBadges(): Set<String> = controls.visibleBadges()
+
     fun render(view: StudioGlowView) {
         val draft = StudioGlowProjection.settings(view.draft.appearance)
         val accepted = StudioGlowProjection.settings(view.accepted)

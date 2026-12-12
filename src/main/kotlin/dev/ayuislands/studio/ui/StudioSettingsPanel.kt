@@ -7,13 +7,17 @@ import com.intellij.util.IconUtil
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.toolbar.popup.AccentStripe
+import dev.ayuislands.settings.SettingsBadges
+import dev.ayuislands.settings.badgeTabComponent
 import dev.ayuislands.settings.createScrollableTabContent
+import dev.ayuislands.settings.renderSettingsGroupBadge
 import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.StudioProfileChoice
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioSettingsView
 import java.awt.BorderLayout
+import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
@@ -46,6 +50,19 @@ internal class StudioSettingsPanel(
     private val content = orderedContent(sections)
     private val profiles = StudioProfileControls(selectProfile, selectPreview, profileActions)
     private val tabs = JBTabbedPane().apply { minimumSize = Dimension(0, 0) }
+    private val defaultTabs = mutableListOf<Component?>()
+    private var reviewTarget: String? = null
+    private val badgeReview =
+        ActionLink("Review new settings") {
+            val index = reviewTarget?.let(tabs::indexOfTab) ?: -1
+            if (index >= 0) {
+                if (index == tabs.selectedIndex) {
+                    selectSection(content[index].section)
+                } else {
+                    tabs.selectedIndex = index
+                }
+            }
+        }.apply { isVisible = false }
     private val status = JLabel()
     private val sharedCaptions = mutableMapOf<StudioSettingsSection, JLabel>()
     private var acceptedAccent: AccentHex? = null
@@ -62,7 +79,13 @@ internal class StudioSettingsPanel(
             JPanel(BorderLayout(0, spacing.fieldGap)).apply {
                 add(stripe, BorderLayout.NORTH)
                 add(identity, BorderLayout.CENTER)
-                add(profiles, BorderLayout.SOUTH)
+                add(
+                    JPanel(BorderLayout(0, spacing.fieldGap)).apply {
+                        add(profiles, BorderLayout.CENTER)
+                        add(badgeReview, BorderLayout.SOUTH)
+                    },
+                    BorderLayout.SOUTH,
+                )
             }
         for (entry in content) {
             val page = JPanel(BorderLayout(0, spacing.groupGap))
@@ -73,6 +96,7 @@ internal class StudioSettingsPanel(
             }
             page.add(entry.component, BorderLayout.CENTER)
             tabs.addTab(entry.section.title, createScrollableTabContent(page))
+            defaultTabs.add(tabs.getTabComponentAt(tabs.tabCount - 1))
         }
         tabs.addChangeListener {
             val section = content[tabs.selectedIndex].section
@@ -96,6 +120,7 @@ internal class StudioSettingsPanel(
             }
             profiles.render(view.profiles)
             profiles.renderBadges(view.pendingBadgeIds.toSet())
+            renderTabBadges(view)
             tabs.selectedIndex = view.section.ordinal
             showSharedCaption(view.section)
             status.text = statusText(view)
@@ -109,6 +134,27 @@ internal class StudioSettingsPanel(
 
     private fun showSharedCaption(section: StudioSettingsSection) {
         sharedCaptions.forEach { (id, caption) -> caption.isVisible = id == section }
+    }
+
+    private fun renderTabBadges(view: StudioSettingsView) {
+        val anchors = SettingsBadges.studioRegistry.filter { it.tabTitle != null }
+        val pending = anchors.filter { it.id in view.pendingBadgeIds }
+        val pendingTabs = pending.map { it.tabTitle }.toSet()
+        val accent = view.acceptedAccent.toColor()
+        for ((index, entry) in content.withIndex()) {
+            val title = entry.section.title
+            val original = defaultTabs[index]
+            val next = if (title in pendingTabs) badgeTabComponent(original, title, accent) else original
+            tabs.setTabComponentAt(index, next)
+        }
+        for (anchor in anchors) {
+            renderSettingsGroupBadge(tabs, anchor, accent, anchor in pending)
+        }
+        reviewTarget = pending.firstOrNull()?.tabTitle
+        val availableSettings = pending.joinToString(", ") { it.title }
+        badgeReview.toolTipText = availableSettings
+        badgeReview.accessibleContext.accessibleDescription = availableSettings
+        badgeReview.isVisible = reviewTarget != null
     }
 }
 

@@ -68,6 +68,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -93,6 +94,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 class StudioSystemSettingsTest {
@@ -414,13 +416,16 @@ class StudioSystemSettingsTest {
         }
     }
 
-    private fun renderFreeOnboarding(appearance: FreeOnboardingAppearance): FreeOnboardingPanel {
+    private suspend fun renderFreeOnboarding(appearance: FreeOnboardingAppearance): FreeOnboardingPanel {
         val project = mockk<Project>(relaxed = true)
         val editor = FreeOnboardingEditor(project, FreeOnboardingVirtualFile(), appearance)
         val content = assertIs<FreeOnboardingPanel>(editor.component)
         val attached = AncestorEvent(content, AncestorEvent.ANCESTOR_ADDED, content, content)
         content.ancestorListeners.forEach { it.ancestorAdded(attached) }
-        return content
+        return withTimeout(10.seconds) {
+            while (content.componentCount == 0) delay(10.milliseconds)
+            content
+        }
     }
 
     private fun FreeOnboardingPanel.clickChoice(label: String) {

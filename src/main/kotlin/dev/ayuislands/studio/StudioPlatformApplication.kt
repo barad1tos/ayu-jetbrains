@@ -222,18 +222,23 @@ internal class StudioPlatformApplication(
                 val modality = ModalityState.current().asContextElement()
                 val settingsScope = CoroutineScope(applicationScope.coroutineContext + Dispatchers.EDT + modality)
                 val bindings =
-                    authority.settings.settingsBindings(settingsScope, targets::observe).copy(
-                        overrides = StudioOverrideContext(context.project),
-                        fonts = createStudioPlatformFontContext(context.project, authority, settingsScope),
-                        syntaxContext = context,
-                        watchAccepted = { refresh ->
-                            settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                authority.appearanceSettlements.onSubscription { emit(Unit) }.collect {
-                                    authority.document?.let(refresh)
+                    authority.settings
+                        .settingsBindings(
+                            settingsScope,
+                            metadataContext = ModalityState.any().asContextElement(),
+                            observeTarget = targets::observe,
+                        ).copy(
+                            overrides = StudioOverrideContext(context.project),
+                            fonts = createStudioPlatformFontContext(context.project, authority, settingsScope),
+                            syntaxContext = context,
+                            watchAccepted = { refresh ->
+                                settingsScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                    authority.appearanceSettlements.onSubscription { emit(Unit) }.collect {
+                                        authority.document?.let(refresh)
+                                    }
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
                 StudioSettingsHost(
                     initial = latest,
                     variant = variant,

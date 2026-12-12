@@ -27,12 +27,12 @@ import javax.swing.border.CompoundBorder
  * [collapsibleGroupTitle] names the collapsible group hiding the anchor, or
  * null when the anchor is visible as soon as its tab opens. Grouped anchors
  * get an accent dot on the group title and retire on expansion instead of on
- * tab visit — a visit never reveals what a collapsed spoiler hides.
+ * tab visit. A null [tabTitle] identifies an anchor visible in the Settings header.
  */
 internal data class SettingsBadgeAnchor(
     val id: String,
     val title: String,
-    val tabTitle: String,
+    val tabTitle: String?,
     val collapsibleGroupTitle: String? = null,
 )
 
@@ -87,6 +87,17 @@ internal object SettingsBadges {
         )
 
     private val anchorIds = registry.map(SettingsBadgeAnchor::id)
+    val studioRegistry: List<SettingsBadgeAnchor> =
+        listOf(
+            SettingsBadgeAnchor("work-profiles", "Work profiles", tabTitle = null),
+            SettingsBadgeAnchor("settings-draft-preview", "Current and Draft preview", tabTitle = null),
+        ) + registry
+
+    fun pendingStudioAnchors(
+        installedVersion: String?,
+        acknowledged: Set<String>,
+    ): List<SettingsBadgeAnchor> =
+        if (installedVersion == null) emptyList() else studioRegistry.filter { it.id !in acknowledged }
 
     // Session-scoped wiring, refreshed on every Settings build: panels report
     // whether their collapsible group is currently expanded, and the installed
@@ -172,14 +183,17 @@ internal object SettingsBadges {
         progress: SettingsBadgeProgress,
         change: StartupVersionChange,
         nowMs: Long,
+        anchors: List<SettingsBadgeAnchor> = registry,
     ): SettingsBadgeProgress {
+        val ids = anchors.map(SettingsBadgeAnchor::id)
         val edit = BadgeProgressEdit(progress)
         if (change == StartupVersionChange.FIRST_INSTALL) {
-            anchorIds.forEach(edit::acknowledge)
+            ids.forEach(edit::acknowledge)
         } else {
-            if (change == StartupVersionChange.UPDATED) edit.prune(anchorIds)
-            edit.expire(anchorIds, nowMs)
-            edit.arm(anchorIds, nowMs)
+            if (change == StartupVersionChange.UPDATED) edit.prune(ids)
+            edit.migrateLegacyExpiry(anchorIds)
+            edit.expire(ids, nowMs)
+            edit.arm(ids, nowMs)
         }
         return edit.result()
     }
@@ -364,27 +378,30 @@ private fun refreshGroupTitleDots(
     state: AyuIslandsState,
 ) {
     for (anchor in SettingsBadges.registry) {
-        refreshGroupTitleDot(anchor, tabs, tabTitles, accent, state)
+        renderSettingsGroupBadge(
+            tabs,
+            anchor,
+            accent,
+            pending = SettingsBadges.isPending(state, anchor.id),
+            tabIndex = tabTitles.indexOf(anchor.tabTitle),
+        )
     }
 }
 
 private const val DOT_MARKER = "ayu.newSettingsDotMarker"
 private const val DOT_ORIGINAL_BORDER = "ayu.newSettingsDotOriginalBorder"
 
-private fun refreshGroupTitleDot(
-    anchor: SettingsBadgeAnchor,
+internal fun renderSettingsGroupBadge(
     tabs: JBTabbedPane,
-    tabTitles: List<String>,
+    anchor: SettingsBadgeAnchor,
     accent: Color,
-    state: AyuIslandsState,
+    pending: Boolean,
+    tabIndex: Int = tabs.indexOfTab(anchor.tabTitle),
 ) {
     val groupTitle = anchor.collapsibleGroupTitle ?: return
-    val tabIndex = tabTitles.indexOf(anchor.tabTitle)
     if (tabIndex < 0 || tabIndex >= tabs.tabCount) return
     val root = tabs.getComponentAt(tabIndex) as? Container ?: return
     val label = findTitledSeparator(root, groupTitle)?.label ?: return
-
-    val pending = SettingsBadges.isPending(state, anchor.id)
     val marked = label.getClientProperty(DOT_MARKER) == true
     if (pending && !marked) {
         label.putClientProperty(DOT_ORIGINAL_BORDER, label.border)
@@ -445,7 +462,7 @@ private fun findTitledSeparator(
     return null
 }
 
-private fun badgeTabComponent(
+internal fun badgeTabComponent(
     defaultComponent: Component?,
     title: String,
     accent: Color,

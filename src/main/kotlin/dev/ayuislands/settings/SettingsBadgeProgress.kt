@@ -87,7 +87,7 @@ internal class BadgeProgressEdit(
             legacyExpiryMs,
         )
 
-    private fun migrateLegacyExpiry(anchors: List<String>) {
+    fun migrateLegacyExpiry(anchors: List<String>) {
         if (legacyExpiryMs == 0L) return
         val legacyDeadline = legacyExpiryMs.toString()
         for (id in anchors) {

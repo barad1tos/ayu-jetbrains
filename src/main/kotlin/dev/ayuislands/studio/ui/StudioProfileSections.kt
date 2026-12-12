@@ -4,6 +4,7 @@ import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.VcsSection
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.PreviewMode
+import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.disclosure
 
@@ -12,12 +13,13 @@ internal class StudioProfileSections(
     replaceDraft: (DraftRecord) -> Unit,
     stageDraft: ((DraftRecord) -> DraftRecord) -> Unit,
     disclosure: (StudioDisclosure) -> StudioDisclosureBinding,
+    onBadgeSeen: (String) -> Unit,
 ) {
     private val glow =
         StudioGlowSection(
             replaceDraft,
             onUnlock = { LicenseChecker.requestLicense("Unlock glow effects") },
-            onBadgeSeen = {},
+            onBadgeSeen = onBadgeSeen,
         )
     private val vcs =
         StudioVcsSection(
@@ -28,9 +30,12 @@ internal class StudioProfileSections(
 
     val content = listOf(glow.content, vcs.content)
 
+    fun visibleGlowBadges(): Set<String> = glow.visibleBadges()
+
     fun render(
         view: StudioAccentView,
         isLicensed: Boolean,
+        pendingBadges: StudioList<String>,
     ) {
         glow.render(
             StudioGlowView(
@@ -40,6 +45,7 @@ internal class StudioProfileSections(
                 previewAccent(view, PreviewMode.DRAFT).toColor(),
                 view.isEditable,
                 isLicensed,
+                pendingBadges,
             ),
         )
         vcs.render(StudioVcsView(view.variant, view.accepted, view.draft.appearance, view.isEditable, isLicensed))

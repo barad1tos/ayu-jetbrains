@@ -1,14 +1,17 @@
 package dev.ayuislands.studio.persistence
 
 import dev.ayuislands.onboarding.WizardAction
+import dev.ayuislands.settings.BadgeProgressEdit
 import dev.ayuislands.settings.SettingsBadgeProgress
 import dev.ayuislands.settings.SettingsBadges
 import dev.ayuislands.settings.StartupVersionChange
 import dev.ayuislands.studio.fields.editUiFields
 import dev.ayuislands.studio.fields.editUiScalar
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.SETTINGS_SELECTED_TAB
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
@@ -53,6 +56,18 @@ internal class StudioUiPreferenceStore(
         operation: UUID,
     ): Submission<StudioDocument> = editPreference("lastWhatsNewShownVersion", RawValue.Text(version), operation)
 
+    suspend fun recordSettingsVisit(
+        section: StudioSettingsSection?,
+        seen: List<String>,
+        operation: UUID,
+    ): Submission<StudioDocument> =
+        withLatestPreferences { loaded ->
+            if (loaded !is StoreLoad.Ready) return@withLatestPreferences checkNotNull(blockedSubmission(loaded))
+            val before = loaded.document
+            val after = before.editSettingsVisit(section, seen, operation.toString())
+            confirmPublication(after, publish(before, after)) { after }
+        }
+
     suspend fun recordStartupVersion(
         version: String,
         operation: UUID,
@@ -60,7 +75,7 @@ internal class StudioUiPreferenceStore(
         withLatestPreferences { loaded ->
             if (loaded !is StoreLoad.Ready) return@withLatestPreferences checkNotNull(blockedSubmission(loaded))
             val before = loaded.document
-            val settings = checkNotNull(StudioLegacyProjection.project(before, StudioTarget.Global)).settings
+            val settings = before.discoverySettings()
             val change = StartupVersionChange.compare(settings.lastSeenVersion, version)
             val nowMs = System.currentTimeMillis()
             val after = before.editStartupVersion(settings, change, version, nowMs, operation.toString())
@@ -87,11 +102,19 @@ internal class StudioUiPreferenceStore(
         if (after == before) return Submission.Admitted(notice)
         val written =
             metadata.write(before.header.revision, after, StudioTarget.Global, ::publishImmediately) { notice }
+        return confirmPublication(after, written) { notice }
+    }
+
+    private inline fun <T> confirmPublication(
+        after: StudioDocument,
+        written: Submission<T>,
+        confirmed: () -> T,
+    ): Submission<T> {
         if (written !is Submission.Recovery) return written
 
-        // The notice depends on durable acceptance. Cleanup may still be pending.
+        // Visible feedback depends on durable acceptance. Cleanup may still be pending.
         if (store.confirmedDocument?.header != after.header) metadata.load()
-        return if (store.confirmedDocument?.header == after.header) Submission.Admitted(notice) else written
+        return if (store.confirmedDocument?.header == after.header) Submission.Admitted(confirmed()) else written
     }
 
     private suspend fun editPreference(
@@ -148,22 +171,50 @@ private fun StudioDocument.editStartupVersion(
     nowMs: Long,
     operation: String,
 ): StudioDocument {
-    val previous =
-        SettingsBadgeProgress(
-            settings.acknowledgedSettingsBadges,
-            settings.settingsBadgeDeadlines,
-            settings.settingsBadgesExpireAtMs,
-        )
-    val badges = SettingsBadges.startupProgress(previous, change, nowMs)
-    val deadlines = badges.deadlines.map { (id, deadline) -> RawValue.Entry(id, RawValue.Text(deadline)) }
+    val badges = SettingsBadges.startupProgress(settings.badgeProgress(), change, nowMs, SettingsBadges.studioRegistry)
     return editUiFields(
-        mapOf(
-            "lastSeenVersion" to RawValue.Text(version),
-            "acknowledgedSettingsBadges" to RawValue.OrderedSet(StudioList(badges.acknowledged)),
-            "settingsBadgeDeadlines" to RawValue.OrderedMap(StudioList(deadlines)),
-            "settingsBadgesExpireAtMs" to RawValue.LongValue(badges.legacyExpiryMs),
-        ),
+        badges.fields() + ("lastSeenVersion" to RawValue.Text(version)),
         operation,
+    )
+}
+
+private fun StudioDocument.editSettingsVisit(
+    section: StudioSettingsSection?,
+    seen: List<String>,
+    operation: String,
+): StudioDocument {
+    val settings = discoverySettings()
+    val visible = settings.pendingBadges().filter { it.id in seen }
+    val edits =
+        buildMap {
+            if (section != null) put(SETTINGS_SELECTED_TAB, RawValue.Integer(section.ordinal))
+            if (visible.isNotEmpty()) {
+                val badges = BadgeProgressEdit(settings.badgeProgress())
+                visible.forEach { badges.acknowledge(it.id) }
+                putAll(badges.result().fields())
+            }
+        }
+    return editUiFields(edits, operation)
+}
+
+internal fun StudioDocument.pendingStudioBadgeIds(): StudioList<String> =
+    StudioList(discoverySettings().pendingBadges().map { it.id })
+
+private fun StudioDocument.discoverySettings(): AyuSettingsView =
+    checkNotNull(StudioLegacyProjection.project(this, StudioTarget.Global)).settings
+
+private fun AyuSettingsView.badgeProgress() =
+    SettingsBadgeProgress(acknowledgedSettingsBadges, settingsBadgeDeadlines, settingsBadgesExpireAtMs)
+
+private fun AyuSettingsView.pendingBadges() =
+    SettingsBadges.pendingStudioAnchors(lastSeenVersion, acknowledgedSettingsBadges)
+
+private fun SettingsBadgeProgress.fields(): Map<String, RawValue> {
+    val deadlineEntries = deadlines.map { (id, deadline) -> RawValue.Entry(id, RawValue.Text(deadline)) }
+    return mapOf(
+        "acknowledgedSettingsBadges" to RawValue.OrderedSet(StudioList(acknowledged)),
+        "settingsBadgeDeadlines" to RawValue.OrderedMap(StudioList(deadlineEntries)),
+        "settingsBadgesExpireAtMs" to RawValue.LongValue(legacyExpiryMs),
     )
 }
 
