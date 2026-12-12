@@ -1,5 +1,7 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptanceReview
@@ -18,17 +20,26 @@ import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.ProfileReference
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioApplyCommand
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioOnboardingChoice
+import dev.ayuislands.studio.model.StudioProjectKey
+import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioSessionRecord
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioCatalogPolicy
 import dev.ayuislands.studio.session.StudioDraftPolicy
+import dev.ayuislands.studio.session.onboardingRequest
+import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class StudioApplyCandidateTest {
@@ -136,6 +147,31 @@ class StudioApplyCandidateTest {
         val result = assertIs<ApplyCandidate.Ready>(StudioApplyCandidate.plan(request, latest, orphanContext))
         assertFalse(result.hasWork)
         assertEquals(latest, result.document)
+    }
+
+    @Test
+    fun `onboarding accent changes the current project without changing global or peer preferences`() {
+        val document = catalogTestDocument()
+        val global = document.currents.global
+        val target = StudioTarget.Project(StudioProjectKey("/project"))
+        val project = StudioProjectRecord(target.key, "Project", global)
+        val peer = StudioProjectRecord(StudioProjectKey("/peer"), "Peer", global)
+        val latest = document.copy(currents = document.currents.copy(projects = StudioList(listOf(project, peer))))
+        val color = AccentHex.unsafeOf("#5CCFE6")
+        val choice = StudioOnboardingChoice.Accent(AyuVariant.MIRAGE, color)
+        val observation = TargetObservation(target, 1, TargetPresence.ACTIVE)
+        val command = StudioApplyCommand.Onboarding(observation, choice)
+        val request = assertNotNull(onboardingRequest(latest, UUID.randomUUID(), command))
+
+        val planned = StudioApplyCandidate.plan(request, latest, context(request.session))
+        val accepted = assertIs<ApplyCandidate.Ready>(planned).document
+        val projects = accepted.currents.projects
+        val selected = projects.first()
+        assertEquals(color.value, StudioAccentEditing.stored(selected.current.appearance, AyuVariant.MIRAGE))
+        assertEquals(global, accepted.currents.global)
+        assertEquals(peer, projects.last())
+        assertEquals(latest.shared, accepted.shared)
+        assertEquals(latest.catalog, accepted.catalog)
     }
 
     @Test

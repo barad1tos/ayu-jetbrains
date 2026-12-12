@@ -78,11 +78,13 @@ import dev.ayuislands.studio.model.FontObservation
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.SourcePresence
+import dev.ayuislands.studio.model.StudioApplyCommand
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioGlowEdit
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioNativeChange
+import dev.ayuislands.studio.model.StudioOnboardingChoice
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioRuntimeState
@@ -139,7 +141,7 @@ import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowMembershipReceiptId
 import dev.ayuislands.studio.session.observeStudioProcess
-import dev.ayuislands.studio.session.onboardingPresetRequest
+import dev.ayuislands.studio.session.onboardingRequest
 import dev.ayuislands.studio.session.planFocusHandoff
 import dev.ayuislands.studio.session.planFontRemoval
 import dev.ayuislands.studio.session.planProjectOpen
@@ -395,7 +397,9 @@ class FontFieldWritesTest {
             async {
                 val operation = UUID.randomUUID()
                 val target = TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE)
-                val draft = onboardingPresetRequest(document, target, operation, GlowPreset.NEON, FontPreset.AMBIENT)
+                val choice = StudioOnboardingChoice.Preset(GlowPreset.NEON, FontPreset.AMBIENT)
+                val command = StudioApplyCommand.Onboarding(target, choice)
+                val draft = onboardingRequest(document, operation, command)
                 val submitted = coordinator.submit(assertNotNull(draft), operation)
                 val applied = assertIs<Submission.Admitted<ApplyExecution>>(submitted)
                 assertIs<ApplySettlement.Accepted>(applied.result.settlement)

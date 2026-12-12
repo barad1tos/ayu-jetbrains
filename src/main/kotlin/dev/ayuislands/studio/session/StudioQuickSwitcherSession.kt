@@ -3,7 +3,6 @@ package dev.ayuislands.studio.session
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolutionChain
-import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.studio.fields.StudioFieldEdits
 import dev.ayuislands.studio.model.AcceptanceBlock
@@ -124,23 +123,10 @@ internal class StudioQuickSwitcherSession private constructor(
     suspend fun chooseTheme(choice: StudioThemeChoice): Submission<ApplyExecution> =
         submit(choice) { work, baseline ->
             if (choice.source == choice.selected) return@submit null
-            val slot =
-                when (AyuVariant.fromThemeName(choice.selected)) {
-                    AyuVariant.MIRAGE, AyuVariant.DARK -> "lastDarkAppearanceTheme"
-                    AyuVariant.LIGHT -> "lastLightAppearanceTheme"
-                    null -> return@submit null
-                }
-            val before =
-                baseline.shared.system.records
-                    .single { it.key.name == slot }
-            val after =
-                StudioFieldEdits.edit(
-                    before,
-                    FieldPart.Value,
-                    FieldValue.Present(RawValue.Text(choice.selected)),
-                )
+            val edit =
+                StudioThemeEditing.rememberSelection(baseline.shared.system, choice.selected) ?: return@submit null
             // A retry still asks Apply to check the captured value against newer System preferences.
-            work.copy(shared = StudioList(listOf(SharedIntent.Field(before, after))))
+            work.copy(shared = StudioList(listOf(edit)))
         }
 
     suspend fun chooseAccent(

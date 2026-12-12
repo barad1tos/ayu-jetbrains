@@ -98,6 +98,21 @@ internal object StudioThemeEditing {
             intent.after.key.name == PROJECT_ICON_ACCENT &&
             intent.after.value == RawValue.BooleanValue(true)
 
+    fun rememberSelection(
+        accepted: StudioFields,
+        themeName: String,
+    ): SharedIntent.Field? {
+        val name =
+            when (AyuVariant.fromThemeName(themeName)) {
+                AyuVariant.MIRAGE, AyuVariant.DARK -> NIGHT_THEME
+                AyuVariant.LIGHT -> "lastLightAppearanceTheme"
+                null -> return null
+            }
+        val before = accepted.field(name)
+        val value = FieldValue.Present(RawValue.Text(themeName))
+        return SharedIntent.Field(before, StudioFieldEdits.edit(before, FieldPart.Value, value))
+    }
+
     private fun nightTheme(value: RawValue): StudioNightTheme =
         if ((value as? RawValue.Text)?.value.orEmpty().contains(StudioNightTheme.DARK.label)) {
             StudioNightTheme.DARK
