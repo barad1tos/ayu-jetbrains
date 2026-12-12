@@ -4,6 +4,7 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl
 import com.intellij.openapi.editor.colors.impl.FontPreferencesImpl
+import com.intellij.openapi.project.Project
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.util.xmlb.XmlSerializer
 import dev.ayuislands.font.FontData
@@ -12,12 +13,16 @@ import dev.ayuislands.font.FontInstaller
 import dev.ayuislands.font.FontPreset
 import dev.ayuislands.font.FontPresetApplicator
 import dev.ayuislands.font.FontSettings
+import dev.ayuislands.glow.GlowOverlayManager
+import dev.ayuislands.glow.GlowPreset
+import dev.ayuislands.onboarding.legacyOnboardingAppearance
 import dev.ayuislands.settings.AyuIslandsSettings
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.verify
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -62,6 +67,65 @@ class FontOnboardingOwnershipTest {
     @After
     fun cleanup() {
         unmockkAll()
+    }
+
+    @Test
+    fun `legacy onboarding preset still updates the current Glow and native font`() {
+        val project = mockk<Project>(relaxed = true)
+        val manager = mockk<GlowOverlayManager>(relaxed = true)
+        mockkObject(GlowOverlayManager.Companion)
+        every { GlowOverlayManager.getInstance(project) } returns manager
+        every { GlowOverlayManager.syncGlowForAllProjects() } answers { }
+        val originalCustomizations = settings.state.fontPresetCustomizations.toMap()
+
+        onEdt {
+            legacyOnboardingAppearance(project).apply(GlowPreset.AMBIENT, FontPreset.AMBIENT) { assertTrue(it) }
+        }
+        onEdt {}
+
+        assertTrue(settings.state.glowEnabled)
+        assertEquals(GlowPreset.AMBIENT.name, settings.state.glowPreset)
+        assertTrue(settings.state.fontPresetEnabled)
+        assertEquals(FontPreset.AMBIENT.name, settings.state.fontPresetName)
+        assertEquals(FontPreset.AMBIENT.fontFamily, scheme.editorFontName)
+        assertEquals(originalCustomizations, settings.state.fontPresetCustomizations)
+    }
+
+    @Test
+    fun `legacy onboarding keeps saving the chosen preset when native updates fail`() {
+        val project = mockk<Project>(relaxed = true)
+        val manager = mockk<GlowOverlayManager>()
+        mockkObject(FontPresetApplicator, GlowOverlayManager.Companion)
+        every { FontPresetApplicator.apply(any()) } throws IllegalStateException("Editor not ready")
+        every { GlowOverlayManager.getInstance(project) } returns manager
+        every { manager.initialize() } throws IllegalStateException("Glow not ready")
+
+        onEdt {
+            legacyOnboardingAppearance(project).apply(GlowPreset.AMBIENT, FontPreset.AMBIENT) { assertTrue(it) }
+        }
+        onEdt {}
+
+        verify(exactly = 1) { manager.initialize() }
+        assertEquals(GlowPreset.AMBIENT.name, settings.state.glowPreset)
+        assertEquals(FontPreset.AMBIENT.name, settings.state.fontPresetName)
+        assertEquals("Personal Mono", scheme.editorFontName)
+    }
+
+    @Test
+    fun `legacy onboarding skips the queued Glow refresh after the project closes`() {
+        val project = mockk<Project>(relaxed = true)
+        val manager = mockk<GlowOverlayManager>(relaxed = true)
+        mockkObject(GlowOverlayManager.Companion)
+        every { GlowOverlayManager.getInstance(project) } returns manager
+
+        onEdt {
+            legacyOnboardingAppearance(project).apply(GlowPreset.AMBIENT, FontPreset.AMBIENT) { assertTrue(it) }
+            every { project.isDisposed } returns true
+        }
+        onEdt {}
+
+        verify(exactly = 0) { manager.initialize() }
+        assertEquals(GlowPreset.AMBIENT.name, settings.state.glowPreset)
     }
 
     @Test

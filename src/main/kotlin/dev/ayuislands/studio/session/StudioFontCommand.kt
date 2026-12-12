@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.session
 
 import dev.ayuislands.font.FontPreset
+import dev.ayuislands.font.FontSettings
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
@@ -41,7 +42,11 @@ internal fun planFontSelection(
     return AcceptancePlan.Commit(
         target = target.target,
         document = document.copy(header = header),
-        route = StudioEffectRoute(owners = StudioList(listOf(EffectOwner.FONT)), fontSelection = command.preset),
+        route =
+            StudioEffectRoute(
+                owners = StudioList(listOf(EffectOwner.FONT)),
+                fontSelection = FontSettings.fromPreset(command.preset),
+            ),
         limitations = StudioList(emptyList()),
         native = StudioList(emptyList()),
         lease = AcceptanceLease(document.header.revision, target.generation, capabilityRevision = 0),

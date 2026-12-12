@@ -18,12 +18,8 @@ import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.font.FontCatalog
 import dev.ayuislands.font.FontInstallConsent
 import dev.ayuislands.font.FontPreset
-import dev.ayuislands.font.FontPresetApplicator
-import dev.ayuislands.font.FontSettings
-import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.licensing.LicenseChecker
-import dev.ayuislands.settings.AyuIslandsSettings
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
@@ -59,6 +55,7 @@ internal class PremiumOnboardingPanel(
     private val project: Project,
     private val virtualFile: VirtualFile,
     private val fontActions: OnboardingFontActions = OnboardingFontActions.legacy(project),
+    private val appearance: OnboardingAppearance = legacyOnboardingAppearance(project),
 ) : JPanel(BorderLayout()) {
     private var activeGlowColor: Color? = null
     private var activeGlowWidth: Int = 0
@@ -74,6 +71,7 @@ internal class PremiumOnboardingPanel(
     private var trialHeadlineLabel: JBLabel? = null
     private var fontRowContainer: JPanel? = null
     private val installingFonts: MutableSet<FontPreset> = mutableSetOf()
+    private var applyingPreset = false
     private val scaler = ContentScaler()
 
     init {
@@ -399,8 +397,7 @@ internal class PremiumOnboardingPanel(
                             }
 
                             override fun mouseClicked(event: MouseEvent) {
-                                applyPreset(card.glowPreset, card.fontPreset)
-                                closeWizard()
+                                choosePreset(card)
                             }
                         },
                     )
@@ -607,60 +604,18 @@ internal class PremiumOnboardingPanel(
             scaler = scaler,
         )
 
+    private fun choosePreset(card: PresetCard) {
+        if (applyingPreset) return
+        applyingPreset = true
+        appearance.apply(card.glowPreset, card.fontPreset) { accepted ->
+            applyingPreset = false
+            if (accepted) closeWizard()
+        }
+    }
+
     private fun closeWizard() {
         if (project.isDisposed) return
         FileEditorManager.getInstance(project).closeFile(virtualFile)
-    }
-
-    private fun logIncompletePreset(
-        presetName: String,
-        field: String,
-    ) {
-        LOG.warn("Preset $presetName missing $field, skipping apply")
-    }
-
-    private fun applyPreset(
-        glowPreset: GlowPreset,
-        fontPreset: FontPreset,
-    ) {
-        val presetName = glowPreset.name
-        val style = glowPreset.style ?: return logIncompletePreset(presetName, "style")
-        val intensity = glowPreset.intensity ?: return logIncompletePreset(presetName, "intensity")
-        val width = glowPreset.width ?: return logIncompletePreset(presetName, "width")
-        val animation = glowPreset.animation ?: return logIncompletePreset(presetName, "animation")
-        val state = AyuIslandsSettings.getInstance().state
-
-        state.glowEnabled = true
-        state.glowStyle = style.name
-        state.glowPreset = glowPreset.name
-        state.setIntensityForStyle(style, intensity)
-        state.setWidthForStyle(style, width)
-        state.glowAnimation = animation.name
-
-        state.fontPresetEnabled = true
-        state.fontPresetName = fontPreset.name
-        try {
-            FontPresetApplicator.apply(
-                FontSettings
-                    .decode(null, fontPreset)
-                    .copy(applyToConsole = state.fontApplyToConsole),
-            )
-        } catch (exception: RuntimeException) {
-            LOG.warn("Failed to apply font preset ${fontPreset.name}", exception)
-        }
-
-        ApplicationManager.getApplication().invokeLater {
-            if (!project.isDisposed) {
-                try {
-                    GlowOverlayManager.getInstance(project).initialize()
-                    GlowOverlayManager.syncGlowForAllProjects()
-                } catch (exception: RuntimeException) {
-                    LOG.warn("Failed to sync glow after onboarding preset", exception)
-                }
-            }
-        }
-
-        LOG.info("Onboarding preset applied: ${glowPreset.name}")
     }
 
     private data class PresetCard(

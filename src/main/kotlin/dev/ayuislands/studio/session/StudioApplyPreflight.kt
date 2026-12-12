@@ -6,6 +6,7 @@ import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.ApplyContext
+import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyPreflight
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftIntent
@@ -64,7 +65,8 @@ internal object StudioApplyPreflight {
         if (request.themeChoice != null && EffectOwner.SYSTEM !in route.owners) {
             return ApplyPreflight.Blocked(AcceptanceBlock.INVALID_REQUEST)
         }
-        val font = fontAppearance(candidate, route, target.target)?.font
+        val appearance = fontAppearance(candidate, route, target.target)
+        val font = appearance?.font
         if (font != null && (effects.font == null || StudioAcceptanceMerge.changed(effects.font.requested, font))) {
             return ApplyPreflight.Blocked(AcceptanceBlock.FONT_REFRESH)
         }
@@ -82,7 +84,12 @@ internal object StudioApplyPreflight {
 
         return ApplyPreflight.Ready(
             candidate = candidate,
-            route = route,
+            route =
+                if (request.origin == ApplyOrigin.ONBOARDING && appearance != null) {
+                    route.copy(fontSelection = StudioFontProjection.settings(appearance).forApply(request.origin))
+                } else {
+                    route
+                },
             limitations = StudioList(limitations),
             native = StudioList(approved.values.filterNotNull()),
             lease = AcceptanceLease(latest.header.revision, target.generation, effects.capabilityRevision),

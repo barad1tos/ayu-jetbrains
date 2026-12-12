@@ -1,6 +1,6 @@
 package dev.ayuislands.studio.model
 
-import dev.ayuislands.font.FontPreset
+import dev.ayuislands.font.FontSettings
 
 internal data class StudioEffectRoute(
     val owners: StudioList<EffectOwner> = StudioList(emptyList()),
@@ -10,7 +10,7 @@ internal data class StudioEffectRoute(
     val syncAppearance: Boolean = false,
     val themeChoice: StudioThemeChoice? = null,
     val fontRemoval: StudioNativeChange.FontRemoval? = null,
-    val fontSelection: FontPreset? = null,
+    val fontSelection: FontSettings? = null,
 )
 
 /** Ordinary reapplication never rearms suspended integrations. */

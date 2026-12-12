@@ -1,6 +1,17 @@
 package dev.ayuislands.studio.model
 
-internal enum class ApplyOrigin { SETTINGS, QUICK_SWITCHER }
+import dev.ayuislands.font.FontPreset
+import dev.ayuislands.glow.GlowPreset
+
+internal enum class ApplyOrigin { SETTINGS, QUICK_SWITCHER, ONBOARDING }
+
+internal sealed interface StudioApplyCommand {
+    data class OnboardingPreset(
+        val target: TargetObservation,
+        val glow: GlowPreset,
+        val font: FontPreset,
+    ) : StudioApplyCommand
+}
 
 internal data class ApplyRequest(
     val session: StudioSessionRecord,
@@ -8,7 +19,7 @@ internal data class ApplyRequest(
     val origin: ApplyOrigin = ApplyOrigin.SETTINGS,
     val choices: AcceptanceChoices = AcceptanceChoices(),
     val themeChoice: StudioThemeChoice? = null,
-)
+) : StudioApplyCommand
 
 internal data class StudioThemeChoice(
     val source: String,

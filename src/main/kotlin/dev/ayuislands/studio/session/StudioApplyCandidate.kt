@@ -105,7 +105,7 @@ internal object StudioApplyCandidate {
         latest: StudioDocument,
         review: MutableList<AcceptanceReview>,
     ): StudioDocument {
-        if (request.origin == ApplyOrigin.QUICK_SWITCHER &&
+        if (request.origin != ApplyOrigin.SETTINGS &&
             request.session.work.catalog
                 .isEmpty()
         ) {

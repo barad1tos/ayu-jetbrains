@@ -1,6 +1,8 @@
 package dev.ayuislands.studio
 
+import com.intellij.notification.Notification
 import com.intellij.notification.NotificationType
+import com.intellij.notification.Notifications
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
@@ -17,7 +19,9 @@ import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.font.FontCatalog
 import dev.ayuislands.font.FontInstaller
 import dev.ayuislands.font.FontPreset
+import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.onboarding.OnboardingAppearance
 import dev.ayuislands.onboarding.OnboardingFontActions
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.SettingsOpenContext
@@ -32,6 +36,7 @@ import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
+import dev.ayuislands.studio.model.StudioApplyCommand
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
@@ -68,6 +73,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -308,6 +315,48 @@ internal class StudioPlatformApplication(
             ready.coordinator.submitFont(StudioFontCommand.Select(preset, target), UUID.randomUUID())
         }
 
+    fun onboardingAppearance(
+        project: Project?,
+        scope: CoroutineScope,
+    ): OnboardingAppearance =
+        OnboardingAppearance { glow, font, completed ->
+            scope.launch(Dispatchers.EDT, start = CoroutineStart.UNDISPATCHED) {
+                var accepted = false
+                try {
+                    currentCoroutineContext().ensureActive()
+                    val result = applyOnboardingPreset(project, glow, font)
+                    val settlement = (result as? Submission.Admitted)?.result?.settlement
+                    accepted = result == Submission.NoChanges ||
+                        settlement is ApplySettlement.Accepted ||
+                        settlement is ApplySettlement.AcceptedCleanupPending
+                    if (!accepted && project?.isDisposed != true) reportPresetFailure(result, font, project)
+                } catch (failure: RuntimeException) {
+                    failure.rethrowIfCancelled()
+                    LOG.warn("Could not apply the onboarding preset", failure)
+                    if (project?.isDisposed != true) reportPresetFailure(null, font, project)
+                } finally {
+                    completed(accepted)
+                }
+            }
+        }
+
+    private suspend fun applyOnboardingPreset(
+        project: Project?,
+        glow: GlowPreset,
+        font: FontPreset,
+    ): Submission<ApplyExecution> =
+        studio.submitWhenReady { ready ->
+            val target =
+                observeOpeningTarget(project)
+                    ?: return@submitWhenReady Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            val operation = UUID.randomUUID()
+            try {
+                ready.coordinator.submit(StudioApplyCommand.OnboardingPreset(target, glow, font), operation)
+            } finally {
+                withContext(NonCancellable) { ready.coordinator.acknowledge(operation) }
+            }
+        }
+
     suspend fun projectActivated(): Submission<ApplyExecution> {
         withContext(Dispatchers.EDT) { projectClose.listen() }
         return applyFocus(refreshFocus = true)
@@ -349,6 +398,24 @@ internal class StudioPlatformApplication(
             Disposer.dispose(subscription)
         }
     }
+}
+
+private fun reportPresetFailure(
+    result: Submission<ApplyExecution>?,
+    font: FontPreset,
+    project: Project?,
+) {
+    val message =
+        when ((result as? Submission.Blocked)?.reason) {
+            AcceptanceBlock.FONT_INSTALL -> "Install ${font.fontFamily} from its font card, then try the preset again."
+            AcceptanceBlock.FONT_REINSTALL -> "Reinstall ${font.fontFamily} in Ayu Islands Settings, then retry."
+            AcceptanceBlock.FONT_RESTART -> "Restart the IDE to make ${font.fontFamily} available, then retry."
+            else -> "Review the current appearance in Ayu Islands Settings, then try the preset again."
+        }
+    Notifications.Bus.notify(
+        Notification("Ayu Islands", "Couldn't apply the onboarding preset", message, NotificationType.WARNING),
+        project,
+    )
 }
 
 @RequiresEdt

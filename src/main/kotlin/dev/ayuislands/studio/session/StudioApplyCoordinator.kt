@@ -10,6 +10,7 @@ import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.StudioApplyCommand
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioNativeChange
@@ -130,15 +131,26 @@ internal class StudioApplyCoordinator(
     }
 
     suspend fun submit(
-        request: ApplyRequest,
+        command: StudioApplyCommand,
         operation: UUID,
     ): Submission<ApplyExecution> =
-        admission.submit(
-            request,
-            operation,
-            consume = { plan -> execute(request, operation, plan) },
-            beforeAdmission = { settlePrior(request, operation) },
-        )
+        when (command) {
+            is ApplyRequest ->
+                admission.submit(
+                    command,
+                    operation,
+                    consume = { plan -> execute(command, operation, plan) },
+                    beforeAdmission = { settlePrior(command, operation) },
+                )
+            is StudioApplyCommand.OnboardingPreset ->
+                admission.submitImmediate(
+                    operation = operation,
+                    createRequest = { latest ->
+                        onboardingPresetRequest(latest, command.target, operation, command.glow, command.font)
+                    },
+                    beforeAdmission = { settlePrior(command, operation) },
+                ) { plan -> execute(command, operation, plan) }
+        }
 
     suspend fun submitFont(
         command: StudioFontCommand,
@@ -338,7 +350,7 @@ internal class StudioApplyCoordinator(
         }
 
     private suspend fun settlePrior(
-        request: ApplyRequest?,
+        request: StudioApplyCommand?,
         operation: UUID,
     ): Submission<ApplyExecution>? {
         val recorded = outcomes[operation]
@@ -358,7 +370,7 @@ internal class StudioApplyCoordinator(
     }
 
     private suspend fun execute(
-        request: ApplyRequest?,
+        request: StudioApplyCommand?,
         operation: UUID,
         plan: AcceptancePlan.Commit,
         qualifyTarget: (() -> Boolean)? = null,
@@ -653,7 +665,7 @@ internal class StudioApplyCoordinator(
     }
 
     private fun record(
-        request: ApplyRequest?,
+        request: StudioApplyCommand?,
         operation: UUID,
         result: ApplyExecution,
     ): ApplyExecution {
@@ -663,13 +675,13 @@ internal class StudioApplyCoordinator(
 
     private sealed interface ActiveOperation {
         val operation: UUID
-        val request: ApplyRequest?
+        val request: StudioApplyCommand?
         val settlement: StudioApplySettlement?
         val failure: ApplyFailure? get() = null
     }
 
     private class ActiveApply(
-        override val request: ApplyRequest?,
+        override val request: StudioApplyCommand?,
         override val operation: UUID,
         val plan: AcceptancePlan.Commit,
         val lease: StudioApplyLease,
@@ -696,7 +708,7 @@ internal class StudioApplyCoordinator(
         override val settlement: StudioApplySettlement,
         val retry: suspend (ApplyFailure?) -> ApplySettlement,
     ) : ActiveOperation {
-        override val request: ApplyRequest? get() = null
+        override val request: StudioApplyCommand? get() = null
         override var failure: ApplyFailure? = null
     }
 
@@ -705,7 +717,7 @@ internal class StudioApplyCoordinator(
         override val failure: ApplyFailure?,
     ) : ActiveOperation {
         override val operation: UUID = UUID.fromString(journal.token.transactionId)
-        override val request: ApplyRequest? get() = null
+        override val request: StudioApplyCommand? get() = null
         override var settlement: StudioApplySettlement? = null
 
         suspend fun settle(
@@ -741,11 +753,11 @@ internal class StudioApplyCoordinator(
         val purpose: RecoveryPurpose,
         override val settlement: StudioApplySettlement,
     ) : ActiveOperation {
-        override val request: ApplyRequest? get() = null
+        override val request: StudioApplyCommand? get() = null
     }
 
     private data class RecordedApply(
-        val request: ApplyRequest?,
+        val request: StudioApplyCommand?,
         val execution: ApplyExecution,
     )
 }
