@@ -137,10 +137,13 @@ internal class StudioApplication(
         withContext(NonCancellable) {
             lifecycle.withLock {
                 if (state == StudioApplicationState.Closed) return@withLock
+                val ready = state as? StudioApplicationState.Ready
                 state = StudioApplicationState.Closed
                 try {
                     // Rotation settles under the same transaction lock as Apply.
                     rotation?.dispose()
+                    // The store can become writable again before normal shutdown.
+                    if (ready != null) savePendingWhatsNew(ready)
                 } finally {
                     rotation = null
                     transactions.withLock {

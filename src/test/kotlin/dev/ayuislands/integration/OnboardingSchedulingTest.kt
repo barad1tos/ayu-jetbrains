@@ -230,6 +230,8 @@ class OnboardingSchedulingTest {
                             assertFalse(platform.openWhatsNew(target, scope))
                             val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
                             val before = assertNotNull(ready.document)
+                            val imported = assertNotNull(StudioLegacyProjection.project(before, StudioTarget.Global))
+                            assertEquals("2.5.0-SNAPSHOT", imported.settings.lastWhatsNewShownVersion)
                             assertFalse(platform.scheduleWhatsNew(target, "2.5.0", scope))
                             assertFalse(platform.scheduleWhatsNew(target, "0.0.0", scope))
                             val journalPath = directory.resolve("ayu-islands/studio/pending.xml")
@@ -262,6 +264,46 @@ class OnboardingSchedulingTest {
                         val reopened = assertIs<StudioApplicationState.Ready>(restarted.start())
                         assertEquals(accepted, reopened.document)
                         assertEquals(legacyXml, withContext(io) { Files.readString(legacy) })
+                    } finally {
+                        restarted.close()
+                    }
+                }
+            }
+        } finally {
+            gate.resetForTesting()
+        }
+    }
+
+    @Test
+    fun `Studio records an opened What's New tab when the store recovers before shutdown`() {
+        val gate = WhatsNewOrchestrator.gate
+        gate.resetForTesting()
+        try {
+            every { editors.openFiles } returns emptyArray()
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                runBlocking {
+                    val directory = config.newFolder().toPath()
+                    val platform = platformApplication(io, directory)
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                        val before = assertNotNull(ready.document)
+                        val journalPath = directory.resolve("ayu-islands/studio/pending.xml")
+                        withContext(io) { Files.createDirectory(journalPath) }
+                        assertTrue(platform.scheduleWhatsNew(target, "2.6.0", scope))
+                        drain()
+                        assertIs<WhatsNewVirtualFile>(openedFiles.single())
+                        assertEquals(before, ready.document)
+                        withContext(io) { Files.delete(journalPath) }
+                    } finally {
+                        platform.studio.close()
+                    }
+
+                    val restarted = platformApplication(io, directory).studio
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(restarted.start())
+                        val document = assertNotNull(ready.document)
+                        val projected = assertNotNull(StudioLegacyProjection.project(document, StudioTarget.Global))
+                        assertEquals("2.6.0", projected.settings.lastWhatsNewShownVersion)
                     } finally {
                         restarted.close()
                     }
