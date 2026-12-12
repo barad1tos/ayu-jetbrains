@@ -112,7 +112,8 @@ private suspend fun observeThemeChange(
         val before = host.observe()
         val requested = host.installed().singleOrNull { it.name == requestedName }
         if (choice != null) {
-            check(before.theme?.name == choice.source) { "Active theme changed before Apply" }
+            val current = checkNotNull(before.theme) { "The active native theme is unavailable" }
+            check(choice.source == null || current.name == choice.source) { "Active theme changed before Apply" }
             checkNotNull(requested) { "Requested native theme is no longer installed" }
         }
         val selected = before.theme ?: return@withContext null

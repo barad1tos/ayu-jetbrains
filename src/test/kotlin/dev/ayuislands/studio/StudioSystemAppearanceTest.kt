@@ -68,6 +68,32 @@ class StudioSystemAppearanceTest {
     @Test
     fun `follow applies the remembered dark theme with the same editor scheme`() = acceptFollow(Appearance.DARK)
 
+    @Test
+    fun `an onboarding choice rolls back to the theme present when the lease is captured`() =
+        runBlocking {
+            val host = StudioTestThemeHost()
+            val lightScheme = host.scheme(AyuEditorSchemeBinder.targetSchemeName(AyuVariant.LIGHT))
+            val originalScheme = host.scheme(AyuEditorSchemeBinder.targetSchemeName(AyuVariant.DARK))
+            val follow = plan(host.light.name)
+            val choice = StudioThemeChoice(source = null, selected = host.light.name)
+            val explicit = follow.copy(route = follow.route.copy(themeChoice = choice))
+            host.switchTo(host.dark)
+            host.selectScheme(originalScheme)
+
+            store().use { store ->
+                val work = prepare(store, explicit)
+                val journal = StudioOwnerJournal(store, dispatcher)
+                val lease = leases(host).acquire(explicit)
+                assertEquals(OwnerApply.Completed, journal.apply(work, lease::qualifies, lease::capture))
+                assertSame(host.light, host.observe().theme)
+                assertSame(lightScheme, host.active())
+
+                assertEquals(OwnerRollback.Settled, journal.rollback(work))
+                assertSame(host.dark, host.observe().theme)
+                assertSame(originalScheme, host.active())
+            }
+        }
+
     private fun acceptFollow(appearance: Appearance) =
         runBlocking {
             val host = StudioTestThemeHost()

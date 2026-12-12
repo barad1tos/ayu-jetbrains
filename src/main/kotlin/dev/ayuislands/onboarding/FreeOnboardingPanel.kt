@@ -2,7 +2,6 @@ package dev.ayuislands.onboarding
 
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.options.ShowSettingsUtil
@@ -12,14 +11,12 @@ import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
-import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
-import dev.ayuislands.accent.AccentApplicator
-import dev.ayuislands.accent.AccentApplyOutcome
 import dev.ayuislands.accent.AccentColor
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.onboarding.OnboardingCardChrome.CARD_BORDER_COLOR
-import dev.ayuislands.settings.AyuIslandsSettings
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
@@ -53,12 +50,15 @@ import javax.swing.event.AncestorListener
 internal class FreeOnboardingPanel(
     private val project: Project,
     private val virtualFile: VirtualFile,
+    private val appearance: FreeOnboardingAppearance = legacyFreeOnboardingAppearance,
 ) : JPanel(BorderLayout()) {
     /** Variant committed via click. Falls back to the variant active when the wizard opened. */
     private var committedVariant: AyuVariant? = AyuVariant.detect()
 
     /** Accent chosen via swatch click, or null = use variant default accent for card dots. */
     private var selectedAccentHex: String? = null
+    private val pendingChoices = ArrayDeque<FreeOnboardingChoice>()
+    private var applyingAppearance = false
 
     /** Variant cards kept in sync with [selectedAccentHex] and committed variant. */
     private val variantCards = mutableListOf<JComponent>()
@@ -337,30 +337,15 @@ internal class FreeOnboardingPanel(
         repaint()
     }
 
-    /** Click path — actually applies the LAF and marks it as committed. */
+    /** The hero keeps the confirmed variant when Apply is rejected. */
     private fun commitVariant(variant: AyuVariant) {
-        committedVariant = variant
-        currentHeroVariant = variant
-        refreshTrialHeadlineForVariant()
-        repaint()
-        applyVariantLaf(variant)
+        queueChoice(FreeOnboardingChoice.Theme(variant))
     }
 
     /** Rebuild the trial headline HTML so it picks up the per-variant text color. */
     private fun refreshTrialHeadlineForVariant() {
         val label = trialHeadlineLabel ?: return
         updateTrialHeadline(label.font.size2D)
-    }
-
-    private fun applyVariantLaf(variant: AyuVariant) {
-        val targetName =
-            variant.themeNames.firstOrNull { it.contains("Islands UI") }
-                ?: variant.themeNames.first()
-        AyuLaf.switchToThemeByName(
-            targetName,
-            shouldLockEditorScheme = true,
-            shouldApplyLater = true,
-        )
     }
 
     /** Color shown as the variant card's accent dot. Selected swatch takes priority. */
@@ -463,27 +448,56 @@ internal class FreeOnboardingPanel(
     }
 
     private fun applyAccentPreset(preset: AccentColor) {
-        val settings = AyuIslandsSettings.getInstance()
-        val variant = AyuVariant.detect() ?: return
-        when (variant) {
-            AyuVariant.MIRAGE -> settings.state.mirageAccent = preset.hex
-            AyuVariant.DARK -> settings.state.darkAccent = preset.hex
-            AyuVariant.LIGHT -> settings.state.lightAccent = preset.hex
-        }
-        selectedAccentHex = preset.hex
-        variantCards.forEach { it.repaint() }
-        val currentLabel = trialHeadlineLabel
-        if (currentLabel != null) {
-            val fontPx = currentLabel.font.size2D
-            updateTrialHeadline(fontPx)
-        }
-        ApplicationManager.getApplication().invokeLater {
-            val outcome = AccentApplicator.applyFromHexString(preset.hex)
-            when (outcome) {
-                is AccentApplyOutcome.Applied -> Unit
-                is AccentApplyOutcome.Rejected -> LOG.warn("Onboarding preset apply rejected (hex='${preset.hex}')")
-                is AccentApplyOutcome.Torn -> LOG.warn("Onboarding preset apply incomplete (hex='${preset.hex}')")
+        queueChoice(FreeOnboardingChoice.Accent(AccentHex.unsafeOf(preset.hex)))
+    }
+
+    private fun queueChoice(choice: FreeOnboardingChoice) {
+        if (project.isDisposed) return
+        pendingChoices.addLast(choice)
+        applyNextChoice()
+    }
+
+    private fun applyNextChoice() {
+        if (applyingAppearance || project.isDisposed) return
+        val choice = pendingChoices.removeFirstOrNull() ?: return
+        applyingAppearance = true
+        var completed = false
+
+        fun complete(accepted: Boolean) {
+            if (completed) return
+            completed = true
+            applyingAppearance = false
+            if (project.isDisposed) {
+                pendingChoices.clear()
+                return
             }
+            showChoice(choice, accepted)
+            if (pendingChoices.isNotEmpty()) SwingUtilities.invokeLater(::applyNextChoice)
+        }
+        try {
+            appearance.apply(choice, ::complete)
+        } catch (failure: RuntimeException) {
+            complete(false)
+            failure.rethrowIfCancelled()
+            LOG.warn("Could not submit the onboarding choice", failure)
+        }
+    }
+
+    private fun showChoice(
+        choice: FreeOnboardingChoice,
+        accepted: Boolean,
+    ) {
+        when (choice) {
+            is FreeOnboardingChoice.Theme -> {
+                if (accepted) committedVariant = choice.variant
+                revertVariantPreview()
+            }
+            is FreeOnboardingChoice.Accent ->
+                if (accepted) {
+                    selectedAccentHex = choice.color.value
+                    variantCards.forEach { it.repaint() }
+                    refreshTrialHeadlineForVariant()
+                }
         }
     }
 

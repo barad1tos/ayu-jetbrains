@@ -3,10 +3,13 @@ package dev.ayuislands.integration
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.editor.colors.EditorColorsManager
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
 import dev.ayuislands.AyuLaf
+import dev.ayuislands.accent.AccentApplicator
+import dev.ayuislands.accent.AccentApplyOutcome
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
@@ -14,8 +17,16 @@ import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.onboarding.FreeOnboardingAppearance
+import dev.ayuislands.onboarding.FreeOnboardingChoice
+import dev.ayuislands.onboarding.FreeOnboardingEditor
+import dev.ayuislands.onboarding.FreeOnboardingPanel
+import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
+import dev.ayuislands.onboarding.legacyFreeOnboardingAppearance
+import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioPlatformApplication
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.StudioTestThemeHost
 import dev.ayuislands.studio.createStudioPlatformApplication
@@ -31,6 +42,7 @@ import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyFailure
@@ -51,20 +63,29 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import io.mockk.verify
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.awt.Color
+import java.awt.Component
+import java.awt.Container
+import java.awt.event.MouseEvent
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import javax.swing.JLabel
+import javax.swing.JPanel
 import javax.swing.UIManager
+import javax.swing.event.AncestorEvent
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -72,6 +93,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class StudioSystemSettingsTest {
     @get:Rule
@@ -221,6 +243,8 @@ class StudioSystemSettingsTest {
                 mockkObject(SystemAppearanceProvider)
                 try {
                     every { AyuLaf.currentTheme(any()) } answers { themes.observe().theme }
+                    every { AyuLaf.currentThemeName(any()) } answers { assertNotNull(themes.observe().theme).name }
+                    every { AyuLaf.switchToThemeByName(any(), any(), any()) } returns false
                     every { AyuLaf.installedThemes(any()) } answers { themes.installed() }
                     every { AyuLaf.switchOwnedTheme(any(), any()) } answers {
                         assertTrue(ApplicationManager.getApplication().isDispatchThread)
@@ -233,19 +257,15 @@ class StudioSystemSettingsTest {
                             services,
                         )
                     }
-                    val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                    val ready = assertIs<StudioApplicationState.Ready>(application.studio.start())
                     val target = StudioPlatformTargets(ioDispatcher = io).observe(StudioTarget.Global)
                     StudioAccentSettingsScenarios.useApplicationStorage(ready, target)
-                    val document = assertNotNull(ready.document)
-                    val popup = StudioQuickSwitcherSession(document, target, ready.coordinator) { _, _, _ -> null }
-                    val result = popup.chooseTheme(StudioThemeChoice(themes.mirage.name, themes.dark.name))
-                    val first = assertIs<Submission.Admitted<ApplyExecution>>(result).result
-                    val settled = assertIs<ApplySettlement.Accepted>(first.settlement, first.failure.toString())
-                    val accepted = settled.document
+                    val accepted = verifyQueuedFreeChoices(application, ready, themes.dark.name)
                     val after = withContext(Dispatchers.EDT) { nativeTheme.observe() }
                     assertEquals(themes.dark, after.theme)
                     assertTrue(AyuEditorSchemeBinder.matchesVariant(after.scheme.name, AyuVariant.DARK))
 
+                    val popup = StudioQuickSwitcherSession(accepted, target, ready.coordinator) { _, _, _ -> null }
                     failBeforeCommit = true
                     val rollback = popup.chooseTheme(StudioThemeChoice(themes.dark.name, themes.light.name))
                     val failed = assertIs<Submission.Admitted<ApplyExecution>>(rollback).result
@@ -255,10 +275,12 @@ class StudioSystemSettingsTest {
                     assertEquals(after.theme, restored.theme)
                     assertSame(after.scheme, restored.scheme)
                     assertEquals(accepted, ready.document)
+                    clickFreeOnboarding(application, "Light", accepted = false)
+                    assertEquals(accepted, ready.document)
+                    withContext(Dispatchers.EDT) { assertEquals(after.theme, nativeTheme.observe().theme) }
 
                     failBeforeCommit = false
                     entitlement = LicenseEntitlement.LICENSED
-                    every { AyuLaf.currentThemeName(any()) } answers { assertNotNull(themes.observe().theme).name }
                     every { SystemAppearanceProvider.resolve() } returns SystemAppearanceProvider.Appearance.LIGHT
                     verifySystemThemeRotation(ready, accepted, target.generation, nativeTheme, themes)
                 } finally {
@@ -273,6 +295,151 @@ class StudioSystemSettingsTest {
             }
         }
     }
+
+    private suspend fun verifyQueuedFreeChoices(
+        application: StudioPlatformApplication,
+        ready: StudioApplicationState.Ready,
+        darkTheme: String,
+    ): StudioDocument {
+        val before = assertNotNull(ready.document)
+        val previous =
+            withContext(Dispatchers.EDT) {
+                val defaults = UIManager.getDefaults()
+                AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+            }
+        try {
+            clickFreeOnboarding(application, "Dark", "Cyan")
+            val document = assertNotNull(ready.document)
+            val settings = assertNotNull(StudioLegacyProjection.project(document, StudioTarget.Global)).settings
+            val cyan = AccentHex.unsafeOf("#5CCFE6")
+            assertEquals(darkTheme, settings.lastDarkAppearanceTheme)
+            assertEquals(cyan.value, settings.darkAccent)
+            assertEquals(before.catalog, document.catalog)
+            assertEquals(before.sessions, document.sessions)
+            withContext(Dispatchers.EDT) {
+                assertEquals(cyan.toColor(), UIManager.getColor("Button.default.startBackground"))
+            }
+            return document
+        } finally {
+            withContext(Dispatchers.EDT) {
+                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                previous.forEach(UIManager::put)
+            }
+        }
+    }
+
+    @Test
+    fun `legacy free onboarding defers the native theme and writes only the chosen accent slot`() =
+        runBlocking {
+            val settings = AyuIslandsSettings()
+            val state = settings.state
+            state.mirageAccent = "#FFCC66"
+            state.lightAccent = "#F29718"
+            val color = AccentHex.unsafeOf("#5CCFE6")
+            val name = "Ayu Dark (Islands UI)"
+            val completed = mutableListOf<Boolean>()
+            mockkObject(AyuIslandsSettings.Companion, AyuLaf, AccentApplicator)
+            try {
+                every { AyuIslandsSettings.getInstance() } returns settings
+                every {
+                    AyuLaf.switchToThemeByName(name, shouldLockEditorScheme = true, shouldApplyLater = false)
+                } returnsMany listOf(false, true)
+                every { AyuLaf.currentThemeName(any()) } returns name
+                every { AccentApplicator.applyFromHexString(color.value) } returns AccentApplyOutcome.Applied(color)
+                withContext(Dispatchers.EDT) {
+                    val theme = FreeOnboardingChoice.Theme(AyuVariant.DARK)
+                    val accent = FreeOnboardingChoice.Accent(color)
+                    legacyFreeOnboardingAppearance.apply(theme) { completed.add(it) }
+                    legacyFreeOnboardingAppearance.apply(theme) { completed.add(it) }
+                    legacyFreeOnboardingAppearance.apply(accent) { completed.add(it) }
+                    assertTrue(completed.isEmpty())
+                }
+                withContext(Dispatchers.EDT) {
+                    assertEquals(listOf(false, true, true), completed)
+                    verify(exactly = 1) { AccentApplicator.applyFromHexString(color.value) }
+                }
+                verify(exactly = 2) {
+                    AyuLaf.switchToThemeByName(name, shouldLockEditorScheme = true, shouldApplyLater = false)
+                }
+                assertEquals(color.value, state.darkAccent)
+                assertEquals("#FFCC66", state.mirageAccent)
+                assertEquals("#F29718", state.lightAccent)
+            } finally {
+                unmockkObject(AyuIslandsSettings.Companion, AyuLaf, AccentApplicator)
+            }
+        }
+
+    @Test
+    fun `free onboarding allows another choice after synchronous rejection`() =
+        runBlocking {
+            val choices = mutableListOf<FreeOnboardingChoice>()
+            val panel =
+                withContext(Dispatchers.EDT) {
+                    renderFreeOnboarding { choice, completed ->
+                        choices.add(choice)
+                        if (choice is FreeOnboardingChoice.Theme) error("Theme rejected")
+                        completed(true)
+                    }
+                }
+            withContext(Dispatchers.EDT) {
+                panel.clickChoice("Dark")
+                panel.clickChoice("Cyan")
+                val theme = FreeOnboardingChoice.Theme(AyuVariant.DARK)
+                val accent = FreeOnboardingChoice.Accent(AccentHex.unsafeOf("#5CCFE6"))
+                assertEquals(listOf(theme, accent), choices)
+            }
+        }
+
+    private suspend fun clickFreeOnboarding(
+        application: StudioPlatformApplication,
+        vararg labels: String,
+        accepted: Boolean = true,
+    ) {
+        withTimeout(10.seconds) {
+            val completions = Channel<Boolean>(labels.size)
+            val panel =
+                withContext(Dispatchers.EDT) {
+                    val appearance = application.freeOnboardingAppearance(null, this@withTimeout)
+                    renderFreeOnboarding { choice, done ->
+                        appearance.apply(choice) {
+                            done(it)
+                            completions.trySend(it).getOrThrow()
+                        }
+                    }
+                }
+            withContext(Dispatchers.EDT) {
+                labels.forEach { panel.clickChoice(it) }
+            }
+            repeat(labels.size) { assertEquals(accepted, completions.receive()) }
+        }
+    }
+
+    private fun renderFreeOnboarding(appearance: FreeOnboardingAppearance): FreeOnboardingPanel {
+        val project = mockk<Project>(relaxed = true)
+        val editor = FreeOnboardingEditor(project, FreeOnboardingVirtualFile(), appearance)
+        val content = assertIs<FreeOnboardingPanel>(editor.component)
+        val attached = AncestorEvent(content, AncestorEvent.ANCESTOR_ADDED, content, content)
+        content.ancestorListeners.forEach { it.ancestorAdded(attached) }
+        return content
+    }
+
+    private fun FreeOnboardingPanel.clickChoice(label: String) {
+        val card =
+            components().firstNotNullOf { child ->
+                when (child) {
+                    is JLabel -> child.parent.takeIf { child.text == label }
+                    is JPanel -> child.takeIf { it.toolTipText == label }
+                    else -> null
+                }
+            }
+        val click = MouseEvent(card, MouseEvent.MOUSE_CLICKED, 0, 0, 1, 1, 1, false)
+        card.mouseListeners.forEach { it.mouseClicked(click) }
+    }
+
+    private fun Container.components(): Sequence<Component> =
+        components.asSequence().flatMap { child ->
+            sequenceOf(child) + if (child is Container) child.components() else emptySequence()
+        }
 
     private suspend fun verifySystemThemeRotation(
         ready: StudioApplicationState.Ready,
@@ -343,7 +510,7 @@ class StudioSystemSettingsTest {
         io: CoroutineDispatcher,
         observeEntitlement: () -> LicenseEntitlement,
         beforeCommit: suspend () -> Unit,
-    ): StudioApplication =
+    ): StudioPlatformApplication =
         createStudioPlatformApplication(
             storage = StudioPlatformStorage(io, directory),
             observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
@@ -364,7 +531,7 @@ class StudioSystemSettingsTest {
                     },
                     recover = { _, _ -> null },
                 ),
-        ).studio
+        )
 
     @Test
     fun `system appearance stages both night theme flavors and preserves other settings`() =

@@ -16,11 +16,13 @@ import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.accent.rethrowIfCancelled
+import dev.ayuislands.accent.toolbar.VariantThemeNameResolver
 import dev.ayuislands.font.FontCatalog
 import dev.ayuislands.font.FontInstaller
 import dev.ayuislands.font.FontPreset
-import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.onboarding.FreeOnboardingAppearance
+import dev.ayuislands.onboarding.FreeOnboardingChoice
 import dev.ayuislands.onboarding.OnboardingAppearance
 import dev.ayuislands.onboarding.OnboardingFontActions
 import dev.ayuislands.rotation.RotationAvailability
@@ -39,7 +41,9 @@ import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioApplyCommand
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioOnboardingChoice
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
@@ -320,30 +324,27 @@ internal class StudioPlatformApplication(
         scope: CoroutineScope,
     ): OnboardingAppearance =
         OnboardingAppearance { glow, font, completed ->
-            scope.launch(Dispatchers.EDT, start = CoroutineStart.UNDISPATCHED) {
-                var accepted = false
-                try {
-                    currentCoroutineContext().ensureActive()
-                    val result = applyOnboardingPreset(project, glow, font)
-                    val settlement = (result as? Submission.Admitted)?.result?.settlement
-                    accepted = result == Submission.NoChanges ||
-                        settlement is ApplySettlement.Accepted ||
-                        settlement is ApplySettlement.AcceptedCleanupPending
-                    if (!accepted && project?.isDisposed != true) reportPresetFailure(result, font, project)
-                } catch (failure: RuntimeException) {
-                    failure.rethrowIfCancelled()
-                    LOG.warn("Could not apply the onboarding preset", failure)
-                    if (project?.isDisposed != true) reportPresetFailure(null, font, project)
-                } finally {
-                    completed(accepted)
-                }
+            scope.applyOnboarding(project, completed, { reportPresetFailure(it, font, project) }) {
+                submitOnboarding(project, StudioOnboardingChoice.Preset(glow, font))
             }
         }
 
-    private suspend fun applyOnboardingPreset(
+    fun freeOnboardingAppearance(
         project: Project?,
-        glow: GlowPreset,
-        font: FontPreset,
+        scope: CoroutineScope,
+    ): FreeOnboardingAppearance =
+        FreeOnboardingAppearance { choice, completed ->
+            scope.applyOnboarding(project, completed, { reportFreeAppearanceFailure(project) }) {
+                val selection =
+                    studioChoice(choice)
+                        ?: return@applyOnboarding Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+                submitOnboarding(project, selection)
+            }
+        }
+
+    private suspend fun submitOnboarding(
+        project: Project?,
+        choice: StudioOnboardingChoice,
     ): Submission<ApplyExecution> =
         studio.submitWhenReady { ready ->
             val target =
@@ -351,7 +352,7 @@ internal class StudioPlatformApplication(
                     ?: return@submitWhenReady Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
             val operation = UUID.randomUUID()
             try {
-                ready.coordinator.submit(StudioApplyCommand.OnboardingPreset(target, glow, font), operation)
+                ready.coordinator.submit(StudioApplyCommand.Onboarding(target, choice), operation)
             } finally {
                 withContext(NonCancellable) { ready.coordinator.acknowledge(operation) }
             }
@@ -398,6 +399,55 @@ internal class StudioPlatformApplication(
             Disposer.dispose(subscription)
         }
     }
+}
+
+@RequiresEdt
+private fun studioChoice(choice: FreeOnboardingChoice): StudioOnboardingChoice? =
+    when (choice) {
+        is FreeOnboardingChoice.Theme -> {
+            val name = VariantThemeNameResolver.resolveThemeName(choice.variant, islandsUi = true)
+            StudioOnboardingChoice.Theme(StudioThemeChoice(source = null, selected = name))
+        }
+        is FreeOnboardingChoice.Accent -> AyuVariant.detect()?.let { StudioOnboardingChoice.Accent(it, choice.color) }
+    }
+
+@RequiresEdt
+private fun CoroutineScope.applyOnboarding(
+    project: Project?,
+    completed: (Boolean) -> Unit,
+    reportFailure: (Submission<ApplyExecution>?) -> Unit,
+    apply: suspend () -> Submission<ApplyExecution>,
+) {
+    launch(Dispatchers.EDT, start = CoroutineStart.UNDISPATCHED) {
+        var accepted = false
+        try {
+            currentCoroutineContext().ensureActive()
+            val result = apply()
+            val settlement = (result as? Submission.Admitted)?.result?.settlement
+            accepted = result == Submission.NoChanges ||
+                settlement is ApplySettlement.Accepted ||
+                settlement is ApplySettlement.AcceptedCleanupPending
+            if (!accepted && project?.isDisposed != true) reportFailure(result)
+        } catch (failure: RuntimeException) {
+            failure.rethrowIfCancelled()
+            LOG.warn("Could not apply the onboarding appearance", failure)
+            if (project?.isDisposed != true) reportFailure(null)
+        } finally {
+            completed(accepted)
+        }
+    }
+}
+
+private fun reportFreeAppearanceFailure(project: Project?) {
+    Notifications.Bus.notify(
+        Notification(
+            "Ayu Islands",
+            "Couldn't apply the onboarding choice",
+            "Check the current theme in Ayu Islands Settings, then try again.",
+            NotificationType.WARNING,
+        ),
+        project,
+    )
 }
 
 private fun reportPresetFailure(

@@ -142,12 +142,10 @@ internal class StudioApplyCoordinator(
                     consume = { plan -> execute(command, operation, plan) },
                     beforeAdmission = { settlePrior(command, operation) },
                 )
-            is StudioApplyCommand.OnboardingPreset ->
+            is StudioApplyCommand.Onboarding ->
                 admission.submitImmediate(
                     operation = operation,
-                    createRequest = { latest ->
-                        onboardingPresetRequest(latest, command.target, operation, command.glow, command.font)
-                    },
+                    createRequest = { latest -> onboardingRequest(latest, operation, command) },
                     beforeAdmission = { settlePrior(command, operation) },
                 ) { plan -> execute(command, operation, plan) }
         }
