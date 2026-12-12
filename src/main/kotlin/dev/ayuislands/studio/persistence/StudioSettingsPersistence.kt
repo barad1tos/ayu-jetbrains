@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.persistence
 
 import dev.ayuislands.onboarding.WizardAction
+import dev.ayuislands.settings.StartupVersionChange
 import dev.ayuislands.studio.model.DraftDiscard
 import dev.ayuislands.studio.model.DraftDiscardReadback
 import dev.ayuislands.studio.model.DraftRestore
@@ -59,6 +60,11 @@ internal class StudioSettingsPersistence(
         version: String,
         operation: UUID,
     ): Submission<StudioDocument> = preferences.markWhatsNewShown(version, operation)
+
+    suspend fun recordStartupVersion(
+        version: String,
+        operation: UUID,
+    ): Submission<StartupVersionChange> = preferences.recordStartupVersion(version, operation)
 
     private suspend fun <T> writeDraft(write: () -> T): T = queue.withLock { withContext(ioDispatcher) { write() } }
 }
