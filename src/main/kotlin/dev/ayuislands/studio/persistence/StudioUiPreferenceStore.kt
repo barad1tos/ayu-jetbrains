@@ -1,10 +1,13 @@
 package dev.ayuislands.studio.persistence
 
+import dev.ayuislands.onboarding.WizardAction
+import dev.ayuislands.studio.fields.editUiBoolean
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.blockedSubmission
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,29 +28,63 @@ internal class StudioUiPreferenceStore(
         expanded: Boolean,
         operation: UUID,
     ): StudioDisclosureSave =
-        queue.withLock {
-            withContext(ioDispatcher) {
-                val loaded = metadata.load()
-                when (val ready = drafts?.settleSaveBeforeMetadata(loaded) ?: loaded) {
-                    is StoreLoad.Ready -> save(ready.document, disclosure, expanded, operation)
-                    is StoreLoad.Recovering -> StudioDisclosureSave.Pending
-                    else -> StudioDisclosureSave.Failed(null)
-                }
+        withLatestPreferences { loaded ->
+            when (loaded) {
+                is StoreLoad.Ready -> saveDisclosure(loaded.document, disclosure, expanded, operation)
+                is StoreLoad.Recovering -> StudioDisclosureSave.Pending
+                else -> StudioDisclosureSave.Failed(null)
             }
         }
 
-    private fun save(
+    suspend fun markOnboardingShown(
+        wizard: WizardAction.Open,
+        operation: UUID,
+    ): Submission<StudioDocument> =
+        withLatestPreferences { loaded ->
+            if (loaded !is StoreLoad.Ready) return@withLatestPreferences checkNotNull(blockedSubmission(loaded))
+            val before = loaded.document
+            val after = before.editUiBoolean(wizard.shownField, true, operation.toString())
+            publish(before, after)
+        }
+
+    private suspend fun <T> withLatestPreferences(consume: (StoreLoad) -> T): T =
+        queue.withLock {
+            withContext(ioDispatcher) {
+                val loaded = metadata.load()
+                consume(drafts?.settleSaveBeforeMetadata(loaded) ?: loaded)
+            }
+        }
+
+    private fun saveDisclosure(
         before: StudioDocument,
         disclosure: StudioDisclosure,
         expanded: Boolean,
         operation: UUID,
     ): StudioDisclosureSave {
         val after = disclosure.edit(before, expanded, operation.toString())
-        if (after == before) return StudioDisclosureSave.Saved(expanded)
-        return when (metadata.write(before.header.revision, after, StudioTarget.Global)) {
+        return when (publish(before, after)) {
             is Submission.Admitted -> StudioDisclosureSave.Saved(expanded)
             is Submission.Recovery -> StudioDisclosureSave.Pending
             else -> StudioDisclosureSave.Failed(disclosure.expanded(before.auxiliary.ui))
         }
     }
+
+    private fun publish(
+        before: StudioDocument,
+        after: StudioDocument,
+    ): Submission<StudioDocument> =
+        if (after ==
+            before
+        ) {
+            Submission.Admitted(before)
+        } else {
+            metadata.write(before.header.revision, after, StudioTarget.Global)
+        }
 }
+
+private val WizardAction.Open.shownField: String
+    get() =
+        when (this) {
+            WizardAction.ShowFreeWizard -> "freeOnboardingShown"
+            WizardAction.ShowPremiumWizard -> "premiumOnboardingShown"
+        }
