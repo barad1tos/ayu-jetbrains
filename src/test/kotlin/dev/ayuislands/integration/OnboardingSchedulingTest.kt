@@ -1,6 +1,7 @@
 package dev.ayuislands.integration
 
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.progress.ProcessCanceledException
@@ -14,6 +15,7 @@ import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.util.xmlb.XmlSerializer
 import dev.ayuislands.StartupLicenseHandler
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
 import dev.ayuislands.onboarding.OnboardingOrchestrator
 import dev.ayuislands.onboarding.OnboardingSchedulerService
@@ -21,6 +23,15 @@ import dev.ayuislands.onboarding.OnboardingVirtualFile
 import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioPlatformApplication
+import dev.ayuislands.studio.StudioPlatformStorage
+import dev.ayuislands.studio.createStudioPlatformApplication
+import dev.ayuislands.studio.model.EffectObservation
+import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
+import dev.ayuislands.studio.session.StudioApplyLeases
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -30,18 +41,27 @@ import io.mockk.verify
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -49,9 +69,14 @@ class OnboardingSchedulingTest {
     @get:Rule
     val applicationRule = ApplicationRule()
 
+    @get:Rule
+    val config = TemporaryFolder()
+
     private val dispatcher = QueuedDispatcher()
     private val lifetime = SupervisorJob()
     private val failures = ConcurrentLinkedQueue<Throwable>()
+    private val exceptionHandler = CoroutineExceptionHandler { _, failure -> failures.add(failure) }
+    private val scope = CoroutineScope(lifetime + dispatcher + exceptionHandler)
     private val state = AyuIslandsState()
     private val settings = AyuIslandsSettings()
     private val target = mockk<Project>()
@@ -66,8 +91,6 @@ class OnboardingSchedulingTest {
         settings.loadState(state)
         mockkObject(AyuIslandsSettings.Companion)
         every { AyuIslandsSettings.getInstance() } returns settings
-        val exceptionHandler = CoroutineExceptionHandler { _, failure -> failures.add(failure) }
-        val scope = CoroutineScope(lifetime + dispatcher + exceptionHandler)
         val scheduler = OnboardingSchedulerService(target, scope)
         every { target.getService(OnboardingSchedulerService::class.java) } returns scheduler
         every { target.getService(FileEditorManager::class.java) } returns editors
@@ -125,6 +148,77 @@ class OnboardingSchedulingTest {
         drain()
         assertTrue(state.freeOnboardingShown)
         assertIs<FreeOnboardingVirtualFile>(openedFiles.single())
+    }
+
+    @Test
+    fun `opening without an editor leaves the wizard unseen and releases the claim`() {
+        every { editors.openFile(any(), true) } returns emptyArray()
+        schedule()
+
+        val failure =
+            LoggedErrorProcessor.executeAndReturnLoggedError {
+                drain()
+                assertFalse(state.freeOnboardingShown, "An empty editor result must not mark the wizard as shown")
+            }
+
+        assertIs<IllegalStateException>(failure)
+        allowOpening()
+        schedule()
+        drain()
+        assertTrue(state.freeOnboardingShown)
+        assertIs<FreeOnboardingVirtualFile>(openedFiles.single())
+    }
+
+    @Test
+    fun `Studio records the free wizard only after opening its editor`() =
+        verifyStudioAcknowledgement(
+            WizardAction.ShowFreeWizard,
+            "freeOnboardingShown",
+            FreeOnboardingVirtualFile::class.java,
+        )
+
+    @Test
+    fun `Studio records the premium wizard only after opening its editor`() =
+        verifyStudioAcknowledgement(
+            WizardAction.ShowPremiumWizard,
+            "premiumOnboardingShown",
+            OnboardingVirtualFile::class.java,
+        )
+
+    @Test
+    fun `Studio retries a shown wizard after its store becomes available`() {
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val directory = config.newFolder().toPath()
+                val platform = platformApplication(io, directory)
+                try {
+                    platform.scheduleOnboardingWizard(WizardAction.ShowFreeWizard, target, 0, scope)
+                    drain()
+                    assertTrue(openedFiles.isEmpty())
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                    val before = assertNotNull(ready.document)
+                    val journal =
+                        withContext(io) { Files.createDirectory(directory.resolve("ayu-islands/studio/pending.xml")) }
+                    platform.scheduleOnboardingWizard(WizardAction.ShowFreeWizard, target, 0, scope)
+                    drain()
+                    assertIs<FreeOnboardingVirtualFile>(openedFiles.single())
+                    assertEquals(before, ready.document)
+
+                    withContext(io) { Files.delete(journal) }
+                    val recovered = assertIs<StudioApplicationState.Ready>(platform.studio.retry())
+                    val accepted = assertNotNull(recovered.document)
+                    val projected = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
+                    assertTrue(
+                        projected.settings.freeOnboardingShown,
+                        "Retry must record the wizard that already opened",
+                    )
+                    assertFalse(state.freeOnboardingShown)
+                    assertEquals(1, openedFiles.size)
+                } finally {
+                    platform.studio.close()
+                }
+            }
+        }
     }
 
     @Test
@@ -312,6 +406,81 @@ class OnboardingSchedulingTest {
     private fun schedulePremiumWizard() {
         StartupLicenseHandler.handleWizardAction(WizardAction.ShowPremiumWizard, target, 0)
     }
+
+    private fun verifyStudioAcknowledgement(
+        wizard: WizardAction.Open,
+        shownField: String,
+        fileType: Class<out VirtualFile>,
+    ) {
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val directory = config.newFolder().toPath()
+                val platform = platformApplication(io, directory)
+                val accepted =
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                        val before = assertNotNull(ready.document)
+                        val applicationLifetime = SupervisorJob(lifetime)
+                        val applicationScope = CoroutineScope(applicationLifetime + Dispatchers.EDT + exceptionHandler)
+                        every { editors.openFile(any(), true) } answers {
+                            assertEquals(before, ready.document)
+                            openedFiles += firstArg<VirtualFile>()
+                            applicationLifetime.cancel()
+                            arrayOf(mockk<FileEditor>())
+                        }
+
+                        platform.scheduleOnboardingWizard(wizard, target, 0, applicationScope)
+                        platform.scheduleOnboardingWizard(wizard, target, 0, applicationScope)
+                        drain()
+
+                        assertEquals(fileType, openedFiles.single().javaClass)
+                        val after = assertNotNull(assertNotNull(platform.studio.readyAuthority()).document)
+                        assertEquals(before.header.revision + 1, after.header.revision)
+                        val changed =
+                            after.auxiliary.ui.records
+                                .zip(before.auxiliary.ui.records)
+                                .single { (current, previous) -> current != previous }
+                                .first
+                        assertEquals(shownField, changed.key.name)
+                        assertEquals(RawValue.BooleanValue(true), changed.value)
+                        assertEquals(
+                            before,
+                            after.copy(
+                                header = before.header,
+                                auxiliary = after.auxiliary.copy(ui = before.auxiliary.ui),
+                            ),
+                        )
+                        assertFalse(state.freeOnboardingShown)
+                        assertFalse(state.premiumOnboardingShown)
+                        after
+                    } finally {
+                        platform.studio.close()
+                    }
+                val restarted = platformApplication(io, directory).studio
+                try {
+                    val reopened = assertIs<StudioApplicationState.Ready>(restarted.start())
+                    assertEquals(accepted, reopened.document)
+                } finally {
+                    restarted.close()
+                }
+            }
+        }
+    }
+
+    private fun platformApplication(
+        io: CoroutineDispatcher,
+        directory: Path,
+    ): StudioPlatformApplication =
+        createStudioPlatformApplication(
+            storage = StudioPlatformStorage(io, directory),
+            observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+            observeEntitlement = { LicenseEntitlement.UNKNOWN },
+            applyLeases =
+                StudioApplyLeases(
+                    acquire = { error("Onboarding history does not prepare native effects") },
+                    recover = { _, _ -> error("Onboarding history has no native recovery") },
+                ),
+        )
 
     private fun allowOpening() {
         every { editors.openFile(any(), true) } answers {

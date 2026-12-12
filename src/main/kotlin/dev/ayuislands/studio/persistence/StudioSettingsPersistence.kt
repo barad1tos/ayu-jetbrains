@@ -1,14 +1,17 @@
 package dev.ayuislands.studio.persistence
 
+import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.studio.model.DraftDiscard
 import dev.ayuislands.studio.model.DraftDiscardReadback
 import dev.ayuislands.studio.model.DraftRestore
 import dev.ayuislands.studio.model.DraftRestoreReadback
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.SessionAvailability
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioSessionRecord
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
+import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,6 +49,11 @@ internal class StudioSettingsPersistence(
         expanded: Boolean,
         operation: UUID,
     ): StudioDisclosureSave = preferences.setExpanded(disclosure, expanded, operation)
+
+    suspend fun markOnboardingShown(
+        wizard: WizardAction.Open,
+        operation: UUID,
+    ): Submission<StudioDocument> = preferences.markOnboardingShown(wizard, operation)
 
     private suspend fun <T> writeDraft(write: () -> T): T = queue.withLock { withContext(ioDispatcher) { write() } }
 }

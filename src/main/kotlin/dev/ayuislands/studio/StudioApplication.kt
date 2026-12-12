@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.StudioDocument
@@ -82,6 +83,7 @@ internal class StudioApplication(
     private var settingsPersistence: StudioSettingsPersistence? = null
     private var rotation: RotationSession? = null
     private var state: StudioApplicationState = StudioApplicationState.Loading
+    private var pendingWizard: WizardAction.Open? = null
 
     suspend fun start(): StudioApplicationState = open(retry = false)
 
@@ -111,6 +113,16 @@ internal class StudioApplication(
             }
         }
 
+    /** A successful editor open has already spent the session's single wizard claim. */
+    suspend fun recordWizardOpened(wizard: WizardAction.Open): Boolean =
+        withContext(NonCancellable) {
+            lifecycle.withLock {
+                val ready = state as? StudioApplicationState.Ready ?: return@withLock false
+                pendingWizard = wizard
+                savePendingWizard(ready)
+            }
+        }
+
     suspend fun close() {
         withContext(NonCancellable) {
             lifecycle.withLock {
@@ -129,7 +141,20 @@ internal class StudioApplication(
         }
     }
 
-    private suspend fun open(retry: Boolean): StudioApplicationState = lifecycle.withLock { openLocked(retry) }
+    private suspend fun open(retry: Boolean): StudioApplicationState =
+        lifecycle.withLock {
+            val authority = openLocked(retry)
+            if (authority is StudioApplicationState.Ready) savePendingWizard(authority)
+            authority
+        }
+
+    private suspend fun savePendingWizard(ready: StudioApplicationState.Ready): Boolean {
+        val wizard = pendingWizard ?: return true
+        val result = ready.settings.markOnboardingShown(wizard, UUID.randomUUID())
+        if (result !is Submission.Admitted) return false
+        pendingWizard = null
+        return true
+    }
 
     private suspend fun openLocked(retry: Boolean): StudioApplicationState =
         when (val previous = state) {

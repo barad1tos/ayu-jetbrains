@@ -15,7 +15,6 @@ import dev.ayuislands.onboarding.OnboardingVirtualFile
 import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.ui.FocusWinningTabOpener
 import kotlinx.coroutines.delay
@@ -131,57 +130,35 @@ internal object StartupLicenseHandler {
         action: WizardAction,
         project: Project,
         delayMs: Int,
+        onOpened: (WizardAction.Open) -> Unit = ::recordLegacyWizardOpened,
     ) {
-        when (action) {
-            is WizardAction.NoWizard -> return
-            is WizardAction.ShowFreeWizard -> scheduleFreeWizard(project, delayMs)
-            is WizardAction.ShowPremiumWizard -> {
-                LOG.info("Ayu onboarding: scheduling premium wizard (delay: ${delayMs}ms)")
-                scheduleTrialWelcome(project, delayMs)
-            }
-        }
-    }
-
-    internal fun scheduleTrialWelcome(
-        project: Project,
-        delayMs: Int,
-    ) {
-        val settings = AyuIslandsSettings.getInstance()
+        val wizard = action as? WizardAction.Open ?: return
+        LOG.info("Ayu onboarding: scheduling $wizard (delay: ${delayMs}ms)")
         val scope = OnboardingSchedulerService.getInstance(project).scope()
         scope.launch {
             delay(delayMs.milliseconds)
             if (project.isDisposed) return@launch
             wizardOpener.open(
                 project = project,
-                onSuccess = { settings.state.premiumOnboardingShown = true },
+                onSuccess = { onOpened(wizard) },
             ) { target ->
-                FileEditorManager.getInstance(target).openFile(OnboardingVirtualFile(), true)
+                val file =
+                    when (wizard) {
+                        WizardAction.ShowFreeWizard -> FreeOnboardingVirtualFile()
+                        WizardAction.ShowPremiumWizard -> OnboardingVirtualFile()
+                    }
+                check(FileEditorManager.getInstance(target).openFile(file, true).isNotEmpty()) {
+                    "No editor was opened for $wizard"
+                }
             }
         }
     }
 
-    /**
-     * Opens the free onboarding wizard tab after [delayMs].
-     * Sets [AyuIslandsState.freeOnboardingShown] only after `openFile` succeeds inside
-     * the coroutine body, so a project that loses the focus-aware race does not
-     * incorrectly mark the wizard as shown.
-     */
-    internal fun scheduleFreeWizard(
-        project: Project,
-        delayMs: Int,
-    ) {
-        val settings = AyuIslandsSettings.getInstance()
-        LOG.info("Ayu onboarding: scheduling free wizard (delay: ${delayMs}ms)")
-        val scope = OnboardingSchedulerService.getInstance(project).scope()
-        scope.launch {
-            delay(delayMs.milliseconds)
-            if (project.isDisposed) return@launch
-            wizardOpener.open(
-                project = project,
-                onSuccess = { settings.state.freeOnboardingShown = true },
-            ) { target ->
-                FileEditorManager.getInstance(target).openFile(FreeOnboardingVirtualFile(), true)
-            }
+    private fun recordLegacyWizardOpened(wizard: WizardAction.Open) {
+        val state = AyuIslandsSettings.getInstance().state
+        when (wizard) {
+            WizardAction.ShowFreeWizard -> state.freeOnboardingShown = true
+            WizardAction.ShowPremiumWizard -> state.premiumOnboardingShown = true
         }
     }
 

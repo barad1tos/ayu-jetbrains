@@ -13,6 +13,7 @@ import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ProjectManagerListener
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.concurrency.annotations.RequiresEdt
+import dev.ayuislands.StartupLicenseHandler
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.accent.rethrowIfCancelled
@@ -25,6 +26,7 @@ import dev.ayuislands.onboarding.FreeOnboardingAppearance
 import dev.ayuislands.onboarding.FreeOnboardingChoice
 import dev.ayuislands.onboarding.OnboardingAppearance
 import dev.ayuislands.onboarding.OnboardingFontActions
+import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.settings.SettingsOpenContextSource
@@ -270,6 +272,25 @@ internal class StudioPlatformApplication(
 
     private suspend fun observeOpeningTarget(project: Project?): TargetObservation? =
         if (project == null) targets.observe(StudioTarget.Global) else targets.observeProjectInstance(project)
+
+    /** The acknowledgement belongs to the application once the project has opened the editor. */
+    suspend fun scheduleOnboardingWizard(
+        action: WizardAction,
+        project: Project,
+        delayMs: Int,
+        applicationScope: CoroutineScope,
+    ) {
+        if (studio.readyAuthority() == null) return
+        StartupLicenseHandler.handleWizardAction(action, project, delayMs) { wizard ->
+            applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                if (!studio.recordWizardOpened(wizard)) {
+                    LOG.warn(
+                        "Could not confirm Ayu Islands onboarding history for $wizard",
+                    )
+                }
+            }
+        }
+    }
 
     fun onboardingFontActions(
         project: Project?,

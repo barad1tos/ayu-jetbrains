@@ -43,9 +43,6 @@ class StartupLicenseStateTest {
         every { LicenseChecker.enableProDefaults() } just runs
         every { LicenseChecker.applyWorkspaceDefaults() } just runs
         every { LicenseChecker.notifyTrialExpired(any()) } just runs
-
-        mockkObject(StartupLicenseHandler)
-        every { StartupLicenseHandler.scheduleTrialWelcome(any(), any()) } just runs
     }
 
     @AfterTest

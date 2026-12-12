@@ -4,9 +4,11 @@ import dev.ayuislands.ui.SessionOneShot
 
 /** Decision result from the onboarding state machine. */
 sealed class WizardAction {
-    data object ShowFreeWizard : WizardAction()
+    sealed class Open : WizardAction()
 
-    data object ShowPremiumWizard : WizardAction()
+    data object ShowFreeWizard : Open()
+
+    data object ShowPremiumWizard : Open()
 
     data object NoWizard : WizardAction()
 }

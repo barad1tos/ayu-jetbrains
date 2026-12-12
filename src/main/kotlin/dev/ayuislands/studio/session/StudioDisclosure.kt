@@ -1,14 +1,11 @@
 package dev.ayuislands.studio.session
 
 import dev.ayuislands.settings.VcsSection
-import dev.ayuislands.studio.fields.StudioFieldEdits
-import dev.ayuislands.studio.model.FieldPart
-import dev.ayuislands.studio.model.FieldValue
+import dev.ayuislands.studio.fields.editUiBoolean
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioField
 import dev.ayuislands.studio.model.StudioFields
-import dev.ayuislands.studio.model.StudioList
 
 internal sealed interface StudioDisclosureSave {
     val confirmedExpansion: Boolean?
@@ -47,19 +44,7 @@ internal enum class StudioDisclosure(
         document: StudioDocument,
         expanded: Boolean,
         transactionId: String,
-    ): StudioDocument {
-        val ui = document.auxiliary.ui
-        val before = field(ui)
-        val value = RawValue.BooleanValue(expanded)
-        if (before.value == value) return document
-        val updated = StudioFieldEdits.edit(before, FieldPart.Value, FieldValue.Present(value))
-        val records = ui.records.map { if (it.key == before.key) updated else it }
-        val header = document.header.copy(revision = document.header.revision + 1, transactionId = transactionId)
-        return document.copy(
-            header = header,
-            auxiliary = document.auxiliary.copy(ui = ui.copy(records = StudioList(records))),
-        )
-    }
+    ): StudioDocument = document.editUiBoolean(fieldName, expanded, transactionId)
 
     private fun field(ui: StudioFields): StudioField = ui.records.single { it.key.name == fieldName }
 }

@@ -5,6 +5,7 @@ import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.SourcePresence
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioField
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.requireKnownType
@@ -80,4 +81,20 @@ internal object StudioFieldEdits {
         require(order.values.size == map.entries.size && order.values.toSet() == map.entries.map { it.key }.toSet())
         return RawValue.OrderedMap(StudioList(order.values.map { key -> map.entries.single { it.key == key } }))
     }
+}
+
+internal fun StudioDocument.editUiBoolean(
+    fieldName: String,
+    value: Boolean,
+    transactionId: String,
+): StudioDocument {
+    val ui = auxiliary.ui
+    val before = ui.records.single { it.key.name == fieldName }
+    val updated = StudioFieldEdits.edit(before, FieldPart.Value, FieldValue.Present(RawValue.BooleanValue(value)))
+    if (before == updated) return this
+    val records = ui.records.map { if (it.key == before.key) updated else it }
+    return copy(
+        header = header.copy(revision = header.revision + 1, transactionId = transactionId),
+        auxiliary = auxiliary.copy(ui = ui.copy(records = StudioList(records))),
+    )
 }
