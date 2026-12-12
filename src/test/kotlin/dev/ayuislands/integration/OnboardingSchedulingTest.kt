@@ -1,7 +1,9 @@
 package dev.ayuislands.integration
 
+import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.progress.ProcessCanceledException
@@ -14,6 +16,7 @@ import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.LoggedErrorProcessor
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.util.xmlb.XmlSerializer
+import dev.ayuislands.AyuPlugin
 import dev.ayuislands.StartupLicenseHandler
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
@@ -32,6 +35,9 @@ import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.whatsnew.WhatsNewLauncher
+import dev.ayuislands.whatsnew.WhatsNewOrchestrator
+import dev.ayuislands.whatsnew.WhatsNewVirtualFile
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -167,6 +173,188 @@ class OnboardingSchedulingTest {
         drain()
         assertTrue(state.freeOnboardingShown)
         assertIs<FreeOnboardingVirtualFile>(openedFiles.single())
+    }
+
+    @Test
+    fun `opening without an editor leaves What's New unseen and releases the claim`() {
+        val gate = WhatsNewOrchestrator.gate
+        gate.resetForTesting()
+        try {
+            state.lastWhatsNewShownVersion = "2.5.0"
+            every { editors.openFiles } returns emptyArray()
+            every { editors.openFile(any(), true) } returns emptyArray()
+            assertTrue(WhatsNewLauncher.openIfEligible(target, "2.6.0-SNAPSHOT"))
+
+            val failure = LoggedErrorProcessor.executeAndReturnLoggedError { drain() }
+
+            assertEquals("2.5.0", state.lastWhatsNewShownVersion)
+            assertIs<IllegalStateException>(failure)
+            allowOpening()
+            assertTrue(WhatsNewLauncher.openIfEligible(target, "2.6.0-SNAPSHOT"))
+            drain()
+            assertIs<WhatsNewVirtualFile>(openedFiles.single())
+            assertEquals("2.6.0", state.lastWhatsNewShownVersion)
+        } finally {
+            gate.resetForTesting()
+        }
+    }
+
+    @Test
+    fun `Studio retries What's New history and reloads the confirmed version`() {
+        val gate = WhatsNewOrchestrator.gate
+        gate.resetForTesting()
+        try {
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                runBlocking {
+                    val directory = config.newFolder().toPath()
+                    val legacyXml =
+                        """
+                        <application>
+                          <component name="AyuIslandsSettings">
+                            <option name="lastSeenVersion" value="2.8.9" />
+                            <option name="lastWhatsNewShownVersion" value="2.5.0-SNAPSHOT" />
+                          </component>
+                        </application>
+                        """.trimIndent()
+                    val legacy =
+                        withContext(io) {
+                            val options = Files.createDirectory(directory.resolve("options"))
+                            Files.writeString(options.resolve("ayuIslands.xml"), legacyXml)
+                        }
+                    state.lastWhatsNewShownVersion = "2.6.0-SNAPSHOT"
+                    every { editors.openFiles } returns emptyArray()
+                    val platform = platformApplication(io, directory)
+                    val accepted =
+                        try {
+                            assertFalse(platform.scheduleWhatsNew(target, "2.6.0", scope))
+                            assertFalse(platform.openWhatsNew(target, scope))
+                            val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                            val before = assertNotNull(ready.document)
+                            val imported = assertNotNull(StudioLegacyProjection.project(before, StudioTarget.Global))
+                            assertEquals("2.5.0-SNAPSHOT", imported.settings.lastWhatsNewShownVersion)
+                            assertFalse(platform.scheduleWhatsNew(target, "2.5.0", scope))
+                            assertFalse(platform.scheduleWhatsNew(target, "0.0.0", scope))
+                            val journalPath = directory.resolve("ayu-islands/studio/pending.xml")
+                            val journal = withContext(io) { Files.createDirectory(journalPath) }
+                            assertTrue(platform.scheduleWhatsNew(target, "2.6.0-SNAPSHOT", scope))
+                            drain()
+                            assertIs<WhatsNewVirtualFile>(openedFiles.single())
+                            assertEquals(before, ready.document)
+
+                            withContext(io) { Files.delete(journal) }
+                            val recovered = assertIs<StudioApplicationState.Ready>(platform.studio.retry())
+                            val after = assertNotNull(recovered.document)
+                            val changed =
+                                after.auxiliary.ui.records
+                                    .zip(before.auxiliary.ui.records)
+                                    .single { (current, previous) -> current != previous }
+                                    .first
+                            assertEquals("lastWhatsNewShownVersion", changed.key.name)
+                            assertEquals(RawValue.Text("2.6.0"), changed.value)
+                            assertFalse(platform.scheduleWhatsNew(target, "2.6.0", scope))
+                            assertEquals(1, openedFiles.size)
+
+                            assertEquals("2.6.0-SNAPSHOT", state.lastWhatsNewShownVersion)
+                            after
+                        } finally {
+                            platform.studio.close()
+                        }
+                    val restarted = platformApplication(io, directory).studio
+                    try {
+                        val reopened = assertIs<StudioApplicationState.Ready>(restarted.start())
+                        assertEquals(accepted, reopened.document)
+                        assertEquals(legacyXml, withContext(io) { Files.readString(legacy) })
+                    } finally {
+                        restarted.close()
+                    }
+                }
+            }
+        } finally {
+            gate.resetForTesting()
+        }
+    }
+
+    @Test
+    fun `Studio records an opened What's New tab when the store recovers before shutdown`() {
+        val gate = WhatsNewOrchestrator.gate
+        gate.resetForTesting()
+        try {
+            every { editors.openFiles } returns emptyArray()
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                runBlocking {
+                    val directory = config.newFolder().toPath()
+                    val platform = platformApplication(io, directory)
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                        val before = assertNotNull(ready.document)
+                        val journalPath = directory.resolve("ayu-islands/studio/pending.xml")
+                        withContext(io) { Files.createDirectory(journalPath) }
+                        assertTrue(platform.scheduleWhatsNew(target, "2.6.0", scope))
+                        drain()
+                        assertIs<WhatsNewVirtualFile>(openedFiles.single())
+                        assertEquals(before, ready.document)
+                        withContext(io) { Files.delete(journalPath) }
+                    } finally {
+                        platform.studio.close()
+                    }
+
+                    val restarted = platformApplication(io, directory).studio
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(restarted.start())
+                        val document = assertNotNull(ready.document)
+                        val projected = assertNotNull(StudioLegacyProjection.project(document, StudioTarget.Global))
+                        assertEquals("2.6.0", projected.settings.lastWhatsNewShownVersion)
+                    } finally {
+                        restarted.close()
+                    }
+                }
+            }
+        } finally {
+            gate.resetForTesting()
+        }
+    }
+
+    @Test
+    fun `Studio records the first manual What's New opening and lets the user reopen it`() {
+        val gate = WhatsNewOrchestrator.gate
+        gate.resetForTesting()
+        try {
+            assertTrue(gate.tryAcquire())
+            activeProject = mockk<Project>()
+            state.lastWhatsNewShownVersion = "2.5.0"
+            every { editors.openFiles } returns emptyArray()
+            mockkObject(AyuPlugin)
+            every { AyuPlugin.findLoadedPlugin(any<PluginId>()) } returns
+                mockk<IdeaPluginDescriptor> { every { version } returns "2.6.0-SNAPSHOT" }
+
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                runBlocking {
+                    val platform = platformApplication(io, config.newFolder().toPath())
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                        val before = assertNotNull(ready.document)
+                        assertTrue(platform.openWhatsNew(target, scope))
+                        drain()
+                        val file = assertIs<WhatsNewVirtualFile>(openedFiles.single())
+                        val after = assertNotNull(ready.document)
+                        val projected = assertNotNull(StudioLegacyProjection.project(after, StudioTarget.Global))
+                        assertEquals("2.6.0", projected.settings.lastWhatsNewShownVersion)
+                        assertEquals(before.header.revision + 1, after.header.revision)
+                        assertEquals("2.5.0", state.lastWhatsNewShownVersion)
+
+                        every { editors.openFiles } returns arrayOf(file)
+                        assertTrue(platform.openWhatsNew(target, scope))
+                        drain()
+                        assertEquals(listOf<VirtualFile>(file, file), openedFiles)
+                        assertEquals(after, ready.document)
+                    } finally {
+                        platform.studio.close()
+                    }
+                }
+            }
+        } finally {
+            gate.resetForTesting()
+        }
     }
 
     @Test

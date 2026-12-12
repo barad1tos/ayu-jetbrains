@@ -84,6 +84,7 @@ internal class StudioApplication(
     private var rotation: RotationSession? = null
     private var state: StudioApplicationState = StudioApplicationState.Loading
     private var pendingWizard: WizardAction.Open? = null
+    private var pendingWhatsNew: String? = null
 
     suspend fun start(): StudioApplicationState = open(retry = false)
 
@@ -123,14 +124,26 @@ internal class StudioApplication(
             }
         }
 
+    suspend fun recordWhatsNewOpened(version: String): Boolean =
+        withContext(NonCancellable) {
+            lifecycle.withLock {
+                val ready = state as? StudioApplicationState.Ready ?: return@withLock false
+                pendingWhatsNew = version
+                savePendingWhatsNew(ready)
+            }
+        }
+
     suspend fun close() {
         withContext(NonCancellable) {
             lifecycle.withLock {
                 if (state == StudioApplicationState.Closed) return@withLock
+                val ready = state as? StudioApplicationState.Ready
                 state = StudioApplicationState.Closed
                 try {
                     // Rotation settles under the same transaction lock as Apply.
                     rotation?.dispose()
+                    // The store can become writable again before normal shutdown.
+                    if (ready != null) savePendingWhatsNew(ready)
                 } finally {
                     rotation = null
                     transactions.withLock {
@@ -144,7 +157,10 @@ internal class StudioApplication(
     private suspend fun open(retry: Boolean): StudioApplicationState =
         lifecycle.withLock {
             val authority = openLocked(retry)
-            if (authority is StudioApplicationState.Ready) savePendingWizard(authority)
+            if (authority is StudioApplicationState.Ready) {
+                savePendingWizard(authority)
+                savePendingWhatsNew(authority)
+            }
             authority
         }
 
@@ -153,6 +169,14 @@ internal class StudioApplication(
         val result = ready.settings.markOnboardingShown(wizard, UUID.randomUUID())
         if (result !is Submission.Admitted) return false
         pendingWizard = null
+        return true
+    }
+
+    private suspend fun savePendingWhatsNew(ready: StudioApplicationState.Ready): Boolean {
+        val version = pendingWhatsNew ?: return true
+        val result = ready.settings.markWhatsNewShown(version, UUID.randomUUID())
+        if (result !is Submission.Admitted) return false
+        pendingWhatsNew = null
         return true
     }
 

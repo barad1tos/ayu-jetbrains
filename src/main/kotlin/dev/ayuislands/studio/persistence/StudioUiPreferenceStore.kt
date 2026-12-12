@@ -1,7 +1,8 @@
 package dev.ayuislands.studio.persistence
 
 import dev.ayuislands.onboarding.WizardAction
-import dev.ayuislands.studio.fields.editUiBoolean
+import dev.ayuislands.studio.fields.editUiScalar
+import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.session.StudioDisclosure
@@ -39,11 +40,22 @@ internal class StudioUiPreferenceStore(
     suspend fun markOnboardingShown(
         wizard: WizardAction.Open,
         operation: UUID,
+    ): Submission<StudioDocument> = editPreference(wizard.shownField, RawValue.BooleanValue(true), operation)
+
+    suspend fun markWhatsNewShown(
+        version: String,
+        operation: UUID,
+    ): Submission<StudioDocument> = editPreference("lastWhatsNewShownVersion", RawValue.Text(version), operation)
+
+    private suspend fun editPreference(
+        fieldName: String,
+        value: RawValue,
+        operation: UUID,
     ): Submission<StudioDocument> =
         withLatestPreferences { loaded ->
             if (loaded !is StoreLoad.Ready) return@withLatestPreferences checkNotNull(blockedSubmission(loaded))
             val before = loaded.document
-            val after = before.editUiBoolean(wizard.shownField, true, operation.toString())
+            val after = before.editUiScalar(fieldName, value, operation.toString())
             publish(before, after)
         }
 
