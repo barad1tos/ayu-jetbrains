@@ -54,34 +54,7 @@ internal data class SettingsBadgeAnchor(
  * releases; `pruneStaleIds` keeps the persisted set bounded by the registry.
  */
 internal object SettingsBadges {
-    internal const val BADGE_LIFETIME_MS: Long = 45L * 24 * 60 * 60 * 1000
-
-    /**
-     * Per-anchor lifecycle:
-     *
-     * - Unarmed + startup/update -> Pending(now + lifetime)
-     * - Pending + startup/update -> Pending(same deadline)
-     * - Pending + due timer -> Acknowledged
-     * - Any state + user visit -> Acknowledged
-     *
-     * Independent deadlines keep a newly shipped anchor from extending an
-     * older anchor's lifetime, or inheriting its nearly expired window.
-     */
-    private sealed interface BadgeLifecycle {
-        data object Acknowledged : BadgeLifecycle
-
-        data object Unarmed : BadgeLifecycle
-
-        data class Pending(
-            val deadlineMs: Long,
-        ) : BadgeLifecycle
-    }
-
-    private enum class BadgeEvent {
-        ARM,
-        EXPIRE,
-        ACKNOWLEDGE,
-    }
+    internal const val BADGE_LIFETIME_MS: Long = SETTINGS_BADGE_LIFETIME_MS
 
     val registry: List<SettingsBadgeAnchor> =
         listOf(
@@ -113,6 +86,8 @@ internal object SettingsBadges {
             ),
         )
 
+    private val anchorIds = registry.map(SettingsBadgeAnchor::id)
+
     // Session-scoped wiring, refreshed on every Settings build: panels report
     // whether their collapsible group is currently expanded, and the installed
     // badge view registers one refresh hook so panel-side acknowledgements
@@ -143,9 +118,10 @@ internal object SettingsBadges {
         state: AyuIslandsState,
         tabTitle: String,
     ) {
-        for (anchor in registry) {
-            if (anchor.tabTitle != tabTitle) continue
-            if (isVisibleOnTabVisit(anchor)) applyEvent(state, anchor.id, BadgeEvent.ACKNOWLEDGE)
+        editProgress(state) {
+            for (anchor in registry) {
+                if (anchor.tabTitle == tabTitle && isVisibleOnTabVisit(anchor)) acknowledge(anchor.id)
+            }
         }
     }
 
@@ -154,7 +130,7 @@ internal object SettingsBadges {
         state: AyuIslandsState,
         anchorId: String,
     ) {
-        applyEvent(state, anchorId, BadgeEvent.ACKNOWLEDGE)
+        editProgress(state) { acknowledge(anchorId) }
         onBadgesChanged?.invoke()
     }
 
@@ -192,108 +168,69 @@ internal object SettingsBadges {
         onBadgesChanged = null
     }
 
-    /** Fresh install: everything is new to this user, so nothing is badged. */
-    fun seedAllAcknowledged(state: AyuIslandsState) {
-        for ((anchorId) in registry) applyEvent(state, anchorId, BadgeEvent.ACKNOWLEDGE)
+    fun startupProgress(
+        progress: SettingsBadgeProgress,
+        change: StartupVersionChange,
+        nowMs: Long,
+    ): SettingsBadgeProgress {
+        val edit = BadgeProgressEdit(progress)
+        if (change == StartupVersionChange.FIRST_INSTALL) {
+            anchorIds.forEach(edit::acknowledge)
+        } else {
+            if (change == StartupVersionChange.UPDATED) edit.prune(anchorIds)
+            edit.expire(anchorIds, nowMs)
+            edit.arm(anchorIds, nowMs)
+        }
+        return edit.result()
     }
 
-    /** The registry bounds the persisted set — drop ids of removed entries. */
-    fun pruneStaleIds(state: AyuIslandsState) {
-        val known = registry.map { it.id }.toSet()
-        state.acknowledgedSettingsBadges.retainAll(known)
-        state.settingsBadgeDeadlines.keys.retainAll(known)
+    fun updateOnStartup(
+        state: AyuIslandsState,
+        change: StartupVersionChange,
+        nowMs: Long,
+    ) = writeProgress(state, startupProgress(state.badgeProgress(), change, nowMs))
+
+    private inline fun editProgress(
+        state: AyuIslandsState,
+        edit: BadgeProgressEdit.() -> Unit,
+    ) {
+        val changed = BadgeProgressEdit(state.badgeProgress()).apply(edit)
+        writeProgress(state, changed.result())
     }
+
+    private fun AyuIslandsState.badgeProgress() =
+        SettingsBadgeProgress(acknowledgedSettingsBadges, settingsBadgeDeadlines, settingsBadgesExpireAtMs)
+
+    private fun writeProgress(
+        state: AyuIslandsState,
+        progress: SettingsBadgeProgress,
+    ) {
+        if (state.acknowledgedSettingsBadges != progress.acknowledged) {
+            state.acknowledgedSettingsBadges = progress.acknowledged.toMutableSet()
+        }
+        if (state.settingsBadgeDeadlines != progress.deadlines) {
+            state.settingsBadgeDeadlines = progress.deadlines.toMutableMap()
+        }
+        state.settingsBadgesExpireAtMs = progress.legacyExpiryMs
+    }
+
+    /** Fresh install: everything is new to this user, so nothing is badged. */
+    fun seedAllAcknowledged(state: AyuIslandsState) = editProgress(state) { anchorIds.forEach(::acknowledge) }
+
+    /** The registry bounds the persisted set by removing obsolete entries. */
+    fun pruneStaleIds(state: AyuIslandsState) = editProgress(state) { prune(anchorIds) }
 
     /** Arms only newly discovered anchors; existing deadlines never move. */
     fun armExpiry(
         state: AyuIslandsState,
         nowMs: Long,
-    ) {
-        migrateLegacyExpiry(state)
-        for ((anchorId) in registry) applyEvent(state, anchorId, BadgeEvent.ARM, nowMs)
-    }
+    ) = editProgress(state) { arm(anchorIds, nowMs) }
 
     /** Called on startup: each pending anchor retires at its own cap. */
     fun expireIfDue(
         state: AyuIslandsState,
         nowMs: Long,
-    ) {
-        migrateLegacyExpiry(state)
-        for ((anchorId) in registry) applyEvent(state, anchorId, BadgeEvent.EXPIRE, nowMs)
-    }
-
-    private fun migrateLegacyExpiry(state: AyuIslandsState) {
-        val legacyDeadlineMs = state.settingsBadgesExpireAtMs
-        if (legacyDeadlineMs == 0L) return
-
-        for ((anchorId) in registry) {
-            if (readLifecycle(state, anchorId) == BadgeLifecycle.Unarmed) {
-                state.settingsBadgeDeadlines[anchorId] = legacyDeadlineMs.toString()
-            }
-        }
-        state.settingsBadgesExpireAtMs = 0L
-    }
-
-    private fun applyEvent(
-        state: AyuIslandsState,
-        anchorId: String,
-        event: BadgeEvent,
-        nowMs: Long = 0L,
-    ) {
-        when (val next = transition(readLifecycle(state, anchorId), event, nowMs)) {
-            BadgeLifecycle.Acknowledged -> {
-                state.acknowledgedSettingsBadges.add(anchorId)
-                state.settingsBadgeDeadlines.remove(anchorId)
-            }
-            BadgeLifecycle.Unarmed -> {
-                state.acknowledgedSettingsBadges.remove(anchorId)
-                state.settingsBadgeDeadlines.remove(anchorId)
-            }
-            is BadgeLifecycle.Pending -> {
-                state.acknowledgedSettingsBadges.remove(anchorId)
-                state.settingsBadgeDeadlines[anchorId] = next.deadlineMs.toString()
-            }
-        }
-    }
-
-    private fun readLifecycle(
-        state: AyuIslandsState,
-        anchorId: String,
-    ): BadgeLifecycle {
-        if (anchorId in state.acknowledgedSettingsBadges) return BadgeLifecycle.Acknowledged
-        val deadline = state.settingsBadgeDeadlines[anchorId] ?: return BadgeLifecycle.Unarmed
-        return BadgeLifecycle.Pending(deadline.toLongOrNull() ?: 0L)
-    }
-
-    private fun transition(
-        lifecycle: BadgeLifecycle,
-        event: BadgeEvent,
-        nowMs: Long,
-    ): BadgeLifecycle =
-        when (event) {
-            BadgeEvent.ARM ->
-                when (lifecycle) {
-                    BadgeLifecycle.Acknowledged -> lifecycle
-                    BadgeLifecycle.Unarmed -> BadgeLifecycle.Pending(nowMs + BADGE_LIFETIME_MS)
-                    is BadgeLifecycle.Pending -> lifecycle
-                }
-            BadgeEvent.EXPIRE ->
-                when (lifecycle) {
-                    BadgeLifecycle.Acknowledged,
-                    BadgeLifecycle.Unarmed,
-                    -> lifecycle
-                    is BadgeLifecycle.Pending ->
-                        if (
-                            nowMs >= lifecycle.deadlineMs ||
-                            lifecycle.deadlineMs > nowMs + BADGE_LIFETIME_MS
-                        ) {
-                            BadgeLifecycle.Acknowledged
-                        } else {
-                            lifecycle
-                        }
-                }
-            BadgeEvent.ACKNOWLEDGE -> BadgeLifecycle.Acknowledged
-        }
+    ) = editProgress(state) { expire(anchorIds, nowMs) }
 }
 
 /** Live handles the root settings page uses to render and retire badges. */

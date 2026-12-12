@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.settings.StartupVersionChange
 import dev.ayuislands.studio.model.DraftDiscard
 import dev.ayuislands.studio.model.DraftDiscardReadback
 import dev.ayuislands.studio.model.DraftRestore
@@ -25,6 +26,7 @@ import dev.ayuislands.studio.persistence.StudioSettingsPersistence
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
+import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -122,6 +124,57 @@ class StudioDraftStoreTest {
                     val restored = assertIs<DraftRestoreReadback.Restored>(settings.restoreDraft(restore, emptySet()))
                     assertEquals(record.work, restored.record.work)
                     assertEquals(expanded, StudioDisclosure.SYSTEM.expanded(restored.document.auxiliary.ui))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a durable update still admits the startup notice while the journal needs cleanup`() {
+        val document = catalogTestDocument()
+        val draft = editedJournalRecord(document)
+        val files = FaultingStudioFiles(openStudioFiles(directory))
+        StudioAppearanceStore(files).use { store ->
+            initialize(store, document.copy(sessions = StudioList(listOf(draft))))
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                runBlocking {
+                    val settings = StudioSettingsPersistence(store, Mutex(), io) { "startup-update" }
+                    assertEquals(
+                        Submission.Admitted(StartupVersionChange.FIRST_INSTALL),
+                        settings.recordStartupVersion("2.5.0", UUID.randomUUID()),
+                    )
+                    files.arm(IoEvent(IoOperation.REMOVE, "pending.xml", IoBoundary.BEFORE))
+                    assertEquals(
+                        Submission.Admitted(StartupVersionChange.UPDATED),
+                        settings.recordStartupVersion("2.6.0", UUID.randomUUID()),
+                    )
+                    assertEquals(
+                        Submission.Admitted(StartupVersionChange.UNCHANGED),
+                        settings.recordStartupVersion("2.6.0", UUID.randomUUID()),
+                    )
+                    files.arm(
+                        IoEvent(IoOperation.REPLACE, "state.xml", IoBoundary.AFTER),
+                        IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
+                    )
+                    assertEquals(
+                        Submission.Admitted(StartupVersionChange.UPDATED),
+                        settings.recordStartupVersion("2.7.0", UUID.randomUUID()),
+                    )
+                    files.arm(
+                        IoEvent(IoOperation.REPLACE, "state.xml", IoBoundary.AFTER),
+                        IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
+                        IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
+                    )
+                    assertIs<Submission.Recovery>(settings.recordStartupVersion("2.8.0", UUID.randomUUID()))
+                    assertEquals(
+                        Submission.Admitted(StartupVersionChange.UPDATED),
+                        settings.recordStartupVersion("2.8.0", UUID.randomUUID()),
+                    )
+                    assertEquals(
+                        Submission.Admitted(StartupVersionChange.UNCHANGED),
+                        settings.recordStartupVersion("2.8.0", UUID.randomUUID()),
+                    )
+                    assertEquals(listOf(draft), assertIs<StoreLoad.Ready>(store.load()).document.sessions)
                 }
             }
         }

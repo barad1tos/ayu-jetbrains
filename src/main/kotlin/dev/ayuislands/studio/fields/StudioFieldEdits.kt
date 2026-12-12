@@ -93,12 +93,20 @@ internal fun StudioDocument.editUiScalar(
     fieldName: String,
     value: RawValue,
     transactionId: String,
+): StudioDocument = editUiFields(mapOf(fieldName to value), transactionId)
+
+internal fun StudioDocument.editUiFields(
+    values: Map<String, RawValue>,
+    transactionId: String,
 ): StudioDocument {
     val ui = auxiliary.ui
-    val before = ui.records.single { it.key.name == fieldName }
-    val updated = StudioFieldEdits.edit(before, FieldPart.Value, FieldValue.Present(value))
-    if (before == updated) return this
-    val records = ui.records.map { if (it.key == before.key) updated else it }
+    require(ui.records.count { it.key.name in values } == values.size) { "Invalid UI field selection" }
+    val records =
+        ui.records.map { field ->
+            val value = values[field.key.name]
+            if (value == null) field else StudioFieldEdits.edit(field, FieldPart.Value, FieldValue.Present(value))
+        }
+    if (records == ui.records) return this
     return copy(
         header = header.copy(revision = header.revision + 1, transactionId = transactionId),
         auxiliary = auxiliary.copy(ui = ui.copy(records = StudioList(records))),

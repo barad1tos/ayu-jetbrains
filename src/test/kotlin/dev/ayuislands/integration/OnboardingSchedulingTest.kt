@@ -1,6 +1,10 @@
 package dev.ayuislands.integration
 
 import com.intellij.ide.plugins.IdeaPluginDescriptor
+import com.intellij.notification.Notification
+import com.intellij.notification.NotificationGroup
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.extensions.PluginId
@@ -26,6 +30,7 @@ import dev.ayuislands.onboarding.OnboardingVirtualFile
 import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.SettingsBadges
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformApplication
 import dev.ayuislands.studio.StudioPlatformStorage
@@ -68,6 +73,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -196,6 +202,163 @@ class OnboardingSchedulingTest {
             assertEquals("2.6.0", state.lastWhatsNewShownVersion)
         } finally {
             gate.resetForTesting()
+        }
+    }
+
+    @Test
+    fun `Studio stays quiet on first install and shows the patch alert once after an update`() {
+        val descriptor = mockk<IdeaPluginDescriptor>()
+        every { descriptor.version } returns "2.8.8"
+        mockkObject(AyuPlugin)
+        every { AyuPlugin.findLoadedPlugin(any<PluginId>()) } returns descriptor
+        val notification = mockk<Notification>(relaxed = true)
+        val group = mockk<NotificationGroup>()
+        val groups = mockk<NotificationGroupManager>()
+        mockkStatic(NotificationGroupManager::class)
+        every { NotificationGroupManager.getInstance() } returns groups
+        every { groups.getNotificationGroup("Ayu Islands") } returns group
+        every {
+            group.createNotification(
+                "Ayu Islands updated to 2.8.9",
+                any<String>(),
+                NotificationType.INFORMATION,
+            )
+        } answers
+            {
+                assertTrue(SwingUtilities.isEventDispatchThread())
+                notification
+            }
+
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val platform = platformApplication(io, config.newFolder().toPath())
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                    platform.showIfUpdated(target, scope)
+                    val first = assertNotNull(ready.document)
+                    val installed = assertNotNull(StudioLegacyProjection.project(first, StudioTarget.Global)).settings
+                    assertEquals("2.8.8", installed.lastSeenVersion)
+                    assertEquals(SettingsBadges.registry.map { it.id }.toSet(), installed.acknowledgedSettingsBadges)
+                    verify(exactly = 0) { notification.notify(target) }
+
+                    every { descriptor.version } returns "2.8.9"
+                    platform.showIfUpdated(target, scope)
+                    val updated = assertNotNull(ready.document)
+                    assertEquals(
+                        "2.8.9",
+                        StudioLegacyProjection.project(updated, StudioTarget.Global)?.settings?.lastSeenVersion,
+                    )
+                    platform.showIfUpdated(target, scope)
+                    assertEquals(updated, ready.document)
+                    verify(exactly = 1) { notification.notify(target) }
+                    assertTrue(openedFiles.isEmpty())
+                } finally {
+                    platform.studio.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `Studio confirms the installed version and badge expiry before offering What's New`() {
+        val gate = WhatsNewOrchestrator.gate
+        gate.resetForTesting()
+        every { editors.openFiles } returns emptyArray()
+        mockkObject(AyuPlugin)
+        every { AyuPlugin.findLoadedPlugin(any<PluginId>()) } returns
+            mockk<IdeaPluginDescriptor> { every { version } returns "2.6.0-SNAPSHOT" }
+        try {
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                runBlocking {
+                    verifyStudioUpdate(io)
+                }
+            }
+        } finally {
+            gate.resetForTesting()
+        }
+    }
+
+    private suspend fun verifyStudioUpdate(io: CoroutineDispatcher) {
+        val directory = config.newFolder().toPath()
+        val source =
+            """
+            <application>
+              <component name="AyuIslandsSettings">
+                <option name="lastSeenVersion" value="2.5.0" />
+                <option name="lastWhatsNewShownVersion" value="2.5.0-SNAPSHOT" />
+                <option name="settingsBadgesExpireAtMs" value="1" />
+                <option name="settingsSelectedTab" value="3" />
+              </component>
+            </application>
+            """.trimIndent()
+        val legacy =
+            withContext(io) {
+                val options = Files.createDirectory(directory.resolve("options"))
+                Files.writeString(options.resolve("ayuIslands.xml"), source)
+            }
+        val platform = platformApplication(io, directory)
+        val accepted =
+            try {
+                val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                val before = assertNotNull(ready.document)
+                val journalPath = directory.resolve("ayu-islands/studio/pending.xml")
+                withContext(io) { Files.createDirectory(journalPath) }
+                platform.showIfUpdated(target, scope)
+                drain()
+                assertEquals(before, ready.document)
+                assertTrue(openedFiles.isEmpty())
+
+                withContext(io) { Files.delete(journalPath) }
+                platform.showIfUpdated(target, scope)
+                val after = assertNotNull(ready.document)
+                val updated = assertNotNull(StudioLegacyProjection.project(after, StudioTarget.Global)).settings
+                assertEquals(before.header.revision + 1, after.header.revision)
+                assertEquals("2.6.0-SNAPSHOT", updated.lastSeenVersion)
+                assertEquals("2.5.0-SNAPSHOT", updated.lastWhatsNewShownVersion)
+                assertEquals(0L, updated.settingsBadgesExpireAtMs)
+                assertEquals(SettingsBadges.registry.map { it.id }.toSet(), updated.acknowledgedSettingsBadges)
+                assertTrue(updated.settingsBadgeDeadlines.isEmpty())
+                val expected =
+                    before.copy(
+                        header = after.header,
+                        auxiliary = before.auxiliary.copy(ui = after.auxiliary.ui),
+                    )
+                assertEquals(expected, after)
+                val changedFields =
+                    after.auxiliary.ui.records
+                        .zip(before.auxiliary.ui.records)
+                        .filter { (current, previous) -> current != previous }
+                        .map { it.first.key.name }
+                        .toSet()
+                assertEquals(
+                    setOf("lastSeenVersion", "acknowledgedSettingsBadges", "settingsBadgesExpireAtMs"),
+                    changedFields,
+                )
+                platform.showIfUpdated(target, scope)
+                drain()
+                assertIs<WhatsNewVirtualFile>(openedFiles.single())
+                assertEquals(
+                    "2.6.0",
+                    StudioLegacyProjection
+                        .project(assertNotNull(ready.document), StudioTarget.Global)
+                        ?.settings
+                        ?.lastWhatsNewShownVersion,
+                )
+                assertNull(state.lastSeenVersion)
+                assertNotNull(ready.document)
+            } finally {
+                platform.studio.close()
+            }
+        val restarted = platformApplication(io, directory)
+        try {
+            val reopened = assertIs<StudioApplicationState.Ready>(restarted.studio.start())
+            assertEquals(accepted, reopened.document)
+            restarted.showIfUpdated(target, scope)
+            drain()
+            assertEquals(1, openedFiles.size)
+            assertEquals(source, withContext(io) { Files.readString(legacy) })
+        } finally {
+            restarted.studio.close()
         }
     }
 

@@ -13,7 +13,9 @@ import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ProjectManagerListener
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.concurrency.annotations.RequiresEdt
+import dev.ayuislands.AyuPlugin
 import dev.ayuislands.StartupLicenseHandler
+import dev.ayuislands.UpdateNotifier
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.accent.rethrowIfCancelled
@@ -30,6 +32,7 @@ import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.settings.SettingsOpenContextSource
+import dev.ayuislands.settings.StartupVersionChange
 import dev.ayuislands.settings.resolvePluginVersion
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
@@ -306,6 +309,24 @@ internal class StudioPlatformApplication(
             currentVersion,
             settings.lastWhatsNewShownVersion,
         ) { version -> saveWhatsNewHistory(version, applicationScope) }
+    }
+
+    suspend fun showIfUpdated(
+        project: Project,
+        applicationScope: CoroutineScope,
+    ) {
+        val version = AyuPlugin.findLoadedPlugin(AyuPlugin.ID)?.version ?: return
+        if (project.isDisposed) return
+        val update = studio.submitWhenReady { it.settings.recordStartupVersion(version, UUID.randomUUID()) }
+        if (update !is Submission.Admitted) {
+            LOG.warn("Could not confirm the installed Ayu Islands version $version: $update")
+            return
+        }
+        if (update.result != StartupVersionChange.UPDATED) return
+        if (scheduleWhatsNew(project, version, applicationScope)) return
+        withContext(Dispatchers.EDT) {
+            if (!project.isDisposed) UpdateNotifier.showBalloon(project, version)
+        }
     }
 
     suspend fun openWhatsNew(
