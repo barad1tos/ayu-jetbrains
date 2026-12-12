@@ -12,10 +12,10 @@ import javax.swing.JComponent
 internal class OnboardingEditor(
     project: Project,
     private val virtualFile: VirtualFile,
-    fontSelection: OnboardingFontSelection = OnboardingFontSelection.legacy(project),
+    fontActions: OnboardingFontActions = OnboardingFontActions.legacy(project),
 ) : UserDataHolderBase(),
     FileEditor {
-    private val panel = PremiumOnboardingPanel(project, virtualFile, fontSelection)
+    private val panel = PremiumOnboardingPanel(project, virtualFile, fontActions)
 
     override fun getComponent(): JComponent = panel
 

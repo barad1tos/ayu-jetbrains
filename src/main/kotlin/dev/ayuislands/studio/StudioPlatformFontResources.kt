@@ -10,6 +10,7 @@ import dev.ayuislands.font.FontStatus
 import dev.ayuislands.font.FontUninstaller
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.model.FontAvailability
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.AyuSettingsView
@@ -21,6 +22,7 @@ import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.ui.StudioCuratedFont
 import dev.ayuislands.studio.ui.StudioFontAvailability
 import dev.ayuislands.studio.ui.StudioFontContext
+import dev.ayuislands.studio.ui.StudioFontInstall
 import dev.ayuislands.studio.ui.readFontAvailability
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -39,20 +41,7 @@ internal fun createStudioPlatformFontContext(
     StudioFontContext.platform(
         project = project,
         observeAvailability = { readAcceptedFonts(authority) },
-        installFont = { entry, consent, installProject, complete ->
-            FontInstaller.installForInventory(
-                entry,
-                consent,
-                installProject,
-                record = { registration, recorded ->
-                    scope.confirmInventory(recorded) {
-                        val files = AyuIslandsState.encodeFontPaths(registration.files)
-                        authority.fontInventory.recordInstalled(registration.family, files) is Submission.Admitted
-                    }
-                },
-                onComplete = complete,
-            )
-        },
+        installFont = scope.studioFontInstaller(authority.fontInventory::recordRegistration),
         removeFont = { preset, removeProject, complete ->
             FontUninstaller.uninstallFromInventory(
                 preset,
@@ -70,6 +59,32 @@ internal fun createStudioPlatformFontContext(
             )
         },
     )
+
+internal fun CoroutineScope.studioFontInstaller(
+    record: suspend (FontInstaller.Registration) -> Submission<StudioDocument>,
+    selectAvailableFont: ((FontPreset) -> Unit)? = null,
+): StudioFontInstall =
+    { entry, consent, project, onComplete ->
+        FontInstaller.installForInventory(
+            entry,
+            consent,
+            project,
+            record = { registration, recorded ->
+                confirmInventory(
+                    recorded = { confirmed ->
+                        recorded(confirmed)
+                        if (confirmed && registration.availableInJvm) selectAvailableFont?.invoke(entry.preset)
+                    },
+                ) { record(registration) is Submission.Admitted }
+            },
+            onComplete = onComplete,
+        )
+    }
+
+internal suspend fun StudioFontInventoryStore.recordRegistration(
+    registration: FontInstaller.Registration,
+): Submission<StudioDocument> =
+    recordInstalled(registration.family, AyuIslandsState.encodeFontPaths(registration.files))
 
 private fun CoroutineScope.confirmInventory(
     recorded: (Boolean) -> Unit,
