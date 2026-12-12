@@ -87,10 +87,16 @@ internal fun StudioDocument.editUiBoolean(
     fieldName: String,
     value: Boolean,
     transactionId: String,
+): StudioDocument = editUiScalar(fieldName, RawValue.BooleanValue(value), transactionId)
+
+internal fun StudioDocument.editUiScalar(
+    fieldName: String,
+    value: RawValue,
+    transactionId: String,
 ): StudioDocument {
     val ui = auxiliary.ui
     val before = ui.records.single { it.key.name == fieldName }
-    val updated = StudioFieldEdits.edit(before, FieldPart.Value, FieldValue.Present(RawValue.BooleanValue(value)))
+    val updated = StudioFieldEdits.edit(before, FieldPart.Value, FieldValue.Present(value))
     if (before == updated) return this
     val records = ui.records.map { if (it.key == before.key) updated else it }
     return copy(

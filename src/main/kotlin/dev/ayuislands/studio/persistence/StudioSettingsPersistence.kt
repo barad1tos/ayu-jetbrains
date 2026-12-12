@@ -55,5 +55,10 @@ internal class StudioSettingsPersistence(
         operation: UUID,
     ): Submission<StudioDocument> = preferences.markOnboardingShown(wizard, operation)
 
+    suspend fun markWhatsNewShown(
+        version: String,
+        operation: UUID,
+    ): Submission<StudioDocument> = preferences.markWhatsNewShown(version, operation)
+
     private suspend fun <T> writeDraft(write: () -> T): T = queue.withLock { withContext(ioDispatcher) { write() } }
 }

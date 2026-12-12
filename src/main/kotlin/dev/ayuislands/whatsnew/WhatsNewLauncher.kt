@@ -55,14 +55,26 @@ internal object WhatsNewLauncher {
     fun openIfEligible(
         project: Project,
         currentVersion: String,
+    ): Boolean =
+        openIfEligible(
+            project,
+            currentVersion,
+            AyuIslandsSettings.getInstance().state.lastWhatsNewShownVersion,
+            ::recordLegacyOpen,
+        )
+
+    fun openIfEligible(
+        project: Project,
+        currentVersion: String,
+        lastShownVersion: String?,
+        onOpened: (String) -> Unit,
     ): Boolean {
-        val state = AyuIslandsSettings.getInstance().state
-        val normalized = WhatsNewManifestLoader.normalizeVersion(currentVersion)
         val manifestPresent = WhatsNewManifestLoader.manifestExists(currentVersion)
-        if (!isWhatsNewEligible(state.lastWhatsNewShownVersion, currentVersion, manifestPresent)) {
+        if (!isWhatsNewEligible(lastShownVersion, currentVersion, manifestPresent)) {
             return false
         }
-        scheduleOpen(project, normalized, isManual = false)
+        val normalized = WhatsNewManifestLoader.normalizeVersion(currentVersion)
+        scheduleOpen(project, normalized, isManual = false, onOpened)
         return true
     }
 
@@ -79,20 +91,30 @@ internal object WhatsNewLauncher {
      * case, so this is a defense-in-depth check). Returns `true` when an open
      * was scheduled — caller can use this to log/notify on no-op.
      */
-    fun openManually(project: Project): Boolean {
+    fun openManually(project: Project): Boolean = openManually(project, ::recordLegacyOpen)
+
+    fun openManually(
+        project: Project,
+        onOpened: (String) -> Unit,
+    ): Boolean {
         val descriptor = pluginDescriptor() ?: return false
         val normalized = WhatsNewManifestLoader.normalizeVersion(descriptor.version)
         if (!WhatsNewManifestLoader.manifestExists(descriptor.version)) return false
-        scheduleOpen(project, normalized, isManual = true)
+        scheduleOpen(project, normalized, isManual = true, onOpened)
         return true
+    }
+
+    private fun recordLegacyOpen(version: String) {
+        AyuIslandsSettings.getInstance().state.lastWhatsNewShownVersion = version
+        LOG.info("Ayu What's New: marked $version as shown")
     }
 
     private fun scheduleOpen(
         project: Project,
         normalizedVersion: String,
         isManual: Boolean,
+        onOpened: (String) -> Unit,
     ) {
-        val settings = AyuIslandsSettings.getInstance()
         val scope = OnboardingSchedulerService.getInstance(project).scope()
         LOG.info(
             "Ayu What's New: scheduling tab open " +
@@ -110,10 +132,7 @@ internal object WhatsNewLauncher {
                     project = project,
                     bypassFocus = isManual,
                     bypassGate = isManual,
-                    onSuccess = {
-                        settings.state.lastWhatsNewShownVersion = normalizedVersion
-                        LOG.info("Ayu What's New: marked $normalizedVersion as shown")
-                    },
+                    onSuccess = { onOpened(normalizedVersion) },
                 ) { target -> openWhatsNewTab(target) }
             } catch (cancellation: CancellationException) {
                 // Catch order matters: CancellationException is a RuntimeException
@@ -148,7 +167,7 @@ internal object WhatsNewLauncher {
             matches.drop(1).forEach { manager.closeFile(it) }
         }
         val target = matches.firstOrNull() ?: WhatsNewVirtualFile()
-        manager.openFile(target, true)
+        check(manager.openFile(target, true).isNotEmpty()) { "No editor was opened for What's New" }
     }
 
     private fun pluginDescriptor() = AyuPlugin.findLoadedPlugin(AyuPlugin.ID)

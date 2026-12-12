@@ -49,6 +49,7 @@ import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.persistence.StudioTargetLifetime
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.StudioPlatformFocus
@@ -72,6 +73,7 @@ import dev.ayuislands.studio.ui.StudioNativeSettings
 import dev.ayuislands.studio.ui.StudioOverrideContext
 import dev.ayuislands.studio.ui.StudioSettingsHost
 import dev.ayuislands.studio.ui.settingsBindings
+import dev.ayuislands.whatsnew.WhatsNewLauncher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -288,6 +290,39 @@ internal class StudioPlatformApplication(
                         "Could not confirm Ayu Islands onboarding history for $wizard",
                     )
                 }
+            }
+        }
+    }
+
+    suspend fun scheduleWhatsNew(
+        project: Project,
+        currentVersion: String,
+        applicationScope: CoroutineScope,
+    ): Boolean {
+        val document = studio.readyAuthority()?.document ?: return false
+        val settings = StudioLegacyProjection.project(document, StudioTarget.Global)?.settings ?: return false
+        return WhatsNewLauncher.openIfEligible(
+            project,
+            currentVersion,
+            settings.lastWhatsNewShownVersion,
+        ) { version -> saveWhatsNewHistory(version, applicationScope) }
+    }
+
+    suspend fun openWhatsNew(
+        project: Project,
+        applicationScope: CoroutineScope,
+    ): Boolean {
+        if (studio.readyAuthority() == null) return false
+        return WhatsNewLauncher.openManually(project) { version -> saveWhatsNewHistory(version, applicationScope) }
+    }
+
+    private fun saveWhatsNewHistory(
+        version: String,
+        applicationScope: CoroutineScope,
+    ) {
+        applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (!studio.recordWhatsNewOpened(version)) {
+                LOG.warn("Could not confirm Ayu Islands What's New history for $version")
             }
         }
     }
