@@ -1,6 +1,6 @@
 package dev.ayuislands.studio.model
 
-internal enum class ApplyOrigin { SETTINGS, QUICK_SWITCHER }
+internal enum class ApplyOrigin { SETTINGS, QUICK_SWITCHER, ONBOARDING }
 
 internal data class ApplyRequest(
     val session: StudioSessionRecord,

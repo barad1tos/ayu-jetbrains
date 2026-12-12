@@ -59,7 +59,7 @@ internal class StudioFontApplyLease(
         val selection = plan.route.fontSelection
         if (selection != null) {
             val origin = if (font.enabled) FontApplyOrigin.EXPLICIT else FontApplyOrigin.ONE_SHOT
-            return captureAvailablePreset(FontSettings.decode(null, selection), origin)
+            return captureAvailablePreset(selection, origin)
         }
         if (!font.enabled) return if (isFontEdit) captureRelease(owner) else delegate.capture(owner)
         val origin = if (isFontEdit) FontApplyOrigin.EXPLICIT else FontApplyOrigin.AUTOMATIC

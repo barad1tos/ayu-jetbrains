@@ -18,6 +18,7 @@ import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import io.mockk.verify
 import java.awt.event.MouseEvent
+import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.event.AncestorEvent
@@ -119,11 +120,12 @@ class PremiumOnboardingPanelTest {
 internal fun renderPremiumOnboarding(
     project: Project,
     actions: OnboardingFontActions,
+    appearance: OnboardingAppearance = legacyOnboardingAppearance(project),
 ): PremiumOnboardingPanel {
     lateinit var panel: PremiumOnboardingPanel
     SwingUtilities.invokeAndWait {
         val file = mockk<VirtualFile>(relaxed = true)
-        panel = PremiumOnboardingPanel(project, file, actions)
+        panel = PremiumOnboardingPanel(project, file, actions, appearance)
         panel.ancestorListeners.forEach {
             it.ancestorAdded(AncestorEvent(panel, AncestorEvent.ANCESTOR_ADDED, panel, panel))
         }
@@ -136,9 +138,20 @@ internal fun clickMapleMonoCard(panel: PremiumOnboardingPanel) {
     SwingUtilities.invokeAndWait {
         val fontCard =
             panel.descendants().filterIsInstance<JPanel>().first { it.toolTipText?.contains("Maple Mono") == true }
-        val event = MouseEvent(fontCard, MouseEvent.MOUSE_CLICKED, 0L, 0, 1, 1, 1, false)
-        fontCard.mouseListeners.forEach { it.mouseClicked(event) }
+        clickCard(fontCard)
     }
+}
+
+internal fun clickAmbientPresetCard(panel: PremiumOnboardingPanel) {
+    SwingUtilities.invokeAndWait {
+        val title = panel.descendants().filterIsInstance<JLabel>().single { it.text == "Ambient" }
+        clickCard(title.parent)
+    }
+}
+
+private fun clickCard(card: java.awt.Container) {
+    val event = MouseEvent(card, MouseEvent.MOUSE_CLICKED, 0L, 0, 1, 1, 1, false)
+    card.mouseListeners.forEach { it.mouseClicked(event) }
 }
 
 private fun java.awt.Container.descendants(): Sequence<java.awt.Component> =

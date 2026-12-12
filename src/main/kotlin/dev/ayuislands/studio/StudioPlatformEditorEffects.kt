@@ -73,7 +73,7 @@ internal suspend fun EffectObservation.withPlatformFont(
 ): EffectObservation {
     if (font != null) return this
     val appearance = StudioApplyPreflight.fontObservationTarget(request, document, context, this) ?: return this
-    val settings = StudioFontProjection.settings(appearance).resolved
+    val settings = StudioFontProjection.settings(appearance).forApply(request.origin)
     val availability =
         settings?.let {
             withContext(ioDispatcher) { observeFontAvailability(it, document, context.observation.target.target) }

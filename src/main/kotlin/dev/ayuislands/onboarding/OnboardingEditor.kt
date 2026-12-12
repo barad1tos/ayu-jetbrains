@@ -13,9 +13,10 @@ internal class OnboardingEditor(
     project: Project,
     private val virtualFile: VirtualFile,
     fontActions: OnboardingFontActions = OnboardingFontActions.legacy(project),
+    appearance: OnboardingAppearance = legacyOnboardingAppearance(project),
 ) : UserDataHolderBase(),
     FileEditor {
-    private val panel = PremiumOnboardingPanel(project, virtualFile, fontActions)
+    private val panel = PremiumOnboardingPanel(project, virtualFile, fontActions, appearance)
 
     override fun getComponent(): JComponent = panel
 
