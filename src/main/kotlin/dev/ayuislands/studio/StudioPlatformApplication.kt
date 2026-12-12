@@ -274,16 +274,16 @@ internal class StudioPlatformApplication(
         if (project == null) targets.observe(StudioTarget.Global) else targets.observeProjectInstance(project)
 
     /** The acknowledgement belongs to the application once the project has opened the editor. */
-    fun scheduleOnboardingWizard(
+    suspend fun scheduleOnboardingWizard(
         action: WizardAction,
         project: Project,
         delayMs: Int,
         applicationScope: CoroutineScope,
     ) {
+        if (studio.readyAuthority() == null) return
         StartupLicenseHandler.handleWizardAction(action, project, delayMs) { wizard ->
-            applicationScope.launch {
-                val result = studio.submitWhenReady { it.settings.markOnboardingShown(wizard, UUID.randomUUID()) }
-                if (result !is Submission.Admitted) {
+            applicationScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                if (!studio.recordWizardOpened(wizard)) {
                     LOG.warn(
                         "Could not confirm Ayu Islands onboarding history for $wizard",
                     )

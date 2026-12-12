@@ -1,6 +1,7 @@
 package dev.ayuislands.integration
 
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.EDT
 import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.progress.ProcessCanceledException
@@ -28,6 +29,8 @@ import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.session.StudioApplyLeases
 import io.mockk.every
 import io.mockk.mockk
@@ -38,14 +41,17 @@ import io.mockk.verify
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
@@ -178,6 +184,42 @@ class OnboardingSchedulingTest {
             "premiumOnboardingShown",
             OnboardingVirtualFile::class.java,
         )
+
+    @Test
+    fun `Studio retries a shown wizard after its store becomes available`() {
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val directory = config.newFolder().toPath()
+                val platform = platformApplication(io, directory)
+                try {
+                    platform.scheduleOnboardingWizard(WizardAction.ShowFreeWizard, target, 0, scope)
+                    drain()
+                    assertTrue(openedFiles.isEmpty())
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                    val before = assertNotNull(ready.document)
+                    val journal =
+                        withContext(io) { Files.createDirectory(directory.resolve("ayu-islands/studio/pending.xml")) }
+                    platform.scheduleOnboardingWizard(WizardAction.ShowFreeWizard, target, 0, scope)
+                    drain()
+                    assertIs<FreeOnboardingVirtualFile>(openedFiles.single())
+                    assertEquals(before, ready.document)
+
+                    withContext(io) { Files.delete(journal) }
+                    val recovered = assertIs<StudioApplicationState.Ready>(platform.studio.retry())
+                    val accepted = assertNotNull(recovered.document)
+                    val projected = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
+                    assertTrue(
+                        projected.settings.freeOnboardingShown,
+                        "Retry must record the wizard that already opened",
+                    )
+                    assertFalse(state.freeOnboardingShown)
+                    assertEquals(1, openedFiles.size)
+                } finally {
+                    platform.studio.close()
+                }
+            }
+        }
+    }
 
     @Test
     fun `premium recovery marks shown without rewriting reloaded preferences`() {
@@ -378,18 +420,21 @@ class OnboardingSchedulingTest {
                     try {
                         val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
                         val before = assertNotNull(ready.document)
+                        val applicationLifetime = SupervisorJob(lifetime)
+                        val applicationScope = CoroutineScope(applicationLifetime + Dispatchers.EDT + exceptionHandler)
                         every { editors.openFile(any(), true) } answers {
                             assertEquals(before, ready.document)
                             openedFiles += firstArg<VirtualFile>()
+                            applicationLifetime.cancel()
                             arrayOf(mockk<FileEditor>())
                         }
 
-                        platform.scheduleOnboardingWizard(wizard, target, 0, scope)
-                        platform.scheduleOnboardingWizard(wizard, target, 0, scope)
+                        platform.scheduleOnboardingWizard(wizard, target, 0, applicationScope)
+                        platform.scheduleOnboardingWizard(wizard, target, 0, applicationScope)
                         drain()
 
                         assertEquals(fileType, openedFiles.single().javaClass)
-                        val after = assertNotNull(ready.document)
+                        val after = assertNotNull(assertNotNull(platform.studio.readyAuthority()).document)
                         assertEquals(before.header.revision + 1, after.header.revision)
                         val changed =
                             after.auxiliary.ui.records
@@ -398,7 +443,13 @@ class OnboardingSchedulingTest {
                                 .first
                         assertEquals(shownField, changed.key.name)
                         assertEquals(RawValue.BooleanValue(true), changed.value)
-                        assertEquals(before, after.copy(header = before.header, auxiliary = before.auxiliary))
+                        assertEquals(
+                            before,
+                            after.copy(
+                                header = before.header,
+                                auxiliary = after.auxiliary.copy(ui = before.auxiliary.ui),
+                            ),
+                        )
                         assertFalse(state.freeOnboardingShown)
                         assertFalse(state.premiumOnboardingShown)
                         after
