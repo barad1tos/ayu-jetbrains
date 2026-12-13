@@ -57,6 +57,12 @@ internal class StudioSettingsPersistence(
         operation: UUID,
     ): Submission<StudioDocument> = preferences.markOnboardingShown(wizard, operation)
 
+    suspend fun prepareStartupOnboarding(
+        isReturningUser: Boolean,
+        isLicensedOrGrace: Boolean,
+        operation: UUID,
+    ): Submission<WizardAction> = preferences.prepareStartupOnboarding(isReturningUser, isLicensedOrGrace, operation)
+
     suspend fun markWhatsNewShown(
         version: String,
         operation: UUID,

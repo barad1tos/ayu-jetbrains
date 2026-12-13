@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.persistence
 
+import dev.ayuislands.onboarding.OnboardingOrchestrator
 import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.settings.BadgeProgressEdit
 import dev.ayuislands.settings.SettingsBadgeProgress
@@ -51,6 +52,35 @@ internal class StudioUiPreferenceStore(
         operation: UUID,
     ): Submission<StudioDocument> = editPreference(wizard.shownField, RawValue.BooleanValue(true), operation)
 
+    suspend fun prepareStartupOnboarding(
+        isReturningUser: Boolean,
+        isLicensedOrGrace: Boolean,
+        operation: UUID,
+    ): Submission<WizardAction> =
+        withLatestPreferences { loaded ->
+            if (loaded !is StoreLoad.Ready) return@withLatestPreferences checkNotNull(blockedSubmission(loaded))
+            val before = loaded.document
+            val settings = before.discoverySettings()
+            val action =
+                OnboardingOrchestrator.resolve(
+                    isLicensedOrGrace = isLicensedOrGrace,
+                    freeOnboardingShown = settings.freeOnboardingShown,
+                    premiumOnboardingShown = settings.premiumOnboardingShown,
+                    isReturningUser = isReturningUser,
+                )
+            val after =
+                if (isReturningUser && !settings.freeOnboardingShown) {
+                    before.editUiScalar(
+                        WizardAction.ShowFreeWizard.shownField,
+                        RawValue.BooleanValue(true),
+                        operation.toString(),
+                    )
+                } else {
+                    before
+                }
+            publishConfirmed(before, after, action)
+        }
+
     suspend fun markWhatsNewShown(
         version: String,
         operation: UUID,
@@ -85,7 +115,7 @@ internal class StudioUiPreferenceStore(
                 } else {
                     change
                 }
-            val written = publishStartup(before, after, notice)
+            val written = publishConfirmed(before, after, notice)
             when (written) {
                 is Submission.Admitted -> pendingUpdateVersion = null
                 is Submission.Recovery -> if (notice == StartupVersionChange.UPDATED) pendingUpdateVersion = version
@@ -94,15 +124,15 @@ internal class StudioUiPreferenceStore(
             written
         }
 
-    private fun publishStartup(
+    private fun <T> publishConfirmed(
         before: StudioDocument,
         after: StudioDocument,
-        notice: StartupVersionChange,
-    ): Submission<StartupVersionChange> {
-        if (after == before) return Submission.Admitted(notice)
+        result: T,
+    ): Submission<T> {
+        if (after == before) return Submission.Admitted(result)
         val written =
-            metadata.write(before.header.revision, after, StudioTarget.Global, ::publishImmediately) { notice }
-        return confirmPublication(after, written) { notice }
+            metadata.write(before.header.revision, after, StudioTarget.Global, ::publishImmediately) { result }
+        return confirmPublication(after, written) { result }
     }
 
     private inline fun <T> confirmPublication(
@@ -199,6 +229,8 @@ private fun StudioDocument.editSettingsVisit(
 
 internal fun StudioDocument.pendingStudioBadgeIds(): StudioList<String> =
     StudioList(discoverySettings().pendingBadges().map { it.id })
+
+internal fun StudioDocument.hasSeenVersion(): Boolean = discoverySettings().lastSeenVersion != null
 
 private fun StudioDocument.discoverySettings(): AyuSettingsView =
     checkNotNull(StudioLegacyProjection.project(this, StudioTarget.Global)).settings

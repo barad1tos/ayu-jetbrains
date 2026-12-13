@@ -283,6 +283,28 @@ internal class StudioPlatformApplication(
     private suspend fun observeOpeningTarget(project: Project?): TargetObservation? =
         if (project == null) targets.observe(StudioTarget.Global) else targets.observeProjectInstance(project)
 
+    suspend fun scheduleStartupOnboarding(
+        confirmedEntitlement: LicenseEntitlement,
+        project: Project,
+        delayMs: Int,
+        applicationScope: CoroutineScope,
+    ) {
+        if (confirmedEntitlement == LicenseEntitlement.UNKNOWN || project.isDisposed) return
+        val prepared =
+            studio.submitWhenReady { authority ->
+                authority.settings.prepareStartupOnboarding(
+                    isReturningUser = authority.returningUserAtStartup,
+                    isLicensedOrGrace = confirmedEntitlement == LicenseEntitlement.LICENSED,
+                    operation = UUID.randomUUID(),
+                )
+            }
+        if (prepared !is Submission.Admitted) {
+            LOG.warn("Could not confirm Ayu Islands startup onboarding: $prepared")
+            return
+        }
+        scheduleOnboardingWizard(prepared.result, project, delayMs, applicationScope)
+    }
+
     /** The acknowledgement belongs to the application once the project has opened the editor. */
     suspend fun scheduleOnboardingWizard(
         action: WizardAction,

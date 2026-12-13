@@ -15,6 +15,7 @@ import dev.ayuislands.studio.persistence.StudioEntitlementStore
 import dev.ayuislands.studio.persistence.StudioFontInventoryStore
 import dev.ayuislands.studio.persistence.StudioSettingsPersistence
 import dev.ayuislands.studio.persistence.StudioTargetLifetime
+import dev.ayuislands.studio.persistence.hasSeenVersion
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.runtime.StudioRuntimeCoordinator
 import dev.ayuislands.studio.session.ApplyInputs
@@ -46,6 +47,7 @@ internal sealed interface StudioApplicationState {
         val entitlement: StudioEntitlementStore,
         val settings: StudioSettingsPersistence,
         val fontInventory: StudioFontInventoryStore,
+        val returningUserAtStartup: Boolean,
     ) : StudioApplicationState {
         val document: StudioDocument? get() = store.confirmedDocument
         val appearanceSettlements get() = store.appearanceSettlements
@@ -210,6 +212,7 @@ internal class StudioApplication(
                         StudioEntitlementStore(owner, transactions, ioDispatcher, transactionId),
                         retainedSettings(),
                         StudioFontInventoryStore(owner, transactions, ioDispatcher, transactionId),
+                        returningUserAtStartup = result.document.hasSeenVersion(),
                     )
                 }
                 else -> StudioApplicationState.Unavailable(result)
