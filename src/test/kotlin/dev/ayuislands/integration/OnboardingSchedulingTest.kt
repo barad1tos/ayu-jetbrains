@@ -399,7 +399,13 @@ class OnboardingSchedulingTest {
                         val before = assertNotNull(ready.document)
                         platform.showTrialEndNotice(LicenseEntitlement.UNKNOWN, target)
                         platform.showTrialEndNotice(LicenseEntitlement.LICENSED, target)
+                        every { target.isDisposed } returns true
+                        platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        every { target.isDisposed } returnsMany listOf(false, true)
+                        platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        every { target.isDisposed } answers { isDisposed }
                         verify(exactly = 0) { notification.notify(target) }
+                        assertEquals(before, ready.document)
 
                         every { notification.notify(target) } throws IllegalStateException("Notification failed")
                         assertFailsWith<IllegalStateException> {
