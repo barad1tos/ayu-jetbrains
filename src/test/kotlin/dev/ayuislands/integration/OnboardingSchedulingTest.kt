@@ -548,6 +548,108 @@ class OnboardingSchedulingTest {
         )
 
     @Test
+    fun `a fresh Studio startup still opens the free wizard after recognizing the installed version`() {
+        val descriptor = mockk<IdeaPluginDescriptor>()
+        every { descriptor.version } returns "3.0.0"
+        mockkObject(AyuPlugin)
+        every { AyuPlugin.findLoadedPlugin(any<PluginId>()) } returns descriptor
+
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val platform = platformApplication(io, config.newFolder().toPath())
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                    platform.showIfUpdated(target, scope)
+                    val installed = assertNotNull(ready.document)
+                    assertEquals(
+                        "3.0.0",
+                        StudioLegacyProjection.project(installed, StudioTarget.Global)?.settings?.lastSeenVersion,
+                    )
+
+                    platform.scheduleStartupOnboarding(LicenseEntitlement.UNKNOWN, target, 0, scope)
+                    drain()
+                    assertTrue(openedFiles.isEmpty())
+                    assertEquals(installed, ready.document)
+
+                    platform.scheduleStartupOnboarding(LicenseEntitlement.LICENSED, target, 0, scope)
+                    drain()
+                    assertIs<FreeOnboardingVirtualFile>(openedFiles.single())
+                    val accepted = assertNotNull(ready.document)
+                    val projected = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
+                    assertTrue(projected.settings.freeOnboardingShown)
+                    assertFalse(projected.settings.premiumOnboardingShown)
+                    assertEquals(installed.currents, accepted.currents)
+                    assertEquals(installed.sessions, accepted.sessions)
+                } finally {
+                    platform.studio.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `Studio persists the returning user free skip and retains premium eligibility`() {
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val directory = config.newFolder().toPath()
+                val source =
+                    """
+                    <application>
+                      <component name="AyuIslandsSettings">
+                        <option name="lastSeenVersion" value="2.8.9" />
+                      </component>
+                    </application>
+                    """.trimIndent()
+                val legacy =
+                    withContext(io) {
+                        val options = Files.createDirectory(directory.resolve("options"))
+                        Files.writeString(options.resolve("ayuIslands.xml"), source)
+                    }
+                val platform = platformApplication(io, directory)
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                    val before = assertNotNull(ready.document)
+                    val journal =
+                        withContext(io) { Files.createDirectory(directory.resolve("ayu-islands/studio/pending.xml")) }
+                    platform.scheduleStartupOnboarding(LicenseEntitlement.LICENSED, target, 0, scope)
+                    drain()
+                    assertTrue(openedFiles.isEmpty())
+                    assertEquals(before, ready.document)
+                    withContext(io) { Files.delete(journal) }
+
+                    platform.scheduleStartupOnboarding(LicenseEntitlement.UNLICENSED, target, 0, scope)
+                    drain()
+                    assertTrue(openedFiles.isEmpty())
+                    val skipped = assertNotNull(ready.document)
+                    val changed =
+                        before.auxiliary.ui.records
+                            .zip(skipped.auxiliary.ui.records)
+                            .mapNotNull { (previous, current) -> current.takeIf { previous != it } }
+                    assertEquals(listOf("freeOnboardingShown"), changed.map { it.key.name })
+                    assertEquals(RawValue.BooleanValue(true), changed.single().value)
+                    assertEquals(
+                        before,
+                        skipped.copy(
+                            header = before.header,
+                            auxiliary = skipped.auxiliary.copy(ui = before.auxiliary.ui),
+                        ),
+                    )
+
+                    platform.scheduleStartupOnboarding(LicenseEntitlement.LICENSED, target, 0, scope)
+                    drain()
+                    assertIs<OnboardingVirtualFile>(openedFiles.single())
+                    val accepted = assertNotNull(ready.document)
+                    val projected = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
+                    assertTrue(projected.settings.premiumOnboardingShown)
+                    assertEquals(source, withContext(io) { Files.readString(legacy) })
+                } finally {
+                    platform.studio.close()
+                }
+            }
+        }
+    }
+
+    @Test
     fun `Studio retries a shown wizard after its store becomes available`() {
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
             runBlocking {
