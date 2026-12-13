@@ -181,6 +181,32 @@ class StudioDraftStoreTest {
     }
 
     @Test
+    fun `trial warning remains due when a later read confirms its markers`() {
+        val document = catalogTestDocument()
+        val draft = editedJournalRecord(document)
+        val files = FaultingStudioFiles(openStudioFiles(directory))
+        StudioAppearanceStore(files).use { store ->
+            initialize(store, document.copy(sessions = StudioList(listOf(draft))))
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                runBlocking {
+                    val settings = StudioSettingsPersistence(store, Mutex(), io) { "trial-warning" }
+                    files.arm(
+                        IoEvent(IoOperation.REPLACE, "state.xml", IoBoundary.AFTER),
+                        IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
+                        IoEvent(IoOperation.READ, "state.xml", IoBoundary.BEFORE),
+                    )
+                    assertIs<Submission.Recovery>(settings.prepareTrialExpiryWarning(2L, UUID.randomUUID()))
+                    assertEquals(Submission.Admitted(true), settings.prepareTrialExpiryWarning(2L, UUID.randomUUID()))
+                    assertEquals(Submission.Admitted(false), settings.prepareTrialExpiryWarning(2L, UUID.randomUUID()))
+                    val accepted = assertIs<StoreLoad.Ready>(store.load()).document
+                    assertEquals(document.header.revision + 1, accepted.header.revision)
+                    assertEquals(listOf(draft), accepted.sessions)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `unconfirmed write retains the pending record until retry resolves its durable outcome`() {
         val document = catalogTestDocument()
         val record = editedJournalRecord(document)

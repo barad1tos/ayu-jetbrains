@@ -63,6 +63,11 @@ internal class StudioSettingsPersistence(
         operation: UUID,
     ): Submission<WizardAction> = preferences.prepareStartupOnboarding(isReturningUser, isLicensedOrGrace, operation)
 
+    suspend fun prepareTrialExpiryWarning(
+        daysRemaining: Long,
+        operation: UUID,
+    ): Submission<Boolean> = preferences.prepareTrialExpiryWarning(daysRemaining, operation)
+
     suspend fun markWhatsNewShown(
         version: String,
         operation: UUID,

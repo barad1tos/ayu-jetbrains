@@ -22,6 +22,7 @@ import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.util.xmlb.XmlSerializer
 import dev.ayuislands.AyuPlugin
 import dev.ayuislands.StartupLicenseHandler
+import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
 import dev.ayuislands.onboarding.OnboardingOrchestrator
@@ -37,6 +38,7 @@ import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.RawValue
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.session.StudioApplyLeases
@@ -47,6 +49,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.slot
 import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineDispatcher
@@ -260,6 +263,161 @@ class OnboardingSchedulingTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `Studio trial warnings preserve the seven and three day progression`() {
+        mockkObject(LicenseChecker)
+        val shown = recordTrialWarnings()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val platform = platformApplication(io, config.newFolder().toPath())
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                    val before = assertNotNull(ready.document)
+                    every { LicenseChecker.getTrialDaysRemaining() } returns 7L
+                    platform.showTrialExpiryWarning(LicenseEntitlement.UNKNOWN, target)
+                    assertEquals(before, ready.document)
+                    assertTrue(shown.isEmpty())
+
+                    every { LicenseChecker.getTrialDaysRemaining() } returns 8L
+                    platform.showTrialExpiryWarning(LicenseEntitlement.LICENSED, target)
+                    assertEquals(before, ready.document)
+                    assertTrue(shown.isEmpty())
+
+                    every { LicenseChecker.getTrialDaysRemaining() } returns 7L
+                    platform.showTrialExpiryWarning(LicenseEntitlement.LICENSED, target)
+                    val first = assertNotNull(ready.document)
+                    assertTrialMarkerEdit(before, first, setOf("trialExpiryWarningShown"))
+
+                    every { LicenseChecker.getTrialDaysRemaining() } returns 4L
+                    platform.showTrialExpiryWarning(LicenseEntitlement.LICENSED, target)
+                    assertEquals(first, ready.document)
+
+                    every { LicenseChecker.getTrialDaysRemaining() } returns 3L
+                    platform.showTrialExpiryWarning(LicenseEntitlement.LICENSED, target)
+                    val second = assertNotNull(ready.document)
+                    assertTrialMarkerEdit(first, second, setOf("trialExpiry3DayWarningShown"))
+                    platform.showTrialExpiryWarning(LicenseEntitlement.LICENSED, target)
+                    assertEquals(second, ready.document)
+                    assertEquals(
+                        listOf("Ayu Islands trial: 7 days remaining", "Ayu Islands trial: 3 days remaining"),
+                        shown,
+                    )
+                    assertFalse(state.trialExpiryWarningShown)
+                    assertFalse(state.trialExpiry3DayWarningShown)
+                } finally {
+                    platform.studio.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `Studio trial warnings retry a blocked late arrival and persist both markers together`() {
+        mockkObject(LicenseChecker)
+        every { LicenseChecker.getTrialDaysRemaining() } returns 2L
+        val shown = recordTrialWarnings(notificationTarget = null)
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val directory = config.newFolder().toPath()
+                val source =
+                    """
+                    <application>
+                      <component name="AyuIslandsSettings">
+                        <option name="settingsSelectedTab" value="3" />
+                        <option name="trialExpiryWarningShown" value="false" />
+                        <option name="trialExpiry3DayWarningShown" value="false" />
+                      </component>
+                    </application>
+                    """.trimIndent()
+                val legacy =
+                    withContext(io) {
+                        val options = Files.createDirectory(directory.resolve("options"))
+                        Files.writeString(options.resolve("ayuIslands.xml"), source)
+                    }
+                val platform = platformApplication(io, directory)
+                val accepted =
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                        val before = assertNotNull(ready.document)
+                        val imported =
+                            assertNotNull(StudioLegacyProjection.project(before, StudioTarget.Global)).settings
+                        assertEquals(3, imported.settingsSelectedTab)
+                        val journal = directory.resolve("ayu-islands/studio/pending.xml")
+                        withContext(io) { Files.createDirectory(journal) }
+                        platform.showTrialExpiryWarning(LicenseEntitlement.LICENSED, target)
+                        assertEquals(before, ready.document)
+                        assertTrue(shown.isEmpty())
+
+                        withContext(io) { Files.delete(journal) }
+                        every { target.isDisposed } returnsMany listOf(false, true)
+                        platform.showTrialExpiryWarning(LicenseEntitlement.LICENSED, target)
+                        every { target.isDisposed } returns false
+                        val after = assertNotNull(ready.document)
+                        assertTrialMarkerEdit(
+                            before,
+                            after,
+                            setOf("trialExpiryWarningShown", "trialExpiry3DayWarningShown"),
+                        )
+                        assertEquals(listOf("Ayu Islands trial: 2 days remaining"), shown)
+                        after
+                    } finally {
+                        platform.studio.close()
+                    }
+                val restarted = platformApplication(io, directory)
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(restarted.studio.start())
+                    assertEquals(accepted, ready.document)
+                    restarted.showTrialExpiryWarning(LicenseEntitlement.LICENSED, target)
+                    assertEquals(accepted, ready.document)
+                    assertEquals(listOf("Ayu Islands trial: 2 days remaining"), shown)
+                    assertFalse(state.trialExpiryWarningShown)
+                    assertFalse(state.trialExpiry3DayWarningShown)
+                    assertEquals(source, withContext(io) { Files.readString(legacy) })
+                } finally {
+                    restarted.studio.close()
+                }
+            }
+        }
+    }
+
+    private fun recordTrialWarnings(notificationTarget: Project? = target): List<String> {
+        val shown = mutableListOf<String>()
+        val title = slot<String>()
+        val notification = mockk<Notification>(relaxed = true)
+        every { notification.addAction(any()) } returns notification
+        every { notification.notify(notificationTarget) } answers {
+            assertTrue(SwingUtilities.isEventDispatchThread())
+            shown += title.captured
+        }
+        val group = mockk<NotificationGroup>()
+        every {
+            group.createNotification(capture(title), any<String>(), NotificationType.INFORMATION)
+        } returns notification
+        val groups = mockk<NotificationGroupManager>()
+        every { groups.getNotificationGroup("Ayu Islands") } returns group
+        mockkStatic(NotificationGroupManager::class)
+        every { NotificationGroupManager.getInstance() } returns groups
+        return shown
+    }
+
+    private fun assertTrialMarkerEdit(
+        before: StudioDocument,
+        after: StudioDocument,
+        fields: Set<String>,
+    ) {
+        assertEquals(before.header.revision + 1, after.header.revision)
+        val priorRecords = before.auxiliary.ui.records
+        val currentRecords = after.auxiliary.ui.records
+        assertEquals(priorRecords.map { it.key }, currentRecords.map { it.key })
+        val changed = currentRecords.zip(priorRecords).filter { (current, prior) -> current != prior }
+        assertEquals(fields, changed.map { (field, _) -> field.key.name }.toSet())
+        assertTrue(changed.all { (field, _) -> field.value == RawValue.BooleanValue(true) })
+        assertEquals(
+            before,
+            after.copy(header = before.header, auxiliary = after.auxiliary.copy(ui = before.auxiliary.ui)),
+        )
     }
 
     @Test
