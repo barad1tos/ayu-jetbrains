@@ -28,6 +28,7 @@ import dev.ayuislands.rotation.transitionRotationRuntime
 import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceToggle
 import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.fields.editUiBoolean
 import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
@@ -1458,7 +1459,7 @@ class StudioApplyCoordinatorTest {
 
     @Test
     fun `a fresh Marketplace check renews grace without rewriting editor effects`() {
-        val (document, target) = licensedProject()
+        val (document, target) = licensedProject(hasSeenPremiumWizard = true)
         exercise(document) { fixture ->
             val renewed = entitlementLoss(target).copy(rawLicense = true)
             val result =
@@ -1539,7 +1540,7 @@ class StudioApplyCoordinatorTest {
 
     @Test
     fun `confirmed entitlement changes reconcile an enabled Workspace effect without rewriting preferences`() {
-        val (initial, target) = licensedProject()
+        val (initial, target) = licensedProject(hasSeenPremiumWizard = true)
         val workspace = initial.shared.workspace
         val edit =
             StudioWorkspaceEditing
@@ -1558,6 +1559,7 @@ class StudioApplyCoordinatorTest {
                 ).result
             val unlicensed = assertIs<ApplySettlement.Accepted>(lost.settlement).document
             assertEquals(configured, unlicensed.shared.workspace)
+            assertEquals(document.auxiliary, unlicensed.auxiliary)
             assertEquals(LicenseEntitlement.UNLICENSED, unlicensed.runtime.confirmedEntitlement())
             assertEquals(1, fixture.appliedOwners.count { it == EffectOwner.WORKSPACE })
 
@@ -1567,10 +1569,44 @@ class StudioApplyCoordinatorTest {
                     fixture.coordinator.submitEntitlement(AFTER) { renewal },
                 ).result
             val licensed = assertIs<ApplySettlement.Accepted>(regained.settlement).document
+            val expected =
+                unlicensed
+                    .editUiBoolean("premiumOnboardingShown", false, AFTER.toString())
+                    .copy(runtime = unlicensed.runtime.observeEntitlement(true, renewal.observedAtMs))
+            assertEquals(expected, licensed)
             assertEquals(configured, licensed.shared.workspace)
             assertEquals(LicenseEntitlement.LICENSED, licensed.runtime.confirmedEntitlement())
             assertEquals(2, fixture.appliedOwners.count { it == EffectOwner.WORKSPACE })
             assertEquals(StoreLoad.Ready(licensed), fixture.store.load())
+        }
+    }
+
+    @Test
+    fun `a rejected renewal preserves the premium wizard history until a later acceptance`() {
+        val (document, target) = licensedProject(hasSeenPremiumWizard = true)
+        val previous = document.copy(runtime = document.runtime.observeEntitlement(false, 200_000_000))
+        val renewal = entitlementLoss(target).copy(rawLicense = true, observedAtMs = 200_001_000)
+
+        exercise(previous) { fixture ->
+            fixture.publicationFault = PublicationFault.REJECTED
+            val rejected =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitEntitlement(NEXT) { renewal },
+                ).result
+            assertEquals(ApplySettlement.NotAccepted, rejected.settlement)
+            assertEquals(StoreLoad.Ready(previous), fixture.store.load())
+
+            fixture.publicationFault = null
+            val retried =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitEntitlement(AFTER) { renewal },
+                ).result
+            val expected =
+                previous
+                    .editUiBoolean("premiumOnboardingShown", false, AFTER.toString())
+                    .copy(runtime = previous.runtime.observeEntitlement(true, renewal.observedAtMs))
+            assertEquals(ApplySettlement.Accepted(expected), retried.settlement)
+            assertEquals(StoreLoad.Ready(expected), fixture.store.load())
         }
     }
 
@@ -1591,10 +1627,16 @@ class StudioApplyCoordinatorTest {
         }
     }
 
-    private fun licensedProject(): Pair<StudioDocument, StudioTarget.Project> {
+    private fun licensedProject(hasSeenPremiumWizard: Boolean = false): Pair<StudioDocument, StudioTarget.Project> {
         val (document, target) = focusDocument()
         val runtime = document.runtime.observeEntitlement(true, 1_000L)
-        return document.copy(runtime = runtime) to target
+        val auxiliary =
+            if (hasSeenPremiumWizard) {
+                document.editUiBoolean("premiumOnboardingShown", true, document.header.transactionId).auxiliary
+            } else {
+                document.auxiliary
+            }
+        return document.copy(runtime = runtime, auxiliary = auxiliary) to target
     }
 
     private fun entitlementLoss(target: StudioTarget.Project): StudioEntitlementObservation =

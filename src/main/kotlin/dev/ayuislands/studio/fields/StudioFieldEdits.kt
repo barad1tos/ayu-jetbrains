@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.fields
 
+import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.studio.model.FieldOrigin
 import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
@@ -88,6 +89,13 @@ internal fun StudioDocument.editUiBoolean(
     value: Boolean,
     transactionId: String,
 ): StudioDocument = editUiScalar(fieldName, RawValue.BooleanValue(value), transactionId)
+
+internal val WizardAction.Open.shownField: String
+    get() =
+        when (this) {
+            WizardAction.ShowFreeWizard -> "freeOnboardingShown"
+            WizardAction.ShowPremiumWizard -> "premiumOnboardingShown"
+        }
 
 internal fun StudioDocument.editUiScalar(
     fieldName: String,

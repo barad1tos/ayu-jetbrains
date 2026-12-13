@@ -8,6 +8,7 @@ import dev.ayuislands.settings.SettingsBadges
 import dev.ayuislands.settings.StartupVersionChange
 import dev.ayuislands.studio.fields.editUiFields
 import dev.ayuislands.studio.fields.editUiScalar
+import dev.ayuislands.studio.fields.shownField
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.SETTINGS_SELECTED_TAB
 import dev.ayuislands.studio.model.StudioDocument
@@ -249,10 +250,3 @@ private fun SettingsBadgeProgress.fields(): Map<String, RawValue> {
         "settingsBadgesExpireAtMs" to RawValue.LongValue(legacyExpiryMs),
     )
 }
-
-private val WizardAction.Open.shownField: String
-    get() =
-        when (this) {
-            WizardAction.ShowFreeWizard -> "freeOnboardingShown"
-            WizardAction.ShowPremiumWizard -> "premiumOnboardingShown"
-        }
