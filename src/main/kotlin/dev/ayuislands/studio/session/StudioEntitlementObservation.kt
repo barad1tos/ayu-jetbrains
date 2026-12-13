@@ -1,8 +1,12 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.fields.editUiBoolean
 import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.fields.resolveEntitlement
+import dev.ayuislands.studio.fields.shownField
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
@@ -37,18 +41,26 @@ internal fun planEntitlementChange(
     val current =
         StudioTargets.current(document, target.target)
             ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-    val entitlementChanged = runtime.confirmedEntitlement() != document.runtime.confirmedEntitlement()
+    val previousEntitlement = document.runtime.confirmedEntitlement()
+    val nextEntitlement = runtime.confirmedEntitlement()
     val requested =
-        if (entitlementChanged) {
+        if (nextEntitlement != previousEntitlement) {
             StudioEffectPolicy.entitlementRoute(current.appearance, document.shared.workspace)
         } else {
             StudioEffectRoute()
         }
     val limitations = observed.limitations.filter { it.owner in requested.owners }
-    val header = document.header.copy(revision = document.header.revision + 1, transactionId = operation.toString())
+    val transactionId = operation.toString()
+    val candidate =
+        if (previousEntitlement == LicenseEntitlement.UNLICENSED && nextEntitlement == LicenseEntitlement.LICENSED) {
+            document.editUiBoolean(WizardAction.ShowPremiumWizard.shownField, false, transactionId)
+        } else {
+            document
+        }
+    val header = document.header.copy(revision = document.header.revision + 1, transactionId = transactionId)
     return AcceptancePlan.Commit(
         target = target.target,
-        document = document.copy(header = header, runtime = runtime),
+        document = candidate.copy(header = header, runtime = runtime),
         route = StudioApplyPreflight.allowedRoute(requested, limitations),
         limitations = StudioList(limitations),
         native = StudioList(emptyList()),
