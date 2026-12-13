@@ -55,7 +55,7 @@ internal class StudioGlowControls(
         }
     private val enable = JCheckBox("Enable glow")
     private val contour = GlowGroupPanel()
-    private val badges = mutableMapOf<String, Cell<JLabel>>()
+    private val badges = mutableMapOf<String, GlowBadge>()
     private val targets = mutableMapOf<StudioGlowTarget, JCheckBox>()
     private val style = ComboBox(GlowStyle.entries.map { it.displayName }.toTypedArray())
     private val animation = ComboBox(GlowAnimation.entries.map { it.displayName }.toTypedArray())
@@ -71,7 +71,7 @@ internal class StudioGlowControls(
             visibility = WaveformControlVisibility(visibility.waveform),
             badges =
                 WaveformControlBadges(
-                    attach = { row, id, _ -> row.badge(id) },
+                    attach = { row, id, isExposed -> row.badge(id, isExposed) },
                     acknowledge = { id -> if (!rendering && editingEffects.get()) onBadgeSeen(id) },
                 ),
             onChange = ::editWaveform,
@@ -125,7 +125,7 @@ internal class StudioGlowControls(
             targets.forEach { (target, control) -> control.isSelected = draft.islandToggles.getValue(target.islandId) }
             waveform.refresh(draft.waveformValue())
             waveform.setEnabled(editingEffects.get())
-            badges.forEach { (id, cell) -> cell.visible(id in pendingBadges) }
+            badges.forEach { (id, badge) -> badge.cell.visible(id in pendingBadges) }
         } finally {
             rendering = false
         }
@@ -134,6 +134,8 @@ internal class StudioGlowControls(
     fun preview(value: GlowPreview) {
         contour.updatePreview(value)
     }
+
+    fun visibleBadges(): Set<String> = badges.filterValues { it.isExposed() }.keys
 
     private fun Panel.buildControls() {
         row { comment(PRO_DESCRIPTION) }.visibleIf(locked)
@@ -174,7 +176,7 @@ internal class StudioGlowControls(
         group("Placement") {
             row("Editor placement") {
                 cell(editorPlacement)
-                badge("glow-placement")
+                badge("glow-placement", visibility.solidShape::get)
             }
             row("Tool window placement") { cell(toolPlacement) }
             row { comment("Island glows the full frame; Side edges glows only the left and right strips.") }
@@ -212,9 +214,17 @@ internal class StudioGlowControls(
         emit(StudioGlowEdit.Targets(StudioList(targets.keys), enabled))
     }
 
-    private fun Row.badge(id: String) {
-        badges[id] = cell(newFeatureBadgeLabel(pending = false)).visible(false)
+    private fun Row.badge(
+        id: String,
+        isExposed: () -> Boolean,
+    ) {
+        badges[id] = GlowBadge(cell(newFeatureBadgeLabel(pending = false)).visible(false), isExposed)
     }
+
+    private data class GlowBadge(
+        val cell: Cell<JLabel>,
+        val isExposed: () -> Boolean,
+    )
 
     private fun editWaveform(value: WaveformSettingsValue) {
         val previous = settings.waveformValue()

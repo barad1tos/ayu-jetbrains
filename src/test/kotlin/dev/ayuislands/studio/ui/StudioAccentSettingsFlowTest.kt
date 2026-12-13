@@ -87,6 +87,7 @@ import dev.ayuislands.studio.model.LimitationReason
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
+import dev.ayuislands.studio.model.SETTINGS_SELECTED_TAB
 import dev.ayuislands.studio.model.SessionAvailability
 import dev.ayuislands.studio.model.SessionWork
 import dev.ayuislands.studio.model.SharedIntent
@@ -108,6 +109,7 @@ import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.model.selectedSettingsSection
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
 import dev.ayuislands.studio.persistence.PrepareResult
@@ -236,6 +238,22 @@ class StudioAccentSettingsFlowTest {
     @Test
     fun `application storage restores drafts and keeps disclosure after Cancel`() =
         StudioAccentSettingsScenarios.useApplicationStorage()
+
+    @Test
+    fun `Settings restores the last visited section independently of Apply and Cancel`() =
+        StudioAccentSettingsScenarios.rememberNavigation()
+
+    @Test
+    fun `Review new settings clears a tab marker only after its visit is stored`() =
+        StudioAccentSettingsScenarios.reviewNewSettings()
+
+    @Test
+    fun `A confirmed Glow visit clears visible badges while cleanup is pending`() =
+        StudioAccentSettingsScenarios.reviewGlowDuringCleanup()
+
+    @Test
+    fun `Collapsed Overrides retains its badge until the controls are shown`() =
+        StudioAccentSettingsScenarios.reviewOverrides()
 
     @Test
     fun `Settings dialog honors the application settlement and retires only unaccepted work`() =
@@ -473,6 +491,105 @@ internal object StudioAccentSettingsScenarios {
         }
     }
 
+    fun rememberNavigation() =
+        exercise(legacyNavigation = LegacyNavigationOptions(section = StudioSettingsSection.GLOW)) { fixture, host ->
+            host.use {
+                val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+                val initial = fixture.stored()
+                assertEquals(StudioSettingsSection.GLOW.ordinal, tabs.selectedIndex)
+
+                tabs.selectedIndex = StudioSettingsSection.PLUGINS.ordinal
+                assertFalse(host.isModified)
+                val visited = fixture.stored()
+                assertEquals(initial.currents, visited.currents)
+                assertEquals(initial.sessions, visited.sessions)
+                assertEquals(initial.runtime, visited.runtime)
+                host.cancel()
+            }
+
+            fixture.host(fixture.reopen()).use { reopened ->
+                val tabs = components(reopened.panel).filterIsInstance<JTabbedPane>().single()
+                assertEquals(StudioSettingsSection.PLUGINS.ordinal, tabs.selectedIndex)
+            }
+        }
+
+    fun reviewNewSettings() =
+        exercise(legacyNavigation = LegacyNavigationOptions(version = "2.8.9")) { fixture, host ->
+            host.use {
+                val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+                val links = components(host.panel).filterIsInstance<ActionLink>()
+                val review =
+                    assertNotNull(
+                        links.singleOrNull { link -> link.text == "Review new settings" },
+                        "Settings should offer navigation to pending badges",
+                    )
+                val plugins = StudioSettingsSection.PLUGINS.ordinal
+
+                fun tabBadge() = tabs.getTabComponentAt(plugins)?.accessibleContext?.accessibleName
+
+                val before = fixture.saveRecoverableDraft("#F07178", baseline = fixture.stored())
+                assertTrue(review.isVisible)
+                assertTrue(review.toolTipText.contains("Chrome tint on external themes"))
+                assertEquals("Plugins, contains new settings", tabBadge())
+
+                fixture.failNextMetadataCommit()
+                review.doClick()
+                assertEquals(plugins, tabs.selectedIndex)
+                assertEquals(before, fixture.stored())
+                assertEquals("Plugins, contains new settings", tabBadge())
+
+                review.doClick()
+                val accepted = fixture.stored()
+                assertEquals(StudioSettingsSection.PLUGINS, accepted.auxiliary.ui.selectedSettingsSection())
+                assertFalse(tabBadge().orEmpty().contains("new settings"))
+                assertEquals(before.currents, accepted.currents)
+                assertEquals(before.sessions, accepted.sessions)
+                assertEquals(before.runtime, accepted.runtime)
+                assertFalse(host.isModified)
+            }
+        }
+
+    fun reviewGlowDuringCleanup() =
+        exercise(legacyNavigation = LegacyNavigationOptions(version = "2.8.9")) { fixture, host ->
+            host.use {
+                val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+                val review =
+                    components(host.panel).filterIsInstance<ActionLink>().single { link ->
+                        link.text == "Review new settings"
+                    }
+                val before = fixture.saveRecoverableDraft("#F07178", baseline = fixture.stored())
+                fixture.failNextMetadataCleanup()
+                tabs.selectedIndex = StudioSettingsSection.GLOW.ordinal
+                assertFalse(review.toolTipText.contains("ECG waveform glow"))
+                assertTrue(review.toolTipText.contains("Glow placement"))
+                assertEquals(before.sessions, fixture.storedDuringCleanup().sessions)
+            }
+        }
+
+    fun reviewOverrides() =
+        exercise(legacyNavigation = LegacyNavigationOptions(version = "2.8.9")) { fixture, initialHost ->
+            initialHost.close()
+            val before = fixture.saveRecoverableDraft(PINNED_ACCENT, baseline = fixture.stored())
+            val context = StudioOverrideContext(project = null, isLicensed = { true })
+            fixture.host(before, overrideContext = context).use { host ->
+                val separator =
+                    components(host.panel).filterIsInstance<TitledSeparator>().single { it.text == "Overrides" }
+                val iconControl = host.button("Automatically pin an accent from the project icon")
+                assertFalse(host.shows(iconControl))
+                assertEquals("Contains new settings", separator.label.accessibleContext.accessibleDescription)
+                assertEquals(before, fixture.stored())
+
+                host.toggleDisclosure("Overrides")
+
+                assertTrue(host.shows(iconControl))
+                assertNull(separator.label.accessibleContext.accessibleDescription)
+                val accepted = fixture.stored()
+                assertEquals(before.sessions, accepted.sessions)
+                assertEquals(before.currents, accepted.currents)
+                assertFalse(host.isModified)
+            }
+        }
+
     suspend fun useApplicationStorage(
         ready: StudioApplicationState.Ready,
         target: TargetObservation,
@@ -584,7 +701,7 @@ internal object StudioAccentSettingsScenarios {
         }
 
     fun editChromeTinting() =
-        exercise(legacyChromeTint = true) { fixture, host ->
+        exercise(legacyEffects = LegacyEffects(chromeTint = true)) { fixture, host ->
             val master = host.button("Enable chrome tinting")
             val statusBar = host.button("Status bar")
             val toolbar = host.button("Main toolbar")
@@ -716,7 +833,7 @@ internal object StudioAccentSettingsScenarios {
         StudioAccentPolicy.rotationPreferences(currents.global.appearance, shared.systemAccentPolicy).intent
 
     fun editGlowAndVcs() =
-        exercise(legacyGlowWidth = 10) { fixture, host ->
+        exercise(legacyEffects = LegacyEffects(glowWidth = 10)) { fixture, host ->
             val before = fixture.stored()
             val baseline = before.currents.global.appearance
             val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
@@ -734,7 +851,7 @@ internal object StudioAccentSettingsScenarios {
             assertTrue(host.hasVisibleText("Stock VCS colors"))
             host.button("Draft").doClick()
             assertFalse(host.hasVisibleText("Stock VCS colors"))
-            assertEquals(before, fixture.stored())
+            assertOnlyTabVisitChanged(before, fixture.stored(), StudioSettingsSection.VCS)
             host.cancel()
             assertTrue(glow.isSelected)
             assertFalse(vcs.isSelected)
@@ -784,7 +901,7 @@ internal object StudioAccentSettingsScenarios {
         }
 
     fun keepPremiumEffectDrafts() =
-        exercise(legacyGlowWidth = 10) { fixture, host ->
+        exercise(legacyEffects = LegacyEffects(glowWidth = 10)) { fixture, host ->
             val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
             val controls =
                 listOf(
@@ -800,7 +917,7 @@ internal object StudioAccentSettingsScenarios {
                 fixture.appearanceLicensed = false
                 val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
                 assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
-                assertEquals(before, fixture.stored())
+                assertOnlyTabVisitChanged(before, fixture.stored(), section)
                 assertTrue(host.isModified)
                 assertFalse(button.isEnabled)
                 assertEquals(intended, button.isSelected)
@@ -829,7 +946,7 @@ internal object StudioAccentSettingsScenarios {
             host.profilePicker().selectedIndex = 1
             assertTrue(scrollbar.isSelected)
             assertFalse(ignore.isSelected)
-            assertEquals(before, fixture.stored())
+            assertOnlyTabVisitChanged(before, fixture.stored(), StudioSettingsSection.PLUGINS)
             host.cancel()
             assertFalse(scrollbar.isSelected)
             assertTrue(ignore.isSelected)
@@ -874,7 +991,7 @@ internal object StudioAccentSettingsScenarios {
                 fixture.appearanceLicensed = false
                 val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
                 assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
-                assertEquals(before, fixture.stored())
+                assertOnlyTabVisitChanged(before, fixture.stored(), section)
                 assertTrue(host.isModified)
                 assertFalse(control.isEnabled)
                 assertEquals(intended, control.isSelected)
@@ -906,7 +1023,7 @@ internal object StudioAccentSettingsScenarios {
             assertFalse(enable.isSelected)
             enable.doClick()
             assertTrue(host.isModified)
-            assertEquals(before, fixture.stored())
+            assertOnlyTabVisitChanged(before, fixture.stored(), StudioSettingsSection.FONT)
             assertIs<DraftWriteResult.Saved>(host.cancel())
             assertFalse(enable.isSelected)
             assertFalse(host.isModified)
@@ -975,7 +1092,7 @@ internal object StudioAccentSettingsScenarios {
                     ),
                     requests,
                 )
-                assertEquals(before, fixture.stored())
+                assertOnlyTabVisitChanged(before, fixture.stored(), StudioSettingsSection.FONT)
 
                 host.cancel()
                 assertFalse(enable.isSelected)
@@ -1031,7 +1148,8 @@ internal object StudioAccentSettingsScenarios {
             fixture.appearanceLicensed = false
             val blocked = assertIs<Submission.Blocked>(host.apply(UUID.randomUUID()))
             assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
-            assertEquals(before, fixture.stored())
+            val afterNavigation = fixture.stored()
+            assertOnlyTabVisitChanged(before, afterNavigation, StudioSettingsSection.SYNTAX)
             assertEquals(!initial, dimComments.isSelected)
             assertFalse(dimComments.isEnabled)
             host.cancel()
@@ -1054,7 +1172,7 @@ internal object StudioAccentSettingsScenarios {
             assertSame(editor, field.getEditor(true))
             assertSame(global, manager.globalScheme)
             assertEquals(original, global.getAttributes(keyword))
-            assertEquals(before, fixture.stored())
+            assertEquals(afterNavigation, fixture.stored())
             val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
             assertEquals(
                 listOf("selectedPreset", "subordinatePreset"),
@@ -1864,6 +1982,32 @@ internal object StudioAccentSettingsScenarios {
             old.key.name.takeIf { old != new }
         }
 
+    private fun assertOnlyTabVisitChanged(
+        before: StudioDocument,
+        after: StudioDocument,
+        section: StudioSettingsSection,
+    ) {
+        val previousTab =
+            before.auxiliary.ui.records
+                .single { it.key.name == SETTINGS_SELECTED_TAB }
+        val visitedUi = after.auxiliary.ui
+        val visitedTab = visitedUi.records.single { it.key == previousTab.key }
+        assertEquals(RawValue.Integer(section.ordinal), visitedTab.value)
+        assertTrue(after.header.revision > before.header.revision)
+        val restoredRecords = visitedUi.records.map { if (it.key == previousTab.key) previousTab else it }
+        assertEquals(
+            before,
+            after.copy(
+                header =
+                    after.header.copy(
+                        revision = before.header.revision,
+                        transactionId = before.header.transactionId,
+                    ),
+                auxiliary = after.auxiliary.copy(ui = visitedUi.copy(records = StudioList(restoredRecords))),
+            ),
+        )
+    }
+
     private fun StudioSettingsHost.profilePicker(): JComboBox<*> {
         val controls = components(panel).filterIsInstance<StudioProfileControls>().single()
         return components(controls).filterIsInstance<JComboBox<*>>().single()
@@ -1913,7 +2057,7 @@ internal object StudioAccentSettingsScenarios {
         }
 
     fun linkedAccentWidth() =
-        exercise(legacyGlowWidth = 10) { fixture, host ->
+        exercise(legacyEffects = LegacyEffects(glowWidth = 10)) { fixture, host ->
             host.toggleDisclosure("Accent Elements")
             val before = fixture.stored()
             val sync = host.button("Sync with glow width")
@@ -3742,11 +3886,21 @@ internal object StudioAccentSettingsScenarios {
         val color: String = MIGRATED_ACCENT,
     )
 
+    private data class LegacyNavigationOptions(
+        val section: StudioSettingsSection? = null,
+        val version: String? = null,
+    )
+
+    private data class LegacyEffects(
+        val chromeTint: Boolean = false,
+        val glowWidth: Int? = null,
+    )
+
     private fun exercise(
         systemExpanded: Boolean? = null,
-        legacyChromeTint: Boolean = false,
-        legacyGlowWidth: Int? = null,
+        legacyEffects: LegacyEffects = LegacyEffects(),
         legacyAccent: LegacyAccentOptions = LegacyAccentOptions(),
+        legacyNavigation: LegacyNavigationOptions = LegacyNavigationOptions(),
         action: suspend (Fixture, StudioSettingsHost) -> Unit,
     ) {
         runBlocking {
@@ -3757,9 +3911,9 @@ internal object StudioAccentSettingsScenarios {
                         root,
                         dispatcher,
                         systemExpanded,
-                        legacyChromeTint,
-                        legacyGlowWidth,
+                        legacyEffects,
                         legacyAccent,
+                        legacyNavigation,
                     ).use { fixture ->
                         withContext(edt) {
                             val defaults = UIManager.getDefaults()
@@ -3783,9 +3937,9 @@ internal object StudioAccentSettingsScenarios {
         private val root: Path,
         private val ioDispatcher: CoroutineDispatcher,
         systemExpanded: Boolean?,
-        legacyChromeTint: Boolean,
-        legacyGlowWidth: Int?,
+        legacyEffects: LegacyEffects,
         legacyAccent: LegacyAccentOptions,
+        legacyNavigation: LegacyNavigationOptions,
     ) : AutoCloseable {
         private val queue = Mutex()
         private val defaultsOwner = UiDefaultsOwnership()
@@ -3799,9 +3953,15 @@ internal object StudioAccentSettingsScenarios {
         private val disclosureOption =
             systemExpanded?.let { """<option name="systemGroupExpanded" value="$it" />""" }.orEmpty()
         private val glowWidthOption =
-            legacyGlowWidth?.let { """<option name="softWidth" value="$it" />""" }.orEmpty()
+            legacyEffects.glowWidth?.let { """<option name="softWidth" value="$it" />""" }.orEmpty()
+        private val selectedTabOption =
+            legacyNavigation.section
+                ?.let { """<option name="settingsSelectedTab" value="${it.ordinal}" />""" }
+                .orEmpty()
+        private val installedVersionOption =
+            legacyNavigation.version?.let { """<option name="lastSeenVersion" value="$it" />""" }.orEmpty()
         private val chromeOptions =
-            if (legacyChromeTint) {
+            if (legacyEffects.chromeTint) {
                 """
                 <option name="chromeTintingGroupExpanded" value="true" />
                 <option name="chromeTintingEnabled" value="false" />
@@ -3816,7 +3976,7 @@ internal object StudioAccentSettingsScenarios {
             """
             <application><component name="AyuIslandsSettings">
                 <option name="mirageAccent" value="${legacyAccent.color}" />
-                <option name="glowEnabled" value="${legacyGlowWidth != null}" />
+                <option name="glowEnabled" value="${legacyEffects.glowWidth != null}" />
                 <option name="glowShape" value="WAVEFORM" />
                 <option name="accentRotationEnabled" value="${legacyAccent.rotationEnabled}" />
                 <option name="accentRotationIntervalHours" value="6" />
@@ -3824,6 +3984,8 @@ internal object StudioAccentSettingsScenarios {
                 $disclosureOption
                 $glowWidthOption
                 $chromeOptions
+                $selectedTabOption
+                $installedVersionOption
             </component></application>
             """.trimIndent().encodeToByteArray()
         val document: StudioDocument
@@ -4213,6 +4375,10 @@ internal object StudioAccentSettingsScenarios {
                     rememberExpanded = { disclosure, expanded, completed ->
                         val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
                         completed(runBlocking { preferences.setExpanded(disclosure, expanded, UUID.randomUUID()) })
+                    },
+                    recordSettingsVisit = { section, seen, completed ->
+                        val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
+                        completed(runBlocking { preferences.recordSettingsVisit(section, seen, UUID.randomUUID()) })
                     },
                     overrides = overrideContext,
                     chromeSupport = { ChromeSupport.Unsupported.NativeMacTitleBar },

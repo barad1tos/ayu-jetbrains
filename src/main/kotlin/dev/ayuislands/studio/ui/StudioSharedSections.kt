@@ -60,6 +60,7 @@ internal class StudioSharedSections(
     fun render(
         view: StudioAccentView,
         isLicensed: Boolean,
+        pendingBadges: List<String>,
     ) {
         val current = accepted()
         val pending = work().shared
@@ -80,6 +81,7 @@ internal class StudioSharedSections(
                 ConflictRegistry.isIndentRainbowDetected(),
             ),
             view.isEditable,
+            chromeBadgePending = "chrome-tint-external-themes" in pendingBadges,
             comparison =
                 StudioPluginsComparison(
                     current.plugins,

@@ -32,6 +32,7 @@ import dev.ayuislands.studio.model.StudioSettingsView
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.selectedSettingsSection
 import dev.ayuislands.studio.persistence.StudioSettingsPersistence
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
@@ -61,6 +62,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -69,11 +71,14 @@ import java.awt.BorderLayout
 import java.util.UUID
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
-/** Disclosure completions are delivered in submission order on the EDT. */
+/** UI metadata submissions are delivered in order on the EDT. */
 internal data class StudioSettingsBindings(
     val retireDraft: suspend (String) -> DraftWriteResult,
     val rememberExpanded: (StudioDisclosure, Boolean, (StudioDisclosureSave) -> Unit) -> Unit,
+    val recordSettingsVisit: StudioVisitWriter,
     val overrides: StudioOverrideContext? = null,
     val chromeSupport: () -> ChromeSupport = ChromeDecorationsProbe::probe,
     val isAppearanceLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
@@ -87,20 +92,38 @@ internal data class StudioSettingsBindings(
     val watchAccepted: ((StudioDocument) -> Unit) -> Job? = { null },
 )
 
-/** Disclosure saves outlive an individual Settings window on the application EDT scope. */
+/** UI metadata saves outlive an individual Settings window on the application EDT scope. */
 internal fun StudioSettingsPersistence.settingsBindings(
     scope: CoroutineScope,
+    metadataContext: CoroutineContext = EmptyCoroutineContext,
     observeTarget: suspend (StudioTarget) -> TargetObservation,
 ): StudioSettingsBindings =
     StudioSettingsBindings(
         retireDraft = ::retireDraft,
         rememberExpanded = { disclosure, expanded, completed ->
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                completed(setExpanded(disclosure, expanded, UUID.randomUUID()))
+            scope.recordMetadata(metadataContext, completed) {
+                setExpanded(disclosure, expanded, UUID.randomUUID())
+            }
+        },
+        recordSettingsVisit = { section, seen, completed ->
+            scope.recordMetadata(metadataContext, completed) {
+                recordSettingsVisit(section, seen, UUID.randomUUID())
             }
         },
         draftRecovery = StudioDraftRecoveryBinding(scope, observeTarget, ::restoreDraft, ::discardDraft),
     )
+
+private fun <T> CoroutineScope.recordMetadata(
+    metadataContext: CoroutineContext,
+    completed: (T) -> Unit,
+    record: suspend () -> T,
+) {
+    launch(start = CoroutineStart.UNDISPATCHED) {
+        // Apply can take the same queue while its modal progress blocks Settings callbacks.
+        val submitted = async(metadataContext, start = CoroutineStart.UNDISPATCHED) { record() }
+        completed(submitted.await())
+    }
+}
 
 /** Binds native Settings sections to the target captured when the view opens. */
 internal class StudioSettingsHost(
@@ -126,7 +149,8 @@ internal class StudioSettingsHost(
     private var currentDraft = session.work.selected
     private var restoredDrafts = emptySet<DraftId>()
     private var preview = PreviewMode.CURRENT
-    private var section = StudioSettingsSection.ACCENT
+    private var section = initial.auxiliary.ui.selectedSettingsSection()
+    private val badges = StudioBadgeVisits(initial, bindings.recordSettingsVisit, { !isClosed }) { render() }
     private var authority = AuthorityStatus.READY
     private var pendingAcceptance: Submission.Retained? = null
     private var pendingRetirement: String? = null
@@ -245,6 +269,7 @@ internal class StudioSettingsHost(
                 disclosure(StudioDisclosure.OVERRIDES),
                 ::editOverride,
                 setProjectIconAccent = { editTheme(StudioThemeEdit.ProjectIconAccent(it)) },
+                onExpanded = { if (section == StudioSettingsSection.ACCENT) visitSettings() },
             )
         }
     private val chromeTinting =
@@ -264,7 +289,10 @@ internal class StudioSettingsHost(
             accent::highlightElement,
         )
     private val resetAccent = ActionLink("Reset accent to default…") { accent.reset() }
-    private val profileSections = StudioProfileSections(::replaceDraft, ::stageDraft, ::disclosure)
+    private val profileSections =
+        StudioProfileSections(::replaceDraft, ::stageDraft, ::disclosure) { id ->
+            if (section == StudioSettingsSection.GLOW) badges.seen(id)
+        }
     private val sharedSections = StudioSharedSections(variant, { document.shared }, { session.work }, ::update)
     private val fonts = StudioFontComposition(bindings.fonts, ::stageDraft, sharedSections::stageSystem) { render() }
     private val syntax =
@@ -317,27 +345,24 @@ internal class StudioSettingsHost(
                 preview = mode
                 render()
             },
-            selectSection = {
-                section = it
-                when (it) {
-                    StudioSettingsSection.FONT -> fonts.open()
-                    StudioSettingsSection.SYNTAX -> {
-                        syntax.open()
-                        render()
-                    }
-                    else -> Unit
-                }
-            },
+            selectSection = ::visitSettings,
             openCommunityLink = openCommunityLink,
             profileActions = profileMenu,
         ).also { render(it) }
 
+    init {
+        visitSettings()
+    }
+
     private val acceptedWatcher =
         bindings.watchAccepted { latest ->
+            val badgesChanged = badges.refresh(latest)
             if (canManageSavedDrafts && latest.header.revision > document.header.revision) {
                 val mode = preview
                 refreshDraftOffers(latest)
                 preview = mode
+                render()
+            } else if (badgesChanged) {
                 render()
             }
         }
@@ -591,6 +616,27 @@ internal class StudioSettingsHost(
     private fun disclosure(section: StudioDisclosure): StudioDisclosureBinding =
         StudioDisclosureBinding(section, section.expanded(document.auxiliary.ui), bindings.rememberExpanded)
 
+    private fun visitSettings(visited: StudioSettingsSection? = null) {
+        if (isClosed) return
+        if (visited != null) section = visited
+        when (section) {
+            StudioSettingsSection.FONT -> fonts.open()
+            StudioSettingsSection.SYNTAX -> {
+                syntax.open()
+                render()
+            }
+            else -> Unit
+        }
+        val exposedGlowBadges =
+            if (section == StudioSettingsSection.GLOW) profileSections.visibleGlowBadges() else emptySet()
+        badges.visit(
+            section,
+            rememberTab = visited != null,
+            overridesExpanded = overrides?.isExpanded == true,
+            exposedGlowBadges = exposedGlowBadges,
+        )
+    }
+
     private fun selectProfile(choice: StudioProfileChoice) {
         val work = session.work
         val selected =
@@ -636,8 +682,8 @@ internal class StudioSettingsHost(
         val isLicensed = bindings.isAppearanceLicensed()
         fonts.render(accentView, sharedSections.system())
         syntax.render(accentView, isLicensed, section == StudioSettingsSection.SYNTAX)
-        profileSections.render(accentView, isLicensed)
-        sharedSections.render(accentView, isLicensed)
+        profileSections.render(accentView, isLicensed, badges.opening)
+        sharedSections.render(accentView, isLicensed, badges.opening)
         chromeTinting.render(selected, isEditable, isLicensed)
         rotation.render(themeSettings.quickSwitcherVisible, selected, draftPolicy, isEditable, isLicensed)
         elements.render(selected, bindings.accentElements.isIslandsUi(), isEditable, isLicensed)
@@ -649,6 +695,7 @@ internal class StudioSettingsHost(
                 themeSettings.projectIconAccent,
                 isEditable,
             ),
+            "accent-from-project-icon" in badges.opening,
         )
         val profilePresentation =
             StudioProfilePresentation(document, work, currentDraft, restoredDrafts, accepted.source?.id)
@@ -670,11 +717,11 @@ internal class StudioSettingsHost(
                 section,
                 authority,
                 previewAccent(accentView, PreviewMode.CURRENT),
-                StudioList(emptyList()),
+                badges.pending,
                 acceptedCleanupPending = hasAcceptedCleanup,
             ),
         )
     }
-
-    private fun newDraftId() = DraftId(UUID.randomUUID().toString())
 }
+
+private fun newDraftId() = DraftId(UUID.randomUUID().toString())

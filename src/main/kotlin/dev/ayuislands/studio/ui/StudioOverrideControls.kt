@@ -19,6 +19,7 @@ import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.mappings.MappingPrompts
 import dev.ayuislands.settings.mappings.MappingTableActions
 import dev.ayuislands.settings.mappings.decorateMappingTable
+import dev.ayuislands.settings.newFeatureBadgeLabel
 import dev.ayuislands.studio.model.StudioOverrideEdit
 import dev.ayuislands.studio.model.StudioPinKind
 import dev.ayuislands.studio.model.StudioPinRow
@@ -57,12 +58,14 @@ internal class StudioOverrideControls(
     disclosure: StudioDisclosureBinding,
     private val edit: (StudioOverrideEdit) -> Unit,
     setProjectIconAccent: (Boolean) -> Unit,
+    onExpanded: () -> Unit,
 ) : AutoCloseable {
     private val tables = StudioPinKind.entries.associateWith(::StudioPinTable)
     private val projectKey =
         context.project?.takeUnless { it.isDefault || it.isDisposed }?.let(AccentResolver::projectKey)
     private val locked = AtomicBooleanProperty(false)
     private val notice = JBLabel()
+    private val projectIconBadge = newFeatureBadgeLabel(pending = false)
     private lateinit var group: CollapsibleRow
     private lateinit var noticeRow: Row
     private var restoring = false
@@ -102,18 +105,29 @@ internal class StudioOverrideControls(
                     }
                     row {
                         cell(projectIcon).comment("Projects without a pin use .idea/icon.png when they open.")
+                        cell(projectIconBadge)
                     }
                 }.apply {
                     expanded = disclosure.initial
                     addExpandedListener { expanded ->
-                        if (!restoring) disclosure.save(expanded, ::renderSave)
+                        if (!restoring) {
+                            disclosure.save(expanded, ::renderSave)
+                            if (expanded) onExpanded()
+                        }
                     }
                 }
             noticeRow = row { cell(notice) }.visible(false)
         }
 
-    fun render(next: StudioOverrideView) {
+    val isExpanded: Boolean
+        get() = group.expanded
+
+    fun render(
+        next: StudioOverrideView,
+        iconBadgePending: Boolean,
+    ) {
         view = next
+        projectIconBadge.isVisible = iconBadgePending
         locked.set(!context.isLicensed())
         tables.forEach { (kind, table) -> table.render(next.mappings.rows(kind)) }
         projectDetails?.refresh()

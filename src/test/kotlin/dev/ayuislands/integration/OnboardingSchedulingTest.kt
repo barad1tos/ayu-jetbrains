@@ -238,7 +238,10 @@ class OnboardingSchedulingTest {
                     val first = assertNotNull(ready.document)
                     val installed = assertNotNull(StudioLegacyProjection.project(first, StudioTarget.Global)).settings
                     assertEquals("2.8.8", installed.lastSeenVersion)
-                    assertEquals(SettingsBadges.registry.map { it.id }.toSet(), installed.acknowledgedSettingsBadges)
+                    assertEquals(
+                        SettingsBadges.studioRegistry.map { it.id }.toSet(),
+                        installed.acknowledgedSettingsBadges,
+                    )
                     verify(exactly = 0) { notification.notify(target) }
 
                     every { descriptor.version } returns "2.8.9"
@@ -316,8 +319,11 @@ class OnboardingSchedulingTest {
                 assertEquals("2.6.0-SNAPSHOT", updated.lastSeenVersion)
                 assertEquals("2.5.0-SNAPSHOT", updated.lastWhatsNewShownVersion)
                 assertEquals(0L, updated.settingsBadgesExpireAtMs)
-                assertEquals(SettingsBadges.registry.map { it.id }.toSet(), updated.acknowledgedSettingsBadges)
-                assertTrue(updated.settingsBadgeDeadlines.isEmpty())
+                val legacyBadgeIds = SettingsBadges.registry.map { it.id }.toSet()
+                val newBadgeIds = SettingsBadges.studioRegistry.map { it.id }.toSet() - legacyBadgeIds
+                assertEquals(legacyBadgeIds, updated.acknowledgedSettingsBadges)
+                assertEquals(newBadgeIds, updated.settingsBadgeDeadlines.keys)
+                assertTrue(updated.settingsBadgeDeadlines.values.all { it.toLong() > 1L })
                 val expected =
                     before.copy(
                         header = after.header,
@@ -331,7 +337,12 @@ class OnboardingSchedulingTest {
                         .map { it.first.key.name }
                         .toSet()
                 assertEquals(
-                    setOf("lastSeenVersion", "acknowledgedSettingsBadges", "settingsBadgesExpireAtMs"),
+                    setOf(
+                        "lastSeenVersion",
+                        "acknowledgedSettingsBadges",
+                        "settingsBadgeDeadlines",
+                        "settingsBadgesExpireAtMs",
+                    ),
                     changedFields,
                 )
                 platform.showIfUpdated(target, scope)

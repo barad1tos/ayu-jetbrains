@@ -10,6 +10,7 @@ import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.SessionAvailability
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioSessionRecord
+import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.Submission
@@ -60,6 +61,12 @@ internal class StudioSettingsPersistence(
         version: String,
         operation: UUID,
     ): Submission<StudioDocument> = preferences.markWhatsNewShown(version, operation)
+
+    suspend fun recordSettingsVisit(
+        section: StudioSettingsSection?,
+        seen: List<String>,
+        operation: UUID,
+    ): Submission<StudioDocument> = preferences.recordSettingsVisit(section, seen, operation)
 
     suspend fun recordStartupVersion(
         version: String,
