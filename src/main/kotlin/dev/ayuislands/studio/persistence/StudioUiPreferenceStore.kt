@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.persistence
 
+import dev.ayuislands.licensing.TrialExpiryWarnings
+import dev.ayuislands.licensing.dueTrialExpiryWarnings
 import dev.ayuislands.onboarding.OnboardingOrchestrator
 import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.settings.BadgeProgressEdit
@@ -34,6 +36,7 @@ internal class StudioUiPreferenceStore(
 ) {
     private val metadata = StudioMetadataPublisher(store)
     private var pendingUpdateVersion: String? = null
+    private var pendingTrialWarning: TrialExpiryWarnings? = null
 
     suspend fun setExpanded(
         disclosure: StudioDisclosure,
@@ -80,6 +83,38 @@ internal class StudioUiPreferenceStore(
                     before
                 }
             publishConfirmed(before, after, action)
+        }
+
+    suspend fun prepareTrialExpiryWarning(
+        daysRemaining: Long,
+        operation: UUID,
+    ): Submission<Boolean> =
+        withLatestPreferences { loaded ->
+            if (loaded !is StoreLoad.Ready) return@withLatestPreferences checkNotNull(blockedSubmission(loaded))
+            val before = loaded.document
+            val settings = before.discoverySettings()
+            val warnings =
+                dueTrialExpiryWarnings(
+                    daysRemaining,
+                    sevenDayShown = settings.trialExpiryWarningShown,
+                    threeDayShown = settings.trialExpiry3DayWarningShown,
+                )
+            if (warnings == null) {
+                val recovered = pendingTrialWarning?.isRecorded(settings) == true
+                pendingTrialWarning = null
+                return@withLatestPreferences Submission.Admitted(recovered)
+            }
+            val after = before.editUiFields(warnings.markerEdits(), operation.toString())
+            val recorded = publishConfirmed(before, after, true)
+            when (recorded) {
+                is Submission.Admitted -> pendingTrialWarning = null
+                is Submission.Recovery -> {
+                    if (recorded.transactionId == after.header.transactionId) pendingTrialWarning = warnings
+                }
+
+                else -> Unit
+            }
+            recorded
         }
 
     suspend fun markWhatsNewShown(
@@ -235,6 +270,15 @@ internal fun StudioDocument.hasSeenVersion(): Boolean = discoverySettings().last
 
 private fun StudioDocument.discoverySettings(): AyuSettingsView =
     checkNotNull(StudioLegacyProjection.project(this, StudioTarget.Global)).settings
+
+private fun TrialExpiryWarnings.markerEdits(): Map<String, RawValue> =
+    buildMap {
+        if (markSevenDay) put("trialExpiryWarningShown", RawValue.BooleanValue(true))
+        if (markThreeDay) put("trialExpiry3DayWarningShown", RawValue.BooleanValue(true))
+    }
+
+private fun TrialExpiryWarnings.isRecorded(settings: AyuSettingsView): Boolean =
+    (!markSevenDay || settings.trialExpiryWarningShown) && (!markThreeDay || settings.trialExpiry3DayWarningShown)
 
 private fun AyuSettingsView.badgeProgress() =
     SettingsBadgeProgress(acknowledgedSettingsBadges, settingsBadgeDeadlines, settingsBadgesExpireAtMs)

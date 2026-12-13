@@ -96,7 +96,6 @@ object LicenseChecker {
     const val PRODUCT_CODE = "PAYUISLANDS"
 
     private val LOG = logger<LicenseChecker>()
-    private const val NOTIFICATION_GROUP = "Ayu Islands"
     private val verifier = LicenseVerifier()
     private val entitlementOverride = ThreadLocal<LicenseEntitlement?>()
 
@@ -378,35 +377,15 @@ object LicenseChecker {
     fun checkTrialExpiryWarning(project: Project?) {
         val daysRemaining = getTrialDaysRemaining() ?: return
         val state = AyuIslandsSettings.getInstance().state
-
-        val shouldWarn7Day = daysRemaining <= TRIAL_WARNING_7_DAY_THRESHOLD && !state.trialExpiryWarningShown
-        val shouldWarn3Day = daysRemaining <= TRIAL_WARNING_3_DAY_THRESHOLD && !state.trialExpiry3DayWarningShown
-
-        if (!shouldWarn7Day && !shouldWarn3Day) return
-
-        if (shouldWarn3Day) state.trialExpiry3DayWarningShown = true
-        if (shouldWarn7Day) state.trialExpiryWarningShown = true
-
-        NotificationGroupManager
-            .getInstance()
-            .getNotificationGroup(NOTIFICATION_GROUP)
-            .createNotification(
-                "Ayu Islands trial: $daysRemaining days remaining",
-                "Glow, accent toggles, auto-fit, and plugin sync " +
-                    "will revert to defaults when your trial ends. " +
-                    "A license keeps them \u2014 one-time, forever.",
-                NotificationType.INFORMATION,
-            ).addAction(
-                object : NotificationAction("Get license") {
-                    override fun actionPerformed(
-                        e: AnActionEvent,
-                        notification: Notification,
-                    ) {
-                        notification.expire()
-                        requestLicense(NOTIFICATION_GROUP)
-                    }
-                },
-            ).notify(project)
+        val warnings =
+            dueTrialExpiryWarnings(
+                daysRemaining,
+                sevenDayShown = state.trialExpiryWarningShown,
+                threeDayShown = state.trialExpiry3DayWarningShown,
+            ) ?: return
+        if (warnings.markThreeDay) state.trialExpiry3DayWarningShown = true
+        if (warnings.markSevenDay) state.trialExpiryWarningShown = true
+        notifyTrialExpiryWarning(project, daysRemaining)
     }
 
     private const val KEY_PREFIX_LENGTH = 4
@@ -414,8 +393,6 @@ object LicenseChecker {
     private const val STAMP_LOG_PREFIX_LENGTH = 10
     private const val PRO_DEFAULT_NEON_INTENSITY = 100
     private const val PRO_DEFAULT_NEON_WIDTH = 2
-    private const val TRIAL_WARNING_7_DAY_THRESHOLD = 7L
-    private const val TRIAL_WARNING_3_DAY_THRESHOLD = 3L
     private const val MARKETPLACE_URL = "https://plugins.jetbrains.com/plugin/30373-ayu-islands"
 
     /**
@@ -458,6 +435,34 @@ object LicenseChecker {
     }
 }
 
+/** Displays the shared countdown after the caller records the due warning markers. */
+internal fun notifyTrialExpiryWarning(
+    project: Project?,
+    daysRemaining: Long,
+) {
+    NotificationGroupManager
+        .getInstance()
+        .getNotificationGroup(NOTIFICATION_GROUP)
+        .createNotification(
+            "Ayu Islands trial: $daysRemaining days remaining",
+            "Glow, accent toggles, auto-fit, and plugin sync " +
+                "will revert to defaults when your trial ends. " +
+                "A license keeps them \u2014 one-time, forever.",
+            NotificationType.INFORMATION,
+        ).addAction(
+            object : NotificationAction("Get license") {
+                override fun actionPerformed(
+                    e: AnActionEvent,
+                    notification: Notification,
+                ) {
+                    notification.expire()
+                    LicenseChecker.requestLicense(NOTIFICATION_GROUP)
+                }
+            },
+        ).notify(project)
+}
+
+private const val NOTIFICATION_GROUP = "Ayu Islands"
 private const val MS_PER_HOUR = 3_600_000L
 private const val OFFLINE_GRACE_HOURS = 48L
 private const val OFFLINE_GRACE_MS = OFFLINE_GRACE_HOURS * MS_PER_HOUR

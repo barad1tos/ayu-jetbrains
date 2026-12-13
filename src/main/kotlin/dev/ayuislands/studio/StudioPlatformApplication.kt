@@ -23,7 +23,9 @@ import dev.ayuislands.accent.toolbar.VariantThemeNameResolver
 import dev.ayuislands.font.FontCatalog
 import dev.ayuislands.font.FontInstaller
 import dev.ayuislands.font.FontPreset
+import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.licensing.notifyTrialExpiryWarning
 import dev.ayuislands.onboarding.FreeOnboardingAppearance
 import dev.ayuislands.onboarding.FreeOnboardingChoice
 import dev.ayuislands.onboarding.OnboardingAppearance
@@ -353,6 +355,31 @@ internal class StudioPlatformApplication(
         if (scheduleWhatsNew(project, version, applicationScope)) return
         withContext(Dispatchers.EDT) {
             if (!project.isDisposed) UpdateNotifier.showBalloon(project, version)
+        }
+    }
+
+    suspend fun showTrialExpiryWarning(
+        confirmedEntitlement: LicenseEntitlement,
+        project: Project,
+    ) {
+        if (confirmedEntitlement != LicenseEntitlement.LICENSED || project.isDisposed) return
+        val daysRemaining = LicenseChecker.getTrialDaysRemaining() ?: return
+        currentCoroutineContext().ensureActive()
+        // Once the markers are recorded, delivery belongs to the application.
+        withContext(NonCancellable) {
+            val prepared =
+                studio.submitWhenReady { authority ->
+                    authority.settings.prepareTrialExpiryWarning(daysRemaining, UUID.randomUUID())
+                }
+            if (prepared !is Submission.Admitted) {
+                LOG.warn("Could not confirm the Ayu Islands trial expiry warning: $prepared")
+                return@withContext
+            }
+            if (prepared.result) {
+                withContext(Dispatchers.EDT) {
+                    notifyTrialExpiryWarning(project.takeUnless { it.isDisposed }, daysRemaining)
+                }
+            }
         }
     }
 
