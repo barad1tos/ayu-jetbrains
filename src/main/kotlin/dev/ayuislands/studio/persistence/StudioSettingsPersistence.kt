@@ -68,6 +68,9 @@ internal class StudioSettingsPersistence(
         operation: UUID,
     ): Submission<Boolean> = preferences.prepareTrialExpiryWarning(daysRemaining, operation)
 
+    suspend fun markTrialEndShown(operation: UUID): Submission<StudioDocument> =
+        preferences.markTrialEndShown(operation)
+
     suspend fun markWhatsNewShown(
         version: String,
         operation: UUID,

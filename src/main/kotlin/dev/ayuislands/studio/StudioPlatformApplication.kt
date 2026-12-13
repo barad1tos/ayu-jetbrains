@@ -163,6 +163,7 @@ internal class StudioPlatformApplication(
 ) {
     private val lifecycle = Mutex()
     private var focusWatcher: Job? = null
+    private var trialEndAwaitingSave = false
 
     suspend fun open(
         scope: CoroutineScope,
@@ -378,6 +379,41 @@ internal class StudioPlatformApplication(
             if (prepared.result) {
                 withContext(Dispatchers.EDT) {
                     notifyTrialExpiryWarning(project.takeUnless { it.isDisposed }, daysRemaining)
+                }
+            }
+        }
+    }
+
+    suspend fun showTrialEndNotice(
+        confirmedEntitlement: LicenseEntitlement,
+        project: Project,
+    ) {
+        if (confirmedEntitlement != LicenseEntitlement.UNLICENSED || project.isDisposed) return
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            lifecycle.withLock {
+                val document = studio.readyAuthority()?.document ?: return@withLock
+                val settings =
+                    StudioLegacyProjection.project(document, StudioTarget.Global)?.settings ?: return@withLock
+                if (settings.trialExpiredNotified) {
+                    trialEndAwaitingSave = false
+                    return@withLock
+                }
+                if (!trialEndAwaitingSave) {
+                    trialEndAwaitingSave =
+                        withContext(Dispatchers.EDT) notice@{
+                            if (project.isDisposed) return@notice false
+                            LicenseChecker.notifyTrialExpired(project)
+                            true
+                        }
+                }
+                if (!trialEndAwaitingSave) return@withLock
+
+                val saved = studio.submitWhenReady { it.settings.markTrialEndShown(UUID.randomUUID()) }
+                if (saved is Submission.Admitted) {
+                    trialEndAwaitingSave = false
+                } else {
+                    LOG.warn("Could not confirm the Ayu Islands trial end notice: $saved")
                 }
             }
         }

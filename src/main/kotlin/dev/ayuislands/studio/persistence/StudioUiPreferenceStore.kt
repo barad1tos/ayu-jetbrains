@@ -122,6 +122,9 @@ internal class StudioUiPreferenceStore(
         operation: UUID,
     ): Submission<StudioDocument> = editPreference("lastWhatsNewShownVersion", RawValue.Text(version), operation)
 
+    suspend fun markTrialEndShown(operation: UUID): Submission<StudioDocument> =
+        editPreference("trialExpiredNotified", RawValue.BooleanValue(true), operation)
+
     suspend fun recordSettingsVisit(
         section: StudioSettingsSection?,
         seen: List<String>,
