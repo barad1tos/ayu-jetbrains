@@ -45,6 +45,7 @@ import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.whatsnew.WhatsNewLauncher
 import dev.ayuislands.whatsnew.WhatsNewOrchestrator
 import dev.ayuislands.whatsnew.WhatsNewVirtualFile
+import io.mockk.CapturingSlot
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -73,6 +74,7 @@ import java.util.concurrent.TimeUnit
 import javax.swing.SwingUtilities
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -382,15 +384,77 @@ class OnboardingSchedulingTest {
         }
     }
 
-    private fun recordTrialWarnings(notificationTarget: Project? = target): List<String> {
-        val shown = mutableListOf<String>()
+    @Test
+    fun `Studio trial end acknowledges successful delivery and retries the marker without a second notice`() {
         val title = slot<String>()
+        val notification = trialNotification(title)
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val directory = config.newFolder().toPath()
+                val platform = platformApplication(io, directory)
+                var delivered = 0
+                val accepted =
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                        val before = assertNotNull(ready.document)
+                        platform.showTrialEndNotice(LicenseEntitlement.UNKNOWN, target)
+                        platform.showTrialEndNotice(LicenseEntitlement.LICENSED, target)
+                        every { target.isDisposed } returns true
+                        platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        every { target.isDisposed } returnsMany listOf(false, true)
+                        platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        every { target.isDisposed } answers { isDisposed }
+                        verify(exactly = 0) { notification.notify(target) }
+                        assertEquals(before, ready.document)
+
+                        every { notification.notify(target) } throws IllegalStateException("Notification failed")
+                        assertFailsWith<IllegalStateException> {
+                            platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        }
+                        assertEquals(before, ready.document)
+                        assertFalse(state.trialExpiredNotified)
+
+                        every { notification.notify(target) } answers {
+                            assertTrue(SwingUtilities.isEventDispatchThread())
+                            assertEquals(before, ready.document)
+                            assertEquals("Ayu Islands trial ended", title.captured)
+                            delivered += 1
+                        }
+                        val journal = directory.resolve("ayu-islands/studio/pending.xml")
+                        withContext(io) { Files.createDirectory(journal) }
+                        platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        assertEquals(1, delivered)
+                        assertEquals(before, ready.document)
+
+                        withContext(io) { Files.delete(journal) }
+                        platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        val after = assertNotNull(ready.document)
+                        assertTrialMarkerEdit(before, after, setOf("trialExpiredNotified"))
+                        platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        assertEquals(1, delivered)
+                        assertEquals(after, ready.document)
+                        after
+                    } finally {
+                        platform.studio.close()
+                    }
+                val restarted = platformApplication(io, directory)
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(restarted.studio.start())
+                    assertEquals(accepted, ready.document)
+                    restarted.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                    assertEquals(1, delivered)
+                    assertEquals(accepted, ready.document)
+                    assertFalse(state.trialExpiredNotified)
+                } finally {
+                    restarted.studio.close()
+                }
+            }
+        }
+    }
+
+    private fun trialNotification(title: CapturingSlot<String>): Notification {
         val notification = mockk<Notification>(relaxed = true)
         every { notification.addAction(any()) } returns notification
-        every { notification.notify(notificationTarget) } answers {
-            assertTrue(SwingUtilities.isEventDispatchThread())
-            shown += title.captured
-        }
         val group = mockk<NotificationGroup>()
         every {
             group.createNotification(capture(title), any<String>(), NotificationType.INFORMATION)
@@ -399,6 +463,17 @@ class OnboardingSchedulingTest {
         every { groups.getNotificationGroup("Ayu Islands") } returns group
         mockkStatic(NotificationGroupManager::class)
         every { NotificationGroupManager.getInstance() } returns groups
+        return notification
+    }
+
+    private fun recordTrialWarnings(notificationTarget: Project? = target): List<String> {
+        val shown = mutableListOf<String>()
+        val title = slot<String>()
+        val notification = trialNotification(title)
+        every { notification.notify(notificationTarget) } answers {
+            assertTrue(SwingUtilities.isEventDispatchThread())
+            shown += title.captured
+        }
         return shown
     }
 
