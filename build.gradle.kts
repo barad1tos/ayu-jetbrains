@@ -14,7 +14,7 @@ buildscript {
 plugins {
     // 2.18.1 breaks the verifyPlugin compatibility matrix; keep in sync with Dependabot.
     id("org.jetbrains.intellij.platform") version "2.20.1"
-    kotlin("jvm") version "2.4.21"
+    kotlin("jvm") version "2.5.0"
     id("org.jetbrains.kotlinx.kover") version "0.9.11"
     id("org.jlleitschuh.gradle.ktlint") version "15.0.0"
     id("io.gitlab.arturbosch.detekt") version "1.23.8"
