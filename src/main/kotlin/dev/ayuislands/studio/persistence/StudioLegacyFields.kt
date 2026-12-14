@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.persistence
 
+import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.mappings.AccentMappingsState
 import dev.ayuislands.studio.model.FieldOrigin
@@ -17,6 +18,15 @@ import kotlin.reflect.KProperty1
 
 /** Typed reads of the original beans; the field catalog owns types and the beans own defaults. */
 internal object StudioLegacyFields {
+    /** Derives first-license defaults from the same recipes using an isolated bean. */
+    val proStartupValues: Map<String, RawValue> by lazy {
+        val state = AyuIslandsState()
+        val baseline = settingsValues(state)
+        LicenseChecker.seedFirstProGlow(state)
+        LicenseChecker.seedProWorkspace(state)
+        settingsValues(state).filter { (name, value) -> value != baseline.getValue(name) }
+    }
+
     /** [origins] comes from the source XML. Use an empty map for beans created without a file. */
     fun capture(
         settings: AyuIslandsState,

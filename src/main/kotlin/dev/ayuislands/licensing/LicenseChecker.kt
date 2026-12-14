@@ -23,6 +23,7 @@ import dev.ayuislands.reapply.ReapplyStep
 import dev.ayuislands.reapply.ThemeReapplication
 import dev.ayuislands.rotation.AccentRotationService
 import dev.ayuislands.settings.AyuIslandsSettings
+import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.PanelWidthMode
 import org.jetbrains.annotations.VisibleForTesting
 import java.time.LocalDate
@@ -279,6 +280,23 @@ object LicenseChecker {
             state.proDefaultsApplied = true
             return
         }
+        seedFirstProGlow(state)
+        state.everBeenPro = true
+        state.proDefaultsApplied = true
+    }
+
+    /**
+     * Apply workspace defaults (auto-fit, hide path/VCS).
+     * Callers must guard with the workspaceDefaultsApplied flag.
+     */
+    fun applyWorkspaceDefaults() {
+        val state = AyuIslandsSettings.getInstance().state
+        seedProWorkspace(state)
+        state.workspaceDefaultsApplied = true
+    }
+
+    /** Seeds the legacy first-activation values on the supplied state only. */
+    internal fun seedFirstProGlow(state: AyuIslandsState) {
         state.glowEnabled = true
         state.glowStyle = GlowStyle.SHARP_NEON.name
         state.glowPreset = GlowPreset.CUSTOM.name
@@ -293,22 +311,14 @@ object LicenseChecker {
         state.glowGit = true
         state.glowServices = true
         state.glowFocusRing = true
-        state.everBeenPro = true
-        state.proDefaultsApplied = true
     }
 
-    /**
-     * Apply workspace defaults (auto-fit, hide path/VCS).
-     * Callers must guard with the workspaceDefaultsApplied flag.
-     */
-    fun applyWorkspaceDefaults() {
-        val state = AyuIslandsSettings.getInstance().state
+    internal fun seedProWorkspace(state: AyuIslandsState) {
         state.projectPanelWidthMode = PanelWidthMode.AUTO_FIT.name
         state.commitPanelWidthMode = PanelWidthMode.AUTO_FIT.name
         state.gitPanelWidthMode = PanelWidthMode.AUTO_FIT.name
         state.hideProjectRootPath = true
         state.hideProjectViewHScrollbar = true
-        state.workspaceDefaultsApplied = true
     }
 
     /** Apply the free runtime presentation without changing saved premium preferences. */
