@@ -503,15 +503,20 @@ class OnboardingSchedulingTest {
                         )
                     assertEquals(
                         Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED),
-                        platform.applyLicensedStartupDefaults { startup.copy(rawLicense = null) },
+                        platform.refreshEntitlement(initializeLicensedStartup = true) {
+                            startup.copy(rawLicense = null)
+                        },
                     )
                     withContext(io) { Files.createDirectory(journal) }
-                    assertFalse(platform.applyLicensedStartupDefaults { startup } is Submission.Admitted)
+                    val rejected = platform.refreshEntitlement(initializeLicensedStartup = true) { startup }
+                    assertFalse(rejected is Submission.Admitted)
                     platform.showTrialEndNotice(target) { LicenseEntitlement.UNLICENSED }
                     verify(exactly = 1) { notification.notify(target) }
                     withContext(io) { Files.delete(journal) }
 
-                    assertIs<Submission.Admitted<*>>(platform.applyLicensedStartupDefaults { startup })
+                    assertIs<Submission.Admitted<*>>(
+                        platform.refreshEntitlement(initializeLicensedStartup = true) { startup },
+                    )
                     assertIs<Submission.Admitted<StudioDocument>>(ready.entitlement.record(false, 200_000_000))
                     platform.showTrialEndNotice(target) { LicenseEntitlement.UNLICENSED }
                     verify(exactly = 2) { notification.notify(target) }
@@ -520,7 +525,9 @@ class OnboardingSchedulingTest {
                     assertIs<Submission.Admitted<StudioDocument>>(
                         ready.entitlement.record(true, laterRenewal.observedAtMs),
                     )
-                    assertIs<Submission.Admitted<*>>(platform.applyLicensedStartupDefaults { laterRenewal })
+                    assertIs<Submission.Admitted<*>>(
+                        platform.refreshEntitlement(initializeLicensedStartup = true) { laterRenewal },
+                    )
                     val accepted = assertNotNull(ready.document)
                     val settings = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global)).settings
                     assertFalse(settings.trialExpiredNotified)

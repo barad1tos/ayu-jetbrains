@@ -304,7 +304,10 @@ internal class StudioPlatformApplication(
         if (project.isDisposed) return false
 
         if (confirmedEntitlement == LicenseEntitlement.LICENSED) {
-            val applied = applyLicensedStartupDefaults { if (project.isDisposed) null else observe() }
+            val applied =
+                refreshEntitlement(initializeLicensedStartup = true) {
+                    if (project.isDisposed) null else observe()
+                }
             if (!applied.isAccepted()) {
                 LOG.warn("Could not confirm Ayu Islands licensed startup (${applied.javaClass.simpleName})")
                 return false
@@ -466,19 +469,22 @@ internal class StudioPlatformApplication(
         }
     }
 
-    /** Runs the licensed startup request through the retained entitlement transaction. */
-    suspend fun applyLicensedStartupDefaults(observe: () -> StudioEntitlementObservation?): Submission<ApplyExecution> =
+    /** Reconciles live entitlement. Only licensed startup opts into initializing defaults. */
+    suspend fun refreshEntitlement(
+        initializeLicensedStartup: Boolean = false,
+        observe: () -> StudioEntitlementObservation?,
+    ): Submission<ApplyExecution> =
         lifecycle.withLock {
             withContext(NonCancellable) {
                 val result =
                     studio.submitWhenReady { authority ->
                         authority.coordinator.submitEntitlement(
                             UUID.randomUUID(),
-                            initializeLicensedStartup = true,
+                            initializeLicensedStartup = initializeLicensedStartup,
                             observe = observe,
                         )
                     }
-                if (result.isAccepted()) trialEndAwaitingSave = false
+                if (initializeLicensedStartup && result.isAccepted()) trialEndAwaitingSave = false
                 result
             }
         }

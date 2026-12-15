@@ -32,6 +32,7 @@ import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioBootstrapResult
 import dev.ayuislands.studio.StudioPlatformAccent
+import dev.ayuislands.studio.StudioPlatformApplication
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.fields.confirmedEntitlement
@@ -230,6 +231,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                         <option name="externalThemeEnhancementsEnabled" value="true" />
                         <option name="externalThemeGlowEnabled" value="true" />
                         <option name="lastConfirmedEntitlement" value="${confirmed.name}" />
+                        <option name="premiumOnboardingShown" value="true" />
+                        <option name="trialExpiredNotified" value="true" />
                       </component>
                     </application>
                     """.trimIndent(),
@@ -242,15 +245,16 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     var mounted: GlowGlassPane? = null
                     val entitlement = AtomicReference(if (startupLoss) LicenseEntitlement.UNKNOWN else confirmed)
                     val hiddenDuringApply = AtomicBoolean()
-                    val openApplication =
-                        glowApplicationFactory(
+                    val openPlatform =
+                        glowPlatformFactory(
                             StudioPlatformStorage(io, config),
                             scenario,
                             entitlement,
                             { mounted },
                             hiddenDuringApply,
                         )
-                    val application = openApplication(null)
+                    val platform = openPlatform(null)
+                    val application = platform.studio
                     try {
                         mounted = if (startupLoss) withContext(Dispatchers.EDT) { mountLicensedPane(manager) } else null
                         val ready = assertIs<StudioApplicationState.Ready>(application.start())
@@ -267,7 +271,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                             return@use
                         }
                         if (scenario == Scenario.RESTART_CONFIRMED_LOSS) {
-                            verifyInterruptedLoss(ready, application, { openApplication(null) }, manager)
+                            verifyInterruptedLoss(platform, { openPlatform(null) }, manager)
                             return@use
                         }
                         val pane = withContext(Dispatchers.EDT) { mountPane(settings, manager) }
@@ -275,10 +279,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                         if (scenario.restartsRotation) {
                             val saved = prepareRotationRestart(ready, document, scenario)
                             application.close()
-                            verifyRotationRestart(openApplication, saved, manager, pane, scenario)
+                            verifyRotationRestart(openPlatform, saved, manager, pane, scenario)
                             return@use
                         }
-                        verifyLiveApply(scenario, selected, ready, pane, entitlement)
+                        verifyLiveApply(scenario, selected, platform, pane, entitlement)
                         if (scenario == Scenario.ACCEPT || selected != null) {
                             val sharedRollback = hiddenDuringApply.takeIf { selected != null }
                             verifyExternalGlowDisable(ready, manager, pane, sharedRollback, selected)
@@ -292,7 +296,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                             assertEquals(StudioTarget.Global, rotation.owner.target)
                             verifySharedGlowReachesPeer(saved, selected.target, io)
                             application.close()
-                            verifyProjectRestart({ openApplication(null) }, selected, saved, manager)
+                            verifyProjectRestart({ openPlatform(null).studio }, selected, saved, manager)
                         }
                     } finally {
                         try {
@@ -317,13 +321,13 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             }
         }
 
-    private fun glowApplicationFactory(
+    private fun glowPlatformFactory(
         storage: StudioPlatformStorage,
         scenario: Scenario,
         entitlement: AtomicReference<LicenseEntitlement>,
         pane: () -> GlowGlassPane?,
         hiddenDuringApply: AtomicBoolean,
-    ): (StudioRotationBindings?) -> StudioApplication {
+    ): (StudioRotationBindings?) -> StudioPlatformApplication {
         var interruptedShared = false
         val leases =
             StudioApplyLeases(
@@ -352,21 +356,22 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 entitlement::get,
                 leases,
                 rotationBindings,
-            ).studio
+            )
         }
     }
 
     private suspend fun verifyLiveApply(
         scenario: Scenario,
         selected: TargetObservation?,
-        ready: StudioApplicationState.Ready,
+        platform: StudioPlatformApplication,
         pane: GlowGlassPane,
         entitlement: AtomicReference<LicenseEntitlement>,
     ) {
+        val ready = checkNotNull(platform.studio.readyAuthority())
         val manager = withContext(Dispatchers.EDT) { GlowOverlayManager.getInstance(project) }
         val document = checkNotNull(ready.document)
         if (scenario == Scenario.CONFIRMED_LOSS) {
-            verifyConfirmedLoss(ready, manager, pane)
+            verifyConfirmedLoss(platform, manager, pane)
             return
         }
         if (scenario == Scenario.ROTATION_LICENSE_LOSS) {
@@ -684,7 +689,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
     }
 
     private suspend fun verifyRotationRestart(
-        openApplication: (StudioRotationBindings?) -> StudioApplication,
+        openPlatform: (StudioRotationBindings?) -> StudioPlatformApplication,
         before: StudioDocument,
         manager: GlowOverlayManager,
         pane: GlowGlassPane,
@@ -703,7 +708,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 ) = super.schedule(command, delay, unit).also { nextWake.complete(it) }
             }
         val restarted =
-            openApplication(
+            openPlatform(
                 StudioRotationBindings(
                     scope = this,
                     clock = rotationClock(before, scenario),
@@ -711,13 +716,13 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     readContext = startupReadback::get,
                     reportFault = { nextWake.completeExceptionally(AssertionError(it)) },
                 ),
-            )
+            ).studio
         try {
             val ready = assertIs<StudioApplicationState.Ready>(restarted.start())
             if (scenario == Scenario.ROTATION_APPLY) {
                 val saved = verifyRotationApply(ready, nextWake)
                 restarted.close()
-                val reopened = openApplication(null)
+                val reopened = openPlatform(null).studio
                 try {
                     val restored = assertIs<StudioApplicationState.Ready>(reopened.start())
                     assertEquals(saved, restored.document)
@@ -1063,36 +1068,59 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
     }
 
     private suspend fun verifyConfirmedLoss(
-        ready: StudioApplicationState.Ready,
+        platform: StudioPlatformApplication,
         manager: GlowOverlayManager,
         pane: GlowGlassPane,
     ) {
-        val execution = submitConfirmedLoss(ready)
+        val before = checkNotNull(platform.studio.confirmedDocument())
+        val loss = unlicensedObservation()
+        assertEquals(Submission.NoChanges, platform.refreshEntitlement { loss.copy(rawLicense = null) })
+        assertEquals(before, platform.studio.confirmedDocument())
+
+        val execution = assertIs<Submission.Admitted<ApplyExecution>>(platform.refreshEntitlement { loss }).result
         val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
         assertEquals(LicenseEntitlement.UNLICENSED, accepted.document.runtime.confirmedEntitlement())
+        assertEquals(before.currents, accepted.document.currents)
+        assertEquals(before.shared, accepted.document.shared)
         withContext(Dispatchers.EDT) {
             assertFalse(checkNotNull(manager.acceptedGlowSource()).isLicensed())
             assertNull(pane.parent)
         }
+
+        val renewal = loss.copy(rawLicense = true, observedAtMs = loss.observedAtMs + 1)
+        val refreshed = assertIs<Submission.Admitted<ApplyExecution>>(platform.refreshEntitlement { renewal }).result
+        val restored = assertIs<ApplySettlement.Accepted>(refreshed.settlement, refreshed.failure.toString()).document
+        val settings = checkNotNull(StudioLegacyProjection.project(restored, StudioTarget.Global)).settings
+        assertEquals(LicenseEntitlement.LICENSED, restored.runtime.confirmedEntitlement())
+        assertEquals(before.currents, restored.currents)
+        assertEquals(before.shared, restored.shared)
+        assertFalse(settings.premiumOnboardingShown)
+        assertFalse(settings.proDefaultsApplied)
+        assertTrue(settings.trialExpiredNotified)
+        withContext(Dispatchers.EDT) {
+            val glow = checkNotNull(manager.acceptedGlowSource())
+            assertTrue(glow.isLicensed())
+            assertTrue(glow.settings.enabled)
+        }
     }
 
     private suspend fun verifyInterruptedLoss(
-        ready: StudioApplicationState.Ready,
-        application: StudioApplication,
-        reopen: () -> StudioApplication,
+        platform: StudioPlatformApplication,
+        reopen: () -> StudioPlatformApplication,
         manager: GlowOverlayManager,
     ) {
         val unsupported =
             EffectOwner.entries.filter { it != EffectOwner.GLOW }.map {
                 EffectLimitation(it, LimitationReason.UNSUPPORTED_PLATFORM)
             }
-        val execution = submitConfirmedLoss(ready, StudioList(unsupported))
+        val loss = unlicensedObservation(StudioList(unsupported))
+        val execution = assertIs<Submission.Admitted<ApplyExecution>>(platform.refreshEntitlement { loss }).result
         val pending = assertIs<ApplySettlement.AcceptedCleanupPending>(execution.settlement)
         assertIs<SettlementProblem.Release>(pending.problem)
         assertEquals(LicenseEntitlement.UNLICENSED, pending.document.runtime.confirmedEntitlement())
-        application.close()
+        platform.studio.close()
 
-        val restarted = reopen()
+        val restarted = reopen().studio
         try {
             val state = assertIs<StudioApplicationState.Ready>(restarted.start())
             val saved = checkNotNull(state.document)
@@ -1107,21 +1135,16 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         }
     }
 
-    private suspend fun submitConfirmedLoss(
-        ready: StudioApplicationState.Ready,
+    private fun unlicensedObservation(
         limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
-    ): ApplyExecution {
-        val loss =
-            StudioEntitlementObservation(
-                TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE),
-                capabilityRevision = 0,
-                rawLicense = false,
-                observedAtMs = 200_000_000,
-                limitations = limitations,
-            )
-        val result = ready.coordinator.submitEntitlement(UUID.randomUUID()) { loss }
-        return assertIs<Submission.Admitted<ApplyExecution>>(result).result
-    }
+    ): StudioEntitlementObservation =
+        StudioEntitlementObservation(
+            TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE),
+            capabilityRevision = 0,
+            rawLicense = false,
+            observedAtMs = 200_000_000,
+            limitations = limitations,
+        )
 
     private suspend fun verifyExternalGlowDisable(
         ready: StudioApplicationState.Ready,
