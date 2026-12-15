@@ -970,6 +970,13 @@ class OnboardingSchedulingTest {
                             observation.copy(rawLicense = null)
                         },
                     )
+                    every { target.isDisposed } returnsMany listOf(false, false, true)
+                    assertFalse(
+                        platform.runStartupEntitlement(LicenseEntitlement.LICENSED, target, 0, scope) {
+                            error("Startup must not read the license for a disposed project")
+                        },
+                    )
+                    every { target.isDisposed } answers { isDisposed }
                     drain()
                     assertEquals(before, ready.document)
                     assertTrue(openedFiles.isEmpty())
@@ -991,6 +998,17 @@ class OnboardingSchedulingTest {
                     )
                     assertEquals(accepted, ready.document)
                     verify(exactly = 0) { notification.notify(target) }
+
+                    assertTrue(
+                        platform.runStartupEntitlement(LicenseEntitlement.LICENSED, target, 0, scope) { observation },
+                    )
+                    assertEquals(accepted, ready.document)
+                    drain()
+                    assertIs<OnboardingVirtualFile>(openedFiles.single())
+                    val afterWizard = assertNotNull(ready.document)
+                    val afterWizardSettings =
+                        assertNotNull(StudioLegacyProjection.project(afterWizard, StudioTarget.Global)).settings
+                    assertTrue(afterWizardSettings.premiumOnboardingShown)
                 } finally {
                     platform.studio.close()
                 }
