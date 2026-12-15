@@ -362,6 +362,37 @@ class StudioAppearanceStoreTest {
     }
 
     @Test
+    fun `a retry can never replace a different operation or an accepted migration`() {
+        val candidate = document()
+        val retry = candidate.copy(header = candidate.header.copy(transactionId = "retry"))
+        open().use { store ->
+            val token = prepareFirst(store, candidate)
+            val pending = assertIs<StoreLoad.Recovering>(store.load())
+            val metadata = recovery().copy(purpose = RecoveryPurpose.Metadata)
+
+            assertEquals(
+                PrepareResult.Rejected(StoreIssue.INVALID_CANDIDATE),
+                store.prepare(-1, retry, metadata, retry = token),
+            )
+            assertEquals(
+                PrepareResult.Rejected(StoreIssue.INVALID_CANDIDATE),
+                store.prepare(0, retry, recovery(), retry = token),
+            )
+            val foreign = token.copy(transactionId = "other")
+            assertEquals(PrepareResult.Rejected(StoreIssue.BUSY), store.prepare(-1, retry, recovery(), retry = foreign))
+            assertEquals(pending, store.load())
+            assertNull(store.confirmedDocument)
+
+            assertEquals(CommitResult.Committed(candidate), store.commit(token, candidate.runtime))
+            assertEquals(PrepareResult.Rejected(StoreIssue.STALE), store.prepare(-1, retry, recovery(), retry = token))
+            assertEquals(candidate, assertIs<StoreLoad.Recovering>(store.load()).document)
+            assertEquals(JournalResult.Acknowledged, store.finishAccepted(token))
+            assertEquals(PrepareResult.Rejected(StoreIssue.BUSY), store.prepare(-1, retry, recovery(), retry = token))
+            assertEquals(StoreLoad.Ready(candidate), store.load())
+        }
+    }
+
+    @Test
     fun `a stale or competing writer cannot replace accepted settings`() {
         val candidate = document()
         open().use { owner ->
