@@ -102,9 +102,11 @@ private val LOG = logger<StudioPlatformApplication>()
 
 internal fun createStudioPlatformApplication(
     storage: StudioPlatformStorage,
-    observeEffects: suspend (ApplyRequest, StudioDocument) -> EffectObservation,
+    observeEffects: suspend (ApplyRequest, StudioDocument) -> EffectObservation = { _, _ ->
+        EffectObservation(capabilityRevision = 0)
+    },
     observeEntitlement: () -> LicenseEntitlement,
-    applyLeases: StudioApplyLeases,
+    applyLeases: StudioApplyLeases? = null,
     rotationBindings: StudioRotationBindings? = null,
 ): StudioPlatformApplication {
     val ioDispatcher = storage.ioDispatcher
@@ -138,7 +140,7 @@ internal fun createStudioPlatformApplication(
                     focusedProject = targets::focusedTarget,
                 ),
             applyLeases =
-                applyLeases
+                (applyLeases ?: targets.createApplyLeases())
                     .withSystemAppearance(
                         nativeContext = { Dispatchers.EDT },
                         observeAppearance = { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } },

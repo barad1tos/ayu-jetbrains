@@ -81,7 +81,7 @@ internal class StudioPlatformTargets(
         }
     }
 
-    @RequiresEdt
+    /** Reads the captured project generation and open-project membership without consulting focus. */
     fun matchesLifetime(
         project: Project,
         generation: Long,

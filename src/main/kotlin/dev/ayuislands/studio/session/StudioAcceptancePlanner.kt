@@ -64,6 +64,10 @@ internal object StudioAcceptancePlanner {
                 .copy(effectiveContinuation = continuation)
         val revision = ready.lease.documentRevision + 1
         val appliesAppearance = StudioAcceptanceMerge.hasAppearanceIntent(ready.candidate.draft)
+        val hasSharedEdits =
+            request.session.work.shared
+                .isNotEmpty()
+        val requiresActiveTarget = ready.route.owners.isNotEmpty() || hasSharedEdits
         val sessions =
             candidate.sessions.map { record ->
                 if (record.id != request.session.id) return@map record
@@ -109,6 +113,7 @@ internal object StudioAcceptancePlanner {
             lease = ready.lease,
             rotation = rotation,
             trigger = AcceptanceTrigger.USER_APPLY,
+            requiresActiveTarget = requiresActiveTarget,
         )
     }
 

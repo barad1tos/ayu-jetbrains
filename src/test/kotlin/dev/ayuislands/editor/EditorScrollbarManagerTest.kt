@@ -1289,6 +1289,7 @@ class EditorScrollbarManagerTest {
     ): StudioApplyCoordinator {
         val upstream = mockk<StudioApplyLease>(relaxUnitFun = true)
         coEvery { upstream.qualifies() } returns true
+        every { upstream.qualifiesPublication() } returns true
         coEvery { upstream.capture(any()) } returns null
         coEvery { upstream.settledRuntime(any()) } answers { firstArg<StudioDocument>().runtime }
         val leases =

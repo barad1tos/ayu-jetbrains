@@ -541,7 +541,7 @@ internal class StudioApplyCoordinator(
             var targetChanged = false
             val committed =
                 store.commit(token, runtime) { replace ->
-                    targetChanged = (lease as? QualifiedApplyLease)?.qualifyTarget?.invoke() == false
+                    targetChanged = !lease.qualifiesPublication()
                     !targetChanged && transaction.isActive && publishImmediately(replace)
                 }
             transaction.ensureActive()
@@ -763,9 +763,11 @@ internal class StudioApplyCoordinator(
 
 private class QualifiedApplyLease(
     private val native: StudioApplyLease,
-    val qualifyTarget: () -> Boolean,
+    private val qualifyTarget: () -> Boolean,
 ) : StudioApplyLease by native {
     override suspend fun qualifies(): Boolean = native.qualifies() && qualifyTarget()
+
+    override fun qualifiesPublication(): Boolean = native.qualifiesPublication() && qualifyTarget()
 }
 
 private suspend fun StudioOwnerJournal.applyQualified(
@@ -859,6 +861,9 @@ internal interface StudioRecoveryLease {
 /** A returned lease is retained even if it has already lost qualification. */
 internal interface StudioApplyLease {
     suspend fun qualifies(): Boolean
+
+    /** Rechecks previously captured evidence directly before the atomic state replacement. */
+    fun qualifiesPublication(): Boolean = true
 
     suspend fun capture(owner: EffectOwner): StudioOwnerOperation?
 

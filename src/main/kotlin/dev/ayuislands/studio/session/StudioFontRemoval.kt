@@ -28,5 +28,6 @@ internal fun planFontRemoval(
         lease = AcceptanceLease(document.header.revision, targetGeneration = 0, capabilityRevision = 0),
         rotation = null,
         trigger = AcceptanceTrigger.FONT_REMOVAL,
+        requiresActiveTarget = false,
     )
 }
