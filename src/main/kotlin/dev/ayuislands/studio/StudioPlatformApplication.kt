@@ -37,6 +37,7 @@ import dev.ayuislands.settings.SettingsOpenContextSource
 import dev.ayuislands.settings.StartupVersionChange
 import dev.ayuislands.settings.resolvePluginVersion
 import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.fields.resolveEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
@@ -49,6 +50,7 @@ import dev.ayuislands.studio.model.StudioApplyCommand
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioOnboardingChoice
+import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
@@ -307,8 +309,14 @@ internal class StudioPlatformApplication(
                 LOG.warn("Could not confirm Ayu Islands licensed startup (${applied.javaClass.simpleName})")
                 return false
             }
-        } else if (!showTrialEndNotice(confirmedEntitlement, project)) {
-            return false
+        } else {
+            val acknowledged =
+                showTrialEndNotice(project) { runtime ->
+                    observe()?.let { latest ->
+                        runtime.resolveEntitlement(latest.rawLicense, latest.observedAtMs).entitlement
+                    } ?: LicenseEntitlement.UNKNOWN
+                }
+            if (!acknowledged) return false
         }
         scheduleOnboardingWizard(wizard, project, delayMs, applicationScope)
         showTrialExpiryWarning(confirmedEntitlement, project)
@@ -417,29 +425,34 @@ internal class StudioPlatformApplication(
     }
 
     suspend fun showTrialEndNotice(
-        confirmedEntitlement: LicenseEntitlement,
         project: Project,
+        observeEntitlement: (StudioRuntimeState) -> LicenseEntitlement,
     ): Boolean {
-        if (confirmedEntitlement != LicenseEntitlement.UNLICENSED || project.isDisposed) return false
+        if (project.isDisposed) return false
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
             lifecycle.withLock {
                 val document = studio.readyAuthority()?.document ?: return@withLock false
                 val settings =
                     StudioLegacyProjection.project(document, StudioTarget.Global)?.settings ?: return@withLock false
+                val eligible =
+                    withContext(Dispatchers.EDT) notice@{
+                        if (project.isDisposed ||
+                            observeEntitlement(document.runtime) != LicenseEntitlement.UNLICENSED
+                        ) {
+                            return@notice false
+                        }
+                        if (!settings.trialExpiredNotified && !trialEndAwaitingSave) {
+                            LicenseChecker.notifyTrialExpired(project)
+                            trialEndAwaitingSave = true
+                        }
+                        true
+                    }
+                if (!eligible) return@withLock false
                 if (settings.trialExpiredNotified) {
                     trialEndAwaitingSave = false
                     return@withLock true
                 }
-                if (!trialEndAwaitingSave) {
-                    trialEndAwaitingSave =
-                        withContext(Dispatchers.EDT) notice@{
-                            if (project.isDisposed) return@notice false
-                            LicenseChecker.notifyTrialExpired(project)
-                            true
-                        }
-                }
-                if (!trialEndAwaitingSave) return@withLock false
 
                 val saved = studio.submitWhenReady { it.settings.markTrialEndShown(UUID.randomUUID()) }
                 if (saved is Submission.Admitted) {
