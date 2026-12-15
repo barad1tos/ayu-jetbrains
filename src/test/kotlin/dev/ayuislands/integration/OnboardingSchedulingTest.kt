@@ -459,7 +459,7 @@ class OnboardingSchedulingTest {
     }
 
     @Test
-    fun `accepted licensed startup retires an undurable trial end acknowledgement`() {
+    fun `accepted live renewal retires an undurable trial end acknowledgement`() {
         val notification = trialNotification(slot())
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
             runBlocking {
@@ -503,15 +503,18 @@ class OnboardingSchedulingTest {
                         )
                     assertEquals(
                         Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED),
-                        platform.applyLicensedStartupDefaults { startup.copy(rawLicense = null) },
+                        platform.refreshEntitlement(initializeLicensedStartup = true) {
+                            startup.copy(rawLicense = null)
+                        },
                     )
                     withContext(io) { Files.createDirectory(journal) }
-                    assertFalse(platform.applyLicensedStartupDefaults { startup } is Submission.Admitted)
+                    val rejected = platform.refreshEntitlement(initializeLicensedStartup = true) { startup }
+                    assertFalse(rejected is Submission.Admitted)
                     platform.showTrialEndNotice(target) { LicenseEntitlement.UNLICENSED }
                     verify(exactly = 1) { notification.notify(target) }
                     withContext(io) { Files.delete(journal) }
 
-                    assertIs<Submission.Admitted<*>>(platform.applyLicensedStartupDefaults { startup })
+                    assertIs<Submission.Admitted<*>>(platform.refreshEntitlement { startup.copy(observedAtMs = 201) })
                     assertIs<Submission.Admitted<StudioDocument>>(ready.entitlement.record(false, 200_000_000))
                     platform.showTrialEndNotice(target) { LicenseEntitlement.UNLICENSED }
                     verify(exactly = 2) { notification.notify(target) }
@@ -520,7 +523,9 @@ class OnboardingSchedulingTest {
                     assertIs<Submission.Admitted<StudioDocument>>(
                         ready.entitlement.record(true, laterRenewal.observedAtMs),
                     )
-                    assertIs<Submission.Admitted<*>>(platform.applyLicensedStartupDefaults { laterRenewal })
+                    assertIs<Submission.Admitted<*>>(
+                        platform.refreshEntitlement(initializeLicensedStartup = true) { laterRenewal },
+                    )
                     val accepted = assertNotNull(ready.document)
                     val settings = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global)).settings
                     assertFalse(settings.trialExpiredNotified)
@@ -965,6 +970,13 @@ class OnboardingSchedulingTest {
                             observation.copy(rawLicense = null)
                         },
                     )
+                    every { target.isDisposed } returnsMany listOf(false, false, true)
+                    assertFalse(
+                        platform.runStartupEntitlement(LicenseEntitlement.LICENSED, target, 0, scope) {
+                            error("Startup must not read the license for a disposed project")
+                        },
+                    )
+                    every { target.isDisposed } answers { isDisposed }
                     drain()
                     assertEquals(before, ready.document)
                     assertTrue(openedFiles.isEmpty())
@@ -986,6 +998,17 @@ class OnboardingSchedulingTest {
                     )
                     assertEquals(accepted, ready.document)
                     verify(exactly = 0) { notification.notify(target) }
+
+                    assertTrue(
+                        platform.runStartupEntitlement(LicenseEntitlement.LICENSED, target, 0, scope) { observation },
+                    )
+                    assertEquals(accepted, ready.document)
+                    drain()
+                    assertIs<OnboardingVirtualFile>(openedFiles.single())
+                    val afterWizard = assertNotNull(ready.document)
+                    val afterWizardSettings =
+                        assertNotNull(StudioLegacyProjection.project(afterWizard, StudioTarget.Global)).settings
+                    assertTrue(afterWizardSettings.premiumOnboardingShown)
                 } finally {
                     platform.studio.close()
                 }
