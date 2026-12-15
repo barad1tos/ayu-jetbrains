@@ -47,7 +47,7 @@ internal class StudioConflictDialog(
     private val selections = MutableList(rows.size) { ConflictChoice.KEEP_LATEST }
     private val keepLatest = JRadioButton("Keep latest")
     private val useMine = JRadioButton("Use my change")
-    private val latestValue = valueArea("Latest saved value")
+    private val latestValue = valueArea("Latest value")
     private val draftValue = valueArea("Your draft value")
     val content: JComponent = reviewPanel()
 

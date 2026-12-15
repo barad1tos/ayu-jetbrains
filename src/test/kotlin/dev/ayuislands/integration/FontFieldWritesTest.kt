@@ -61,10 +61,12 @@ import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
+import dev.ayuislands.studio.model.ConflictChoice
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.EffectObservation
@@ -75,6 +77,7 @@ import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.FontAvailability
 import dev.ayuislands.studio.model.FontObservation
+import dev.ayuislands.studio.model.NativeResolution
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.SourcePresence
@@ -128,6 +131,7 @@ import dev.ayuislands.studio.session.StudioFontInheritanceRelease
 import dev.ayuislands.studio.session.StudioFontModeChange
 import dev.ayuislands.studio.session.StudioFontOwner
 import dev.ayuislands.studio.session.StudioFontOwnership
+import dev.ayuislands.studio.session.StudioFontProjection
 import dev.ayuislands.studio.session.StudioFontRecovery
 import dev.ayuislands.studio.session.StudioFontSchemeEnrollment
 import dev.ayuislands.studio.session.StudioFontSchemeTarget
@@ -140,6 +144,7 @@ import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowMembershipReceiptId
+import dev.ayuislands.studio.session.observeStudioFontConflicts
 import dev.ayuislands.studio.session.observeStudioProcess
 import dev.ayuislands.studio.session.onboardingRequest
 import dev.ayuislands.studio.session.planFocusHandoff
@@ -150,6 +155,8 @@ import dev.ayuislands.studio.session.withGlow
 import dev.ayuislands.studio.ui.StudioFontAction
 import dev.ayuislands.studio.ui.StudioFontAvailability
 import dev.ayuislands.studio.ui.StudioFontOperation
+import dev.ayuislands.studio.ui.StudioReviewDialogs
+import dev.ayuislands.studio.ui.submitWithReview
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -179,7 +186,9 @@ import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import javax.swing.JPanel
 import javax.swing.SwingUtilities
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -204,6 +213,49 @@ class FontFieldWritesTest {
 
     @Test
     fun platformApplyRefreshesRestoredEditorFont() = verifyPlatformFontApply(shouldCommit = false)
+
+    @Test
+    fun platformFontReviewKeepsTheLatestEditorFont() = verifyManagedFontReview(ConflictChoice.KEEP_LATEST)
+
+    @Test
+    fun platformFontReviewAppliesTheExplicitEditorChoice() = verifyManagedFontReview(ConflictChoice.USE_MINE)
+
+    @Test
+    fun platformFontReviewReopensWhenTheConsoleFontChanges() =
+        verifyManagedFontReview(ConflictChoice.USE_MINE, FontSurface.CONSOLE, listOf(23.5f, 24.5f))
+
+    @Test
+    fun studioApplyRejectsAFontChangeAfterReviewWasAccepted() =
+        runBlocking {
+            val scheme = studioScheme()
+            val first = applyStudioPreset(scheme, catalogTestDocument(), applyToConsole = false)
+            val managed = assertIs<ApplySettlement.Accepted>(first.settlement).document
+            val editor = FontSurface.EDITOR
+            withContext(fontEdt) { editor.setManualFontSize(scheme, 23.5f) }
+            val request = studioPresetRequest(managed, applyToConsole = false, fontSize = 20f)
+            val laterSize = 24.5f
+            val result =
+                submitStudioPreset(
+                    managed,
+                    request,
+                    observeActive = { scheme },
+                    observeSchemes = { FontSchemeCensus(arrayOf(scheme)) },
+                    review =
+                        NativeFontTestReview(ConflictChoice.USE_MINE) { plan ->
+                            assertEquals(ConflictChoice.USE_MINE, plan.native.single().choice)
+                            withContext(fontEdt) { editor.setManualFontSize(scheme, laterSize) }
+                        },
+                )
+            assertIs<ApplySettlement.NotAccepted>(result.settlement)
+            val failure = assertIs<ApplyFailure.Native>(result.failure)
+            assertEquals("The native Font preferences changed after preflight", failure.cause.message)
+            withContext(fontEdt) { assertEquals(laterSize, editor.read(scheme).templateSize) }
+            StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
+                val saved = assertIs<StoreLoad.Ready>(store.load()).document
+                assertEquals(managed.currents, saved.currents)
+                assertEquals(request.session, saved.sessions.single { it.id == request.session.id })
+            }
+        }
 
     @Test
     fun onboardingSelectionRecordsOwnershipWithoutAcceptingTheDraft() =
@@ -1194,6 +1246,123 @@ class FontFieldWritesTest {
                 }
             }
         }
+
+    private fun verifyManagedFontReview(
+        choice: ConflictChoice,
+        surface: FontSurface = FontSurface.EDITOR,
+        observedSizes: List<Float> = listOf(23.5f),
+    ): Unit =
+        runBlocking {
+            val config = directory.newFolder().toPath()
+            val scheme = withContext(Dispatchers.EDT) { scheme().also { it.name = "Studio Font review" } }
+            val application = ApplicationManager.getApplication()
+            val services = Disposer.newDisposable()
+            try {
+                withContext(Dispatchers.EDT) {
+                    application.replaceService(EditorColorsManager::class.java, platformFontSchemes(scheme), services)
+                }
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    val platform =
+                        createStudioPlatformApplication(
+                            storage = StudioPlatformStorage(io, config),
+                            observeEntitlement = { LicenseEntitlement.UNKNOWN },
+                            applyLeases = platformFontLeases(shouldCommit = true),
+                        ).studio
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.start())
+                        reviewManagedFont(ready, scheme, choice, surface, observedSizes)
+                    } finally {
+                        platform.close()
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.EDT) { Disposer.dispose(services) }
+            }
+        }
+
+    private suspend fun reviewManagedFont(
+        ready: StudioApplicationState.Ready,
+        scheme: EditorColorsScheme,
+        choice: ConflictChoice,
+        surface: FontSurface,
+        observedSizes: List<Float>,
+    ) {
+        val includesConsole = surface == FontSurface.CONSOLE
+        val initial = checkNotNull(ready.document)
+        val first = studioPresetRequest(initial, includesConsole, fontSize = 18f).copy(targetGeneration = 0)
+        val firstApply =
+            assertIs<Submission.Admitted<ApplyExecution>>(ready.coordinator.submit(first, UUID.randomUUID()))
+        val managed = assertIs<ApplySettlement.Accepted>(firstApply.result.settlement).document
+        val console = withContext(Dispatchers.EDT) { FontSurface.CONSOLE.captureExact(scheme) }
+        val requestedSize = 20f
+        var manual = withContext(Dispatchers.EDT) { surface.setManualFontSize(scheme, observedSizes.first()) }
+        val request =
+            studioPresetRequest(managed, includesConsole, requestedSize).copy(targetGeneration = 0)
+        val operation = UUID.randomUUID()
+        var reviewCount = 0
+        val result =
+            withContext(Dispatchers.EDT) {
+                val dialogs =
+                    StudioReviewDialogs(
+                        JPanel(),
+                        chooseDraft = { _, _ -> error("No hidden draft was reported") },
+                        nameProfile = { _, _, _, _ -> error("No profile name was requested") },
+                        chooseConflicts = { _, rows ->
+                            val row = rows.single()
+                            assertEquals(if (includesConsole) "Console font" else "Editor font", row.name)
+                            assertContains(row.latest, "Monospaced · ${observedSizes[reviewCount]} pt")
+                            assertContains(row.draft, "Monospaced · $requestedSize pt")
+                            assertEquals(managed.currents, ready.document?.currents)
+                            assertEquals(manual, surface.captureExact(scheme))
+                            reviewCount++
+                            observedSizes.getOrNull(reviewCount)?.let { nextSize ->
+                                manual = surface.setManualFontSize(scheme, nextSize)
+                            }
+                            listOf(choice)
+                        },
+                    )
+                submitWithReview(dialogs, managed, request, restage = { error("No restaging was required") }) {
+                    ready.coordinator.submit(it, operation)
+                }
+            }
+        val resolved = assertIs<Submission.Admitted<ApplyExecution>>(result)
+        val accepted = assertIs<ApplySettlement.Accepted>(resolved.result.settlement).document
+        assertEquals(observedSizes.size, reviewCount)
+        val selected =
+            request.session.work.drafts
+                .single()
+                .appearance.font
+        assertEquals(selected, accepted.currents.global.appearance.font)
+        val owner =
+            StudioFontOwner(
+                UUID.fromString(scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY)),
+                surface,
+            )
+        val record = checkNotNull(StudioFontOwnership(accepted.runtime).read(owner))
+        if (choice == ConflictChoice.KEEP_LATEST) {
+            assertEquals(FontOwnershipStatus.SUSPENDED, record.status)
+            val previous = checkNotNull(StudioFontOwnership(managed.runtime).read(owner))
+            assertEquals(previous.baseline, record.baseline)
+        } else {
+            assertEquals(FontOwnershipStatus.OWNED, record.status)
+            assertEquals(manual, record.baseline)
+        }
+        withContext(Dispatchers.EDT) {
+            val expected = if (choice == ConflictChoice.KEEP_LATEST) observedSizes.last() else requestedSize
+            assertEquals(expected, surface.read(scheme).templateSize)
+            if (!includesConsole) assertEquals(console, FontSurface.CONSOLE.captureExact(scheme))
+        }
+    }
+
+    private fun FontSurface.setManualFontSize(
+        scheme: EditorColorsScheme,
+        size: Float,
+    ): FontSnapshot {
+        val previous = read(scheme)
+        val fonts = previous.copy(families = listOf(FontFamily("Monospaced", size)), templateSize = size)
+        write(scheme, FontSnapshot.Explicit(fonts))
+        return captureExact(scheme)
+    }
 
     private fun verifyPlatformFontApply(shouldCommit: Boolean): Unit =
         runBlocking {
@@ -2895,6 +3064,7 @@ class FontFieldWritesTest {
         request: ApplyRequest,
         observeActive: () -> EditorColorsScheme,
         observeSchemes: () -> FontSchemeCensus,
+        review: NativeFontTestReview = NativeFontTestReview(ConflictChoice.KEEP_LATEST),
     ): ApplyExecution {
         StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
@@ -2916,7 +3086,7 @@ class FontFieldWritesTest {
                         flush = { record ->
                             queue.withLock { withContext(io) { drafts.save(record, "font-draft-${record.id}") } }
                         },
-                        observe = { apply, _ ->
+                        observe = { apply, latest ->
                             ApplyInputs(
                                 ApplyContext(
                                     AcceptanceObservation(
@@ -2925,21 +3095,56 @@ class FontFieldWritesTest {
                                     ),
                                     StudioList(emptyList()),
                                 ),
-                                fontEffects(apply),
+                                fontEffects(apply, latest, observeActive, observeSchemes),
                             )
                         },
-                        leases = studioFontLeases(observeActive, observeSchemes = observeSchemes),
+                        leases =
+                            studioFontLeases(
+                                observeActive,
+                                beforeCapture = review.beforeCapture,
+                                observeSchemes = observeSchemes,
+                            ),
                     )
-                val submission = coordinator.submit(request, UUID.randomUUID())
+                val operation = UUID.randomUUID()
+                val initialSubmit = coordinator.submit(request, operation)
+                val submission =
+                    if (initialSubmit is Submission.Review) {
+                        val native = initialSubmit.items.filterIsInstance<AcceptanceReview.Native>()
+                        assertEquals(initialSubmit.items.size, native.size)
+                        val resolutions = native.map { NativeResolution(it.change, review.choice) }
+                        val choices = request.choices.copy(native = StudioList(resolutions))
+                        coordinator.submit(request.copy(choices = choices), operation)
+                    } else {
+                        initialSubmit
+                    }
                 return assertIs<Submission.Admitted<ApplyExecution>>(submission).result
             }
         }
     }
 
-    private fun fontEffects(request: ApplyRequest): EffectObservation {
+    private data class NativeFontTestReview(
+        val choice: ConflictChoice,
+        val beforeCapture: suspend (AcceptancePlan.Commit) -> Unit = {},
+    )
+
+    private suspend fun fontEffects(
+        request: ApplyRequest,
+        document: StudioDocument,
+        observeActive: () -> EditorColorsScheme,
+        observeSchemes: () -> FontSchemeCensus,
+    ): EffectObservation {
         val work = request.session.work
         val draft = work.drafts.single()
-        return EffectObservation(1, FontObservation(draft.appearance.font, FontAvailability.AVAILABLE))
+        val font = FontObservation(draft.appearance.font, FontAvailability.AVAILABLE)
+        val settings = StudioFontProjection.settings(draft.appearance)
+        if (!settings.enabled || request.themeChoice != null) return EffectObservation(1, font)
+        val resolved = checkNotNull(settings.resolved)
+        val ownership = StudioFontOwnership(document.runtime)
+        val changes =
+            withContext(fontEdt) {
+                observeStudioFontConflicts(observeActive(), observeSchemes(), resolved, ownership)
+            }
+        return EffectObservation(1, font, native = StudioList(changes))
     }
 
     private fun studioFontLeases(
@@ -2947,10 +3152,14 @@ class FontFieldWritesTest {
         resolveFamily: (FontSettings) -> String? = { settings ->
             settings.fontFamily.takeIf { it in FontDetector.listMonospaceFonts() }
         },
+        beforeCapture: suspend (AcceptancePlan.Commit) -> Unit = {},
         observeSchemes: () -> FontSchemeCensus,
     ): StudioApplyLeases =
         StudioApplyLeases(
-            acquire = { noNativeFontLease },
+            acquire = { plan ->
+                beforeCapture(plan)
+                noNativeFontLease
+            },
             recover = { _, _ -> error("Apply must settle the live Font owner") },
         ).withFont(
             nativeContext = fontEdt,

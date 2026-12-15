@@ -9,6 +9,7 @@ import dev.ayuislands.font.FontSettings
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.model.ApplyContext
+import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.FontAvailability
@@ -24,7 +25,9 @@ import dev.ayuislands.studio.session.StudioApplyPreflight
 import dev.ayuislands.studio.session.StudioEditorSchemeFiles
 import dev.ayuislands.studio.session.StudioEditorSchemeTargets
 import dev.ayuislands.studio.session.StudioEditorSchemes
+import dev.ayuislands.studio.session.StudioFontOwnership
 import dev.ayuislands.studio.session.StudioFontProjection
+import dev.ayuislands.studio.session.observeStudioFontConflicts
 import dev.ayuislands.studio.session.withAccent
 import dev.ayuislands.studio.session.withFont
 import dev.ayuislands.studio.session.withSyntax
@@ -41,12 +44,10 @@ internal fun StudioApplyLeases.withPlatformEditorEffects(
     files: StudioEditorSchemeFiles,
     observeAccent: StudioAccentObservations,
 ): StudioApplyLeases {
-    val observeActive = { EditorColorsManager.getInstance().activeVisibleScheme }
-    val observeRegistered = { EditorColorsManager.getInstance().allSchemes }
     val editor =
         StudioEditorSchemes(
             observe = {
-                StudioEditorSchemeTargets(observeActive(), StudioList(observeRegistered().asList()))
+                StudioEditorSchemeTargets(activeEditorScheme(), StudioList(registeredEditorSchemes().asList()))
             },
             ioDispatcher = ioDispatcher,
             files = files,
@@ -57,8 +58,8 @@ internal fun StudioApplyLeases.withPlatformEditorEffects(
         resolveFamily = { settings ->
             withContext(ioDispatcher) { FontDetector.observeInstalledFamily(settings).getOrNull() }
         },
-        observeActive = observeActive,
-        observeSchemes = { FontSchemeCensus(observeRegistered()) },
+        observeActive = ::activeEditorScheme,
+        observeSchemes = { FontSchemeCensus(registeredEditorSchemes()) },
     ).withSyntax(nativeContext, editor, observeEntitlement)
         .withVcs(nativeContext, editor, observeEntitlement = observeEntitlement)
         .withAccent(nativeContext, observeAccent, editorSchemes = editor)
@@ -73,21 +74,39 @@ internal suspend fun EffectObservation.withPlatformFont(
 ): EffectObservation {
     if (font != null) return this
     val appearance = StudioApplyPreflight.fontObservationTarget(request, document, context, this) ?: return this
-    val settings = StudioFontProjection.settings(appearance).forApply(request.origin)
-    val availability =
-        settings?.let {
-            withContext(ioDispatcher) { observeFontAvailability(it, document, context.observation.target.target) }
-        } ?: FontAvailability.UNCONFIRMED
-    return copy(font = FontObservation(appearance.font, availability))
+    val settings =
+        StudioFontProjection.settings(appearance).forApply(request.origin)
+            ?: return copy(font = FontObservation(appearance.font, FontAvailability.UNCONFIRMED))
+    val (installed, availability) =
+        withContext(ioDispatcher) {
+            val family = FontDetector.observeInstalledFamily(settings, refresh = true)
+            family.getOrNull() to observeFontAvailability(settings, family, document, context.observation.target.target)
+        }
+    val changes =
+        if (installed == null || request.origin == ApplyOrigin.ONBOARDING) {
+            emptyList()
+        } else {
+            val resolved = settings.copy(fontFamily = installed)
+            val ownership = StudioFontOwnership(document.runtime)
+            withContext(Dispatchers.EDT) {
+                val scheme = activeEditorScheme() ?: return@withContext emptyList()
+                observeStudioFontConflicts(scheme, FontSchemeCensus(registeredEditorSchemes()), resolved, ownership)
+            }
+        }
+    return copy(font = FontObservation(appearance.font, availability), native = StudioList(native + changes))
 }
+
+private fun activeEditorScheme() = EditorColorsManager.getInstance().activeVisibleScheme
+
+private fun registeredEditorSchemes() = EditorColorsManager.getInstance().allSchemes
 
 private fun observeFontAvailability(
     settings: FontSettings,
+    family: Result<String?>,
     document: StudioDocument,
     target: StudioTarget,
-): FontAvailability {
-    val family = FontDetector.observeInstalledFamily(settings, refresh = true)
-    return when {
+): FontAvailability =
+    when {
         family.isFailure -> FontAvailability.UNCONFIRMED
         family.getOrNull() != null -> FontAvailability.AVAILABLE
         !settings.preset.isCurated -> FontAvailability.MISSING_CUSTOM
@@ -96,7 +115,6 @@ private fun observeFontAvailability(
             recordedFontAvailability(settings.preset, inventory)
         }
     }
-}
 
 internal fun recordedFontAvailability(
     preset: FontPreset,

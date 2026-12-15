@@ -1,19 +1,24 @@
 package dev.ayuislands.studio.ui
 
+import dev.ayuislands.font.FontData
 import dev.ayuislands.studio.model.AcceptanceChoices
 import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ConflictChoice
+import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.ExtensionResolution
 import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldResolution
 import dev.ayuislands.studio.model.FieldValue
+import dev.ayuislands.studio.model.NativeResolution
 import dev.ayuislands.studio.model.OpaqueRecord
 import dev.ayuislands.studio.model.PolicyResolution
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.persistence.NativeValue
+import dev.ayuislands.studio.session.StudioFontValueCodec
 
-internal fun resolvePersistedConflicts(
+internal fun resolveSettingConflicts(
     dialogs: StudioReviewDialogs,
     items: List<AcceptanceReview>,
     previous: AcceptanceChoices,
@@ -42,6 +47,15 @@ private fun withResolution(
             val retained = choices.extensions.filterNot { it.conflict.domain == review.conflict.domain }
             choices.copy(extensions = StudioList(retained + ExtensionResolution(review.conflict, decision)))
         }
+        is AcceptanceReview.Native -> {
+            val change = review.change
+            val retained =
+                choices.native.filterNot {
+                    it.change.owner == change.owner &&
+                        it.change.identity == change.identity
+                }
+            choices.copy(native = StudioList(retained + NativeResolution(change, decision)))
+        }
         else -> choices
     }
 
@@ -68,6 +82,14 @@ private fun conflictRow(review: AcceptanceReview): PersistedConflictRow? =
                 extensionKeys(conflict.mine),
             )
         }
+        is AcceptanceReview.Native -> {
+            val change = review.change
+            PersistedConflictRow(
+                change.label,
+                change.actual.displayNativeValue(change.owner),
+                change.requested.displayNativeValue(change.owner),
+            )
+        }
         else -> null
     }
 
@@ -84,6 +106,21 @@ private fun FieldValue.displayValue(): String =
     when (this) {
         FieldValue.Absent -> "Not set"
         is FieldValue.Present -> value.displayValue()
+    }
+
+private fun FieldValue.displayNativeValue(owner: EffectOwner): String {
+    if (owner != EffectOwner.FONT || this !is FieldValue.Present) return displayValue()
+    if (value == RawValue.Null) return "Inherited IDE font"
+    return StudioFontValueCodec.decode(NativeValue.Present(value)).displayPreferences()
+}
+
+private fun FontData.displayPreferences(): String =
+    buildString {
+        appendLine(effectiveFamilies.joinToString(", "))
+        appendLine(families.joinToString(", ") { family -> "${family.name} · ${family.size ?: templateSize} pt" })
+        appendLine("Line spacing · $lineSpacing×")
+        appendLine("Ligatures · ${if (ligatures) "On" else "Off"}")
+        append("Weight · ${regularSubFamily ?: "Default"} / ${boldSubFamily ?: "Default bold"}")
     }
 
 private fun RawValue.displayValue(): String =

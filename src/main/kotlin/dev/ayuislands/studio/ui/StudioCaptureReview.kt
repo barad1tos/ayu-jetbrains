@@ -28,7 +28,7 @@ internal suspend fun submitWithReview(
     val result = submit(request)
     if (result !is Submission.Review) return result
     val submitAfterReview: suspend (ApplyRequest) -> Submission<ApplyExecution> = { reviewed ->
-        reviewPersistedAfter(dialogs, reviewed, submit(reviewed), submit)
+        reviewSettingsAfter(dialogs, reviewed, submit(reviewed), submit)
     }
     resolveProfileRemovals(dialogs.parent, document, request, result, submitAfterReview)?.let { return it }
     val catalogReviews = result.items.filterIsInstance<AcceptanceReview.Catalog>()
@@ -42,7 +42,7 @@ internal suspend fun submitWithReview(
         captures.size != catalogReviews.size ||
         hidden.any { draft -> captures.none { it.draft == draft.draft } }
     ) {
-        if (hidden.isEmpty()) return reviewPersistedAfter(dialogs, request, result, submit)
+        if (hidden.isEmpty()) return reviewSettingsAfter(dialogs, request, result, submit)
         val resolution = resolveHiddenDraft(dialogs, document, request.session.work, hidden) ?: return result
         val staged = restage(resolution.work)
         return if (resolution is HiddenDraftResolution.Stage) {
@@ -67,16 +67,22 @@ internal suspend fun submitWithReview(
     }
 }
 
-private suspend fun reviewPersistedAfter(
+private suspend fun reviewSettingsAfter(
     dialogs: StudioReviewDialogs,
     request: ApplyRequest,
     result: Submission<ApplyExecution>,
     submit: suspend (ApplyRequest) -> Submission<ApplyExecution>,
 ): Submission<ApplyExecution> {
-    if (result !is Submission.Review) return result
-    if (result.items.any { it is AcceptanceReview.Catalog || it is AcceptanceReview.HiddenDraft }) return result
-    val choices = resolvePersistedConflicts(dialogs, result.items, request.choices) ?: return result
-    return submit(request.copy(choices = choices))
+    var pending = result
+    var reviewed = request
+    while (pending is Submission.Review) {
+        if (pending.items.any { it is AcceptanceReview.Catalog || it is AcceptanceReview.HiddenDraft }) return pending
+        val choices = resolveSettingConflicts(dialogs, pending.items, reviewed.choices) ?: return pending
+        if (choices == reviewed.choices) return pending
+        reviewed = reviewed.copy(choices = choices)
+        pending = submit(reviewed)
+    }
+    return pending
 }
 
 private fun chooseCapture(
