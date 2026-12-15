@@ -39,6 +39,7 @@ import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceObservation
+import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
@@ -111,11 +112,13 @@ import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioEntitlementObservation
+import dev.ayuislands.studio.session.StudioFocusProjection
 import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioOwnerOperation
 import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.applyRecoveryId
+import dev.ayuislands.studio.session.planFocusHandoff
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1774,6 +1777,14 @@ class StudioApplyCoordinatorTest {
             assertNull(fixture.preparedRotation)
             assertEquals(Submission.NoChanges, fixture.coordinator.submitFocus(previous, focused, AFTER) { focused })
 
+            val reapply =
+                assertIs<AcceptancePlan.Commit>(
+                    planFocusHandoff(handedOff, focused, focused, AFTER, StudioFocusProjection(reapplyAccepted = true)),
+                )
+            assertEquals(handedOff.copy(header = reapply.document.header), reapply.document)
+            assertTrue(EffectOwner.ACCENT in reapply.route.owners)
+            assertNull(reapply.rotation)
+
             val deadline = requireNotNull(checkpoint.schedule).deadlineEpochMillis
             val due =
                 transitionRotationRuntime(
@@ -1947,7 +1958,12 @@ class StudioApplyCoordinatorTest {
 
             val result =
                 assertIs<Submission.Admitted<ApplyExecution>>(
-                    fixture.coordinator.submitFocus(previous, focused, NEXT, limitations) { focused },
+                    fixture.coordinator.submitFocus(
+                        previous,
+                        focused,
+                        NEXT,
+                        StudioFocusProjection(limitations = limitations),
+                    ) { focused },
                 ).result
 
             val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document

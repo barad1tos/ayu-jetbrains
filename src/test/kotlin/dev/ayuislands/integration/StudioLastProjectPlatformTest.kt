@@ -91,6 +91,90 @@ class StudioLastProjectPlatformTest {
     @get:Rule val temporary = TemporaryFolder()
 
     @Test
+    fun `startup without projects restores the accepted global accent`(): Unit =
+        runBlocking {
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                mockkStatic(::resolveActiveProject)
+                mockkObject(AyuVariant.Companion)
+                val lifetime = Disposer.newDisposable("Studio global startup fixture")
+                try {
+                    every { resolveActiveProject() } returns null
+                    every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+                    withContext(Dispatchers.EDT) {
+                        assertEquals(emptyList(), ProjectManager.getInstance().openProjects.toList())
+                        isolateLifecycleEditor(lifetime)
+                    }
+                    val config = withContext(io) { temporary.newFolder().toPath() }
+                    verifyGlobalStartup(StudioPlatformStorage(io, config), this)
+                } finally {
+                    withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.colors) }
+                    Disposer.dispose(lifetime)
+                    unmockkObject(AyuVariant.Companion)
+                    unmockkStatic(::resolveActiveProject)
+                }
+            }
+        }
+
+    private suspend fun verifyGlobalStartup(
+        storage: StudioPlatformStorage,
+        scope: CoroutineScope,
+    ) {
+        fun platform() =
+            createStudioPlatformApplication(
+                storage,
+                observeEntitlement = { LicenseEntitlement.LICENSED },
+                applyLeases = baseLeases(null),
+            )
+
+        val existing = platform()
+        val before =
+            try {
+                val ready = assertIs<StudioApplicationState.Ready>(existing.studio.start())
+                val target = StudioPlatformTargets(ioDispatcher = storage.ioDispatcher).observe(StudioTarget.Global)
+                apply(ready, target, "global-startup-accent") { _, work ->
+                    val chosen =
+                        StudioAccentEditing.choose(
+                            work.drafts.single(),
+                            AyuVariant.MIRAGE,
+                            AccentHex.unsafeOf(BLUE),
+                        )
+                    work.copy(drafts = StudioList(listOf(chosen)))
+                }
+            } finally {
+                existing.close()
+            }
+        val accent = visibleAccent()
+        withContext(Dispatchers.EDT) {
+            uiDefaultsOwner.restore(AccentUiKeys.colors)
+            check(accent != UIManager.getColor("Button.default.startBackground")) {
+                "Expected the native palette to reset before startup"
+            }
+        }
+
+        val reopened = platform()
+        try {
+            val ready = assertIs<StudioApplicationState.Ready>(reopened.open(scope))
+            val restored =
+                withTimeoutOrNull(5.seconds) {
+                    while (withContext(Dispatchers.EDT) { UIManager.getColor("Button.default.startBackground") } !=
+                        accent
+                    ) {
+                        delay(10.milliseconds)
+                    }
+                    awaitAccepted(ready) { it.header.revision > before.header.revision }
+                }
+            val after = assertNotNull(restored, "Startup without a project must apply the accepted Global appearance")
+            assertEquals(before.currents, after.currents)
+            assertEquals(before.shared, after.shared)
+            assertEquals(before.sessions, after.sessions)
+            assertEquals(before.runtime.rotation, after.runtime.rotation)
+            assertEquals(accent, visibleAccent())
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test
     fun `last project close retains its visible pin and rotation through a rejected handoff`() =
         exercise(CloseTiming.AFTER_OPEN)
 

@@ -2697,7 +2697,6 @@ class FontFieldWritesTest {
                     previous,
                     incoming,
                     UUID.randomUUID(),
-                    StudioList(emptyList()),
                 )
             val plan = assertIs<AcceptancePlan.Commit>(planned)
             assertTrue(EffectOwner.FONT in plan.route.owners)

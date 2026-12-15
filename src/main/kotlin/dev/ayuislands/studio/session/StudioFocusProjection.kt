@@ -20,13 +20,18 @@ import dev.ayuislands.studio.runtime.RotationReadbackContext
 import dev.ayuislands.studio.runtime.rotationInput
 import java.util.UUID
 
-/** The outgoing context belongs to the last accepted owner, even if more focus events arrived. */
+internal data class StudioFocusProjection(
+    val reapplyAccepted: Boolean = false,
+    val limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
+)
+
+/** Project the latest accepted appearance and transfer rotation ownership when focus changes. */
 internal fun planFocusHandoff(
     document: StudioDocument,
     previous: RotationReadbackContext,
     incoming: RotationReadbackContext,
     operation: UUID,
-    limitations: StudioList<EffectLimitation>,
+    projection: StudioFocusProjection = StudioFocusProjection(),
 ): AcceptancePlan {
     val target = incoming.target
     if (target.presence != TargetPresence.ACTIVE) return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
@@ -39,36 +44,36 @@ internal fun planFocusHandoff(
             ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     val checkpoint = document.runtime.rotation
     val owner = RuntimeOwner(target.target, current.revision)
-    if (owner == checkpoint?.owner || (checkpoint == null && previous.target.target == target.target)) {
-        return AcceptancePlan.NoChanges
-    }
-
-    val outgoing =
-        StudioTargets.current(document, previous.target.target)
-            ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-    if (checkpoint != null && checkpoint.owner != RuntimeOwner(previous.target.target, outgoing.revision)) {
-        return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
-    }
-    val policy = document.shared.systemAccentPolicy
-    val rotation =
-        checkpoint?.handoff(
-            owner,
-            previous.rotationInput(outgoing.appearance, policy),
-            incoming.rotationInput(current.appearance, policy),
-        )
+    val sameOwner = owner == checkpoint?.owner || (checkpoint == null && previous.target.target == target.target)
+    if (sameOwner && !projection.reapplyAccepted) return AcceptancePlan.NoChanges
+    val runtime =
+        if (sameOwner) {
+            document.runtime
+        } else {
+            val outgoing =
+                StudioTargets.current(document, previous.target.target)
+                    ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            if (checkpoint != null && checkpoint.owner != RuntimeOwner(previous.target.target, outgoing.revision)) {
+                return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
+            }
+            val policy = document.shared.systemAccentPolicy
+            val rotation =
+                checkpoint?.handoff(
+                    owner,
+                    previous.rotationInput(outgoing.appearance, policy),
+                    incoming.rotationInput(current.appearance, policy),
+                )
+            document.runtime.copy(rotation = rotation, effectiveContinuation = null)
+        }
     val header = document.header
     val requested = StudioEffectPolicy.focusRoute(current.appearance)
-    val applicableLimitations = limitations.filter { it.owner in requested.owners }
+    val applicableLimitations = projection.limitations.filter { it.owner in requested.owners }
     return AcceptancePlan.Commit(
         target = target.target,
         document =
             document.copy(
                 header = header.copy(revision = header.revision + 1, transactionId = operation.toString()),
-                runtime =
-                    document.runtime.copy(
-                        rotation = rotation,
-                        effectiveContinuation = null,
-                    ),
+                runtime = runtime,
             ),
         route = StudioApplyPreflight.allowedRoute(requested, applicableLimitations),
         limitations = StudioList(applicableLimitations),
@@ -105,9 +110,9 @@ private fun RotationRuntimeCheckpoint.handoff(
     previous: RotationResumeInput,
     incoming: RotationResumeInput,
 ): RotationRuntimeCheckpoint {
-    val timing = planRotationResume(resume, previous, incoming, RotationResumeChange.Handoff(RotationHandoffKind.FOCUS))
+    val handoff = RotationResumeChange.Handoff(RotationHandoffKind.FOCUS)
     val next =
-        when (timing) {
+        when (val timing = planRotationResume(resume, previous, incoming, handoff)) {
             is RotationResumePlan.Off -> RotationResume.KeepDeadline
             is RotationResumePlan.Reconcile -> timing.resume
             RotationResumePlan.Preserve -> resume

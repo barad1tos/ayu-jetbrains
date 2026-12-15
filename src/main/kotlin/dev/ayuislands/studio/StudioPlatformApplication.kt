@@ -188,8 +188,9 @@ internal class StudioPlatformApplication(
                         coroutineScope {
                             launch(start = CoroutineStart.UNDISPATCHED) { projectClose.watch(authority) }
                             focus.watch(
-                                activate = { applyFocus(refreshFocus = false) },
+                                activate = { applyFocus(StudioPlatformFocus.Activation.WINDOW_EVENT) },
                                 refreshRotation = { studio.retry() },
+                                reapplyAppearance = { applyFocus(StudioPlatformFocus.Activation.REAPPLY_APPEARANCE) },
                             )
                         }
                     }
@@ -601,11 +602,11 @@ internal class StudioPlatformApplication(
 
     suspend fun projectActivated(): Submission<ApplyExecution> {
         withContext(Dispatchers.EDT) { projectClose.listen() }
-        return applyFocus(refreshFocus = true)
+        return applyFocus(StudioPlatformFocus.Activation.FOCUSED_PROJECT)
     }
 
-    private suspend fun applyFocus(refreshFocus: Boolean): Submission<ApplyExecution> {
-        val submission = studio.submitWhenReady { focus.activate(it, refreshFocus) }
+    private suspend fun applyFocus(activation: StudioPlatformFocus.Activation): Submission<ApplyExecution> {
+        val submission = studio.submitWhenReady { focus.activate(it, activation) }
         val settlement = (submission as? Submission.Admitted)?.result?.settlement
         if (submission == Submission.NoChanges || settlement == ApplySettlement.NotAccepted) studio.retry()
         return submission

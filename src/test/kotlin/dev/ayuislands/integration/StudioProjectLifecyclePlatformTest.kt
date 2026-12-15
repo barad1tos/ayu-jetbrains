@@ -122,6 +122,7 @@ import javax.swing.JFrame
 import javax.swing.JMenu
 import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
+import javax.swing.UIManager
 import kotlin.io.path.createTempDirectory
 import kotlin.test.assertIs
 import kotlin.time.Duration
@@ -368,6 +369,39 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         }
         withTimeout(5.seconds) { refreshed.await() }
         assertEquals(before.currents, ready.document?.currents)
+
+        val expectedAccent =
+            withContext(Dispatchers.EDT) {
+                val key = "Button.default.startBackground"
+                val expected = checkNotNull(UIManager.getColor(key))
+                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                assertTrue("Native theme reload should remove the applied accent", expected != UIManager.getColor(key))
+                val manager = LafManager.getInstance()
+                mockkObject(AyuLaf) {
+                    every { AyuLaf.ownsThemeChange(manager) } returns false
+                    ApplicationManager
+                        .getApplication()
+                        .messageBus
+                        .syncPublisher(LafManagerListener.TOPIC)
+                        .lookAndFeelChanged(manager)
+                }
+                expected
+            }
+        val reapplied =
+            withTimeoutOrNull(5.seconds) {
+                while (checkNotNull(ready.document).header.revision == before.header.revision) delay(10.milliseconds)
+                ready.document
+            }
+        assertNotNull("A native theme change must reapply the already focused project's appearance", reapplied)
+        val after = checkNotNull(reapplied)
+        assertEquals(before.currents, after.currents)
+        assertEquals(before.shared, after.shared)
+        assertEquals(before.sessions, after.sessions)
+        assertEquals(before.runtime.rotation, after.runtime.rotation)
+        withContext(Dispatchers.EDT) {
+            val actualAccent = UIManager.getColor("Button.default.startBackground")
+            kotlin.test.assertEquals(expected = expectedAccent, actual = actualAccent)
+        }
     }
 
     private fun focusApplication(
