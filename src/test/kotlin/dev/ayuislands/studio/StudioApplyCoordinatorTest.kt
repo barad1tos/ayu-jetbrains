@@ -258,6 +258,13 @@ class StudioApplyCoordinatorTest {
         }
 
     @Test
+    fun `lease loss after state staging preserves the draft and restores native settings`() =
+        exercise { fixture ->
+            fixture.loseLeaseAfterStateStaging = true
+            assertEquals(ApplyFailure.LeaseLost, fixture.applyAndAssertRollback())
+        }
+
+    @Test
     fun `runtime projection failure restores native settings and retains the saved draft`() =
         exercise { fixture ->
             val failure = IllegalStateException("Host closed during runtime projection")
@@ -2232,6 +2239,7 @@ class StudioApplyCoordinatorTest {
         var loseApplyPrepare = false
         var loseLeaseBeforeCommit = false
         var loseLeaseOnCommitDispatch = false
+        var loseLeaseAfterStateStaging = false
         var expireLeaseBeforePrepare = false
         var captureFailure: RuntimeException? = null
         var projectionFailure: RuntimeException? = null
@@ -2472,6 +2480,8 @@ class StudioApplyCoordinatorTest {
             object : StudioApplyLease {
                 override suspend fun qualifies(): Boolean = leaseValid
 
+                override fun qualifiesPublication(): Boolean = leaseValid
+
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (onlyAccent && owner != EffectOwner.ACCENT) return null
                     if (!captureAllOwners) assertEquals(effect, owner)
@@ -2483,6 +2493,7 @@ class StudioApplyCoordinatorTest {
                     files.publicationFault = publicationFault
                     leaseValid = !loseLeaseBeforeCommit
                     invalidateOnNextIo.set(loseLeaseOnCommitDispatch)
+                    if (loseLeaseAfterStateStaging) afterNextStateStaging { leaseValid = false }
                     projectionFailure?.let { throw it }
                     return candidate.runtime
                 }

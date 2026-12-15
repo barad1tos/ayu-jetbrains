@@ -2,7 +2,6 @@ package dev.ayuislands.studio
 
 import com.intellij.openapi.application.EDT
 import dev.ayuislands.studio.model.AcceptancePlan
-import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
@@ -14,6 +13,8 @@ import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioRecoveryLease
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.awt.KeyboardFocusManager
+import java.awt.Window
 
 /** Qualifies the admitted target while the existing native owners extend its lease. */
 internal fun StudioPlatformTargets.createApplyLeases(): StudioApplyLeases =
@@ -27,13 +28,24 @@ private suspend fun StudioPlatformTargets.acquirePlatformLease(plan: AcceptanceP
     val project = if (projectScoped) openProjectTargets().singleOrNull { it.target == plan.target }?.project else null
     val generation = plan.lease.targetGeneration
     return object : StudioApplyLease {
-        override suspend fun qualifies(): Boolean {
-            if (plan.trigger == AcceptanceTrigger.FONT_REMOVAL) return true
-            return withContext(Dispatchers.EDT) {
-                val matches = !projectScoped || (project != null && matchesLifetime(project, generation))
-                matches && (!plan.requiresActiveTarget || isFocused(project))
+        private var qualifiedWindow: Window? = null
+
+        override suspend fun qualifies(): Boolean =
+            withContext(Dispatchers.EDT) {
+                val matches = matchesTargetLifetime()
+                if (!matches || !plan.requiresActiveTarget) return@withContext matches
+                val window = activeWindowRoot()
+                if (!isFocused(project)) return@withContext false
+                qualifiedWindow = window
+                true
             }
-        }
+
+        override fun qualifiesPublication(): Boolean =
+            matchesTargetLifetime() &&
+                (!plan.requiresActiveTarget || qualifiedWindow === activeWindowRoot())
+
+        private fun matchesTargetLifetime(): Boolean =
+            !projectScoped || (project != null && matchesLifetime(project, generation))
 
         override suspend fun capture(owner: EffectOwner) = null
 
@@ -41,6 +53,11 @@ private suspend fun StudioPlatformTargets.acquirePlatformLease(plan: AcceptanceP
 
         override suspend fun release(accepted: StudioDocument?) = Unit
     }
+}
+
+private fun activeWindowRoot(): Window? {
+    val window = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
+    return generateSequence(window, Window::getOwner).lastOrNull()
 }
 
 /** A settings-only Apply can settle its existing journal without reattaching any native owner. */

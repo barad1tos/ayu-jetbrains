@@ -114,6 +114,7 @@ import java.awt.event.WindowEvent
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -152,10 +153,9 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             val application = ApplicationManager.getApplication()
             val service = application.getService(StudioService::class.java)
             assertSame(service, application.getService(StudioService::class.java))
-            assertNull(
-                service.application.platform.studio
-                    .confirmedDocument(),
-            )
+            val retained = service.application
+            assertSame(retained, service.application)
+            assertNull(retained.platform.studio.confirmedDocument())
             val config = createTempDirectory("ayu-studio-service")
             mockkStatic(::resolveActiveProject)
             try {
@@ -309,7 +309,14 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer.project }
         assertIs<Submission.Admitted<ApplyExecution>>(platform.projectActivated())
 
-        val targets = StudioPlatformTargets(ioDispatcher = io)
+        val peerIsOpen = AtomicBoolean(true)
+        val targets =
+            StudioPlatformTargets(
+                ioDispatcher = io,
+                openProjects = {
+                    ProjectManager.getInstance().openProjects.filter { it !== peer.project || peerIsOpen.get() }
+                },
+            )
         val document = checkNotNull(ready.document)
         val operation = UUID.randomUUID()
         val observed = checkNotNull(targets.observeProjectInstance(peer.project))
@@ -322,13 +329,19 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
 
         val activeLease = leaseForPeer()
         assertTrue(activeLease.qualifies())
+        assertTrue(activeLease.qualifiesPublication())
         withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
         assertFalse(activeLease.qualifies())
         val inactiveLease = leaseForPeer()
         assertTrue(inactiveLease.qualifies())
+        assertTrue(inactiveLease.qualifiesPublication())
+        peerIsOpen.set(false)
+        assertFalse(peer.project.isDisposed)
+        assertFalse(inactiveLease.qualifiesPublication())
         withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer.project }
         Disposer.dispose(peerLifetime)
         assertFalse(inactiveLease.qualifies())
+        assertFalse(inactiveLease.qualifiesPublication())
         withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
         val after = assertIs<Submission.Admitted<ApplyExecution>>(platform.projectActivated()).result
         val current = assertIs<ApplySettlement.Accepted>(after.settlement).document
