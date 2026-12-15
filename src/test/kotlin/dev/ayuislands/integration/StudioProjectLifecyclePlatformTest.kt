@@ -122,6 +122,7 @@ import javax.swing.JFrame
 import javax.swing.JMenu
 import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
+import javax.swing.UIManager
 import kotlin.io.path.createTempDirectory
 import kotlin.test.assertIs
 import kotlin.time.Duration
@@ -135,6 +136,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         val frame = mockk<JFrame>()
         val observationFailure = AtomicReference<CompletableDeferred<Unit>?>(null)
         val nextEntitlementRead = AtomicReference<CompletableDeferred<Unit>?>(null)
+        val rejectNextApply = AtomicBoolean(false)
 
         fun observeEntitlement(): LicenseEntitlement {
             observationFailure.getAndSet(null)?.let {
@@ -273,6 +275,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     verifyFocusRoundTrip(platform, ready, io, peer, watcher)
                     verifyClosingPeerKeepsGlobal(platform, ready, io, peer, peerLifetime)
                     verifyThemeNotification(platform, ready, peer)
+                    verifyDeferredAppearance(ready, io)
                 } finally {
                     try {
                         platform.close()
@@ -368,6 +371,67 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         }
         withTimeout(5.seconds) { refreshed.await() }
         assertEquals(before.currents, ready.document?.currents)
+
+        val expectedAccent =
+            withContext(Dispatchers.EDT) {
+                val key = "Button.default.startBackground"
+                val expected = checkNotNull(UIManager.getColor(key))
+                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                assertTrue("Native theme reload should remove the applied accent", expected != UIManager.getColor(key))
+                val manager = LafManager.getInstance()
+                peer.rejectNextApply.set(true)
+                mockkObject(AyuLaf) {
+                    every { AyuLaf.ownsThemeChange(manager) } returns false
+                    ApplicationManager
+                        .getApplication()
+                        .messageBus
+                        .syncPublisher(LafManagerListener.TOPIC)
+                        .lookAndFeelChanged(manager)
+                }
+                expected
+            }
+        val reapplied =
+            withTimeoutOrNull(5.seconds) {
+                while (checkNotNull(ready.document).header.revision == before.header.revision) delay(10.milliseconds)
+                ready.document
+            }
+        assertNotNull("A native theme change must recover after the first appearance lease is lost", reapplied)
+        val after = checkNotNull(reapplied)
+        assertEquals(before.currents, after.currents)
+        assertEquals(before.shared, after.shared)
+        assertEquals(before.sessions, after.sessions)
+        assertEquals(before.runtime.rotation, after.runtime.rotation)
+        withContext(Dispatchers.EDT) {
+            val actualAccent = UIManager.getColor("Button.default.startBackground")
+            kotlin.test.assertEquals(expected = expectedAccent, actual = actualAccent)
+        }
+    }
+
+    private suspend fun verifyDeferredAppearance(
+        ready: StudioApplicationState.Ready,
+        io: CoroutineDispatcher,
+    ) {
+        val activeProject = AtomicReference<Project?>(null)
+        val targets = StudioPlatformTargets(ioDispatcher = io, focusedProject = activeProject::get)
+        val focus = StudioPlatformFocus(targets) { LicenseEntitlement.LICENSED }
+        val expectedAccent =
+            withContext(Dispatchers.EDT) {
+                val expected = checkNotNull(UIManager.getColor("Button.default.startBackground"))
+                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                expected
+            }
+        assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.REAPPLY_APPEARANCE))
+        activeProject.set(project)
+
+        val activation = focus.activate(ready)
+        val execution =
+            assertIs<Submission.Admitted<ApplyExecution>>(activation, "Focus must resume the deferred refresh")
+        assertIs<ApplySettlement.Accepted>(execution.result.settlement)
+        assertEquals(Submission.NoChanges, focus.activate(ready))
+        withContext(Dispatchers.EDT) {
+            val actualAccent = UIManager.getColor("Button.default.startBackground")
+            kotlin.test.assertEquals(expected = expectedAccent, actual = actualAccent)
+        }
     }
 
     private fun focusApplication(
@@ -383,7 +447,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 StudioApplyLeases(
                     acquire = {
                         object : StudioApplyLease {
-                            override suspend fun qualifies(): Boolean = true
+                            override suspend fun qualifies(): Boolean = !peer.rejectNextApply.getAndSet(false)
 
                             override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? = null
 

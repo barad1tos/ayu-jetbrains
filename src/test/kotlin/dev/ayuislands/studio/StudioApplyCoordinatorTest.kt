@@ -39,6 +39,7 @@ import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceObservation
+import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
@@ -111,11 +112,15 @@ import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioEntitlementObservation
+import dev.ayuislands.studio.session.StudioFocusProjection
 import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioOwnerOperation
 import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.appearanceRefreshProblem
 import dev.ayuislands.studio.session.applyRecoveryId
+import dev.ayuislands.studio.session.canRetryAppearanceRefresh
+import dev.ayuislands.studio.session.planFocusHandoff
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1736,6 +1741,38 @@ class StudioApplyCoordinatorTest {
         )
 
     @Test
+    fun `native refresh may retry a lost target or transient read but waits for unsettled recovery`() {
+        assertTrue(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED).canRetryAppearanceRefresh())
+        assertTrue(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE).canRetryAppearanceRefresh())
+        assertTrue(Submission.StoreUnavailable(StoreIssue.IO).canRetryAppearanceRefresh())
+        assertFalse(Submission.Blocked(AcceptanceBlock.READ_ONLY).canRetryAppearanceRefresh())
+        assertFalse(Submission.StoreUnavailable(StoreIssue.INVALID_DATA).canRetryAppearanceRefresh())
+        assertFalse(Submission.NoChanges.canRetryAppearanceRefresh())
+        val rejected = ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.LeaseLost)
+        assertTrue(Submission.Admitted(rejected).canRetryAppearanceRefresh())
+        assertFalse(Submission.Admitted(rejected.copy(failure = ApplyFailure.Cancelled)).canRetryAppearanceRefresh())
+        val unsettled = rejected.copy(settlement = ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed))
+        assertFalse(Submission.Admitted(unsettled).canRetryAppearanceRefresh())
+    }
+
+    @Test
+    fun `appearance refresh problems expose the reason without including saved data`() {
+        val document = focusDocument().first
+        val accepted = ApplyExecution(ApplySettlement.Accepted(document), failure = null)
+        val rejected = ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.LeaseLost)
+        val unsettled = ApplyExecution(ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed), failure = null)
+
+        val unavailable = Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        assertNull(Submission.NoChanges.appearanceRefreshProblem())
+        assertNull(Submission.Admitted(accepted).appearanceRefreshProblem())
+        assertEquals("TARGET_UNAVAILABLE", unavailable.appearanceRefreshProblem())
+        assertEquals("IO", Submission.StoreUnavailable(StoreIssue.IO).appearanceRefreshProblem())
+        assertEquals("LeaseLost", Submission.Admitted(rejected).appearanceRefreshProblem())
+        assertEquals("RecoveryRequired", Submission.Admitted(unsettled).appearanceRefreshProblem())
+        assertEquals("Recovery", Submission.Recovery("operation-id").appearanceRefreshProblem())
+    }
+
+    @Test
     fun `focus hands the retained appointment to the incoming project without changing saved choices`() {
         val (document, target) = focusDocument()
         exercise(document) { fixture ->
@@ -1773,6 +1810,14 @@ class StudioApplyCoordinatorTest {
             assertEquals(StoreLoad.Ready(handedOff), fixture.store.load())
             assertNull(fixture.preparedRotation)
             assertEquals(Submission.NoChanges, fixture.coordinator.submitFocus(previous, focused, AFTER) { focused })
+
+            val reapply =
+                assertIs<AcceptancePlan.Commit>(
+                    planFocusHandoff(handedOff, focused, focused, AFTER, StudioFocusProjection(reapplyAccepted = true)),
+                )
+            assertEquals(handedOff.copy(header = reapply.document.header), reapply.document)
+            assertTrue(EffectOwner.ACCENT in reapply.route.owners)
+            assertNull(reapply.rotation)
 
             val deadline = requireNotNull(checkpoint.schedule).deadlineEpochMillis
             val due =
@@ -1947,7 +1992,12 @@ class StudioApplyCoordinatorTest {
 
             val result =
                 assertIs<Submission.Admitted<ApplyExecution>>(
-                    fixture.coordinator.submitFocus(previous, focused, NEXT, limitations) { focused },
+                    fixture.coordinator.submitFocus(
+                        previous,
+                        focused,
+                        NEXT,
+                        StudioFocusProjection(limitations = limitations),
+                    ) { focused },
                 ).result
 
             val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document

@@ -200,7 +200,7 @@ internal class StudioApplyCoordinator(
         previous: RotationReadbackContext,
         incoming: RotationReadbackContext,
         operation: UUID,
-        limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
+        projection: StudioFocusProjection = StudioFocusProjection(),
         readback: FocusReadback,
     ): Submission<ApplyExecution> =
         queue.withLock {
@@ -211,7 +211,7 @@ internal class StudioApplyCoordinator(
             if (latest == null || !latest.matchesFocusLease(incoming)) {
                 return@withLock Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
             }
-            val plan = planFocusHandoff(loaded.document, previous, latest, operation, limitations)
+            val plan = planFocusHandoff(loaded.document, previous, latest, operation, projection)
             val submission =
                 plan.submitAutomatic { commit ->
                     val qualifies = qualifyFocus(commit.document, latest, readback::observe)
