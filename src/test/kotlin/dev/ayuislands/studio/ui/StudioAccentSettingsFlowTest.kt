@@ -1,5 +1,9 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.notification.Notification
+import com.intellij.notification.NotificationGroup
+import com.intellij.notification.NotificationGroupManager
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionToolbar
 import com.intellij.openapi.actionSystem.DefaultActionGroup
@@ -158,6 +162,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -285,6 +290,10 @@ class StudioAccentSettingsFlowTest {
     @Test
     fun `Settings reports modal cancellation and unconfirmed discard without undoing an accepted change`() =
         StudioAccentSettingsScenarios.settingsDialogCancellation()
+
+    @Test
+    fun `Settings reports accepted effect limitations through native notifications`() =
+        StudioAccentSettingsScenarios.settingsDialogLimitations()
 
     @Test
     fun `Settings Apply explains why the dialog stays open`() {
@@ -2833,7 +2842,7 @@ internal object StudioAccentSettingsScenarios {
                 val profile = popup.profiles.first()
                 val section = QuickSwitcherProfilesSection(popup, this) { error("No settings navigation requested") }
                 assertEquals(initial, fixture.stored())
-                assertEquals("Active · some effects unavailable", activateAndReadStatus(section))
+                assertEquals("Active · Glow requires Pro · other effects unavailable", activateAndReadStatus(section))
 
                 val accepted = fixture.stored()
                 val current = accepted.currents.global
@@ -2851,7 +2860,10 @@ internal object StudioAccentSettingsScenarios {
                 assertNotEquals(MIGRATED_ACCENT, hex)
                 assertEquals(Color.decode(hex).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
                 assertEquals(initial.sessions, accepted.sessions)
-                assertEquals("Active · some effects unavailable", activateAndReadStatus(section, 1))
+                assertEquals(
+                    "Active · Glow requires Pro · other effects unavailable",
+                    activateAndReadStatus(section, 1),
+                )
                 val second = fixture.reopen()
                 assertEquals(
                     popup.profiles[1].id,
@@ -3683,11 +3695,10 @@ internal object StudioAccentSettingsScenarios {
     fun settingsDialogCancellation() =
         exercise { fixture, host ->
             val modal = TestModal()
-            var discardWarnings = 0
+            val notifications = SettingsNotifications()
             val settings =
                 StudioNativeSettings(
                     createHost = { host },
-                    reportDiscardFailure = { discardWarnings++ },
                     modal = modal,
                 )
             try {
@@ -3732,13 +3743,84 @@ internal object StudioAccentSettingsScenarios {
                     fixture.failRetirementReadback()
                     modal.beforeAction = { assertIs<TaskCancellation.NonCancellable>(it) }
                     withContext(caller) { settings.cancel() }
-                    assertEquals(1, discardWarnings)
+                    notifications.verifyPublished(
+                        "Could not discard the saved draft. Reopen Settings to review recovered work." to
+                            NotificationType.WARNING,
+                    )
                     assertEquals(chosen, previewHex(host))
                 }
             } finally {
                 settings.disposeUIResources()
+                notifications.close()
             }
         }
+
+    fun settingsDialogLimitations() =
+        exercise { fixture, host ->
+            SettingsNotifications().use { notifications ->
+                val settings = StudioNativeSettings(createHost = { host }, modal = TestModal())
+                try {
+                    settings.createComponent()
+                    settings.reset()
+                    val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
+                    Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { caller ->
+                        withContext(caller) { settings.apply() }
+                        notifications.verifyPublished()
+
+                        val glow = EffectLimitation(EffectOwner.GLOW, LimitationReason.EXTERNAL_THEME)
+                        fixture.settingsLimitations = StudioList(listOf(glow))
+                        tabs.selectedIndex = StudioSettingsSection.GLOW.ordinal
+                        host.button("Enable glow").doClick()
+                        withContext(caller) { settings.apply() }
+                        val accepted =
+                            fixture
+                                .stored()
+                                .currents.global.appearance
+                        assertTrue(StudioGlowProjection.settings(accepted).enabled)
+                        assertFalse(settings.isModified())
+
+                        val accent = EffectLimitation(EffectOwner.ACCENT, LimitationReason.UNSUPPORTED_PLATFORM)
+                        fixture.settingsLimitations = StudioList(listOf(accent))
+                        tabs.selectedIndex = StudioSettingsSection.ACCENT.ordinal
+                        val chosen = AYU_ACCENT_PRESETS.first().hex
+                        host.clickSwatch(chosen)
+                        withContext(caller) { settings.apply() }
+                        assertEquals(chosen, currentAccent(fixture.stored()))
+                        assertFalse(settings.isModified())
+                    }
+                    notifications.verifyPublished(
+                        "Applied · Glow unavailable on this theme" to NotificationType.INFORMATION,
+                        "Applied · some effects unavailable" to NotificationType.INFORMATION,
+                    )
+                } finally {
+                    settings.disposeUIResources()
+                }
+            }
+        }
+
+    private class SettingsNotifications : AutoCloseable {
+        private val messages = mutableListOf<Pair<String, NotificationType>>()
+        private val notification = mockk<Notification>(relaxed = true)
+
+        init {
+            val group = mockk<NotificationGroup>()
+            val manager = mockk<NotificationGroupManager>()
+            every { group.createNotification(any<String>(), any<NotificationType>()) } answers {
+                messages += firstArg<String>() to secondArg<NotificationType>()
+                notification
+            }
+            every { manager.getNotificationGroup("Ayu Islands") } returns group
+            mockkStatic(NotificationGroupManager::class)
+            every { NotificationGroupManager.getInstance() } returns manager
+        }
+
+        fun verifyPublished(vararg expected: Pair<String, NotificationType>) {
+            assertEquals(expected.toList(), messages)
+            verify(exactly = expected.size) { notification.notify(null) }
+        }
+
+        override fun close() = unmockkStatic(NotificationGroupManager::class)
+    }
 
     private class TestModal : StudioSettingsModal {
         var beforeAction: (TaskCancellation) -> Unit = {}
@@ -4026,6 +4108,7 @@ internal object StudioAccentSettingsScenarios {
             document = assertIs<StudioBootstrapResult.Ready>(bootstrap(store).load("migration")).document
         }
 
+        var settingsLimitations = StudioList<EffectLimitation>(emptyList())
         private var settingsCoordinator = coordinator()
 
         private fun observeTarget() =
@@ -4033,7 +4116,7 @@ internal object StudioAccentSettingsScenarios {
 
         private fun coordinator(
             rotation: RotationAvailabilityObservation? = null,
-            limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
+            limitations: StudioList<EffectLimitation>? = null,
         ): StudioApplyCoordinator =
             StudioApplyCoordinator(
                 store,
@@ -4059,7 +4142,7 @@ internal object StudioAccentSettingsScenarios {
                         EffectObservation(
                             GENERATION,
                             font = font,
-                            limitations = limitations,
+                            limitations = limitations ?: settingsLimitations,
                             rotationAvailability = rotation,
                         ),
                     )

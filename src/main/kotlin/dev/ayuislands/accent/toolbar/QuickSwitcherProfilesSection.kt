@@ -22,6 +22,7 @@ import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioQuickToggle
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.ui.acceptedLimitationNotice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -283,11 +284,7 @@ internal class QuickSwitcherProfilesSection(
     ): String =
         when (execution.settlement) {
             is ApplySettlement.Accepted ->
-                if (execution.limitations.isEmpty()) {
-                    command.confirmed
-                } else {
-                    "${command.completed} · some effects unavailable"
-                }
+                execution.acceptedLimitationNotice()?.let { "${command.completed} · $it" } ?: command.confirmed
             ApplySettlement.NotAccepted -> command.failed
             is ApplySettlement.AcceptedCleanupPending -> "${command.completed} · cleanup needs attention"
             is ApplySettlement.RecoveryRequired -> "Recovery required"

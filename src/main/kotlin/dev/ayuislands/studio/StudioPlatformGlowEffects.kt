@@ -3,6 +3,7 @@ package dev.ayuislands.studio
 import com.intellij.openapi.application.EDT
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.glow.GlowRuntimeInput
@@ -11,6 +12,7 @@ import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
+import dev.ayuislands.studio.model.GlowAvailability
 import dev.ayuislands.studio.model.GlowDependency
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioNativeChange
@@ -68,9 +70,18 @@ private suspend fun qualifyGlow(
     val confirmedChange = plan.confirmedEntitlementChange()
     val entitlement = { plan.glowEntitlement(observeEntitlement) }
     val initial = entitlement()
+    val expected = plan.lease.glowAvailability
+    val matchesAdmission = expected == null || expected == GlowAvailability(initial, AyuVariant.detect() == null)
+    val checksTheme = expected != null && plan.route.themeChoice == null && !plan.route.syncAppearance
+    val checksEntitlement = expected != null || hasNativeTargets
     return StudioGlowQualification(
         hasNativeTargets = hasNativeTargets,
-        isCurrent = { !hasNativeTargets || (initial != LicenseEntitlement.UNKNOWN && entitlement() == initial) },
+        isCurrent = {
+            matchesAdmission &&
+                (!hasNativeTargets || initial != LicenseEntitlement.UNKNOWN) &&
+                (!checksEntitlement || entitlement() == initial) &&
+                (!checksTheme || expected.isExternalTheme == (AyuVariant.detect() == null))
+        },
         publish = { document, captured ->
             val publishedEntitlement =
                 if (confirmedChange != null) entitlement else liveGlowEntitlement(initial, observeEntitlement)
@@ -184,6 +195,3 @@ internal fun AcceptancePlan.Commit.affectsAllProjects(): Boolean =
     trigger == AcceptanceTrigger.ENTITLEMENT_CHANGE ||
         GlowDependency.AVAILABILITY in route.glow.dependencies ||
         route.glow.affectsPeerAccents
-
-internal fun AyuSettingsView.allowsExternalGlow(): Boolean =
-    externalThemeEnhancementsEnabled && externalThemeGlowEnabled
