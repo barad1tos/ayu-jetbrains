@@ -184,8 +184,8 @@ internal class StudioApplication(
 
     private suspend fun openLocked(retry: Boolean): StudioApplicationState =
         when (val previous = state) {
-            StudioApplicationState.Loading -> loadAndPublish()
-            is StudioApplicationState.Unavailable -> if (retry) loadAndPublish() else previous
+            StudioApplicationState.Loading -> loadAndPublish(retry)
+            is StudioApplicationState.Unavailable -> if (retry) loadAndPublish(retry = true) else previous
             is StudioApplicationState.Ready -> {
                 if (retry) rotation?.runtime?.refreshRotation()
                 previous
@@ -193,9 +193,9 @@ internal class StudioApplication(
             StudioApplicationState.Closed -> previous
         }
 
-    private suspend fun loadAndPublish(): StudioApplicationState {
+    private suspend fun loadAndPublish(retry: Boolean): StudioApplicationState {
         state = StudioApplicationState.Loading
-        val loaded = withContext(ioDispatcher) { loadStore() }
+        val loaded = withContext(ioDispatcher) { loadStore(retry) }
         val (result, acceptedPurpose) =
             if (loaded is StudioBootstrapResult.Recovering) recoverApply(loaded) else RecoveredStartup(loaded)
         val next =
@@ -286,7 +286,7 @@ internal class StudioApplication(
             ?: StudioSettingsPersistence(requireNotNull(store), transactions, ioDispatcher, transactionId)
                 .also { settingsPersistence = it }
 
-    private fun loadStore(): StudioBootstrapResult {
+    private fun loadStore(retryMigration: Boolean = false): StudioBootstrapResult {
         val owner =
             try {
                 store ?: openStore().also { store = it }
@@ -294,7 +294,7 @@ internal class StudioApplication(
                 val issue = (failure as? StoreDataException)?.issue ?: StoreIssue.IO
                 return StudioBootstrapResult.ReadOnly(StoreLoad.ReadOnly(issue))
             }
-        val result = StudioBootstrap(owner, optionsDirectory, userHome).load(transactionId())
+        val result = StudioBootstrap(owner, optionsDirectory, userHome).load(transactionId(), retryMigration)
         if (result is StudioBootstrapResult.ReadOnly && result.state.issue == StoreIssue.LOCKED) releaseStore()
         return result
     }

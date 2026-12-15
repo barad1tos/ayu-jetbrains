@@ -5,14 +5,14 @@ import dev.ayuislands.studio.migration.MigrationResult
 import dev.ayuislands.studio.migration.StudioLegacyMigration
 import dev.ayuislands.studio.model.MigrationSource
 import dev.ayuislands.studio.model.StudioDocument
-import dev.ayuislands.studio.model.StudioList
-import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
+import dev.ayuislands.studio.persistence.INITIAL_MIGRATION_BASE
 import dev.ayuislands.studio.persistence.JournalResult
 import dev.ayuislands.studio.persistence.LegacyCapture
 import dev.ayuislands.studio.persistence.LegacyCaptureIssue
 import dev.ayuislands.studio.persistence.PrepareResult
+import dev.ayuislands.studio.persistence.PreparedToken
 import dev.ayuislands.studio.persistence.RecoveryPlan
 import dev.ayuislands.studio.persistence.RecoveryPurpose
 import dev.ayuislands.studio.persistence.StoreDataException
@@ -22,6 +22,7 @@ import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioLegacyCapture
 import dev.ayuislands.studio.persistence.hasRotationEffects
 import dev.ayuislands.studio.persistence.hasRotationRetry
+import dev.ayuislands.studio.persistence.initialMigrationRecovery
 import dev.ayuislands.studio.persistence.readLegacyFiles
 import dev.ayuislands.studio.persistence.settleEffectFree
 import java.io.IOException
@@ -40,7 +41,7 @@ internal sealed interface StudioBootstrapResult {
         val state: StoreLoad.ReadOnly,
     ) : StudioBootstrapResult
 
-    /** The first write was rolled back. This candidate can be shown read-only while awaiting Retry. */
+    /** The first write did not commit and there are no effects to undo. Inspect the candidate while awaiting Retry. */
     data class LegacyReadOnlyRecovery(
         val document: StudioDocument,
         val issue: StoreIssue?,
@@ -53,7 +54,10 @@ internal class StudioBootstrap(
     private val optionsDirectory: Path,
     private val userHome: String,
 ) {
-    fun load(transactionId: String): StudioBootstrapResult =
+    fun load(
+        transactionId: String,
+        retryMigration: Boolean = false,
+    ): StudioBootstrapResult =
         when (val loaded = store.load()) {
             StoreLoad.Empty -> migrate(transactionId)
             is StoreLoad.Ready -> StudioBootstrapResult.Ready(loaded.document)
@@ -62,49 +66,61 @@ internal class StudioBootstrap(
                     RecoveryPurpose.DraftWrite, RecoveryPurpose.Metadata -> recoverEffectFree(loaded)
                     is RecoveryPurpose.RotationSchedule, is RecoveryPurpose.RotationStep -> recoverRotation(loaded)
                     is RecoveryPurpose.RotationRetry -> recoverRotationRetry(loaded)
-                    else -> recoverInitial(loaded)
+                    else -> recoverInitial(loaded, retryTransactionId = transactionId.takeIf { retryMigration })
                 }
             is StoreLoad.ReadOnly -> StudioBootstrapResult.ReadOnly(loaded)
         }
 
-    private fun migrate(transactionId: String): StudioBootstrapResult {
+    private fun migrate(
+        transactionId: String,
+        retry: PreparedToken? = null,
+    ): StudioBootstrapResult {
         val source =
             try {
                 val archives = readLegacyFiles(optionsDirectory)
                 store.findSource(archives) ?: MigrationSource(transactionId, archives)
             } catch (failure: IOException) {
-                return readOnly((failure as? StoreDataException)?.issue ?: StoreIssue.IO)
+                return migrationRejected((failure as? StoreDataException)?.issue ?: StoreIssue.IO, retry)
             }
-        val archived = store.preserveSource(source)
-        if (archived is JournalResult.Rejected) return readOnly(archived.issue)
+        val archived = store.preserveSource(source, retry)
+        if (archived is JournalResult.Rejected) return migrationRejected(archived.issue, retry)
 
         return when (val captured = StudioLegacyCapture.read(source, transactionId, userHome)) {
-            is LegacyCapture.Ready -> acceptMigration(captured.snapshot)
+            is LegacyCapture.Ready -> acceptMigration(captured.snapshot, retry)
             is LegacyCapture.Blocked -> {
                 val issue =
                     when (captured.issue) {
                         LegacyCaptureIssue.INVALID_DATA -> StoreIssue.INVALID_DATA
                         LegacyCaptureIssue.PATH_CONFLICT -> StoreIssue.CONFLICT
                     }
-                readOnly(issue)
+                migrationRejected(issue, retry)
             }
         }
     }
 
-    private fun acceptMigration(snapshot: LegacySnapshot): StudioBootstrapResult {
+    private fun acceptMigration(
+        snapshot: LegacySnapshot,
+        retry: PreparedToken?,
+    ): StudioBootstrapResult {
         val planned = StudioLegacyMigration.plan(snapshot)
-        if (planned !is MigrationResult.Ready) return readOnly(StoreIssue.INVALID_CANDIDATE)
-        return when (val prepared = store.prepare(EMPTY_REVISION, planned.document, initialRecovery)) {
+        if (planned !is MigrationResult.Ready) return migrationRejected(StoreIssue.INVALID_CANDIDATE, retry)
+        val prepared = store.prepare(INITIAL_MIGRATION_BASE, planned.document, initialMigrationRecovery, retry)
+        return when (prepared) {
             is PrepareResult.Prepared -> commitInitial(StoreLoad.Recovering(null, prepared.journal))
             is PrepareResult.Rejected -> observeRejectedPreparation(prepared.issue)
         }
     }
 
+    private fun migrationRejected(
+        issue: StoreIssue,
+        retry: PreparedToken?,
+    ): StudioBootstrapResult = if (retry == null) readOnly(issue) else observeRejectedPreparation(issue)
+
     private fun observeRejectedPreparation(issue: StoreIssue): StudioBootstrapResult =
         when (val loaded = store.load()) {
             StoreLoad.Empty -> readOnly(issue)
             is StoreLoad.Ready -> StudioBootstrapResult.Ready(loaded.document)
-            is StoreLoad.Recovering -> recoverInitial(loaded, issue)
+            is StoreLoad.Recovering -> recoverInitial(loaded, issue = issue)
             is StoreLoad.ReadOnly -> StudioBootstrapResult.ReadOnly(loaded)
         }
 
@@ -112,25 +128,28 @@ internal class StudioBootstrap(
         val journal = state.journal
         return when (val committed = store.commit(journal.token, journal.candidate.runtime)) {
             is CommitResult.Committed -> finishAccepted(state.copy(document = committed.document))
-            is CommitResult.NotCommitted -> finishRollback(state, committed.issue)
+            is CommitResult.NotCommitted ->
+                StudioBootstrapResult.LegacyReadOnlyRecovery(journal.candidate, committed.issue)
             is CommitResult.OutcomeUnknown -> StudioBootstrapResult.Recovering(state)
         }
     }
 
     private fun recoverInitial(
         state: StoreLoad.Recovering,
-        prepareIssue: StoreIssue? = null,
+        issue: StoreIssue? = null,
+        retryTransactionId: String? = null,
     ): StudioBootstrapResult {
         val journal = state.journal
-        if (journal.token.baseRevision != EMPTY_REVISION ||
-            journal.recovery != initialRecovery ||
-            journal.receipts.isNotEmpty()
-        ) {
-            return StudioBootstrapResult.Recovering(state)
-        }
+        if (!journal.isInitialMigration) return StudioBootstrapResult.Recovering(state)
         return when (store.resolveOutcome(journal.token)) {
             CommitResolution.Committed -> finishAccepted(state)
-            CommitResolution.NotCommitted -> finishRollback(state, prepareIssue)
+            CommitResolution.NotCommitted ->
+                if (retryTransactionId == null) {
+                    // Keep the journal as evidence of the rejected import across restarts.
+                    StudioBootstrapResult.LegacyReadOnlyRecovery(journal.candidate, issue)
+                } else {
+                    migrate(retryTransactionId, retry = journal.token)
+                }
             CommitResolution.Unknown -> StudioBootstrapResult.Recovering(state)
         }
     }
@@ -171,20 +190,6 @@ internal class StudioBootstrap(
             is JournalResult.Rejected -> StudioBootstrapResult.Recovering(state)
         }
 
-    private fun finishRollback(
-        state: StoreLoad.Recovering,
-        issue: StoreIssue?,
-    ): StudioBootstrapResult =
-        when (store.finishRollback(state.journal.token)) {
-            JournalResult.Acknowledged -> StudioBootstrapResult.LegacyReadOnlyRecovery(state.journal.candidate, issue)
-            is JournalResult.Rejected -> StudioBootstrapResult.Recovering(state)
-        }
-
     private fun readOnly(issue: StoreIssue): StudioBootstrapResult.ReadOnly =
         StudioBootstrapResult.ReadOnly(StoreLoad.ReadOnly(issue))
-
-    private companion object {
-        const val EMPTY_REVISION = -1L
-        val initialRecovery = RecoveryPlan(StudioTarget.Global, StudioList(emptyList()))
-    }
 }

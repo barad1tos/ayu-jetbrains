@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
@@ -340,33 +341,133 @@ class StudioBootstrapTest {
     }
 
     @Test
+    fun `restart keeps rejected migration read only until explicit retry`() =
+        runBlocking {
+            val original = legacySettings()
+            val first = createApplication(::openRejectingInitialWrite)
+            val captured =
+                try {
+                    val unavailable = assertIs<StudioApplicationState.Unavailable>(first.start())
+                    val recovery = assertIs<StudioBootstrapResult.LegacyReadOnlyRecovery>(unavailable.reason)
+                    assertNull(first.confirmedDocument())
+                    recovery.document
+                } finally {
+                    first.close()
+                }
+
+            val reopened = createApplication()
+            try {
+                val unavailable = assertIs<StudioApplicationState.Unavailable>(reopened.start())
+                val recovery = assertIs<StudioBootstrapResult.LegacyReadOnlyRecovery>(unavailable.reason)
+                assertEquals(captured, recovery.document)
+                assertNull(reopened.confirmedDocument())
+                assertNull(reopened.readyAuthority())
+                assertEquals(
+                    Submission.Blocked(AcceptanceBlock.READ_ONLY),
+                    reopened.submitWhenReady<Unit> { error("Migration recovery must gate producers") },
+                )
+                assertFalse(Files.exists(studio.resolve("state.xml")))
+
+                val ready = assertIs<StudioApplicationState.Ready>(reopened.retry())
+                val accepted = assertNotNull(ready.document)
+                val expectedHeader = captured.header.copy(transactionId = accepted.header.transactionId)
+                assertEquals(captured.copy(header = expectedHeader), accepted)
+                assertEquals(accepted, reopened.confirmedDocument())
+                val preserved = withContext(ioDispatcher) { Files.readAllBytes(options.resolve("ayuIslands.xml")) }
+                assertContentEquals(original, preserved)
+            } finally {
+                reopened.close()
+            }
+        }
+
+    @Test
     fun `retry of a rolled back first write reuses the archive for identical inputs`() {
         legacySettings()
-        val files = openStudioFiles(studio)
-        val interrupted =
-            object : StudioFiles by files {
-                override fun replace(
-                    source: String,
-                    destination: String,
-                ) {
-                    if (destination == "state.xml") throw IOException("Initial durable write rejected")
-                    files.replace(source, destination)
-                }
-            }
         val failed =
-            StudioAppearanceStore(interrupted).use { store ->
+            openRejectingInitialWrite().use { store ->
                 val recovery = assertIs<StudioBootstrapResult.LegacyReadOnlyRecovery>(bootstrap(store).load("first"))
                 assertEquals(StoreIssue.IO, recovery.issue)
-                assertEquals(StoreLoad.Empty, store.load())
+                assertEquals(recovery.document, assertIs<StoreLoad.Recovering>(store.load()).journal.candidate)
                 recovery.document
             }
 
         open().use { store ->
-            val retried = assertIs<StudioBootstrapResult.Ready>(bootstrap(store).load("retry")).document
+            val result = bootstrap(store).load("retry", retryMigration = true)
+            val retried = assertIs<StudioBootstrapResult.Ready>(result).document
             assertEquals(failed.copy(header = failed.header.copy(transactionId = "retry")), retried)
             assertFalse(Files.exists(studio.resolve("source-backup/retry")))
         }
     }
+
+    @Test
+    fun `retry archives changed legacy preferences without replacing the first capture`() {
+        val original = legacySettings()
+        openRejectingInitialWrite().use { store ->
+            assertIs<StudioBootstrapResult.LegacyReadOnlyRecovery>(bootstrap(store).load("first"))
+        }
+
+        val edited = writeLegacy("ayuIslands.xml", original.decodeToString().replace("#FFCD66", "#5CCFE6"))
+        open().use { store ->
+            val reopened = assertIs<StudioBootstrapResult.LegacyReadOnlyRecovery>(bootstrap(store).load("reopen"))
+            val capturedAppearance = reopened.document.currents.global.appearance
+            assertEquals(RawValue.Text("#FFCD66"), capturedAppearance.accent.value("mirageAccent"))
+            val result = bootstrap(store).load("retry", retryMigration = true)
+            val retried = assertIs<StudioBootstrapResult.Ready>(result).document
+            val importedAppearance = retried.currents.global.appearance
+            assertEquals(RawValue.Text("#5CCFE6"), importedAppearance.accent.value("mirageAccent"))
+            assertEquals("retry", retried.header.migration.id)
+            assertEquals(1, retried.catalog.filterIsInstance<ProfileDefinition.User>().size)
+        }
+        assertContentEquals(original, Files.readAllBytes(studio.resolve("source-backup/first/settings.xml")))
+        assertContentEquals(edited, Files.readAllBytes(studio.resolve("source-backup/retry/settings.xml")))
+        assertContentEquals(edited, Files.readAllBytes(options.resolve("ayuIslands.xml")))
+    }
+
+    @Test
+    fun `failed retry keeps the captured preferences after another restart`() =
+        runBlocking {
+            val original = legacySettings()
+            val capture =
+                openRejectingInitialWrite().use { store ->
+                    assertIs<StudioBootstrapResult.LegacyReadOnlyRecovery>(bootstrap(store).load("first")).document
+                }
+            val edited = writeLegacy("ayuIslands.xml", original.decodeToString().replace("#FFCD66", "#5CCFE6"))
+            val files = openStudioFiles(studio)
+            val interrupted =
+                object : StudioFiles by files {
+                    override fun publishNew(
+                        source: String,
+                        destination: String,
+                    ) {
+                        if (destination.endsWith("/manifest.xml")) throw IOException("Retry archive was not published")
+                        files.publishNew(source, destination)
+                    }
+                }
+            val retrying = createApplication { StudioAppearanceStore(interrupted) }
+            try {
+                assertIs<StudioApplicationState.Unavailable>(retrying.start())
+                assertIs<StudioApplicationState.Unavailable>(retrying.retry())
+            } finally {
+                retrying.close()
+            }
+
+            val reopened = createApplication()
+            try {
+                val unavailable = assertIs<StudioApplicationState.Unavailable>(reopened.start())
+                val recovery = assertIs<StudioBootstrapResult.LegacyReadOnlyRecovery>(unavailable.reason)
+                assertEquals(capture, recovery.document)
+                assertNull(reopened.confirmedDocument())
+
+                val ready = assertIs<StudioApplicationState.Ready>(reopened.retry())
+                val document = assertNotNull(ready.document)
+                val appearance = document.currents.global.appearance
+                assertEquals(RawValue.Text("#5CCFE6"), appearance.accent.value("mirageAccent"))
+                val preserved = withContext(ioDispatcher) { Files.readAllBytes(options.resolve("ayuIslands.xml")) }
+                assertContentEquals(edited, preserved)
+            } finally {
+                reopened.close()
+            }
+        }
 
     @Test
     fun `uncertain write waits for verified readback and reopens without recapturing legacy data`() {
@@ -404,7 +505,7 @@ class StudioBootstrapTest {
     }
 
     @Test
-    fun `lost preparation acknowledgement rolls back before allowing migration retry`() {
+    fun `lost preparation acknowledgement retains recovery without publishing migration`() {
         legacySettings()
         val files = openStudioFiles(studio)
         val interrupted =
@@ -421,7 +522,7 @@ class StudioBootstrapTest {
             val recovery = assertIs<StudioBootstrapResult.LegacyReadOnlyRecovery>(bootstrap(store).load("first"))
             assertEquals("first", recovery.document.header.migration.id)
             assertEquals(StoreIssue.IO, recovery.issue)
-            assertEquals(StoreLoad.Empty, store.load())
+            assertEquals(recovery.document, assertIs<StoreLoad.Recovering>(store.load()).journal.candidate)
             assertFalse(Files.exists(studio.resolve("state.xml")))
         }
     }
@@ -549,6 +650,21 @@ class StudioBootstrapTest {
     }
 
     private fun open(): StudioAppearanceStore = StudioAppearanceStore(openStudioFiles(studio))
+
+    private fun openRejectingInitialWrite(): StudioAppearanceStore {
+        val files = openStudioFiles(studio)
+        val interrupted =
+            object : StudioFiles by files {
+                override fun replace(
+                    source: String,
+                    destination: String,
+                ) {
+                    if (destination == "state.xml") throw IOException("Initial durable write rejected")
+                    files.replace(source, destination)
+                }
+            }
+        return StudioAppearanceStore(interrupted)
+    }
 
     private fun createApplication(openStore: () -> StudioAppearanceStore = ::open): StudioApplication =
         StudioApplication(
