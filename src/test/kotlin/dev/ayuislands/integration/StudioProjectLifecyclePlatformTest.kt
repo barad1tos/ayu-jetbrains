@@ -30,14 +30,21 @@ import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.ClockSample
 import dev.ayuislands.settings.SettingsOpenContext
+import dev.ayuislands.studio.StudioApplicationLifetime
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioBootstrapResult
 import dev.ayuislands.studio.StudioPlatformApplication
 import dev.ayuislands.studio.StudioPlatformStorage
+import dev.ayuislands.studio.StudioService
+import dev.ayuislands.studio.createApplyLeases
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
+import dev.ayuislands.studio.model.AcceptanceObservation
+import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
+import dev.ayuislands.studio.model.AuthorityStatus
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.DraftWriteResult
@@ -52,14 +59,19 @@ import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioSyntaxEdit
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.persistence.PrepareResult
 import dev.ayuislands.studio.persistence.StoreIssue
+import dev.ayuislands.studio.persistence.StoreLoad
+import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
+import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.StudioPlatformFocus
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentEditing
+import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioOwnerOperation
@@ -83,7 +95,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -132,6 +146,73 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
     }
 
     override fun runInDispatchThread(): Boolean = false
+
+    fun testStudioApplicationLifetimeReleasesItsStoreOnCancellation(): Unit =
+        runBlocking {
+            val application = ApplicationManager.getApplication()
+            val service = application.getService(StudioService::class.java)
+            assertSame(service, application.getService(StudioService::class.java))
+            assertNull(
+                service.application.platform.studio
+                    .confirmedDocument(),
+            )
+            val config = createTempDirectory("ayu-studio-service")
+            mockkStatic(::resolveActiveProject)
+            try {
+                every { resolveActiveProject() } returns null
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    val storage = StudioPlatformStorage(io, config)
+                    val lifetime = Job(coroutineContext[Job])
+                    val peerLifetime = Job(coroutineContext[Job])
+                    try {
+                        val scope = CoroutineScope(coroutineContext + lifetime)
+                        val studio = StudioApplicationLifetime(scope, storage) { null }
+                        assertFalse(Files.exists(config.resolve("ayu-islands/studio")))
+
+                        val ready = assertIs<StudioApplicationState.Ready>(studio.open())
+                        assertSame(ready, studio.open())
+                        val opened = studio.platform.projectOpened(project)
+                        val accepted = assertIs<Submission.Admitted<StudioDocument>>(opened).result
+
+                        val peerScope = CoroutineScope(coroutineContext + peerLifetime)
+                        val peer = StudioApplicationLifetime(peerScope, storage) { null }
+                        val unavailable = assertIs<StudioApplicationState.Unavailable>(peer.open())
+                        val readOnly = assertIs<StudioBootstrapResult.ReadOnly>(unavailable.reason)
+                        assertEquals(StoreIssue.LOCKED, readOnly.state.issue)
+
+                        lifetime.cancelAndJoin()
+                        assertNull(studio.platform.studio.confirmedDocument())
+                        prepareInterruptedBackgroundApply(storage, accepted)
+                        val reopened = assertIs<StudioApplicationState.Ready>(peer.open(retry = true))
+                        assertEquals(accepted, reopened.document)
+                    } finally {
+                        lifetime.cancelAndJoin()
+                        peerLifetime.cancelAndJoin()
+                    }
+                }
+            } finally {
+                unmockkStatic(::resolveActiveProject)
+                config.toFile().deleteRecursively()
+            }
+        }
+
+    private suspend fun prepareInterruptedBackgroundApply(
+        storage: StudioPlatformStorage,
+        accepted: StudioDocument,
+    ) {
+        val targets = StudioPlatformTargets(ioDispatcher = storage.ioDispatcher, focusedProject = { null })
+        val target = checkNotNull(targets.observeProjectInstance(project))
+        val operation = UUID.randomUUID()
+        val request = syntaxRequest(accepted, target, FontStyleOverride.BOLD, operation)
+        val plan = planApply(request, accepted, target, operation)
+        assertTrue(plan.route.owners.isEmpty())
+        withContext(storage.ioDispatcher) {
+            StudioAppearanceStore(openStudioFiles(storage.directory.resolve("ayu-islands/studio"))).use { store ->
+                assertEquals(accepted, assertIs<StoreLoad.Ready>(store.load()).document)
+                assertIs<PrepareResult.Prepared>(store.prepare(plan))
+            }
+        }
+    }
 
     fun testFocusRestoresEachOpenProjectsAcceptedSyntax(): Unit =
         runBlocking {
@@ -190,7 +271,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     verifyActiveProjectAdmission(platform, ready, io, peer.project)
                     withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
                     verifyFocusRoundTrip(platform, ready, io, peer, watcher)
-                    verifyClosingPeerKeepsGlobal(platform, ready, peer, peerLifetime)
+                    verifyClosingPeerKeepsGlobal(platform, ready, io, peer, peerLifetime)
                     verifyThemeNotification(platform, ready, peer)
                 } finally {
                     try {
@@ -220,13 +301,34 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
     private suspend fun verifyClosingPeerKeepsGlobal(
         platform: StudioPlatformApplication,
         ready: StudioApplicationState.Ready,
+        io: CoroutineDispatcher,
         peer: PeerWindow,
         peerLifetime: Disposable,
     ) {
         val before = checkNotNull(ready.document)
         withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer.project }
         assertIs<Submission.Admitted<ApplyExecution>>(platform.projectActivated())
+
+        val targets = StudioPlatformTargets(ioDispatcher = io)
+        val document = checkNotNull(ready.document)
+        val operation = UUID.randomUUID()
+        val observed = checkNotNull(targets.observeProjectInstance(peer.project))
+        val request = syntaxRequest(document, observed, FontStyleOverride.BOLD, operation)
+
+        suspend fun leaseForPeer(): StudioApplyLease {
+            val target = checkNotNull(targets.observeProjectInstance(peer.project))
+            return targets.createApplyLeases().acquire(planApply(request, document, target, operation))
+        }
+
+        val activeLease = leaseForPeer()
+        assertTrue(activeLease.qualifies())
+        withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
+        assertFalse(activeLease.qualifies())
+        val inactiveLease = leaseForPeer()
+        assertTrue(inactiveLease.qualifies())
+        withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer.project }
         Disposer.dispose(peerLifetime)
+        assertFalse(inactiveLease.qualifies())
         withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
         val after = assertIs<Submission.Admitted<ApplyExecution>>(platform.projectActivated()).result
         val current = assertIs<ApplySettlement.Accepted>(after.settlement).document
@@ -450,19 +552,39 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         style: FontStyleOverride,
     ) {
         val id = UUID.randomUUID()
-        val document = checkNotNull(ready.document)
-        val sessionId = id.toString()
+        val request = syntaxRequest(checkNotNull(ready.document), observed, style, id)
+        val execution = assertIs<Submission.Admitted<ApplyExecution>>(ready.coordinator.submit(request, id)).result
+        assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
+        assertSyntax(style)
+    }
+
+    private fun syntaxRequest(
+        document: StudioDocument,
+        observed: TargetObservation,
+        style: FontStyleOverride,
+        operation: UUID,
+    ): ApplyRequest {
         val draftId = DraftId("syntax")
+        val sessionId = operation.toString()
         val session = checkNotNull(StudioSessionRecords.current(document, observed.target, sessionId, draftId))
         val preset = StudioSyntaxEdit.Preset(SyntaxPreset.CUSTOM)
         val custom = StudioSyntaxEditing.edit(session.work.drafts.single(), preset)
         val edit = StudioSyntaxEdit.Style("Kotlin", PrimitiveCategory.KEYWORD, style)
         val draft = StudioSyntaxEditing.edit(custom, edit)
         val work = session.work.copy(drafts = StudioList(listOf(draft)))
-        val request = ApplyRequest(session.copy(work = work), observed.generation)
-        val execution = assertIs<Submission.Admitted<ApplyExecution>>(ready.coordinator.submit(request, id)).result
-        assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
-        assertSyntax(style)
+        return ApplyRequest(session.copy(work = work), observed.generation)
+    }
+
+    private fun planApply(
+        request: ApplyRequest,
+        document: StudioDocument,
+        target: TargetObservation,
+        operation: UUID,
+    ): AcceptancePlan.Commit {
+        val context = ApplyContext(AcceptanceObservation(AuthorityStatus.READY, target), StudioList(emptyList()))
+        val effects = EffectObservation(capabilityRevision = 0)
+        val plan = StudioAcceptancePlanner.plan(request, document, context, effects, operation)
+        return assertIs<AcceptancePlan.Commit>(plan)
     }
 
     private suspend fun assertSyntax(style: FontStyleOverride) {
@@ -491,6 +613,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         scope: CoroutineScope,
     ) {
         val config = withContext(io) { createTempDirectory("ayu-studio-settings") }
+        val leases = StudioPlatformTargets(ioDispatcher = io).createApplyLeases()
         val platform =
             createStudioPlatformApplication(
                 storage = StudioPlatformStorage(io, config),
@@ -500,16 +623,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     StudioApplyLeases(
                         acquire = { plan ->
                             assertTrue(plan.route.owners.isEmpty())
-                            object : StudioApplyLease {
-                                override suspend fun qualifies(): Boolean = true
-
-                                override suspend fun capture(owner: EffectOwner): Nothing =
-                                    error("Inactive project settings do not write native surfaces")
-
-                                override suspend fun settledRuntime(candidate: StudioDocument) = candidate.runtime
-
-                                override suspend fun release(accepted: StudioDocument?) = Unit
-                            }
+                            leases.acquire(plan)
                         },
                         recover = { _, _ -> null },
                     ),

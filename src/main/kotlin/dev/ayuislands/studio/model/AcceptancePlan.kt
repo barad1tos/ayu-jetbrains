@@ -36,6 +36,7 @@ internal sealed interface AcceptancePlan {
         val lease: AcceptanceLease,
         val rotation: RotationApplyPlan?,
         val trigger: AcceptanceTrigger,
+        val requiresActiveTarget: Boolean = route.owners.isNotEmpty(),
     ) : AcceptancePlan
 }
 
