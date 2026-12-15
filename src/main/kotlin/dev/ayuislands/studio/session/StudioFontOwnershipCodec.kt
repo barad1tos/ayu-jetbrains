@@ -68,7 +68,7 @@ internal object StudioFontOwnershipCodec {
         font: FontSnapshot,
     ): StudioXmlNode = StudioXmlNode(name, children = listOf(StudioValueXml.writeValue(snapshotValue(font))))
 
-    private fun snapshotValue(font: FontSnapshot): RawValue =
+    fun snapshotValue(font: FontSnapshot): RawValue =
         when (font) {
             FontSnapshot.Inherited -> RawValue.Null
             is FontSnapshot.Explicit -> StudioFontValueCodec.encode(font.preferences).value

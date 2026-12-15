@@ -77,7 +77,7 @@ class StudioConflictReviewTest {
                     listOf(ConflictChoice.USE_MINE, ConflictChoice.KEEP_LATEST, ConflictChoice.KEEP_LATEST)
                 },
             )
-        val choices = resolvePersistedConflicts(dialogs, items, AcceptanceChoices())
+        val choices = resolveSettingConflicts(dialogs, items, AcceptanceChoices())
         assertEquals(
             AcceptanceChoices(
                 fields =

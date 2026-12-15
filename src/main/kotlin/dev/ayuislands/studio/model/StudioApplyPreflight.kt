@@ -36,6 +36,7 @@ internal data class NativeSurfaceChange(
     val before: FieldValue,
     val actual: FieldValue,
     val requested: FieldValue,
+    val label: String = identity,
 )
 
 internal data class NativeResolution(
