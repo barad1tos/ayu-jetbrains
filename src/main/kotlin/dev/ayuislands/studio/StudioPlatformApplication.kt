@@ -37,6 +37,7 @@ import dev.ayuislands.settings.SettingsOpenContextSource
 import dev.ayuislands.settings.StartupVersionChange
 import dev.ayuislands.settings.resolvePluginVersion
 import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.fields.resolveEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
@@ -49,6 +50,7 @@ import dev.ayuislands.studio.model.StudioApplyCommand
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioOnboardingChoice
+import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
@@ -287,6 +289,40 @@ internal class StudioPlatformApplication(
     private suspend fun observeOpeningTarget(project: Project?): TargetObservation? =
         if (project == null) targets.observe(StudioTarget.Global) else targets.observeProjectInstance(project)
 
+    /** Complete the same startup steps after either an immediate or a deferred license observation. */
+    suspend fun runStartupEntitlement(
+        confirmedEntitlement: LicenseEntitlement,
+        project: Project,
+        delayMs: Int,
+        applicationScope: CoroutineScope,
+        observe: () -> StudioEntitlementObservation?,
+    ): Boolean {
+        if (confirmedEntitlement == LicenseEntitlement.UNKNOWN || project.isDisposed) return false
+        if (studio.readyAuthority() == null) return false
+
+        val wizard = prepareStartupWizard(confirmedEntitlement) ?: return false
+        if (project.isDisposed) return false
+
+        if (confirmedEntitlement == LicenseEntitlement.LICENSED) {
+            val applied = applyLicensedStartupDefaults { if (project.isDisposed) null else observe() }
+            if (!applied.isAccepted()) {
+                LOG.warn("Could not confirm Ayu Islands licensed startup (${applied.javaClass.simpleName})")
+                return false
+            }
+        } else {
+            val acknowledged =
+                showTrialEndNotice(project) { runtime ->
+                    observe()?.let { latest ->
+                        runtime.resolveEntitlement(latest.rawLicense, latest.observedAtMs).entitlement
+                    } ?: LicenseEntitlement.UNKNOWN
+                }
+            if (!acknowledged) return false
+        }
+        scheduleOnboardingWizard(wizard, project, delayMs, applicationScope)
+        showTrialExpiryWarning(confirmedEntitlement, project)
+        return true
+    }
+
     suspend fun scheduleStartupOnboarding(
         confirmedEntitlement: LicenseEntitlement,
         project: Project,
@@ -294,6 +330,11 @@ internal class StudioPlatformApplication(
         applicationScope: CoroutineScope,
     ) {
         if (confirmedEntitlement == LicenseEntitlement.UNKNOWN || project.isDisposed) return
+        val wizard = prepareStartupWizard(confirmedEntitlement) ?: return
+        scheduleOnboardingWizard(wizard, project, delayMs, applicationScope)
+    }
+
+    private suspend fun prepareStartupWizard(confirmedEntitlement: LicenseEntitlement): WizardAction? {
         val prepared =
             studio.submitWhenReady { authority ->
                 authority.settings.prepareStartupOnboarding(
@@ -302,11 +343,9 @@ internal class StudioPlatformApplication(
                     operation = UUID.randomUUID(),
                 )
             }
-        if (prepared !is Submission.Admitted) {
-            LOG.warn("Could not confirm Ayu Islands startup onboarding: $prepared")
-            return
-        }
-        scheduleOnboardingWizard(prepared.result, project, delayMs, applicationScope)
+        if (prepared is Submission.Admitted) return prepared.result
+        LOG.warn("Could not confirm Ayu Islands startup onboarding: $prepared")
+        return null
     }
 
     /** The acknowledgement belongs to the application once the project has opened the editor. */
@@ -386,35 +425,42 @@ internal class StudioPlatformApplication(
     }
 
     suspend fun showTrialEndNotice(
-        confirmedEntitlement: LicenseEntitlement,
         project: Project,
-    ) {
-        if (confirmedEntitlement != LicenseEntitlement.UNLICENSED || project.isDisposed) return
+        observeEntitlement: (StudioRuntimeState) -> LicenseEntitlement,
+    ): Boolean {
+        if (project.isDisposed) return false
         currentCoroutineContext().ensureActive()
-        withContext(NonCancellable) {
+        return withContext(NonCancellable) {
             lifecycle.withLock {
-                val document = studio.readyAuthority()?.document ?: return@withLock
+                val document = studio.readyAuthority()?.document ?: return@withLock false
                 val settings =
-                    StudioLegacyProjection.project(document, StudioTarget.Global)?.settings ?: return@withLock
+                    StudioLegacyProjection.project(document, StudioTarget.Global)?.settings ?: return@withLock false
+                val eligible =
+                    withContext(Dispatchers.EDT) notice@{
+                        if (project.isDisposed ||
+                            observeEntitlement(document.runtime) != LicenseEntitlement.UNLICENSED
+                        ) {
+                            return@notice false
+                        }
+                        if (!settings.trialExpiredNotified && !trialEndAwaitingSave) {
+                            LicenseChecker.notifyTrialExpired(project)
+                            trialEndAwaitingSave = true
+                        }
+                        true
+                    }
+                if (!eligible) return@withLock false
                 if (settings.trialExpiredNotified) {
                     trialEndAwaitingSave = false
-                    return@withLock
+                    return@withLock true
                 }
-                if (!trialEndAwaitingSave) {
-                    trialEndAwaitingSave =
-                        withContext(Dispatchers.EDT) notice@{
-                            if (project.isDisposed) return@notice false
-                            LicenseChecker.notifyTrialExpired(project)
-                            true
-                        }
-                }
-                if (!trialEndAwaitingSave) return@withLock
 
                 val saved = studio.submitWhenReady { it.settings.markTrialEndShown(UUID.randomUUID()) }
                 if (saved is Submission.Admitted) {
                     trialEndAwaitingSave = false
+                    true
                 } else {
                     LOG.warn("Could not confirm the Ayu Islands trial end notice: $saved")
+                    false
                 }
             }
         }
@@ -432,13 +478,7 @@ internal class StudioPlatformApplication(
                             observe = observe,
                         )
                     }
-                val settlement = (result as? Submission.Admitted)?.result?.settlement
-                if (result == Submission.NoChanges ||
-                    settlement is ApplySettlement.Accepted ||
-                    settlement is ApplySettlement.AcceptedCleanupPending
-                ) {
-                    trialEndAwaitingSave = false
-                }
+                if (result.isAccepted()) trialEndAwaitingSave = false
                 result
             }
         }
@@ -592,6 +632,14 @@ internal class StudioPlatformApplication(
     }
 }
 
+private fun Submission<ApplyExecution>.isAccepted(): Boolean =
+    when (this) {
+        Submission.NoChanges -> true
+        is Submission.Admitted ->
+            result.settlement is ApplySettlement.Accepted || result.settlement is ApplySettlement.AcceptedCleanupPending
+        else -> false
+    }
+
 @RequiresEdt
 private fun studioChoice(choice: FreeOnboardingChoice): StudioOnboardingChoice? =
     when (choice) {
@@ -614,10 +662,7 @@ private fun CoroutineScope.applyOnboarding(
         try {
             currentCoroutineContext().ensureActive()
             val result = apply()
-            val settlement = (result as? Submission.Admitted)?.result?.settlement
-            accepted = result == Submission.NoChanges ||
-                settlement is ApplySettlement.Accepted ||
-                settlement is ApplySettlement.AcceptedCleanupPending
+            accepted = result.isAccepted()
             if (!accepted && project?.isDisposed != true) reportFailure(result)
         } catch (failure: RuntimeException) {
             failure.rethrowIfCancelled()
