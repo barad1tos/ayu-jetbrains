@@ -428,12 +428,12 @@ class OnboardingSchedulingTest {
                         }
                         val journal = directory.resolve("ayu-islands/studio/pending.xml")
                         withContext(io) { Files.createDirectory(journal) }
-                        platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        assertFalse(platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target))
                         assertEquals(1, delivered)
                         assertEquals(before, ready.document)
 
                         withContext(io) { Files.delete(journal) }
-                        platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                        assertTrue(platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target))
                         val after = assertNotNull(ready.document)
                         assertTrialMarkerEdit(before, after, setOf("trialExpiredNotified"))
                         platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
@@ -897,6 +897,89 @@ class OnboardingSchedulingTest {
                     assertFalse(projected.settings.premiumOnboardingShown)
                     assertEquals(installed.currents, accepted.currents)
                     assertEquals(installed.sessions, accepted.sessions)
+                } finally {
+                    platform.studio.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `Studio startup keeps the wizard decision across accepted license renewal`() {
+        mockkObject(LicenseChecker)
+        every { LicenseChecker.getTrialDaysRemaining() } returns null
+
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val directory = config.newFolder().toPath()
+                withContext(io) {
+                    val options = Files.createDirectory(directory.resolve("options"))
+                    Files.writeString(
+                        options.resolve("ayuIslands.xml"),
+                        """
+                        <application>
+                          <component name="AyuIslandsSettings">
+                            <option name="lastSeenVersion" value="2.8.9" />
+                            <option name="freeOnboardingShown" value="true" />
+                            <option name="premiumOnboardingShown" value="true" />
+                            <option name="trialExpiredNotified" value="true" />
+                            <option name="everBeenPro" value="true" />
+                            <option name="proDefaultsApplied" value="true" />
+                            <option name="workspaceDefaultsApplied" value="true" />
+                          </component>
+                        </application>
+                        """.trimIndent(),
+                    )
+                }
+                val platform = platformApplication(io, directory)
+                try {
+                    assertFalse(
+                        platform.runStartupEntitlement(LicenseEntitlement.LICENSED, target, 0, scope) {
+                            error("Startup must wait for Studio authority")
+                        },
+                    )
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                    assertIs<Submission.Admitted<StudioDocument>>(ready.entitlement.record(false, 100))
+                    assertTrue(
+                        platform.runStartupEntitlement(LicenseEntitlement.UNLICENSED, target, 0, scope) {
+                            error("Unlicensed startup must not request licensed defaults")
+                        },
+                    )
+                    assertIs<Submission.Admitted<StudioDocument>>(ready.entitlement.record(true, 200))
+                    val before = assertNotNull(ready.document)
+                    val observation =
+                        StudioEntitlementObservation(
+                            TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE),
+                            capabilityRevision = 1,
+                            rawLicense = true,
+                            observedAtMs = 200,
+                            limitations = StudioList(emptyList()),
+                        )
+
+                    assertFalse(
+                        platform.runStartupEntitlement(LicenseEntitlement.UNKNOWN, target, 0, scope) { observation },
+                    )
+                    assertFalse(
+                        platform.runStartupEntitlement(LicenseEntitlement.LICENSED, target, 0, scope) {
+                            observation.copy(rawLicense = null)
+                        },
+                    )
+                    drain()
+                    assertEquals(before, ready.document)
+                    assertTrue(openedFiles.isEmpty())
+
+                    assertTrue(
+                        platform.runStartupEntitlement(LicenseEntitlement.LICENSED, target, 0, scope) { observation },
+                    )
+                    drain()
+                    val accepted = assertNotNull(ready.document)
+                    val projected = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
+                    val settings = projected.settings
+                    assertFalse(settings.trialExpiredNotified)
+                    assertFalse(settings.premiumOnboardingShown)
+                    assertTrue(openedFiles.isEmpty())
+                    assertEquals(before.currents, accepted.currents)
+                    assertEquals(before.shared, accepted.shared)
                 } finally {
                     platform.studio.close()
                 }
