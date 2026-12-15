@@ -16,6 +16,7 @@ import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.runtime.RotationReadbackContext
 import dev.ayuislands.studio.runtime.rotationInput
 import java.util.UUID
@@ -24,6 +25,31 @@ internal data class StudioFocusProjection(
     val reapplyAccepted: Boolean = false,
     val limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
 )
+
+internal fun Submission<ApplyExecution>.canRetryAppearanceRefresh(): Boolean =
+    when (this) {
+        is Submission.Blocked ->
+            reason == AcceptanceBlock.TARGET_UNAVAILABLE || reason == AcceptanceBlock.TARGET_REPLACED
+        is Submission.StoreUnavailable -> issue == StoreIssue.IO
+        is Submission.Admitted ->
+            result.settlement == ApplySettlement.NotAccepted && result.failure == ApplyFailure.LeaseLost
+        else -> false
+    }
+
+internal fun Submission<ApplyExecution>.appearanceRefreshProblem(): String? =
+    when (this) {
+        Submission.NoChanges -> null
+        is Submission.Blocked -> reason.name
+        is Submission.StoreUnavailable -> issue.name
+        is Submission.Admitted -> {
+            if (result.settlement is ApplySettlement.Accepted) {
+                null
+            } else {
+                result.failure?.javaClass?.simpleName ?: result.settlement.javaClass.simpleName
+            }
+        }
+        else -> javaClass.simpleName
+    }
 
 /** Project the latest accepted appearance and transfer rotation ownership when focus changes. */
 internal fun planFocusHandoff(

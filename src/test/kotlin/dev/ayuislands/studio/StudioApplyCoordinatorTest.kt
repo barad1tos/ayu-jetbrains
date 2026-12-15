@@ -117,7 +117,9 @@ import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioOwnerOperation
 import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.appearanceRefreshProblem
 import dev.ayuislands.studio.session.applyRecoveryId
+import dev.ayuislands.studio.session.canRetryAppearanceRefresh
 import dev.ayuislands.studio.session.planFocusHandoff
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -1737,6 +1739,38 @@ class StudioApplyCoordinatorTest {
                     },
                 ),
         )
+
+    @Test
+    fun `native refresh may retry a lost target or transient read but waits for unsettled recovery`() {
+        assertTrue(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED).canRetryAppearanceRefresh())
+        assertTrue(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE).canRetryAppearanceRefresh())
+        assertTrue(Submission.StoreUnavailable(StoreIssue.IO).canRetryAppearanceRefresh())
+        assertFalse(Submission.Blocked(AcceptanceBlock.READ_ONLY).canRetryAppearanceRefresh())
+        assertFalse(Submission.StoreUnavailable(StoreIssue.INVALID_DATA).canRetryAppearanceRefresh())
+        assertFalse(Submission.NoChanges.canRetryAppearanceRefresh())
+        val rejected = ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.LeaseLost)
+        assertTrue(Submission.Admitted(rejected).canRetryAppearanceRefresh())
+        assertFalse(Submission.Admitted(rejected.copy(failure = ApplyFailure.Cancelled)).canRetryAppearanceRefresh())
+        val unsettled = rejected.copy(settlement = ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed))
+        assertFalse(Submission.Admitted(unsettled).canRetryAppearanceRefresh())
+    }
+
+    @Test
+    fun `appearance refresh problems expose the reason without including saved data`() {
+        val document = focusDocument().first
+        val accepted = ApplyExecution(ApplySettlement.Accepted(document), failure = null)
+        val rejected = ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.LeaseLost)
+        val unsettled = ApplyExecution(ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed), failure = null)
+
+        val unavailable = Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        assertNull(Submission.NoChanges.appearanceRefreshProblem())
+        assertNull(Submission.Admitted(accepted).appearanceRefreshProblem())
+        assertEquals("TARGET_UNAVAILABLE", unavailable.appearanceRefreshProblem())
+        assertEquals("IO", Submission.StoreUnavailable(StoreIssue.IO).appearanceRefreshProblem())
+        assertEquals("LeaseLost", Submission.Admitted(rejected).appearanceRefreshProblem())
+        assertEquals("RecoveryRequired", Submission.Admitted(unsettled).appearanceRefreshProblem())
+        assertEquals("Recovery", Submission.Recovery("operation-id").appearanceRefreshProblem())
+    }
 
     @Test
     fun `focus hands the retained appointment to the incoming project without changing saved choices`() {

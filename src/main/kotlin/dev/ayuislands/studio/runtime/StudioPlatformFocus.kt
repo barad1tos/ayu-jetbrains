@@ -34,6 +34,7 @@ import java.awt.Toolkit
 import java.awt.event.AWTEventListener
 import java.awt.event.WindowEvent
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -57,8 +58,12 @@ internal class StudioPlatformFocus(
     private val serviceGeneration = nextGeneration.incrementAndGet()
     private val state = AtomicReference<Focus?>(null)
     private val pendingActivations = AtomicReference<Channel<Unit>?>(null)
+    private val awaitingAppearance = AtomicBoolean(false)
 
     fun readContext(): RotationReadbackContext? = state.get()?.observed
+
+    fun shouldReapply(activation: Activation): Boolean =
+        activation == Activation.REAPPLY_APPEARANCE || awaitingAppearance.get()
 
     fun isAcceptedTarget(target: TargetObservation): Boolean = state.get()?.accepted?.target == target
 
@@ -156,6 +161,7 @@ internal class StudioPlatformFocus(
                     activations.close()
                     pendingActivations.compareAndSet(activations, null)
                     state.set(null)
+                    awaitingAppearance.set(false)
                 }
             }
         }
@@ -163,8 +169,13 @@ internal class StudioPlatformFocus(
     suspend fun activate(
         ready: StudioApplicationState.Ready,
         activation: Activation = Activation.FOCUSED_PROJECT,
+        reapply: Boolean = shouldReapply(activation),
     ): Submission<ApplyExecution> {
-        val pending = observeActivation(activation) ?: return Submission.NoChanges
+        val pending = observeActivation(activation, reapply)
+        if (pending == null) {
+            if (reapply) awaitingAppearance.set(true)
+            return Submission.NoChanges
+        }
         val target =
             if (pending.project == null) {
                 targets.observe(StudioTarget.Global).takeIf { it.presence == TargetPresence.ACTIVE }
@@ -195,14 +206,18 @@ internal class StudioPlatformFocus(
                     val execution = (submission as? Submission.Admitted)?.result
                     if (submission == Submission.NoChanges || execution?.settlement is ApplySettlement.Accepted) {
                         state.updateAndGet { it?.copy(accepted = incoming) }
+                        if (reapply) awaitingAppearance.set(false)
                     }
                 }
             }
-        val projection = StudioFocusProjection(reapplyAccepted = activation == Activation.REAPPLY_APPEARANCE)
+        val projection = StudioFocusProjection(reapplyAccepted = reapply)
         return ready.coordinator.submitFocus(previous, incoming, UUID.randomUUID(), projection, readback)
     }
 
-    private suspend fun observeActivation(activation: Activation): Focus? {
+    private suspend fun observeActivation(
+        activation: Activation,
+        reapply: Boolean,
+    ): Focus? {
         if (activation == Activation.WINDOW_EVENT) return state.get()?.takeIf { it.project != null }
         return withContext(Dispatchers.EDT) {
             val project = targets.activeProject()
@@ -214,9 +229,7 @@ internal class StudioPlatformFocus(
                     ?.target
             when {
                 project != null -> recordActivation(project)
-                activation == Activation.REAPPLY_APPEARANCE &&
-                    !targets.hasOpenProjects() &&
-                    lastTarget !is StudioTarget.Project -> recordActivation(null)
+                reapply && !targets.hasOpenProjects() && lastTarget !is StudioTarget.Project -> recordActivation(null)
                 else -> null
             }
         }

@@ -73,6 +73,8 @@ import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.appearanceRefreshProblem
+import dev.ayuislands.studio.session.canRetryAppearanceRefresh
 import dev.ayuislands.studio.session.hasInstalledFont
 import dev.ayuislands.studio.session.withSystemAppearance
 import dev.ayuislands.studio.ui.StudioAccentSection
@@ -606,7 +608,23 @@ internal class StudioPlatformApplication(
     }
 
     private suspend fun applyFocus(activation: StudioPlatformFocus.Activation): Submission<ApplyExecution> {
-        val submission = studio.submitWhenReady { focus.activate(it, activation) }
+        val submission =
+            studio.submitWhenReady { ready ->
+                val reapply = focus.shouldReapply(activation)
+                val initial = focus.activate(ready, activation, reapply)
+                if (!reapply) return@submitWhenReady initial
+
+                val refreshed =
+                    if (initial.canRetryAppearanceRefresh()) {
+                        focus.activate(ready, activation, reapply = true)
+                    } else {
+                        initial
+                    }
+                refreshed.appearanceRefreshProblem()?.let { problem ->
+                    LOG.warn("Studio could not settle the native appearance refresh: $problem")
+                }
+                refreshed
+            }
         val settlement = (submission as? Submission.Admitted)?.result?.settlement
         if (submission == Submission.NoChanges || settlement == ApplySettlement.NotAccepted) studio.retry()
         return submission
