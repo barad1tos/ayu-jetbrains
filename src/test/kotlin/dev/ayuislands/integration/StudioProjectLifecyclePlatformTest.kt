@@ -106,6 +106,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.jupiter.api.Assertions.assertAll
 import java.awt.AWTEvent
 import java.awt.Component
 import java.awt.Frame
@@ -132,6 +133,7 @@ import javax.swing.JTextArea
 import javax.swing.JToggleButton
 import javax.swing.UIManager
 import kotlin.io.path.createTempDirectory
+import kotlin.test.assertContains
 import kotlin.test.assertIs
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -705,6 +707,10 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             <application>
               <component name="AyuIslandsSettings">
                 <option name="mirageAccent" value="#FFCD66" />
+                <option name="settingsSelectedTab" value="3" />
+                <option name="installedFontsSeeded" value="true" />
+                <option name="proDefaultsApplied" value="true" />
+                <option name="accentRotationPresetIndex" value="2" />
               </component>
             </application>
             """.trimIndent()
@@ -743,7 +749,20 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     settings.apply()
                     assertNull(platform.studio.confirmedDocument())
                     val retry = checkNotNull(descendants.filter(JButton::class.java).single())
-                    retryWithUnreadableOptions(io, legacyFile, retry)
+                    val capturedBeforeRetry = snapshot.text
+                    retryWithUnreadableFile(io, config.resolve("ayu-islands/studio/pending.xml"), retry)
+                    assertTrue(notice.text.contains("could not be loaded"))
+                    val snapshotScroll = checkNotNull(descendants.filter(JScrollPane::class.java).single())
+                    assertAll(
+                        "legacy migration capture",
+                        { assertContains(capturedBeforeRetry, "Settings selected tab\n3") },
+                        { assertContains(capturedBeforeRetry, "Installed fonts seeded\nOn") },
+                        { assertContains(capturedBeforeRetry, "Pro defaults applied\nOn") },
+                        { assertContains(capturedBeforeRetry, "Accent rotation preset index\n2") },
+                        { assertEquals("Capture after a read failure", capturedBeforeRetry, snapshot.text) },
+                        { assertTrue("Capture remains visible after a read failure", snapshotScroll.isVisible) },
+                    )
+                    retryWithUnreadableFile(io, legacyFile, retry)
                     assertTrue(notice.text.contains("could not read or save"))
                     assertTrue(snapshot.text.contains("#FFCD66"))
                     assertTrue(retry.isEnabled)
@@ -767,22 +786,22 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         }
     }
 
-    private suspend fun retryWithUnreadableOptions(
+    private suspend fun retryWithUnreadableFile(
         io: CoroutineDispatcher,
-        legacyFile: Path,
+        file: Path,
         retry: JButton,
     ) {
-        val preservedFile = legacyFile.resolveSibling("preserved-settings.xml")
+        val preservedFile = file.resolveSibling("preserved-settings.xml")
         withContext(io) {
-            Files.move(legacyFile, preservedFile)
-            Files.createDirectory(legacyFile)
+            Files.move(file, preservedFile)
+            Files.createDirectory(file)
         }
         try {
             retry.doClick()
         } finally {
             withContext(io) {
-                Files.delete(legacyFile)
-                Files.move(preservedFile, legacyFile)
+                Files.delete(file)
+                Files.move(preservedFile, file)
             }
         }
     }

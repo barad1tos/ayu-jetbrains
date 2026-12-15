@@ -13,12 +13,12 @@ import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.components.JBTextArea
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioBootstrapResult
-import dev.ayuislands.studio.fields.StudioAppearanceFields
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.SourcePresence
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.persistence.StoreIssue
+import dev.ayuislands.studio.persistence.legacyFields
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.Submission
@@ -171,6 +171,7 @@ private class MigrationRecoveryPanel(
                 is StudioBootstrapResult.ReadOnly -> "Settings could not be loaded. Retry to read the saved state."
                 is StudioBootstrapResult.Ready -> "Reopen this page to continue."
             }
+        if (reason is StudioBootstrapResult.ReadOnly) return
         captured.text = recovery?.document?.capturedPreferences().orEmpty()
         captured.caretPosition = 0
         scroll.isVisible = recovery != null
@@ -190,14 +191,11 @@ private fun migrationFailure(issue: StoreIssue?): String =
         else -> "Migration could not finish. You can inspect the captured settings below."
     }
 
-private fun StudioDocument.capturedPreferences(): String {
-    val sharedFields = listOf(shared.plugins, shared.workspace, shared.system, shared.mappings)
-    val fields = StudioAppearanceFields.fields(currents.global.appearance) + sharedFields.flatMap { it.records }
-    return fields
+private fun StudioDocument.capturedPreferences(): String =
+    legacyFields(currents.global.appearance)
         .filter { it.origin.presence != SourcePresence.ABSENT }
         .joinToString("\n\n") { "${displayFieldName(it.key.name)}\n${it.value.displayValue()}" }
         .ifEmpty { "No saved preference overrides were captured." }
-}
 
 internal interface StudioSettingsModal {
     fun <T> run(
