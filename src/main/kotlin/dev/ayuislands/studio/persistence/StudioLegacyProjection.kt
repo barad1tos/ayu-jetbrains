@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.persistence
 
 import dev.ayuislands.studio.fields.StudioAppearanceFields
+import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.LegacyStore
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
@@ -25,18 +26,7 @@ internal object StudioLegacyProjection {
         target: StudioTarget,
     ): StudioLegacyView? {
         val appearance = StudioTargets.current(document, target)?.appearance ?: return null
-        val records =
-            StudioAppearanceFields.fields(appearance) +
-                listOf(
-                    document.shared.plugins,
-                    document.shared.workspace,
-                    document.shared.system,
-                    document.shared.mappings,
-                    document.auxiliary.ui,
-                    document.auxiliary.resources,
-                    document.auxiliary.legacyMarkers,
-                    document.runtime.legacy,
-                ).flatMap { it.records }
+        val records = document.legacyFields(appearance)
         return StudioLegacyView(
             AyuSettingsView(
                 LegacyValues(LegacyStore.SETTINGS, records),
@@ -48,6 +38,19 @@ internal object StudioLegacyProjection {
         )
     }
 }
+
+internal fun StudioDocument.legacyFields(appearance: AppearanceSnapshot): List<StudioField> =
+    StudioAppearanceFields.fields(appearance) +
+        listOf(
+            shared.plugins,
+            shared.workspace,
+            shared.system,
+            shared.mappings,
+            auxiliary.ui,
+            auxiliary.resources,
+            auxiliary.legacyMarkers,
+            runtime.legacy,
+        ).flatMap { it.records }
 
 /** Typed reads reuse the canonical legacy field catalog; no defaults or normalization occur here. */
 internal class LegacyValues(

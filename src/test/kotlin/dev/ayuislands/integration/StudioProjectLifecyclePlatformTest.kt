@@ -32,6 +32,7 @@ import dev.ayuislands.rotation.ClockSample
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.studio.StudioApplicationLifetime
 import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioBootstrapResult
 import dev.ayuislands.studio.StudioPlatformApplication
 import dev.ayuislands.studio.StudioPlatformStorage
@@ -63,6 +64,7 @@ import dev.ayuislands.studio.persistence.PrepareResult
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
+import dev.ayuislands.studio.persistence.StudioFiles
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.StudioPlatformFocus
@@ -81,6 +83,7 @@ import dev.ayuislands.studio.session.StudioSyntaxEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.ui.StudioAccentSection
 import dev.ayuislands.studio.ui.StudioNativeSettings
+import dev.ayuislands.studio.ui.migrationRecoverySettings
 import dev.ayuislands.syntax.FontStyleOverride
 import dev.ayuislands.syntax.PrimitiveCategory
 import dev.ayuislands.syntax.SyntaxIntensityService
@@ -103,6 +106,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.jupiter.api.Assertions.assertAll
 import java.awt.AWTEvent
 import java.awt.Component
 import java.awt.Frame
@@ -111,7 +115,9 @@ import java.awt.Window
 import java.awt.event.AWTEventListener
 import java.awt.event.AWTEventListenerProxy
 import java.awt.event.WindowEvent
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -119,11 +125,15 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JFrame
+import javax.swing.JLabel
 import javax.swing.JMenu
+import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
+import javax.swing.JTextArea
 import javax.swing.JToggleButton
 import javax.swing.UIManager
 import kotlin.io.path.createTempDirectory
+import kotlin.test.assertContains
 import kotlin.test.assertIs
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -677,6 +687,227 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 (listener as? AWTEventListenerProxy)?.listener ?: listener
             }
         }
+
+    fun testSettingsCanInspectAndRetryRejectedMigration(): Unit =
+        runBlocking {
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                verifyRejectedMigration(io, this)
+            }
+        }
+
+    private suspend fun verifyRejectedMigration(
+        io: CoroutineDispatcher,
+        scope: CoroutineScope,
+    ) {
+        val config = withContext(io) { createTempDirectory("ayu-studio-recovery") }
+        val options = config.resolve("options")
+        val legacyFile = options.resolve("ayuIslands.xml")
+        val legacy =
+            """
+            <application>
+              <component name="AyuIslandsSettings">
+                <option name="mirageAccent" value="#FFCD66" />
+                <option name="settingsSelectedTab" value="3" />
+                <option name="installedFontsSeeded" value="true" />
+                <option name="proDefaultsApplied" value="true" />
+                <option name="accentRotationPresetIndex" value="2" />
+              </component>
+            </application>
+            """.trimIndent()
+        val platform =
+            createStudioPlatformApplication(
+                storage = StudioPlatformStorage(io, config),
+                observeEntitlement = { LicenseEntitlement.UNLICENSED },
+            )
+        try {
+            withContext(io) {
+                Files.createDirectories(options)
+                Files.writeString(legacyFile, legacy)
+                rejectInitialMigration(config)
+            }
+            assertIs<StudioApplicationState.Unavailable>(platform.open(scope))
+            val settings =
+                checkNotNull(
+                    platform.openSettings(
+                        applicationScope = scope,
+                        variant = AyuVariant.MIRAGE,
+                        createAccentSection = { _, _ -> error("Recovery cannot open appearance editors") },
+                        openCommunityLink = {},
+                        captureContext = { SettingsOpenContext(project, activeFile = null) },
+                    ),
+                )
+            withContext(Dispatchers.EDT) {
+                try {
+                    val component = settings.createComponent()
+                    val descendants = UIUtil.uiTraverser(component)
+                    val snapshot = checkNotNull(descendants.filter(JTextArea::class.java).single())
+                    val notice = checkNotNull(descendants.filter(JLabel::class.java).single())
+                    assertFalse(snapshot.isEditable)
+                    assertTrue(snapshot.text.contains("#FFCD66"))
+                    assertFalse(settings.isModified())
+                    settings.reset()
+                    settings.apply()
+                    assertNull(platform.studio.confirmedDocument())
+                    val retry = checkNotNull(descendants.filter(JButton::class.java).single())
+                    val capturedBeforeRetry = snapshot.text
+                    retryWithUnreadableFile(io, config.resolve("ayu-islands/studio/pending.xml"), retry)
+                    assertTrue(notice.text.contains("could not be loaded"))
+                    val snapshotScroll = checkNotNull(descendants.filter(JScrollPane::class.java).single())
+                    assertAll(
+                        "legacy migration capture",
+                        { assertContains(capturedBeforeRetry, "Settings selected tab\n3") },
+                        { assertContains(capturedBeforeRetry, "Installed fonts seeded\nOn") },
+                        { assertContains(capturedBeforeRetry, "Pro defaults applied\nOn") },
+                        { assertContains(capturedBeforeRetry, "Accent rotation preset index\n2") },
+                        { assertEquals("Capture after a read failure", capturedBeforeRetry, snapshot.text) },
+                        { assertTrue("Capture remains visible after a read failure", snapshotScroll.isVisible) },
+                    )
+                    retryWithUnreadableFile(io, legacyFile, retry)
+                    assertTrue(notice.text.contains("could not read or save"))
+                    assertTrue(snapshot.text.contains("#FFCD66"))
+                    assertTrue(retry.isEnabled)
+                    assertNull(platform.studio.confirmedDocument())
+                    retry.doClick()
+                    assertSame(component, settings.createComponent())
+                    assertFalse(retry.isVisible)
+                    assertTrue(notice.text.contains("Reopen"))
+                    assertFalse(settings.isModified())
+                } finally {
+                    settings.disposeUIResources()
+                }
+            }
+            val ready = checkNotNull(platform.studio.confirmedDocument())
+            assertEquals("#FFCD66", StudioAccentEditing.stored(ready.currents.global.appearance, AyuVariant.MIRAGE))
+            val legacyAfterRetry = withContext(io) { Files.readString(legacyFile) }
+            assertEquals(legacy, legacyAfterRetry)
+        } finally {
+            platform.close()
+            withContext(io) { config.toFile().deleteRecursively() }
+        }
+    }
+
+    private suspend fun retryWithUnreadableFile(
+        io: CoroutineDispatcher,
+        file: Path,
+        retry: JButton,
+    ) {
+        val preservedFile = file.resolveSibling("preserved-settings.xml")
+        withContext(io) {
+            Files.move(file, preservedFile)
+            Files.createDirectory(file)
+        }
+        try {
+            retry.doClick()
+        } finally {
+            withContext(io) {
+                Files.delete(file)
+                Files.move(preservedFile, file)
+            }
+        }
+    }
+
+    fun testSettingsShowsNoticeWhenHostIsUnavailable(): Unit =
+        runBlocking(Dispatchers.EDT) {
+            val settings = StudioNativeSettings(createHost = { null })
+            try {
+                val notice = assertIs<JLabel>(settings.createComponent())
+                assertTrue(notice.text.startsWith("Settings are unavailable."))
+                assertSame(notice, settings.createComponent())
+                assertFalse(settings.isModified())
+            } finally {
+                settings.disposeUIResources()
+            }
+        }
+
+    private fun rejectInitialMigration(config: Path) {
+        val files = openStudioFiles(config.resolve("ayu-islands/studio"))
+        val interrupted =
+            object : StudioFiles by files {
+                override fun replace(
+                    source: String,
+                    destination: String,
+                ) {
+                    if (destination == "state.xml") throw IOException("Initial settings write failed")
+                    files.replace(source, destination)
+                }
+            }
+        StudioAppearanceStore(interrupted).use { store ->
+            val result = StudioBootstrap(store, config.resolve("options"), "/home/ayu").load("first")
+            assertIs<StudioBootstrapResult.LegacyReadOnlyRecovery>(result)
+        }
+    }
+
+    fun testPendingMigrationShowsRetryWithoutCapturedValues(): Unit =
+        runBlocking {
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                verifyUnconfirmedMigration(io, this)
+            }
+        }
+
+    private suspend fun verifyUnconfirmedMigration(
+        io: CoroutineDispatcher,
+        scope: CoroutineScope,
+    ) {
+        val config = withContext(io) { createTempDirectory("ayu-studio-pending-migration") }
+        val platform =
+            createStudioPlatformApplication(
+                storage = StudioPlatformStorage(io, config),
+                observeEntitlement = { LicenseEntitlement.UNLICENSED },
+            )
+        try {
+            val pending = withContext(io) { loadUnconfirmedMigration(config) }
+            val settings = checkNotNull(migrationRecoverySettings(pending) { platform.open(scope, retry = true) })
+            withContext(Dispatchers.EDT) {
+                try {
+                    val panel = settings.createComponent()
+                    val descendants = UIUtil.uiTraverser(panel)
+                    val notice = checkNotNull(descendants.filter(JLabel::class.java).single())
+                    assertTrue(notice.text.startsWith("Migration is pending"))
+                    val snapshot = checkNotNull(descendants.filter(JScrollPane::class.java).single())
+                    assertFalse(snapshot.isVisible)
+                    settings.reset()
+                    settings.apply()
+                    assertFalse(settings.isModified())
+                    assertNull(platform.studio.confirmedDocument())
+                    checkNotNull(descendants.filter(JButton::class.java).single()).doClick()
+                } finally {
+                    settings.disposeUIResources()
+                }
+            }
+            val migrated = checkNotNull(platform.studio.confirmedDocument())
+            val candidate = pending.state.journal.candidate
+            assertEquals(candidate.header.migration, migrated.header.migration)
+            assertEquals(candidate.currents, migrated.currents)
+        } finally {
+            platform.close()
+            withContext(io) { config.toFile().deleteRecursively() }
+        }
+    }
+
+    private fun loadUnconfirmedMigration(config: Path): StudioBootstrapResult.Recovering {
+        val files = openStudioFiles(config.resolve("ayu-islands/studio"))
+        val interrupted =
+            object : StudioFiles by files {
+                private var stateReplaced = false
+
+                override fun replace(
+                    source: String,
+                    destination: String,
+                ) {
+                    files.replace(source, destination)
+                    if (destination == "state.xml") stateReplaced = true
+                }
+
+                override fun read(name: String): ByteArray? {
+                    if (stateReplaced && name == "state.xml") throw IOException("Migration readback unavailable")
+                    return files.read(name)
+                }
+            }
+        return StudioAppearanceStore(interrupted).use { store ->
+            val result = StudioBootstrap(store, config.resolve("options"), "/home/ayu").load("first")
+            assertIs<StudioBootstrapResult.Recovering>(result)
+        }
+    }
 
     fun testSettingsAppliesToTheAcceptedOpeningProject(): Unit =
         runBlocking {
