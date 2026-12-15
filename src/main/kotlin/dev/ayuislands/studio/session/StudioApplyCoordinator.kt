@@ -169,6 +169,7 @@ internal class StudioApplyCoordinator(
     /** Accepts a change for the retained editor target using the latest in-memory observation. */
     suspend fun submitEntitlement(
         operation: UUID,
+        initializeLicensedStartup: Boolean = false,
         observe: () -> StudioEntitlementObservation?,
     ): Submission<ApplyExecution> =
         queue.withLock {
@@ -176,7 +177,7 @@ internal class StudioApplyCoordinator(
             val loaded = withContext(ioDispatcher) { metadata.load() }
             if (loaded !is StoreLoad.Ready) return@withLock checkNotNull(blockedSubmission(loaded))
             val observed = observe() ?: return@withLock Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-            val plan = planEntitlementChange(loaded.document, observed, operation)
+            val plan = planEntitlementChange(loaded.document, observed, operation, initializeLicensedStartup)
             plan.submitAutomatic { commit ->
                 val qualifies = qualifyEntitlement(commit, observed, observe)
                 if (commit.route.owners.isEmpty()) {

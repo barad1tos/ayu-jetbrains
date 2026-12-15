@@ -4,6 +4,9 @@ import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ResolvedAccent
+import dev.ayuislands.glow.GlowAnimation
+import dev.ayuislands.glow.GlowShape
+import dev.ayuislands.glow.GlowStyle
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.AccentRotationMode
 import dev.ayuislands.rotation.ClockSample
@@ -25,8 +28,11 @@ import dev.ayuislands.rotation.RotationTimingPlan
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.rotation.planRotationTiming
 import dev.ayuislands.rotation.transitionRotationRuntime
+import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspacePanelEvent
+import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceToggle
+import dev.ayuislands.studio.fields.StudioFieldEdits
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.fields.editUiBoolean
 import dev.ayuislands.studio.fields.observeEntitlement
@@ -42,6 +48,7 @@ import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FieldAddress
+import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
@@ -53,6 +60,7 @@ import dev.ayuislands.studio.model.RotationAvailabilityObservation
 import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectiveContinuation
+import dev.ayuislands.studio.model.StudioGlowField
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioNativeChange
 import dev.ayuislands.studio.model.StudioProjectKey
@@ -76,6 +84,7 @@ import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioDraftStore
 import dev.ayuislands.studio.persistence.StudioFiles
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.RotationCommandOutcome
 import dev.ayuislands.studio.runtime.RotationObservation
@@ -1475,6 +1484,72 @@ class StudioApplyCoordinatorTest {
             val offline = renewed.copy(rawLicense = false, observedAtMs = renewed.observedAtMs + 1)
             assertEquals(Submission.NoChanges, fixture.coordinator.submitEntitlement(AFTER) { offline })
             assertTrue(fixture.events.isEmpty())
+        }
+    }
+
+    @Test
+    fun `licensed startup initializes absent defaults even when the license stamp is unchanged`() {
+        val (baseline, target) = licensedProject()
+        val workspace = baseline.shared.workspace
+        val fixedWidth =
+            StudioWorkspaceEditing
+                .edits(workspace, WorkspacePanelEvent.Mode(WorkspaceSurface.PROJECT, PanelWidthMode.FIXED))
+                .single()
+        val records = workspace.records.map { if (it == fixedWidth.before) fixedWidth.after else it }
+        val savedWorkspace = workspace.copy(records = StudioList(records))
+        val project = baseline.currents.projects.single()
+        val appearance = project.current.appearance
+        val shape = appearance.glow.records.single { it.key == StudioGlowField.SHAPE.key }
+        val waveform =
+            StudioFieldEdits.edit(shape, FieldPart.Value, FieldValue.Present(RawValue.Text(GlowShape.WAVEFORM.name)))
+        val glowRecords = appearance.glow.records.map { if (it == shape) waveform else it }
+        val savedGlow = appearance.glow.copy(records = StudioList(glowRecords))
+        val savedProject = project.copy(current = project.current.copy(appearance = appearance.copy(glow = savedGlow)))
+        val document =
+            baseline.copy(
+                shared = baseline.shared.copy(workspace = savedWorkspace),
+                currents = baseline.currents.copy(projects = StudioList(listOf(savedProject))),
+            )
+        val startup = entitlementLoss(target).copy(rawLicense = true, observedAtMs = 1_000)
+
+        exercise(document) { fixture ->
+            fixture.captureAllOwners = true
+            val execution =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    fixture.coordinator.submitEntitlement(NEXT, initializeLicensedStartup = true) { startup },
+                ).result
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            val settings = requireNotNull(StudioLegacyProjection.project(accepted, target)).settings
+            assertTrue(settings.everBeenPro)
+            assertTrue(settings.proDefaultsApplied)
+            assertTrue(settings.workspaceDefaultsApplied)
+            assertTrue(settings.hideProjectRootPath)
+            assertTrue(settings.hideProjectViewHScrollbar)
+            assertEquals(PanelWidthMode.FIXED.name, settings.projectPanelWidthMode)
+            assertEquals(PanelWidthMode.AUTO_FIT.name, settings.commitPanelWidthMode)
+            assertEquals(PanelWidthMode.AUTO_FIT.name, settings.gitPanelWidthMode)
+            val workspaceFields = accepted.shared.workspace.records
+            assertEquals(fixedWidth.after, workspaceFields.single { it.key == fixedWidth.after.key })
+            assertTrue(settings.glowSettings().enabled)
+            assertEquals(GlowShape.WAVEFORM, settings.glowSettings().shape)
+            assertEquals(GlowStyle.SHARP_NEON, settings.glowSettings().style)
+            assertEquals(GlowAnimation.BREATHE, settings.glowSettings().animation)
+            assertEquals(100, settings.sharpNeonIntensity)
+            assertEquals(2, settings.sharpNeonWidth)
+            assertEquals(setOf(EffectOwner.GLOW, EffectOwner.WORKSPACE), fixture.appliedOwners.toSet())
+            assertEquals(document.catalog, accepted.catalog)
+            assertEquals(document.sessions, accepted.sessions)
+            assertEquals(
+                document.runtime.rotation?.copy(
+                    owner = RuntimeOwner(StudioTarget.Global, accepted.currents.global.revision),
+                ),
+                accepted.runtime.rotation,
+            )
+            assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
+            assertEquals(
+                Submission.NoChanges,
+                fixture.coordinator.submitEntitlement(AFTER, initializeLicensedStartup = true) { startup },
+            )
         }
     }
 

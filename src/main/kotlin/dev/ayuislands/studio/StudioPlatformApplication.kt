@@ -65,6 +65,7 @@ import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioEntitlementObservation
 import dev.ayuislands.studio.session.StudioFontCommand
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
@@ -418,6 +419,29 @@ internal class StudioPlatformApplication(
             }
         }
     }
+
+    /** Runs the licensed startup request through the retained entitlement transaction. */
+    suspend fun applyLicensedStartupDefaults(observe: () -> StudioEntitlementObservation?): Submission<ApplyExecution> =
+        lifecycle.withLock {
+            withContext(NonCancellable) {
+                val result =
+                    studio.submitWhenReady { authority ->
+                        authority.coordinator.submitEntitlement(
+                            UUID.randomUUID(),
+                            initializeLicensedStartup = true,
+                            observe = observe,
+                        )
+                    }
+                val settlement = (result as? Submission.Admitted)?.result?.settlement
+                if (result == Submission.NoChanges ||
+                    settlement is ApplySettlement.Accepted ||
+                    settlement is ApplySettlement.AcceptedCleanupPending
+                ) {
+                    trialEndAwaitingSave = false
+                }
+                result
+            }
+        }
 
     suspend fun openWhatsNew(
         project: Project,

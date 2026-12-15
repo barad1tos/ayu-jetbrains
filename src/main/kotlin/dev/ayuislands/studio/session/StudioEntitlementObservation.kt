@@ -13,10 +13,10 @@ import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.StudioDocument
-import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.persistence.StudioLegacyFields
 import java.util.UUID
 
 internal data class StudioEntitlementObservation(
@@ -32,35 +32,41 @@ internal fun planEntitlementChange(
     document: StudioDocument,
     observed: StudioEntitlementObservation,
     operation: UUID,
+    initializeLicensedStartup: Boolean,
 ): AcceptancePlan {
-    val runtime = document.runtime.observeEntitlement(observed.rawLicense, observed.observedAtMs)
-    if (runtime == document.runtime) return AcceptancePlan.NoChanges
-
     val target = observed.target
-    if (target.presence != TargetPresence.ACTIVE) return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-    val current =
-        StudioTargets.current(document, target.target)
-            ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+    val runtime = document.runtime.observeEntitlement(observed.rawLicense, observed.observedAtMs)
     val previousEntitlement = document.runtime.confirmedEntitlement()
     val nextEntitlement = runtime.confirmedEntitlement()
+    val transactionId = operation.toString()
+    val recorded = document.copy(runtime = runtime)
+    val initialized =
+        if (initializeLicensedStartup) {
+            if (observed.rawLicense == null || nextEntitlement != LicenseEntitlement.LICENSED) {
+                return AcceptancePlan.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
+            }
+            recorded.withLicensedStartupDefaults(target.target, StudioLegacyFields.proStartupValues, transactionId)
+        } else {
+            recorded
+        }
+    val candidate = initialized.rearmPremiumWizard(previousEntitlement, nextEntitlement, transactionId)
+    if (candidate == document) return AcceptancePlan.NoChanges
+
+    if (target.presence != TargetPresence.ACTIVE) return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+    val current =
+        StudioTargets.current(candidate, target.target)
+            ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     val requested =
         if (nextEntitlement != previousEntitlement) {
-            StudioEffectPolicy.entitlementRoute(current.appearance, document.shared.workspace)
+            StudioEffectPolicy.entitlementRoute(current.appearance, candidate.shared.workspace)
         } else {
-            StudioEffectRoute()
+            StudioEffectPolicy.licensedStartupRoute(document, candidate, target.target)
         }
     val limitations = observed.limitations.filter { it.owner in requested.owners }
-    val transactionId = operation.toString()
-    val candidate =
-        if (previousEntitlement == LicenseEntitlement.UNLICENSED && nextEntitlement == LicenseEntitlement.LICENSED) {
-            document.editUiBoolean(WizardAction.ShowPremiumWizard.shownField, false, transactionId)
-        } else {
-            document
-        }
     val header = document.header.copy(revision = document.header.revision + 1, transactionId = transactionId)
     return AcceptancePlan.Commit(
         target = target.target,
-        document = candidate.copy(header = header, runtime = runtime),
+        document = candidate.copy(header = header),
         route = StudioApplyPreflight.allowedRoute(requested, limitations),
         limitations = StudioList(limitations),
         native = StudioList(emptyList()),
@@ -69,6 +75,17 @@ internal fun planEntitlementChange(
         trigger = AcceptanceTrigger.ENTITLEMENT_CHANGE,
     )
 }
+
+private fun StudioDocument.rearmPremiumWizard(
+    previous: LicenseEntitlement,
+    next: LicenseEntitlement,
+    transactionId: String,
+): StudioDocument =
+    if (previous == LicenseEntitlement.UNLICENSED && next == LicenseEntitlement.LICENSED) {
+        editUiBoolean(WizardAction.ShowPremiumWizard.shownField, false, transactionId)
+    } else {
+        this
+    }
 
 internal fun qualifyEntitlement(
     plan: AcceptancePlan.Commit,

@@ -36,12 +36,18 @@ import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformApplication
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
+import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.model.TargetObservation
+import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioEntitlementObservation
+import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.whatsnew.WhatsNewLauncher
 import dev.ayuislands.whatsnew.WhatsNewOrchestrator
 import dev.ayuislands.whatsnew.WhatsNewVirtualFile
@@ -447,6 +453,84 @@ class OnboardingSchedulingTest {
                     assertFalse(state.trialExpiredNotified)
                 } finally {
                     restarted.studio.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `accepted licensed startup retires an undurable trial end acknowledgement`() {
+        val notification = trialNotification(slot())
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                val directory = config.newFolder().toPath()
+                withContext(io) {
+                    val options = Files.createDirectory(directory.resolve("options"))
+                    Files.writeString(
+                        options.resolve("ayuIslands.xml"),
+                        """
+                        <application>
+                          <component name="AyuIslandsSettings">
+                            <option name="everBeenPro" value="true" />
+                            <option name="workspaceDefaultsApplied" value="true" />
+                            <option name="glowShape" value="WAVEFORM" />
+                            <option name="projectPanelWidthMode" value="FIXED" />
+                            <option name="premiumOnboardingShown" value="true" />
+                          </component>
+                        </application>
+                        """.trimIndent(),
+                    )
+                }
+                val platform = platformApplication(io, directory)
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                    val initial = assertNotNull(ready.document)
+                    assertIs<Submission.Admitted<StudioDocument>>(ready.entitlement.record(false, 100))
+                    val journal = directory.resolve("ayu-islands/studio/pending.xml")
+                    withContext(io) { Files.createDirectory(journal) }
+                    platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                    verify(exactly = 1) { notification.notify(target) }
+                    withContext(io) { Files.delete(journal) }
+
+                    assertIs<Submission.Admitted<StudioDocument>>(ready.entitlement.record(true, 200))
+                    val startup =
+                        StudioEntitlementObservation(
+                            TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE),
+                            capabilityRevision = 1,
+                            rawLicense = true,
+                            observedAtMs = 200,
+                            limitations = StudioList(emptyList()),
+                        )
+                    assertEquals(
+                        Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED),
+                        platform.applyLicensedStartupDefaults { startup.copy(rawLicense = null) },
+                    )
+                    withContext(io) { Files.createDirectory(journal) }
+                    assertFalse(platform.applyLicensedStartupDefaults { startup } is Submission.Admitted)
+                    platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                    verify(exactly = 1) { notification.notify(target) }
+                    withContext(io) { Files.delete(journal) }
+
+                    assertIs<Submission.Admitted<*>>(platform.applyLicensedStartupDefaults { startup })
+                    assertIs<Submission.Admitted<StudioDocument>>(ready.entitlement.record(false, 200_000_000))
+                    platform.showTrialEndNotice(LicenseEntitlement.UNLICENSED, target)
+                    verify(exactly = 2) { notification.notify(target) }
+
+                    val laterRenewal = startup.copy(observedAtMs = 200_000_100)
+                    assertIs<Submission.Admitted<StudioDocument>>(
+                        ready.entitlement.record(true, laterRenewal.observedAtMs),
+                    )
+                    assertIs<Submission.Admitted<*>>(platform.applyLicensedStartupDefaults { laterRenewal })
+                    val accepted = assertNotNull(ready.document)
+                    val settings = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global)).settings
+                    assertFalse(settings.trialExpiredNotified)
+                    assertFalse(settings.premiumOnboardingShown)
+                    assertEquals(initial.currents, accepted.currents)
+                    assertEquals(initial.shared, accepted.shared)
+                    assertEquals(initial.catalog, accepted.catalog)
+                    assertEquals(initial.sessions, accepted.sessions)
+                } finally {
+                    platform.studio.close()
                 }
             }
         }

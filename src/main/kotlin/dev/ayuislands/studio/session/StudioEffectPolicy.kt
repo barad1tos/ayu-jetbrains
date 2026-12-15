@@ -14,6 +14,7 @@ import dev.ayuislands.studio.model.StudioFields
 import dev.ayuislands.studio.model.StudioGlowSelection
 import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -28,6 +29,20 @@ internal object StudioEffectPolicy {
     ): StudioEffectRoute {
         val editor = editorRoute(appearance, StudioDomain.entries - StudioDomain.FONT)
         val workspace = StudioWorkspaceProjection.entitlementFields(workspaceFields)
+        if (workspace.isEmpty()) return editor
+        return editor.copy(owners = StudioList(editor.owners + EffectOwner.WORKSPACE), workspace = workspace)
+    }
+
+    fun licensedStartupRoute(
+        before: StudioDocument,
+        after: StudioDocument,
+        target: StudioTarget,
+    ): StudioEffectRoute {
+        val previous = requireNotNull(StudioTargets.current(before, target)).appearance
+        val updated = requireNotNull(StudioTargets.current(after, target)).appearance
+        val editor =
+            if (previous.glow == updated.glow) StudioEffectRoute() else editorRoute(updated, listOf(StudioDomain.GLOW))
+        val workspace = changedFields(before.shared.workspace, after.shared.workspace)
         if (workspace.isEmpty()) return editor
         return editor.copy(owners = StudioList(editor.owners + EffectOwner.WORKSPACE), workspace = workspace)
     }
