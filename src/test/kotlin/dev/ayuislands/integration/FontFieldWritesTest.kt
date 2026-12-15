@@ -122,6 +122,7 @@ import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
+import dev.ayuislands.studio.session.StudioFontCommand
 import dev.ayuislands.studio.session.StudioFontFieldOperation
 import dev.ayuislands.studio.session.StudioFontFieldReceipts
 import dev.ayuislands.studio.session.StudioFontFieldTarget
@@ -223,6 +224,12 @@ class FontFieldWritesTest {
     @Test
     fun platformFontReviewReopensWhenTheConsoleFontChanges() =
         verifyManagedFontReview(ConflictChoice.USE_MINE, FontSurface.CONSOLE, listOf(23.5f, 24.5f))
+
+    @Test
+    fun platformFontReviewCanKeepAnEditedOnboardingFont() = verifyOneShotFontReview(ConflictChoice.KEEP_LATEST)
+
+    @Test
+    fun platformFontReviewCanReplaceAnEditedOnboardingFont() = verifyOneShotFontReview(ConflictChoice.USE_MINE)
 
     @Test
     fun studioApplyRejectsAFontChangeAfterReviewWasAccepted() =
@@ -1247,10 +1254,19 @@ class FontFieldWritesTest {
             }
         }
 
+    private fun verifyOneShotFontReview(choice: ConflictChoice) {
+        withFontCensus { environment ->
+            val preset = FontPreset.AMBIENT
+            every { environment.availableFontFamilyNames } returns arrayOf(preset.fontFamily, "Monospaced")
+            verifyManagedFontReview(choice, onboardingPreset = preset)
+        }
+    }
+
     private fun verifyManagedFontReview(
         choice: ConflictChoice,
         surface: FontSurface = FontSurface.EDITOR,
         observedSizes: List<Float> = listOf(23.5f),
+        onboardingPreset: FontPreset? = null,
     ): Unit =
         runBlocking {
             val config = directory.newFolder().toPath()
@@ -1262,6 +1278,14 @@ class FontFieldWritesTest {
                     application.replaceService(EditorColorsManager::class.java, platformFontSchemes(scheme), services)
                 }
                 Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    if (onboardingPreset != null) {
+                        val inventory = recordInstalledFont(catalogTestDocument(), onboardingPreset)
+                        withContext(io) {
+                            StudioAppearanceStore(openStudioFiles(config.resolve("ayu-islands/studio"))).use {
+                                initializeStudioStore(it, inventory)
+                            }
+                        }
+                    }
                     val platform =
                         createStudioPlatformApplication(
                             storage = StudioPlatformStorage(io, config),
@@ -1270,6 +1294,7 @@ class FontFieldWritesTest {
                         ).studio
                     try {
                         val ready = assertIs<StudioApplicationState.Ready>(platform.start())
+                        initializeFontReview(ready, surface, onboardingPreset)
                         reviewManagedFont(ready, scheme, choice, surface, observedSizes)
                     } finally {
                         platform.close()
@@ -1280,6 +1305,26 @@ class FontFieldWritesTest {
             }
         }
 
+    private suspend fun initializeFontReview(
+        ready: StudioApplicationState.Ready,
+        surface: FontSurface,
+        onboardingPreset: FontPreset?,
+    ) {
+        val initial = checkNotNull(ready.document)
+        val operation = UUID.randomUUID()
+        val result =
+            if (onboardingPreset == null) {
+                val request = studioPresetRequest(initial, surface == FontSurface.CONSOLE, 18f)
+                ready.coordinator.submit(request.copy(targetGeneration = 0), operation)
+            } else {
+                val target = TargetObservation(StudioTarget.Global, 0, TargetPresence.ACTIVE)
+                ready.coordinator.submitFont(StudioFontCommand.Select(onboardingPreset, target), operation)
+            }
+        val execution = assertIs<Submission.Admitted<ApplyExecution>>(result).result
+        val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+        if (onboardingPreset != null) assertEquals(initial.currents, accepted.currents)
+    }
+
     private suspend fun reviewManagedFont(
         ready: StudioApplicationState.Ready,
         scheme: EditorColorsScheme,
@@ -1288,11 +1333,7 @@ class FontFieldWritesTest {
         observedSizes: List<Float>,
     ) {
         val includesConsole = surface == FontSurface.CONSOLE
-        val initial = checkNotNull(ready.document)
-        val first = studioPresetRequest(initial, includesConsole, fontSize = 18f).copy(targetGeneration = 0)
-        val firstApply =
-            assertIs<Submission.Admitted<ApplyExecution>>(ready.coordinator.submit(first, UUID.randomUUID()))
-        val managed = assertIs<ApplySettlement.Accepted>(firstApply.result.settlement).document
+        val managed = checkNotNull(ready.document)
         val console = withContext(Dispatchers.EDT) { FontSurface.CONSOLE.captureExact(scheme) }
         val requestedSize = 20f
         var manual = withContext(Dispatchers.EDT) { surface.setManualFontSize(scheme, observedSizes.first()) }
@@ -1310,7 +1351,12 @@ class FontFieldWritesTest {
                         chooseConflicts = { _, rows ->
                             val row = rows.single()
                             assertEquals(if (includesConsole) "Console font" else "Editor font", row.name)
-                            assertContains(row.latest, "Monospaced · ${observedSizes[reviewCount]} pt")
+                            val family =
+                                assertIs<FontSnapshot.Explicit>(manual)
+                                    .preferences.families
+                                    .first()
+                                    .name
+                            assertContains(row.latest, "$family · ${observedSizes[reviewCount]} pt")
                             assertContains(row.draft, "Monospaced · $requestedSize pt")
                             assertEquals(managed.currents, ready.document?.currents)
                             assertEquals(manual, surface.captureExact(scheme))
@@ -1359,7 +1405,8 @@ class FontFieldWritesTest {
         size: Float,
     ): FontSnapshot {
         val previous = read(scheme)
-        val fonts = previous.copy(families = listOf(FontFamily("Monospaced", size)), templateSize = size)
+        val families = previous.families.map { it.copy(size = size) }
+        val fonts = previous.copy(families = families, templateSize = size)
         write(scheme, FontSnapshot.Explicit(fonts))
         return captureExact(scheme)
     }
@@ -2063,6 +2110,28 @@ class FontFieldWritesTest {
             assertNull(ownership.read(StudioFontOwner(SCHEME_ID, FontSurface.CONSOLE)))
             val editor = checkNotNull(ownership.read(StudioFontOwner(SCHEME_ID, FontSurface.EDITOR)))
             assertEquals(withContext(fontEdt) { FontSurface.EDITOR.captureExact(scheme) }, editor.applied)
+        }
+
+    @Test
+    fun studioApplySuspendsExplicitConsoleOwnershipWhenTheConsoleStartsInheriting() =
+        runBlocking {
+            val scheme = studioScheme()
+            val first = applyStudioPreset(scheme, catalogTestDocument(), applyToConsole = true)
+            val managed = assertIs<ApplySettlement.Accepted>(first.settlement).document
+            val owner = StudioFontOwner(SCHEME_ID, FontSurface.CONSOLE)
+            val previous = checkNotNull(StudioFontOwnership(managed.runtime).read(owner))
+            assertEquals(FontOwnershipStatus.OWNED, previous.status)
+            withContext(fontEdt) { scheme.setUseEditorFontPreferencesInConsole() }
+
+            val result = applyStudioPreset(scheme, managed, applyToConsole = true, fontSize = 20f)
+
+            val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document
+            val console = StudioFontOwnership(accepted.runtime).read(owner)
+            assertEquals(previous.copy(status = FontOwnershipStatus.SUSPENDED), console)
+            withContext(fontEdt) {
+                assertEquals(FontSnapshot.Inherited, FontSurface.CONSOLE.captureExact(scheme))
+                assertEquals(20f, FontSurface.EDITOR.read(scheme).templateSize)
+            }
         }
 
     @Test

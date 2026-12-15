@@ -145,8 +145,8 @@ internal class StudioFontApplyLease(
         val observeConsole = settings.applyToConsole || consoleOwner in ownership
         val currentPreferences = observeFontPreferences(scheme, observeConsole)
         if (currentPreferences.editor.inherited && origin == FontApplyOrigin.AUTOMATIC) return null
-        val reacquire = reviewedFontOwners(target.id, settings, currentPreferences, ownership)
-        val preset = ownership.planFontPreset(target.id, settings, currentPreferences, origin, reacquire)
+        val choices = reviewedFontChoices(target.id, settings, currentPreferences, ownership)
+        val preset = ownership.planFontPreset(target.id, settings, currentPreferences, origin, choices)
         ownership.replace(preset.records)
         prepared = PreparedFont(scheme, listOf(preset.changesFor(target)))
         val operation = UUID.fromString(plan.document.header.transactionId)
@@ -168,17 +168,17 @@ internal class StudioFontApplyLease(
         return StudioFontSchemeEnrollment(enrollment, target.id, operation, native, nativeContext, observeSchemes)
     }
 
-    private fun reviewedFontOwners(
+    private fun reviewedFontChoices(
         scheme: UUID,
         settings: FontSettings,
         observations: StudioFontObservations,
         ownership: StudioFontOwnership,
-    ): Set<String> {
-        if (!isFontEdit || plan.route.fontSelection != null) return emptySet()
+    ): Map<String, ConflictChoice> {
+        if (!isFontEdit || plan.route.fontSelection != null) return emptyMap()
         val reviewed = plan.native.filter { it.change.owner == EffectOwner.FONT }
         val current = studioFontConflicts(scheme, settings, observations, ownership)
         check(reviewed.map { it.change } == current) { "The native Font preferences changed after preflight" }
-        return reviewed.filter { it.choice == ConflictChoice.USE_MINE }.mapTo(linkedSetOf()) { it.change.identity }
+        return reviewed.associate { it.change.identity to it.choice }
     }
 
     private fun StudioFontPresetPlan.changesFor(target: StudioFontSchemeTarget): StudioFontSchemeChanges {
