@@ -459,7 +459,7 @@ class OnboardingSchedulingTest {
     }
 
     @Test
-    fun `accepted licensed startup retires an undurable trial end acknowledgement`() {
+    fun `accepted live renewal retires an undurable trial end acknowledgement`() {
         val notification = trialNotification(slot())
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
             runBlocking {
@@ -514,9 +514,7 @@ class OnboardingSchedulingTest {
                     verify(exactly = 1) { notification.notify(target) }
                     withContext(io) { Files.delete(journal) }
 
-                    assertIs<Submission.Admitted<*>>(
-                        platform.refreshEntitlement(initializeLicensedStartup = true) { startup },
-                    )
+                    assertIs<Submission.Admitted<*>>(platform.refreshEntitlement { startup.copy(observedAtMs = 201) })
                     assertIs<Submission.Admitted<StudioDocument>>(ready.entitlement.record(false, 200_000_000))
                     platform.showTrialEndNotice(target) { LicenseEntitlement.UNLICENSED }
                     verify(exactly = 2) { notification.notify(target) }

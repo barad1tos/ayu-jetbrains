@@ -484,7 +484,9 @@ internal class StudioPlatformApplication(
                             observe = observe,
                         )
                     }
-                if (initializeLicensedStartup && result.isAccepted()) trialEndAwaitingSave = false
+                val licensed = result.acceptedDocument()?.runtime?.confirmedEntitlement() == LicenseEntitlement.LICENSED
+                val startupAlreadyLicensed = initializeLicensedStartup && result == Submission.NoChanges
+                if (licensed || startupAlreadyLicensed) trialEndAwaitingSave = false
                 result
             }
         }
@@ -639,11 +641,13 @@ internal class StudioPlatformApplication(
 }
 
 private fun Submission<ApplyExecution>.isAccepted(): Boolean =
-    when (this) {
-        Submission.NoChanges -> true
-        is Submission.Admitted ->
-            result.settlement is ApplySettlement.Accepted || result.settlement is ApplySettlement.AcceptedCleanupPending
-        else -> false
+    this == Submission.NoChanges || acceptedDocument() != null
+
+private fun Submission<ApplyExecution>.acceptedDocument(): StudioDocument? =
+    when (val settlement = (this as? Submission.Admitted)?.result?.settlement) {
+        is ApplySettlement.Accepted -> settlement.document
+        is ApplySettlement.AcceptedCleanupPending -> settlement.document
+        else -> null
     }
 
 @RequiresEdt
