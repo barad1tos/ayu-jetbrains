@@ -157,6 +157,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
 
     fun testLicenseLossBeforeNativeCaptureKeepsTheDraft() = verifyGlow(Scenario.LICENSE_LOST_AT_ACQUIRE)
 
+    fun testLicenseLossAtPublicationKeepsTheDraft() = verifyGlow(Scenario.LICENSE_LOST_AT_PUBLICATION)
+
     fun testConfirmedLicenseLossOverridesStaleLiveLicense() = verifyGlow(Scenario.CONFIRMED_LOSS)
 
     fun testRestartFinishesConfirmedLicenseLossDespiteStaleLiveLicense() = verifyGlow(Scenario.RESTART_CONFIRMED_LOSS)
@@ -194,6 +196,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         LOSE_LICENSE,
         LICENSE_ALREADY_LOST,
         LICENSE_LOST_AT_ACQUIRE,
+        LICENSE_LOST_AT_PUBLICATION,
         CONFIRMED_LOSS,
         RESTART_CONFIRMED_LOSS,
         PROJECT,
@@ -350,7 +353,14 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     if (scenario == Scenario.LICENSE_LOST_AT_ACQUIRE && plan.trigger == AcceptanceTrigger.USER_APPLY) {
                         entitlement.set(LicenseEntitlement.UNLICENSED)
                     }
-                    glowLease(scenario, entitlement) {
+                    val beforePublication = {
+                        if (scenario == Scenario.LICENSE_LOST_AT_PUBLICATION &&
+                            plan.trigger == AcceptanceTrigger.USER_APPLY
+                        ) {
+                            entitlement.set(LicenseEntitlement.UNLICENSED)
+                        }
+                    }
+                    glowLease(scenario, entitlement, beforePublication) {
                         if (interrupt) {
                             hiddenDuringApply.set(withContext(Dispatchers.EDT) { pane()?.isVisible == false })
                         }
@@ -419,7 +429,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                 ),
                 execution.limitations,
             )
-            assertEquals("Glow requires Ayu Islands Pro", execution.acceptedLimitationNotice())
+            assertEquals("Glow requires Pro", execution.acceptedLimitationNotice())
             assertNull(studioSettingsApplyNotice(Submission.Admitted(execution)))
             val glow = StudioGlowProjection.settings(accepted.document.currents.global.appearance)
             assertTrue(glow.enabled)
@@ -466,7 +476,9 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             assertNotNull(pane.parent)
             manager.updateGlow()
             assertEquals(expectedIntensity, pane.captureAppearance().intensity)
-            val stillLicensed = scenario !in setOf(Scenario.LOSE_LICENSE, Scenario.LICENSE_LOST_AT_ACQUIRE)
+            val stillLicensed =
+                scenario !in
+                    setOf(Scenario.LOSE_LICENSE, Scenario.LICENSE_LOST_AT_ACQUIRE, Scenario.LICENSE_LOST_AT_PUBLICATION)
             assertEquals(stillLicensed, pane.parent != null)
         }
         if (selected != null) verifyGlobalGlowKeepsProjectPane(ready, pane, expectedIntensity)
@@ -1245,12 +1257,18 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
     private fun glowLease(
         scenario: Scenario,
         entitlement: AtomicReference<LicenseEntitlement>,
+        beforePublication: () -> Unit = {},
         confirm: suspend () -> Boolean,
     ): StudioApplyLease =
         object : StudioApplyLease {
             private var qualified = true
 
             override suspend fun qualifies() = qualified
+
+            override fun qualifiesPublication(): Boolean {
+                beforePublication()
+                return true
+            }
 
             override suspend fun capture(owner: EffectOwner) = null
 

@@ -2833,7 +2833,7 @@ internal object StudioAccentSettingsScenarios {
                 val profile = popup.profiles.first()
                 val section = QuickSwitcherProfilesSection(popup, this) { error("No settings navigation requested") }
                 assertEquals(initial, fixture.stored())
-                assertEquals("Active · some effects unavailable", activateAndReadStatus(section))
+                assertEquals("Active · Glow requires Pro · other effects unavailable", activateAndReadStatus(section))
 
                 val accepted = fixture.stored()
                 val current = accepted.currents.global
@@ -2851,7 +2851,10 @@ internal object StudioAccentSettingsScenarios {
                 assertNotEquals(MIGRATED_ACCENT, hex)
                 assertEquals(Color.decode(hex).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
                 assertEquals(initial.sessions, accepted.sessions)
-                assertEquals("Active · some effects unavailable", activateAndReadStatus(section, 1))
+                assertEquals(
+                    "Active · Glow requires Pro · other effects unavailable",
+                    activateAndReadStatus(section, 1),
+                )
                 val second = fixture.reopen()
                 assertEquals(
                     popup.profiles[1].id,

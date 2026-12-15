@@ -45,6 +45,9 @@ internal class StudioGlowApplyLease(
     override suspend fun qualifies(): Boolean =
         delegate.qualifies() && (qualification == null || withContext(nativeContext) { qualification.isCurrent() })
 
+    override fun qualifiesPublication(): Boolean =
+        delegate.qualifiesPublication() && qualification?.isCurrent() != false
+
     override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
         if (owner != EffectOwner.GLOW) return delegate.capture(owner)
         if (qualification?.hasNativeTargets == false) return null
@@ -108,7 +111,7 @@ internal fun AcceptancePlan.Commit.glowSelection(target: StudioTarget): StudioGl
         StudioGlowSelection(dependencies = shared)
     }
 
-/** Checks availability for the admitted attempt and publishes the effects retained by that same attempt. */
+/** Checks availability through thread-safe reads and publishes the effects retained by the attempt. */
 internal class StudioGlowQualification(
     val hasNativeTargets: Boolean,
     val isCurrent: () -> Boolean,
