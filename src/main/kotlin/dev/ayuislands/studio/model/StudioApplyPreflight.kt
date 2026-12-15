@@ -44,11 +44,17 @@ internal data class NativeResolution(
     val choice: ConflictChoice,
 )
 
+internal data class GlowAvailability(
+    val entitlement: LicenseEntitlement,
+    val isExternalTheme: Boolean,
+)
+
 /** Rechecked before preparing the durable operation and throughout native execution until commit. */
 internal data class AcceptanceLease(
     val documentRevision: Long,
     val targetGeneration: Long,
     val capabilityRevision: Long,
+    val glowAvailability: GlowAvailability? = null,
 )
 
 internal sealed interface ApplyPreflight {

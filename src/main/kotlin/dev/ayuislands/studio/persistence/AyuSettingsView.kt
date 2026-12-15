@@ -196,6 +196,8 @@ internal class AyuSettingsView(
 
     fun effectiveFollowSystemAccent(): Boolean = StudioAccentPolicy.followsSystem(appearance, systemPolicy)
 
+    fun allowsExternalGlow(): Boolean = externalThemeEnhancementsEnabled && externalThemeGlowEnabled
+
     fun glowSettings(): GlowSettings = StudioGlowProjection.settings(appearance)
 
     fun effectiveVcsPresetFor(category: VcsColorCategory): VcsColorPreset =

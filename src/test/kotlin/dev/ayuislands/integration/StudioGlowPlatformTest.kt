@@ -39,6 +39,7 @@ import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
@@ -74,6 +75,7 @@ import dev.ayuislands.studio.runtime.RotationReadbackContext
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
+import dev.ayuislands.studio.session.ApplyFailure
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioAccentEditing
@@ -96,6 +98,8 @@ import dev.ayuislands.studio.session.StudioSyntaxProjection
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.glowSelection
+import dev.ayuislands.studio.ui.acceptedLimitationNotice
+import dev.ayuislands.studio.ui.studioSettingsApplyNotice
 import dev.ayuislands.studio.withPlatformGlowEffects
 import dev.ayuislands.syntax.FontStyleOverride
 import dev.ayuislands.syntax.PrimitiveCategory
@@ -151,6 +155,8 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
 
     fun testApplyUsesLiveLicenseInsteadOfStaleAcceptedLicense() = verifyGlow(Scenario.LICENSE_ALREADY_LOST)
 
+    fun testLicenseLossBeforeNativeCaptureKeepsTheDraft() = verifyGlow(Scenario.LICENSE_LOST_AT_ACQUIRE)
+
     fun testConfirmedLicenseLossOverridesStaleLiveLicense() = verifyGlow(Scenario.CONFIRMED_LOSS)
 
     fun testRestartFinishesConfirmedLicenseLossDespiteStaleLiveLicense() = verifyGlow(Scenario.RESTART_CONFIRMED_LOSS)
@@ -187,6 +193,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         INTERRUPT,
         LOSE_LICENSE,
         LICENSE_ALREADY_LOST,
+        LICENSE_LOST_AT_ACQUIRE,
         CONFIRMED_LOSS,
         RESTART_CONFIRMED_LOSS,
         PROJECT,
@@ -340,6 +347,9 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     if (scenario == Scenario.ROTATION_LICENSE_LOSS && plan.rotation?.candidate != null) {
                         entitlement.set(LicenseEntitlement.UNLICENSED)
                     }
+                    if (scenario == Scenario.LICENSE_LOST_AT_ACQUIRE && plan.trigger == AcceptanceTrigger.USER_APPLY) {
+                        entitlement.set(LicenseEntitlement.UNLICENSED)
+                    }
                     glowLease(scenario, entitlement) {
                         if (interrupt) {
                             hiddenDuringApply.set(withContext(Dispatchers.EDT) { pane()?.isVisible == false })
@@ -402,13 +412,25 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             }
 
         if (scenario == Scenario.LICENSE_ALREADY_LOST) {
-            assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
+            assertEquals(
+                StudioList(
+                    listOf(EffectLimitation(EffectOwner.GLOW, LimitationReason.PRO_REQUIRED, blocksEffect = false)),
+                ),
+                execution.limitations,
+            )
+            assertEquals("Glow requires Ayu Islands Pro", execution.acceptedLimitationNotice())
+            assertNull(studioSettingsApplyNotice(Submission.Admitted(execution)))
+            val glow = StudioGlowProjection.settings(accepted.document.currents.global.appearance)
+            assertTrue(glow.enabled)
+            assertEquals(intensity, glow.intensity.getValue(glow.style))
             withContext(Dispatchers.EDT) { assertNull(pane.parent) }
             return
         }
 
+        val expectsAcceptance = scenario == Scenario.ACCEPT || selected != null
         val expectedIntensity =
-            if (scenario == Scenario.ACCEPT || selected != null) {
+            if (expectsAcceptance) {
                 val accepted =
                     assertIs<ApplySettlement.Accepted>(
                         execution.settlement,
@@ -423,7 +445,10 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
                     execution.settlement,
                     execution.failure.toString(),
                 )
-                val saved = checkNotNull(ready.document).sessions.single { it.id == "glow" }
+                assertEquals(ApplyFailure.LeaseLost, execution.failure)
+                val unchanged = checkNotNull(ready.document)
+                assertEquals(document.currents, unchanged.currents)
+                val saved = unchanged.sessions.single { it.id == "glow" }
                 val retained = saved.work.drafts.single()
                 val retainedGlow = StudioGlowProjection.settings(retained.appearance)
                 assertEquals(intensity, retainedGlow.intensity.getValue(retainedGlow.style))
@@ -441,11 +466,12 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             assertNotNull(pane.parent)
             manager.updateGlow()
             assertEquals(expectedIntensity, pane.captureAppearance().intensity)
-            assertEquals(scenario != Scenario.LOSE_LICENSE, pane.parent != null)
+            val stillLicensed = scenario !in setOf(Scenario.LOSE_LICENSE, Scenario.LICENSE_LOST_AT_ACQUIRE)
+            assertEquals(stillLicensed, pane.parent != null)
         }
         if (selected != null) verifyGlobalGlowKeepsProjectPane(ready, pane, expectedIntensity)
         if (scenario == Scenario.ACCEPT) verifyAccentApply(ready, manager, pane)
-        if (scenario == Scenario.ACCEPT || selected != null) {
+        if (expectsAcceptance) {
             verifyRotationEnable(ready, manager, pane, selected)
             verifyScheduledRotation(ready, manager, pane, entitlement, selected)
         }

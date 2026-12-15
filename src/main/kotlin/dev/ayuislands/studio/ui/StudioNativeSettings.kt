@@ -56,6 +56,15 @@ internal class StudioNativeSettings(
                         .also { it.initCause(cancelled) }
             }
         studioSettingsApplyNotice(submission)?.let { throw ConfigurationException(it) }
+        val execution =
+            when (submission) {
+                is Submission.Admitted -> submission.result
+                is Submission.Retained -> submission.execution
+                else -> null
+            }
+        execution?.acceptedLimitationNotice()?.let { notice ->
+            notifySettings("Applied · $notice", NotificationType.INFORMATION)
+        }
     }
 
     override fun reset() {
@@ -145,12 +154,19 @@ private fun settlementNotice(settlement: ApplySettlement): String? =
         is ApplySettlement.RecoveryRequired -> RECOVERY_NOTICE
     }
 
-private fun notifyDiscardFailure() {
+private fun notifyDiscardFailure() =
+    notifySettings(
+        "Could not discard the saved draft. Reopen Settings to review recovered work.",
+        NotificationType.WARNING,
+    )
+
+private fun notifySettings(
+    message: String,
+    type: NotificationType,
+) {
     NotificationGroupManager
         .getInstance()
         .getNotificationGroup("Ayu Islands")
-        .createNotification(
-            "Could not discard the saved draft. Reopen Settings to review recovered work.",
-            NotificationType.WARNING,
-        ).notify(null)
+        .createNotification(message, type)
+        .notify(null)
 }

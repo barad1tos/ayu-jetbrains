@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptanceReview
@@ -14,7 +16,9 @@ import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.FontAvailability
+import dev.ayuislands.studio.model.GlowAvailability
 import dev.ayuislands.studio.model.GlowDependency
+import dev.ayuislands.studio.model.LimitationReason
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
@@ -24,6 +28,7 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
 
 internal object StudioApplyPreflight {
     fun fontObservationTarget(
@@ -82,6 +87,12 @@ internal object StudioApplyPreflight {
             return ApplyPreflight.Blocked(AcceptanceBlock.ROTATION_REFRESH)
         }
 
+        val glowAvailability =
+            effects.rotationAvailability
+                ?.current
+                ?.takeIf { EffectOwner.GLOW in route.owners }
+                ?.let { GlowAvailability(it.entitlement, isExternalTheme = it.variant == null) }
+        val glowAdvisory = glowLimitation(candidate, route, target.target, glowAvailability, limitations)
         return ApplyPreflight.Ready(
             candidate = candidate,
             route =
@@ -90,11 +101,39 @@ internal object StudioApplyPreflight {
                 } else {
                     route
                 },
-            limitations = StudioList(limitations),
+            limitations = StudioList(limitations + listOfNotNull(glowAdvisory)),
             native = StudioList(approved.values.filterNotNull()),
-            lease = AcceptanceLease(latest.header.revision, target.generation, effects.capabilityRevision),
+            lease =
+                AcceptanceLease(
+                    latest.header.revision,
+                    target.generation,
+                    effects.capabilityRevision,
+                    glowAvailability,
+                ),
             rotationAvailability = effects.rotationAvailability,
         )
+    }
+
+    private fun glowLimitation(
+        candidate: ApplyCandidate.Ready,
+        route: StudioEffectRoute,
+        target: StudioTarget,
+        availability: GlowAvailability?,
+        limitations: List<EffectLimitation>,
+    ): EffectLimitation? {
+        if (availability == null || limitations.any { it.owner == EffectOwner.GLOW }) return null
+        val settings = requireNotNull(StudioLegacyProjection.project(candidate.document, target)).settings
+        if (!settings.glowEnabled) return null
+        val isExternalTheme =
+            route.themeChoice?.let { AyuVariant.fromThemeName(it.selected) == null } ?: availability.isExternalTheme
+        val reason =
+            when (availability.entitlement) {
+                LicenseEntitlement.UNLICENSED -> LimitationReason.PRO_REQUIRED
+                LicenseEntitlement.LICENSED ->
+                    LimitationReason.EXTERNAL_THEME.takeIf { isExternalTheme && !settings.allowsExternalGlow() }
+                LicenseEntitlement.UNKNOWN -> null
+            }
+        return reason?.let { EffectLimitation(EffectOwner.GLOW, it, blocksEffect = false) }
     }
 
     private fun rotationObservationRequired(
