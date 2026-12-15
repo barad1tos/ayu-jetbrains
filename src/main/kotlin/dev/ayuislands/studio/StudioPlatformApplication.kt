@@ -82,6 +82,7 @@ import dev.ayuislands.studio.ui.StudioCommunityLink
 import dev.ayuislands.studio.ui.StudioNativeSettings
 import dev.ayuislands.studio.ui.StudioOverrideContext
 import dev.ayuislands.studio.ui.StudioSettingsHost
+import dev.ayuislands.studio.ui.migrationRecoverySettings
 import dev.ayuislands.studio.ui.settingsBindings
 import dev.ayuislands.whatsnew.WhatsNewLauncher
 import kotlinx.coroutines.CoroutineScope
@@ -220,8 +221,12 @@ internal class StudioPlatformApplication(
         captureContext: () -> SettingsOpenContext =
             SettingsOpenContextSource(focusedProject = targets::activeProject)::capture,
     ): StudioNativeSettings? {
+        val state = studio.publishedState()
+        if (state is StudioApplicationState.Unavailable) {
+            return migrationRecoverySettings(state.reason) { open(applicationScope, retry = true) }
+        }
+        val authority = state as? StudioApplicationState.Ready ?: return null
         val context = withContext(Dispatchers.EDT) { captureContext() }
-        val authority = studio.readyAuthority() ?: return null
         val target = observeOpeningTarget(context.project) ?: return null
         val document = authority.document ?: return null
         if (StudioTargets.current(document, target.target) == null) return null

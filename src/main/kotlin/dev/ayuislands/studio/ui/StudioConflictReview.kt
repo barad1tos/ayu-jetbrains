@@ -94,13 +94,16 @@ private fun conflictRow(review: AcceptanceReview): PersistedConflictRow? =
     }
 
 private fun FieldAddress.displayName(): String {
-    val readable = WORD_BOUNDARY.replace(field.name, " ").lowercase().replaceFirstChar { it.uppercaseChar() }
+    val readable = displayFieldName(field.name)
     return when (val target = part) {
         FieldPart.Value -> readable
         is FieldPart.MapEntry -> "$readable · ${target.key}"
         FieldPart.MapOrder -> "$readable order"
     }
 }
+
+internal fun displayFieldName(name: String): String =
+    WORD_BOUNDARY.replace(name, " ").lowercase().replaceFirstChar { it.uppercaseChar() }
 
 private fun FieldValue.displayValue(): String =
     when (this) {
@@ -123,7 +126,7 @@ private fun FontData.displayPreferences(): String =
         append("Weight · ${regularSubFamily ?: "Default"} / ${boldSubFamily ?: "Default bold"}")
     }
 
-private fun RawValue.displayValue(): String =
+internal fun RawValue.displayValue(): String =
     when (this) {
         RawValue.Null -> "None"
         is RawValue.Text -> value

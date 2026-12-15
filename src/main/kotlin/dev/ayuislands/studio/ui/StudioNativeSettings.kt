@@ -9,29 +9,46 @@ import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.TaskCancellation
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextArea
+import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioBootstrapResult
+import dev.ayuislands.studio.fields.StudioAppearanceFields
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.DraftWriteResult
+import dev.ayuislands.studio.model.SourcePresence
+import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.awt.BorderLayout
+import java.awt.FlowLayout
 import java.util.UUID
+import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JPanel
 
 /** Wraps the Settings host with the native dialog's synchronous lifecycle. */
 internal class StudioNativeSettings(
     private val createHost: () -> StudioSettingsHost?,
     private val reportDiscardFailure: () -> Unit = ::notifyDiscardFailure,
     private val modal: StudioSettingsModal = IdeSettingsModal,
+    private val createUnavailable: () -> JComponent = {
+        JBLabel("Settings are unavailable. Reopen Settings to continue.")
+    },
 ) : UnnamedConfigurable {
     private var host: StudioSettingsHost? = null
+    private var unavailablePanel: JComponent? = null
     private var needsInitialReset = true
 
     override fun createComponent(): JComponent =
         (host ?: createHost().also { host = it })?.panel
-            ?: JBLabel("Settings are unavailable. Reopen Settings to continue.")
+            ?: unavailablePanel
+            ?: createUnavailable().also { unavailablePanel = it }
 
     override fun isModified(): Boolean = host?.isModified == true
 
@@ -88,9 +105,98 @@ internal class StudioNativeSettings(
     override fun disposeUIResources() {
         val settings = host
         host = null
+        unavailablePanel = null
         needsInitialReset = true
         settings?.close()
     }
+}
+
+/** Recovery has no editable host, so the Settings dialog cannot Apply or discard a draft here. */
+internal fun migrationRecoverySettings(
+    reason: StudioBootstrapResult,
+    retry: suspend () -> StudioApplicationState,
+): StudioNativeSettings? {
+    val canRetryMigration =
+        reason is StudioBootstrapResult.LegacyReadOnlyRecovery ||
+            (reason is StudioBootstrapResult.Recovering && reason.state.journal.isInitialMigration)
+    if (!canRetryMigration) return null
+    return StudioNativeSettings(createHost = { null }, createUnavailable = { MigrationRecoveryPanel(reason, retry) })
+}
+
+private class MigrationRecoveryPanel(
+    reason: StudioBootstrapResult,
+    private val retry: suspend () -> StudioApplicationState,
+) : JPanel(BorderLayout(0, StudioUiTokens.spacing().fieldGap)) {
+    private val notice = JBLabel()
+    private val captured =
+        JBTextArea(RECOVERY_TEXT_ROWS, RECOVERY_TEXT_COLUMNS).apply {
+            isEditable = false
+            lineWrap = true
+            wrapStyleWord = true
+            accessibleContext.accessibleName = "Captured Ayu Islands settings"
+        }
+    private val scroll = JBScrollPane(captured)
+    private val retryButton = JButton("Retry Migration")
+
+    init {
+        add(notice, BorderLayout.NORTH)
+        add(scroll, BorderLayout.CENTER)
+        add(JPanel(FlowLayout(FlowLayout.LEADING)).apply { add(retryButton) }, BorderLayout.SOUTH)
+        retryButton.addActionListener { retryMigration() }
+        showRecovery(reason)
+    }
+
+    private fun retryMigration() {
+        retryButton.isEnabled = false
+        try {
+            val result =
+                IdeSettingsModal.run(this, "Retrying Ayu Islands Migration", TaskCancellation.nonCancellable(), retry)
+            when (result) {
+                is StudioApplicationState.Ready -> finish("Migration complete. Reopen Ayu Islands Settings to edit.")
+                is StudioApplicationState.Unavailable -> showRecovery(result.reason)
+                StudioApplicationState.Loading, StudioApplicationState.Closed ->
+                    finish("Reopen Ayu Islands Settings to continue.")
+            }
+        } finally {
+            retryButton.isEnabled = retryButton.isVisible
+        }
+    }
+
+    private fun showRecovery(reason: StudioBootstrapResult) {
+        val recovery = reason as? StudioBootstrapResult.LegacyReadOnlyRecovery
+        notice.text =
+            when (reason) {
+                is StudioBootstrapResult.LegacyReadOnlyRecovery -> migrationFailure(reason.issue)
+                is StudioBootstrapResult.Recovering -> "Migration is pending. Retry to check the saved state."
+                is StudioBootstrapResult.ReadOnly -> "Settings could not be loaded. Retry to read the saved state."
+                is StudioBootstrapResult.Ready -> "Reopen this page to continue."
+            }
+        captured.text = recovery?.document?.capturedPreferences().orEmpty()
+        captured.caretPosition = 0
+        scroll.isVisible = recovery != null
+    }
+
+    private fun finish(message: String) {
+        notice.text = message
+        scroll.isVisible = false
+        retryButton.isVisible = false
+    }
+}
+
+private fun migrationFailure(issue: StoreIssue?): String =
+    when (issue) {
+        StoreIssue.IO -> "Ayu Islands could not read or save settings. You can inspect the captured settings below."
+        StoreIssue.CONFLICT -> "Conflicting settings prevented migration. Review the captured settings below."
+        else -> "Migration could not finish. You can inspect the captured settings below."
+    }
+
+private fun StudioDocument.capturedPreferences(): String {
+    val sharedFields = listOf(shared.plugins, shared.workspace, shared.system, shared.mappings)
+    val fields = StudioAppearanceFields.fields(currents.global.appearance) + sharedFields.flatMap { it.records }
+    return fields
+        .filter { it.origin.presence != SourcePresence.ABSENT }
+        .joinToString("\n\n") { "${displayFieldName(it.key.name)}\n${it.value.displayValue()}" }
+        .ifEmpty { "No saved preference overrides were captured." }
 }
 
 internal interface StudioSettingsModal {
@@ -170,3 +276,6 @@ private fun notifySettings(
         .createNotification(message, type)
         .notify(null)
 }
+
+private const val RECOVERY_TEXT_ROWS = 12
+private const val RECOVERY_TEXT_COLUMNS = 42
