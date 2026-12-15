@@ -58,8 +58,13 @@ internal class StudioAppearanceStore(
     }
 
     @Synchronized
-    fun preserveSource(source: MigrationSource): JournalResult {
-        prepareProblem()?.let { return JournalResult.Rejected(it) }
+    fun preserveSource(
+        source: MigrationSource,
+        retry: PreparedToken? = null,
+    ): JournalResult {
+        writeProblem()?.let { return JournalResult.Rejected(it) }
+        val pending = (phase as StorePhase.Loaded).pendingJournal
+        if (pending.blocksPreparation(retry)) return JournalResult.Rejected(StoreIssue.BUSY)
         return journalChange { io.preserveSource(source) }
     }
 
@@ -74,14 +79,20 @@ internal class StudioAppearanceStore(
             recoveryPlanFor(plan, purpose),
         )
 
+    /** A migration retry replaces its uncommitted journal without exposing an empty store. */
     @Synchronized
     fun prepare(
         expectedRevision: Long,
         candidate: StudioDocument,
         recoveryPlan: RecoveryPlan,
+        retry: PreparedToken? = null,
     ): PrepareResult {
-        prepareProblem()?.let { return PrepareResult.Rejected(it) }
+        writeProblem()?.let { return PrepareResult.Rejected(it) }
+        if (retry != null && (expectedRevision != INITIAL_MIGRATION_BASE || recoveryPlan != initialMigrationRecovery)) {
+            return PrepareResult.Rejected(StoreIssue.INVALID_CANDIDATE)
+        }
         val loaded = phase as StorePhase.Loaded
+        if (loaded.pendingJournal.blocksPreparation(retry)) return PrepareResult.Rejected(StoreIssue.BUSY)
         var attemptedJournal: PendingJournal? = null
         return try {
             val current = io.readState()
@@ -89,7 +100,7 @@ internal class StudioAppearanceStore(
             if (current?.digest != loaded.accepted?.digest || current.revision() != expectedRevision) {
                 return PrepareResult.Rejected(StoreIssue.STALE)
             }
-            if (io.readJournal() != null) return PrepareResult.Rejected(StoreIssue.BUSY)
+            if (io.readJournal().blocksPreparation(retry)) return PrepareResult.Rejected(StoreIssue.BUSY)
             if (!canPrepare(current, candidate, expectedRevision)) {
                 return PrepareResult.Rejected(StoreIssue.INVALID_CANDIDATE)
             }
@@ -268,12 +279,6 @@ internal class StudioAppearanceStore(
             }
         }
 
-    private fun prepareProblem(): StoreIssue? {
-        val problem = writeProblem()
-        if (problem != null) return problem
-        return if ((phase as StorePhase.Loaded).status is StoreLoad.Recovering) StoreIssue.BUSY else null
-    }
-
     private fun requireJournal(token: PreparedToken): PendingJournal {
         val journal = io.readJournal()
         if (journal?.token != token) throw StoreDataException(StoreIssue.CONFLICT)
@@ -344,7 +349,9 @@ private sealed interface StorePhase {
     data class Loaded(
         val status: StoreLoad,
         val accepted: StoredDocument?,
-    ) : StorePhase
+    ) : StorePhase {
+        val pendingJournal: PendingJournal? get() = (status as? StoreLoad.Recovering)?.journal
+    }
 }
 
 private data class StoreDecision(
