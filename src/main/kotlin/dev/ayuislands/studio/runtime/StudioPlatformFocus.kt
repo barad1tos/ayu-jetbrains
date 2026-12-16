@@ -1,11 +1,13 @@
 package dev.ayuislands.studio.runtime
 
 import com.intellij.ide.ui.LafManagerListener
+import com.intellij.openapi.application.ApplicationActivationListener
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.wm.IdeFrame
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.runCatchingPreservingCancellation
@@ -34,7 +36,6 @@ import java.awt.Toolkit
 import java.awt.event.AWTEventListener
 import java.awt.event.WindowEvent
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -47,6 +48,7 @@ internal class StudioPlatformFocus(
         WINDOW_EVENT,
         FOCUSED_PROJECT,
         REAPPLY_APPEARANCE,
+        SYSTEM_APPEARANCE,
     }
 
     private data class Focus(
@@ -58,12 +60,33 @@ internal class StudioPlatformFocus(
     private val serviceGeneration = nextGeneration.incrementAndGet()
     private val state = AtomicReference<Focus?>(null)
     private val pendingActivations = AtomicReference<Channel<Unit>?>(null)
-    private val awaitingAppearance = AtomicBoolean(false)
+    private val awaitingAppearance = AtomicReference<Activation?>()
 
     fun readContext(): RotationReadbackContext? = state.get()?.observed
 
+    fun acceptedContext(project: Project?): RotationReadbackContext? {
+        val current = state.get() ?: return null
+        val observed = current.observed ?: return null
+        if (current.project !== project ||
+            observed != current.accepted ||
+            observed.target.presence != TargetPresence.ACTIVE
+        ) {
+            return null
+        }
+        val target = observed.target
+        val belongsToTarget =
+            if (project == null) {
+                target.target == StudioTarget.Global && !targets.hasOpenProjects()
+            } else {
+                targets.matchesLifetime(project, target.generation)
+            }
+        return observed.takeIf { belongsToTarget }
+    }
+
     fun shouldReapply(activation: Activation): Boolean =
-        activation == Activation.REAPPLY_APPEARANCE || awaitingAppearance.get()
+        activation == Activation.REAPPLY_APPEARANCE ||
+            activation == Activation.SYSTEM_APPEARANCE ||
+            awaitingAppearance.get() != null
 
     fun isAcceptedTarget(target: TargetObservation): Boolean = state.get()?.accepted?.target == target
 
@@ -125,7 +148,8 @@ internal class StudioPlatformFocus(
     suspend fun watch(
         activate: suspend () -> Unit,
         refreshRotation: suspend () -> Unit,
-        reapplyAppearance: suspend () -> Unit,
+        reapplyAppearance: suspend (String?) -> Unit,
+        syncAppearance: suspend () -> Unit,
     ): Unit =
         coroutineScope {
             val activations = Channel<Unit>(Channel.CONFLATED)
@@ -137,7 +161,13 @@ internal class StudioPlatformFocus(
                 }
             val themeListener =
                 LafManagerListener { source ->
-                    val action = if (AyuLaf.ownsThemeChange(source)) refreshRotation else reapplyAppearance
+                    val action =
+                        if (AyuLaf.ownsThemeChange(source)) {
+                            refreshRotation
+                        } else {
+                            val themeName = AyuLaf.currentThemeName(source)
+                            suspend { reapplyAppearance(themeName) }
+                        }
                     launch { runNotification(action) }
                 }
             val toolkit = Toolkit.getDefaultToolkit()
@@ -149,10 +179,18 @@ internal class StudioPlatformFocus(
                         toolkit.addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
                         val bus = ApplicationManager.getApplication().messageBus.connect(subscription)
                         bus.subscribe(LafManagerListener.TOPIC, themeListener)
+                        bus.subscribe(
+                            ApplicationActivationListener.TOPIC,
+                            object : ApplicationActivationListener {
+                                override fun applicationActivated(ideFrame: IdeFrame) {
+                                    launch { runNotification(syncAppearance) }
+                                }
+                            },
+                        )
                         targets.activeProject()?.let(::requestActivation)
                         !targets.hasOpenProjects()
                     }
-                if (startWithoutProject) runNotification(reapplyAppearance)
+                if (startWithoutProject) runNotification { reapplyAppearance(null) }
                 activations.receiveAsFlow().collect { runNotification(activate) }
             } finally {
                 withContext(NonCancellable + Dispatchers.EDT) {
@@ -161,7 +199,7 @@ internal class StudioPlatformFocus(
                     activations.close()
                     pendingActivations.compareAndSet(activations, null)
                     state.set(null)
-                    awaitingAppearance.set(false)
+                    awaitingAppearance.set(null)
                 }
             }
         }
@@ -170,10 +208,13 @@ internal class StudioPlatformFocus(
         ready: StudioApplicationState.Ready,
         activation: Activation = Activation.FOCUSED_PROJECT,
         reapply: Boolean = shouldReapply(activation),
+        observedTheme: String? = null,
     ): Submission<ApplyExecution> {
+        if (activation == Activation.SYSTEM_APPEARANCE) awaitingAppearance.set(activation)
+        val refresh = awaitingAppearance.get()
         val pending = observeActivation(activation, reapply)
         if (pending == null) {
-            if (reapply) awaitingAppearance.set(true)
+            if (reapply) awaitingAppearance.compareAndSet(null, activation)
             return Submission.NoChanges
         }
         val target =
@@ -206,11 +247,21 @@ internal class StudioPlatformFocus(
                     val execution = (submission as? Submission.Admitted)?.result
                     if (submission == Submission.NoChanges || execution?.settlement is ApplySettlement.Accepted) {
                         state.updateAndGet { it?.copy(accepted = incoming) }
-                        if (reapply) awaitingAppearance.set(false)
+                        if (reapply) awaitingAppearance.compareAndSet(refresh, null)
                     }
                 }
             }
-        val projection = StudioFocusProjection(reapplyAccepted = reapply)
+        val syncAppearance = refresh == Activation.SYSTEM_APPEARANCE
+        val nativeChoice =
+            observedTheme?.takeIf { name ->
+                withContext(Dispatchers.EDT) { AyuLaf.currentThemeName() == name }
+            }
+        val projection =
+            StudioFocusProjection(
+                reapplyAccepted = reapply && !syncAppearance,
+                syncAppearance = syncAppearance,
+                observedTheme = nativeChoice,
+            )
         return ready.coordinator.submitFocus(previous, incoming, UUID.randomUUID(), projection, readback)
     }
 

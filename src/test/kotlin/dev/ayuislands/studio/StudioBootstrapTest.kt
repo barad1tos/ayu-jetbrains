@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.studio.fields.licenseRecheckDelayMs
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.RawValue
@@ -131,10 +132,14 @@ class StudioBootstrapTest {
                     val before = assertNotNull(ready.document)
                     val licensedAt = 1_000_000L
                     val graceExpiresAt = licensedAt + 48 * 60 * 60 * 1_000L
+                    assertNull(before.runtime.licenseRecheckDelayMs(licensedAt))
                     val licensed = ready.recordEntitlement(true, licensedAt)
                     assertEquals(before.header.revision + 1, licensed.header.revision)
                     assertEquals(RawValue.LongValue(licensedAt), licensed.runtime.legacy.value("lastKnownLicensedMs"))
                     assertEquals(RawValue.Text("LICENSED"), licensed.runtime.legacy.value("lastConfirmedEntitlement"))
+                    assertEquals(1L, licensed.runtime.licenseRecheckDelayMs(graceExpiresAt - 1))
+                    assertNull(licensed.runtime.licenseRecheckDelayMs(graceExpiresAt))
+                    assertNull(licensed.runtime.licenseRecheckDelayMs(licensedAt - 1))
                     assertEquals(licensed, ready.recordEntitlement(true, licensedAt - 1))
                     assertEquals(licensed, ready.recordEntitlement(false, graceExpiresAt - 1))
 
@@ -144,6 +149,7 @@ class StudioBootstrapTest {
                         RawValue.Text("UNLICENSED"),
                         unlicensed.runtime.legacy.value("lastConfirmedEntitlement"),
                     )
+                    assertNull(unlicensed.runtime.licenseRecheckDelayMs(graceExpiresAt - 1))
                     assertEquals(unlicensed, ready.recordEntitlement(null, graceExpiresAt + 1))
 
                     val afterClockRollback = ready.recordEntitlement(false, licensedAt - 1)

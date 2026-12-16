@@ -21,7 +21,14 @@ import dev.ayuislands.studio.model.TargetPresence
 
 /** Projects accepted values onto existing effect owners without accessing any native state. */
 internal object StudioEffectPolicy {
-    fun focusRoute(appearance: AppearanceSnapshot): StudioEffectRoute = editorRoute(appearance, StudioDomain.entries)
+    fun focusRoute(
+        appearance: AppearanceSnapshot,
+        syncAppearance: Boolean = false,
+    ): StudioEffectRoute {
+        val editor = editorRoute(appearance, StudioDomain.entries)
+        if (!syncAppearance) return editor
+        return editor.copy(owners = StudioList(listOf(EffectOwner.SYSTEM) + editor.owners), syncAppearance = true)
+    }
 
     fun entitlementRoute(
         appearance: AppearanceSnapshot,

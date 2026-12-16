@@ -1,13 +1,18 @@
 package dev.ayuislands.studio.session
 
+import com.intellij.openapi.application.EDT
+import dev.ayuislands.AyuLaf
 import dev.ayuislands.AyuTheme
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider.Appearance
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.CoroutineContext
 
@@ -107,7 +112,7 @@ private suspend fun observeThemeChange(
     val choice = plan.route.themeChoice
     if (choice == null && !plan.route.syncAppearance) return null
     val settings = checkNotNull(StudioLegacyProjection.project(plan.document, plan.target)).settings
-    val requestedName = choice?.selected ?: rememberedTheme(settings, observeAppearance()) ?: return null
+    val requestedName = choice?.selected ?: settings.rememberedTheme(observeAppearance()) ?: return null
     return withContext(nativeContext) {
         val before = host.observe()
         val requested = host.installed().singleOrNull { it.name == requestedName }
@@ -124,12 +129,29 @@ private suspend fun observeThemeChange(
     }
 }
 
-private fun rememberedTheme(
-    settings: AyuSettingsView,
-    appearance: Appearance?,
-): String? =
+internal data class StudioSystemAppearance(
+    val value: Appearance,
+    val theme: String,
+    val needsChange: Boolean,
+)
+
+internal suspend fun StudioDocument.observeSystemAppearance(
+    observeAppearance: suspend () -> Appearance?,
+): StudioSystemAppearance? {
+    val settings = StudioLegacyProjection.project(this, StudioTarget.Global)?.settings ?: return null
+    if (!settings.followSystemAppearance) return null
+    val appearance = observeAppearance() ?: return null
+    val themeName = settings.rememberedTheme(appearance) ?: return null
+    return withContext(Dispatchers.EDT) {
+        val active = AyuLaf.currentThemeName()
+        if (AyuVariant.fromThemeName(active) == null) return@withContext null
+        StudioSystemAppearance(appearance, themeName, needsChange = active != themeName)
+    }
+}
+
+private fun AyuSettingsView.rememberedTheme(appearance: Appearance?): String? =
     when (appearance) {
-        Appearance.DARK -> settings.lastDarkAppearanceTheme
-        Appearance.LIGHT -> settings.lastLightAppearanceTheme
+        Appearance.DARK -> lastDarkAppearanceTheme
+        Appearance.LIGHT -> lastLightAppearanceTheme
         null -> null
     }

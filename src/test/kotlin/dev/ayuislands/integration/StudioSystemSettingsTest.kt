@@ -17,6 +17,8 @@ import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.licensing.LicenseRecheckScheduler
+import dev.ayuislands.licensing.LicenseRecheckSlot
 import dev.ayuislands.onboarding.FreeOnboardingAppearance
 import dev.ayuislands.onboarding.FreeOnboardingChoice
 import dev.ayuislands.onboarding.FreeOnboardingEditor
@@ -25,11 +27,13 @@ import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
 import dev.ayuislands.onboarding.legacyFreeOnboardingAppearance
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.studio.StudioApplication
+import dev.ayuislands.studio.StudioApplicationLifetime
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformApplication
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.StudioTestThemeHost
 import dev.ayuislands.studio.createStudioPlatformApplication
+import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.CatalogCommand
 import dev.ayuislands.studio.model.CatalogStage
@@ -64,14 +68,23 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -83,6 +96,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.UIManager
@@ -92,6 +106,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -220,6 +235,48 @@ class StudioSystemSettingsTest {
     }
 
     @Test
+    fun `Welcome startup reconciles license state after the service becomes ready`() =
+        runBlocking {
+            val disposable = Disposer.newDisposable()
+            val lifetime = Job(coroutineContext[Job])
+            val scheduled = AtomicReference<(() -> Unit)?>(null)
+            val scheduler = mockk<LicenseRecheckScheduler>(relaxUnitFun = true)
+            every { scheduler.schedule(LicenseRecheckSlot.TRANSITION, any(), any()) } answers {
+                scheduled.set(thirdArg())
+            }
+            val application = ApplicationManager.getApplication()
+            application.replaceService(LicenseRecheckScheduler::class.java, scheduler, disposable)
+            try {
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    val storage = StudioPlatformStorage(io, config.newFolder().toPath())
+                    val scope = CoroutineScope(coroutineContext + lifetime)
+                    val studio = StudioApplicationLifetime(scope, storage) { true }
+                    val app = studio.platform.studio
+                    try {
+                        studio.licenseChanged()
+                        yield()
+                        assertEquals(StudioApplicationState.Loading, app.publishedState())
+                        studio.startApplication()
+                        withTimeout(10.seconds) {
+                            while (true) {
+                                val entitlement = app.confirmedDocument()?.runtime?.confirmedEntitlement()
+                                if (entitlement == LicenseEntitlement.LICENSED) break
+                                scheduled.getAndSet(null)?.invoke()
+                                delay(10.milliseconds)
+                            }
+                        }
+                        assertTrue(assertNotNull(app.confirmedDocument()).currents.projects.isEmpty())
+                    } finally {
+                        lifetime.cancelAndJoin()
+                    }
+                }
+            } finally {
+                lifetime.cancelAndJoin()
+                Disposer.dispose(disposable)
+            }
+        }
+
+    @Test
     fun `platform Apply owns the native theme and scheme through acceptance and rollback`() {
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
             val directory = config.newFolder().toPath()
@@ -285,6 +342,32 @@ class StudioSystemSettingsTest {
                     entitlement = LicenseEntitlement.LICENSED
                     every { SystemAppearanceProvider.resolve() } returns SystemAppearanceProvider.Appearance.LIGHT
                     verifySystemThemeRotation(ready, accepted, target.generation, nativeTheme, themes)
+
+                    val observations = Channel<Unit>(Channel.UNLIMITED)
+                    every { SystemAppearanceProvider.resolve() } answers {
+                        observations.trySend(Unit)
+                        SystemAppearanceProvider.Appearance.DARK
+                    }
+                    val release = CompletableDeferred<Unit>()
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        application.studio.submitWhenReady {
+                            release.await()
+                            Submission.NoChanges
+                        }
+                    }
+                    try {
+                        val first = async { application.projectActivated(syncAppearance = true) }
+                        withTimeout(5.seconds) { observations.receive() }
+                        val second = async { application.projectActivated(syncAppearance = true) }
+                        assertNull(withTimeoutOrNull(250.milliseconds) { observations.receive() })
+                        release.complete(Unit)
+                        val synced = assertIs<Submission.Admitted<ApplyExecution>>(first.await())
+                        assertIs<ApplySettlement.Accepted>(synced.result.settlement)
+                        assertEquals(Submission.NoChanges, second.await())
+                    } finally {
+                        release.complete(Unit)
+                    }
+                    withContext(Dispatchers.EDT) { assertEquals(themes.dark, nativeTheme.observe().theme) }
                 } finally {
                     try {
                         application.close()

@@ -113,6 +113,20 @@ internal object StudioThemeEditing {
         return SharedIntent.Field(before, StudioFieldEdits.edit(before, FieldPart.Value, value))
     }
 
+    fun rememberNativeSelection(
+        accepted: StudioFields,
+        themeName: String?,
+    ): StudioFields {
+        if (themeName == null || !followsAppearance(accepted)) return accepted
+        val edit = rememberSelection(accepted, themeName) ?: return accepted
+        if (edit.before.value == edit.after.value) return accepted
+        val records = accepted.records.map { if (it.key == edit.after.key) edit.after else it }
+        return accepted.copy(records = StudioList(records))
+    }
+
+    fun followsAppearance(accepted: StudioFields): Boolean =
+        accepted.field(FOLLOW_APPEARANCE).value == RawValue.BooleanValue(true)
+
     private fun nightTheme(value: RawValue): StudioNightTheme =
         if ((value as? RawValue.Text)?.value.orEmpty().contains(StudioNightTheme.DARK.label)) {
             StudioNightTheme.DARK

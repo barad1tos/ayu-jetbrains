@@ -24,6 +24,8 @@ import java.util.UUID
 internal data class StudioFocusProjection(
     val reapplyAccepted: Boolean = false,
     val limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
+    val syncAppearance: Boolean = false,
+    val observedTheme: String? = null,
 )
 
 internal fun Submission<ApplyExecution>.canRetryAppearanceRefresh(): Boolean =
@@ -71,7 +73,9 @@ internal fun planFocusHandoff(
     val checkpoint = document.runtime.rotation
     val owner = RuntimeOwner(target.target, current.revision)
     val sameOwner = owner == checkpoint?.owner || (checkpoint == null && previous.target.target == target.target)
-    if (sameOwner && !projection.reapplyAccepted) return AcceptancePlan.NoChanges
+    val system = document.shared.system
+    val syncAppearance = projection.syncAppearance && StudioThemeEditing.followsAppearance(system)
+    if (sameOwner && !projection.reapplyAccepted && !syncAppearance) return AcceptancePlan.NoChanges
     val runtime =
         if (sameOwner) {
             document.runtime
@@ -92,13 +96,15 @@ internal fun planFocusHandoff(
             document.runtime.copy(rotation = rotation, effectiveContinuation = null)
         }
     val header = document.header
-    val requested = StudioEffectPolicy.focusRoute(current.appearance)
+    val preservedSystem = StudioThemeEditing.rememberNativeSelection(system, projection.observedTheme)
+    val requested = StudioEffectPolicy.focusRoute(current.appearance, syncAppearance)
     val applicableLimitations = projection.limitations.filter { it.owner in requested.owners }
     return AcceptancePlan.Commit(
         target = target.target,
         document =
             document.copy(
                 header = header.copy(revision = header.revision + 1, transactionId = operation.toString()),
+                shared = document.shared.copy(system = preservedSystem),
                 runtime = runtime,
             ),
         route = StudioApplyPreflight.allowedRoute(requested, applicableLimitations),

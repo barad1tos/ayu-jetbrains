@@ -58,6 +58,7 @@ import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.RotationAvailabilityObservation
+import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectiveContinuation
@@ -115,6 +116,8 @@ import dev.ayuislands.studio.session.StudioEntitlementObservation
 import dev.ayuislands.studio.session.StudioFocusProjection
 import dev.ayuislands.studio.session.StudioNativeWrite
 import dev.ayuislands.studio.session.StudioOwnerOperation
+import dev.ayuislands.studio.session.StudioThemeEdit
+import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.appearanceRefreshProblem
@@ -1770,6 +1773,36 @@ class StudioApplyCoordinatorTest {
         assertEquals("LeaseLost", Submission.Admitted(rejected).appearanceRefreshProblem())
         assertEquals("RecoveryRequired", Submission.Admitted(unsettled).appearanceRefreshProblem())
         assertEquals("Recovery", Submission.Recovery("operation-id").appearanceRefreshProblem())
+    }
+
+    @Test
+    fun `system appearance schedules the native owner for an already active target without editing preferences`() {
+        val (document, _) = focusDocument()
+        exercise(document) { fixture ->
+            val accepted = fixture.acceptDraft(fixture.enableRotation())
+            val active = fixture.rotationContext()
+            val projection = StudioFocusProjection(syncAppearance = true)
+            assertEquals(AcceptancePlan.NoChanges, planFocusHandoff(accepted, active, active, NEXT, projection))
+
+            val system = accepted.shared.system
+            val edits = StudioThemeEditing.edit(system, StudioList(emptyList()), StudioThemeEdit.FollowAppearance(true))
+            val field = assertIs<SharedIntent.Field>(edits.single())
+            val records = system.records.map { if (it.key == field.after.key) field.after else it }
+            val shared = accepted.shared.copy(system = system.copy(records = StudioList(records)))
+            val following = accepted.copy(shared = shared)
+            val plan = assertIs<AcceptancePlan.Commit>(planFocusHandoff(following, active, active, NEXT, projection))
+            assertEquals(EffectOwner.SYSTEM, plan.route.owners.first())
+            assertTrue(plan.route.syncAppearance)
+            assertEquals(following.copy(header = plan.document.header), plan.document)
+
+            val choice = "Ayu Dark (Islands UI)"
+            val manual = StudioFocusProjection(reapplyAccepted = true, observedTheme = choice)
+            val confirmed = assertIs<AcceptancePlan.Commit>(planFocusHandoff(following, active, active, AFTER, manual))
+            assertFalse(confirmed.route.syncAppearance)
+            val projected = requireNotNull(StudioLegacyProjection.project(confirmed.document, StudioTarget.Global))
+            assertEquals(choice, projected.settings.lastDarkAppearanceTheme)
+            assertEquals(following.currents, confirmed.document.currents)
+        }
     }
 
     @Test

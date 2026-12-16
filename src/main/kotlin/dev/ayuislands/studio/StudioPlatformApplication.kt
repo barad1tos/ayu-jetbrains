@@ -13,6 +13,7 @@ import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.ProjectManagerListener
 import com.intellij.openapi.util.Disposer
 import com.intellij.util.concurrency.annotations.RequiresEdt
+import dev.ayuislands.AyuLaf
 import dev.ayuislands.AyuPlugin
 import dev.ayuislands.StartupLicenseHandler
 import dev.ayuislands.UpdateNotifier
@@ -76,6 +77,7 @@ import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.appearanceRefreshProblem
 import dev.ayuislands.studio.session.canRetryAppearanceRefresh
 import dev.ayuislands.studio.session.hasInstalledFont
+import dev.ayuislands.studio.session.observeSystemAppearance
 import dev.ayuislands.studio.session.withSystemAppearance
 import dev.ayuislands.studio.ui.StudioAccentSection
 import dev.ayuislands.studio.ui.StudioCommunityLink
@@ -94,6 +96,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -117,6 +121,7 @@ internal fun createStudioPlatformApplication(
     val targets = StudioPlatformTargets(ioDispatcher = ioDispatcher)
     val accent = StudioPlatformAccent(targets, ioDispatcher, observeEntitlement)
     val focus = StudioPlatformFocus(targets, observeEntitlement)
+    val observeAppearance = suspend { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } }
     val studio =
         StudioApplication(
             openStore = { StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio"))) },
@@ -146,7 +151,7 @@ internal fun createStudioPlatformApplication(
                 (applyLeases ?: targets.createApplyLeases())
                     .withSystemAppearance(
                         nativeContext = { Dispatchers.EDT },
-                        observeAppearance = { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } },
+                        observeAppearance = observeAppearance,
                     ).withPlatformEditorEffects(
                         ioDispatcher,
                         observeEntitlement,
@@ -158,7 +163,7 @@ internal fun createStudioPlatformApplication(
             rotationBindings = rotationBindings?.withDefaultReadback(focus::readContext, focus::refreshRotationContext),
         )
     val projectClose = StudioPlatformProjectClose(targets, focus, studio::confirmedDocument, accent::closingAccent)
-    return StudioPlatformApplication(studio, targets, focus, projectClose, accent)
+    return StudioPlatformApplication(studio, targets, focus, projectClose, accent, observeAppearance)
 }
 
 /** The IDE project and the native Apply owners observe the same project lifetime. */
@@ -168,10 +173,15 @@ internal class StudioPlatformApplication(
     private val focus: StudioPlatformFocus,
     private val projectClose: StudioPlatformProjectClose,
     private val accent: StudioPlatformAccent,
+    private val observeAppearance: suspend () -> SystemAppearanceProvider.Appearance?,
 ) {
     private val lifecycle = Mutex()
+    private val appearanceSync = Mutex()
+    private val openEvents = MutableSharedFlow<Unit>(replay = 1)
+    val opened = openEvents.asSharedFlow()
     private var focusWatcher: Job? = null
     private var trialEndAwaitingSave = false
+    private var systemAppearance: SystemAppearanceProvider.Appearance? = null
 
     suspend fun open(
         scope: CoroutineScope,
@@ -179,8 +189,10 @@ internal class StudioPlatformApplication(
     ): StudioApplicationState =
         lifecycle.withLock {
             withContext(Dispatchers.EDT) { projectClose.listen() }
+            val recovering = retry && studio.publishedState() is StudioApplicationState.Unavailable
             val authority = if (retry) studio.retry() else studio.start()
             if (authority !is StudioApplicationState.Ready) return@withLock authority
+            if (recovering) targets.openProjectTargets().forEach { projectOpened(it.project) }
             if (authority.fontInventory.seedDiscoveredFonts() !is Submission.Admitted) {
                 LOG.warn("Could not confirm the discovered fonts in Ayu Islands Settings")
             }
@@ -193,10 +205,14 @@ internal class StudioPlatformApplication(
                             focus.watch(
                                 activate = { applyFocus(StudioPlatformFocus.Activation.WINDOW_EVENT) },
                                 refreshRotation = { studio.retry() },
-                                reapplyAppearance = { applyFocus(StudioPlatformFocus.Activation.REAPPLY_APPEARANCE) },
+                                reapplyAppearance = { theme ->
+                                    applyFocus(StudioPlatformFocus.Activation.REAPPLY_APPEARANCE, theme)
+                                },
+                                syncAppearance = { projectActivated(syncAppearance = true) },
                             )
                         }
                     }
+                openEvents.emit(Unit)
             }
             authority
         }
@@ -299,6 +315,22 @@ internal class StudioPlatformApplication(
     private suspend fun observeOpeningTarget(project: Project?): TargetObservation? =
         if (project == null) targets.observe(StudioTarget.Global) else targets.observeProjectInstance(project)
 
+    fun observeNativeEntitlement(
+        project: Project?,
+        readLicense: () -> Boolean?,
+    ): StudioEntitlementObservation? {
+        val context = focus.acceptedContext(project) ?: return null
+        val rawLicense = readLicense()
+        if (context != focus.acceptedContext(project)) return null
+        return StudioEntitlementObservation(
+            target = context.target,
+            capabilityRevision = context.capabilityRevision,
+            rawLicense = rawLicense,
+            observedAtMs = System.currentTimeMillis(),
+            limitations = StudioList(emptyList()),
+        )
+    }
+
     /** Complete the same startup steps after either an immediate or a deferred license observation. */
     suspend fun runStartupEntitlement(
         confirmedEntitlement: LicenseEntitlement,
@@ -308,21 +340,25 @@ internal class StudioPlatformApplication(
         observe: () -> StudioEntitlementObservation?,
     ): Boolean {
         if (confirmedEntitlement == LicenseEntitlement.UNKNOWN || project.isDisposed) return false
-        if (studio.readyAuthority() == null) return false
+        val authority = studio.readyAuthority() ?: return false
 
-        val wizard = prepareStartupWizard(confirmedEntitlement) ?: return false
+        val wizard = studio.prepareStartupWizard(confirmedEntitlement) ?: return false
         if (project.isDisposed) return false
 
-        if (confirmedEntitlement == LicenseEntitlement.LICENSED) {
-            val applied =
-                refreshEntitlement(initializeLicensedStartup = true) {
-                    if (project.isDisposed) null else observe()
+        val licensed = confirmedEntitlement == LicenseEntitlement.LICENSED
+        val applied =
+            refreshEntitlement(initializeLicensedStartup = licensed) {
+                if (project.isDisposed) return@refreshEntitlement null
+                val runtime = authority.document?.runtime ?: return@refreshEntitlement null
+                observe()?.takeIf {
+                    runtime.resolveEntitlement(it.rawLicense, it.observedAtMs).entitlement == confirmedEntitlement
                 }
-            if (!applied.isAccepted()) {
-                LOG.warn("Could not confirm Ayu Islands licensed startup (${applied.javaClass.simpleName})")
-                return false
             }
-        } else {
+        if (!applied.isAccepted()) {
+            LOG.warn("Could not confirm Ayu Islands startup entitlement (${applied.javaClass.simpleName})")
+            return false
+        }
+        if (!licensed) {
             val acknowledged =
                 showTrialEndNotice(project) { runtime ->
                     observe()?.let { latest ->
@@ -343,22 +379,8 @@ internal class StudioPlatformApplication(
         applicationScope: CoroutineScope,
     ) {
         if (confirmedEntitlement == LicenseEntitlement.UNKNOWN || project.isDisposed) return
-        val wizard = prepareStartupWizard(confirmedEntitlement) ?: return
+        val wizard = studio.prepareStartupWizard(confirmedEntitlement) ?: return
         scheduleOnboardingWizard(wizard, project, delayMs, applicationScope)
-    }
-
-    private suspend fun prepareStartupWizard(confirmedEntitlement: LicenseEntitlement): WizardAction? {
-        val prepared =
-            studio.submitWhenReady { authority ->
-                authority.settings.prepareStartupOnboarding(
-                    isReturningUser = authority.returningUserAtStartup,
-                    isLicensedOrGrace = confirmedEntitlement == LicenseEntitlement.LICENSED,
-                    operation = UUID.randomUUID(),
-                )
-            }
-        if (prepared is Submission.Admitted) return prepared.result
-        LOG.warn("Could not confirm Ayu Islands startup onboarding: $prepared")
-        return null
     }
 
     /** The acknowledgement belongs to the application once the project has opened the editor. */
@@ -607,21 +629,40 @@ internal class StudioPlatformApplication(
             }
         }
 
-    suspend fun projectActivated(): Submission<ApplyExecution> {
-        withContext(Dispatchers.EDT) { projectClose.listen() }
-        return applyFocus(StudioPlatformFocus.Activation.FOCUSED_PROJECT)
-    }
+    suspend fun projectActivated(syncAppearance: Boolean = false): Submission<ApplyExecution> =
+        appearanceSync.withLock {
+            withContext(Dispatchers.EDT) { projectClose.listen() }
+            val observed =
+                if (syncAppearance) studio.confirmedDocument()?.observeSystemAppearance(observeAppearance) else null
+            val activation =
+                if (observed?.needsChange == true && systemAppearance != observed.value) {
+                    StudioPlatformFocus.Activation.SYSTEM_APPEARANCE
+                } else {
+                    StudioPlatformFocus.Activation.FOCUSED_PROJECT
+                }
+            val result = applyFocus(activation)
+            if (observed != null &&
+                result.isAccepted() &&
+                withContext(Dispatchers.EDT) { AyuLaf.currentThemeName() == observed.theme }
+            ) {
+                systemAppearance = observed.value
+            }
+            result
+        }
 
-    private suspend fun applyFocus(activation: StudioPlatformFocus.Activation): Submission<ApplyExecution> {
+    private suspend fun applyFocus(
+        activation: StudioPlatformFocus.Activation,
+        observedTheme: String? = null,
+    ): Submission<ApplyExecution> {
         val submission =
             studio.submitWhenReady { ready ->
                 val reapply = focus.shouldReapply(activation)
-                val initial = focus.activate(ready, activation, reapply)
+                val initial = focus.activate(ready, activation, reapply, observedTheme)
                 if (!reapply) return@submitWhenReady initial
 
                 val refreshed =
                     if (initial.canRetryAppearanceRefresh()) {
-                        focus.activate(ready, activation, reapply = true)
+                        focus.activate(ready, activation, reapply = true, observedTheme = observedTheme)
                     } else {
                         initial
                     }
@@ -655,7 +696,10 @@ internal class StudioPlatformApplication(
                     )
                     StudioProjectOpen(observation, project.name) to openLifetime
                 } ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-            val submission = studio.openProject(request, UUID.randomUUID(), lifetime)
+            val operation = UUID.randomUUID()
+            val initial = studio.openProject(request, operation, lifetime)
+            val submission =
+                if (initial is Submission.Recovery) studio.openProject(request, operation, lifetime) else initial
             if (submission is Submission.Admitted && withContext(Dispatchers.EDT) { targets.isFocused(project) }) {
                 focus.requestActivation(project)
             }
@@ -666,7 +710,21 @@ internal class StudioPlatformApplication(
     }
 }
 
-private fun Submission<ApplyExecution>.isAccepted(): Boolean =
+private suspend fun StudioApplication.prepareStartupWizard(confirmed: LicenseEntitlement): WizardAction? {
+    val prepared =
+        submitWhenReady { authority ->
+            authority.settings.prepareStartupOnboarding(
+                isReturningUser = authority.returningUserAtStartup,
+                isLicensedOrGrace = confirmed == LicenseEntitlement.LICENSED,
+                operation = UUID.randomUUID(),
+            )
+        }
+    if (prepared is Submission.Admitted) return prepared.result
+    LOG.warn("Could not confirm Ayu Islands startup onboarding: $prepared")
+    return null
+}
+
+internal fun Submission<ApplyExecution>.isAccepted(): Boolean =
     this == Submission.NoChanges || acceptedDocument() != null
 
 private fun Submission<ApplyExecution>.acceptedDocument(): StudioDocument? =
