@@ -3,23 +3,23 @@ package dev.ayuislands.studio.session
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolutionChain
+import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
-import dev.ayuislands.studio.fields.StudioFieldEdits
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.ApplyOrigin
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.FieldAddress
-import dev.ayuislands.studio.model.FieldPart
 import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.ProfileId
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.SessionWork
-import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioGlowEdit
 import dev.ayuislands.studio.model.StudioGlowField
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioOverrideEdit
+import dev.ayuislands.studio.model.StudioPinKind
 import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
@@ -148,20 +148,23 @@ internal class StudioQuickSwitcherSession private constructor(
             }
         }
 
-    suspend fun pinAccent(color: AccentHex): Submission<ApplyExecution> {
+    suspend fun toggleProjectPin(context: AccentContext.Ayu): Submission<ApplyExecution> {
         val project =
             target.target as? StudioTarget.Project ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        val winner = confirmedAccent(context)?.winner ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        val color = AccentHex.of(winner.hex) ?: return Submission.Blocked(AcceptanceBlock.INVALID_REQUEST)
+        val key = project.key.value
         return submit { work, baseline ->
-            val before =
-                baseline.shared.mappings.records
-                    .single { it.key.name == "projectAccents" }
-            val after =
-                StudioFieldEdits.edit(
-                    before,
-                    FieldPart.MapEntry(project.key.value),
-                    FieldValue.Present(RawValue.Text(color.value)),
-                )
-            if (after == before) work else work.copy(shared = StudioList(listOf(SharedIntent.Field(before, after))))
+            val mappings = baseline.shared.mappings
+            val edit =
+                if (winner.source == AccentResolver.Source.PROJECT_OVERRIDE) {
+                    StudioOverrideEdit.Remove(StudioPinKind.PROJECT, key)
+                } else {
+                    val record = baseline.currents.projects.single { it.key == project.key }
+                    val savedName = StudioMappingsSnapshot(mappings, emptyList()).projectDisplayName(key)
+                    StudioOverrideEdit.PutProject(key, savedName ?: record.displayName, color)
+                }
+            work.copy(shared = StudioOverrideEdits.edit(mappings, work.shared, edit))
         }
     }
 

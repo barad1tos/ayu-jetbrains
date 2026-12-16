@@ -3,6 +3,8 @@ package dev.ayuislands.accent.toolbar
 import com.intellij.icons.AllIcons
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentResolutionChain
+import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.toolbar.actions.CopyHexAction
 import dev.ayuislands.accent.toolbar.actions.DarkerAccentAction
 import dev.ayuislands.accent.toolbar.actions.LighterAccentAction
@@ -66,5 +68,17 @@ internal class QuickSwitcherQuickActionsRow(
                     else -> hasColor
                 }
         }
+    }
+
+    fun showProjectPin(accent: AccentResolutionChain?) {
+        val button = pin ?: return
+        val description =
+            if (accent?.winner?.source == AccentResolver.Source.PROJECT_OVERRIDE) {
+                "Unpin the accent from the focused project"
+            } else {
+                button.action.templatePresentation.description
+            }
+        button.toolTipText = description
+        button.accessibleContext.accessibleName = description
     }
 }

@@ -454,14 +454,16 @@ class QuickSwitcherPopupTest {
                 val submitted = request.captured
                 assertEquals(target, submitted.session.target)
                 assertEquals(7L, submitted.targetGeneration)
-                val edit =
-                    assertIs<SharedIntent.Field>(
-                        submitted.session.work.shared
-                            .single(),
-                    )
-                val entries = assertIs<RawValue.OrderedMap>(edit.after.value).entries
+                val edits =
+                    submitted.session.work.shared
+                        .filterIsInstance<SharedIntent.Field>()
+                val colors = edits.single { it.after.key.name == "projectAccents" }
+                val names = edits.single { it.after.key.name == "projectDisplayNames" }
+                val entries = assertIs<RawValue.OrderedMap>(colors.after.value).entries
                 val pin = entries.single { it.key == key.value }
                 assertEquals(RawValue.Text(requireNotNull(chain.winner.hex)), pin.value)
+                val projectNames = assertIs<RawValue.OrderedMap>(names.after.value).entries
+                assertEquals(RawValue.Text(project.displayName), projectNames.single { it.key == key.value }.value)
             }
         } finally {
             scope.cancel()
