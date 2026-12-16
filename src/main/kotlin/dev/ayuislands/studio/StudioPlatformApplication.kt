@@ -104,7 +104,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 
 private val LOG = logger<StudioPlatformApplication>()
 
@@ -177,11 +176,12 @@ internal class StudioPlatformApplication(
     private val observeAppearance: suspend () -> SystemAppearanceProvider.Appearance?,
 ) {
     private val lifecycle = Mutex()
+    private val appearanceSync = Mutex()
     private val openEvents = MutableSharedFlow<Unit>(replay = 1)
     val opened = openEvents.asSharedFlow()
     private var focusWatcher: Job? = null
     private var trialEndAwaitingSave = false
-    private val systemAppearance = AtomicReference<SystemAppearanceProvider.Appearance?>()
+    private var systemAppearance: SystemAppearanceProvider.Appearance? = null
 
     suspend fun open(
         scope: CoroutineScope,
@@ -629,30 +629,26 @@ internal class StudioPlatformApplication(
             }
         }
 
-    suspend fun projectActivated(syncAppearance: Boolean = false): Submission<ApplyExecution> {
-        withContext(Dispatchers.EDT) { projectClose.listen() }
-        val observed =
-            if (syncAppearance) {
-                studio.confirmedDocument()?.observeSystemAppearance(observeAppearance)
-            } else {
-                null
+    suspend fun projectActivated(syncAppearance: Boolean = false): Submission<ApplyExecution> =
+        appearanceSync.withLock {
+            withContext(Dispatchers.EDT) { projectClose.listen() }
+            val observed =
+                if (syncAppearance) studio.confirmedDocument()?.observeSystemAppearance(observeAppearance) else null
+            val activation =
+                if (observed?.needsChange == true && systemAppearance != observed.value) {
+                    StudioPlatformFocus.Activation.SYSTEM_APPEARANCE
+                } else {
+                    StudioPlatformFocus.Activation.FOCUSED_PROJECT
+                }
+            val result = applyFocus(activation)
+            if (observed != null &&
+                result.isAccepted() &&
+                withContext(Dispatchers.EDT) { AyuLaf.currentThemeName() == observed.theme }
+            ) {
+                systemAppearance = observed.value
             }
-        val previous = systemAppearance.get()
-        val activation =
-            if (observed?.needsChange == true && previous != observed.value) {
-                StudioPlatformFocus.Activation.SYSTEM_APPEARANCE
-            } else {
-                StudioPlatformFocus.Activation.FOCUSED_PROJECT
-            }
-        val result = applyFocus(activation)
-        if (observed != null &&
-            result.isAccepted() &&
-            withContext(Dispatchers.EDT) { AyuLaf.currentThemeName() == observed.theme }
-        ) {
-            systemAppearance.compareAndSet(previous, observed.value)
+            result
         }
-        return result
-    }
 
     private suspend fun applyFocus(
         activation: StudioPlatformFocus.Activation,

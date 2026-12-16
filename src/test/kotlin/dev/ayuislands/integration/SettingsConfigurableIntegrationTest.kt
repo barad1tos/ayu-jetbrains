@@ -1,69 +1,197 @@
 package dev.ayuislands.integration
 
+import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.options.Configurable
+import com.intellij.testFramework.LightProjectDescriptor
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.testFramework.replaceService
+import com.intellij.ui.ColorPicker
+import com.intellij.ui.components.ActionLink
+import dev.ayuislands.accent.AccentApplicator
+import dev.ayuislands.accent.AccentUiKeys
+import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.readRawUiDefault
+import dev.ayuislands.accent.resolveActiveProject
+import dev.ayuislands.accent.uiDefaultsOwner
+import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.licensing.LicenseRecheckScheduler
+import dev.ayuislands.licensing.LicenseRecheckSlot
+import dev.ayuislands.onboarding.OnboardingUrls
+import dev.ayuislands.rotation.ContrastAwareColorGenerator
 import dev.ayuislands.settings.AyuIslandsConfigurable
 import dev.ayuislands.settings.AyuIslandsEffectsPanel
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.studio.StudioApplicationLifetime
+import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.StudioService
 import dev.ayuislands.studio.StudioStartupActivity
+import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
+import dev.ayuislands.studio.ui.StudioAccentPalette
 import dev.ayuislands.studio.ui.StudioProfileControls
 import dev.ayuislands.studio.ui.StudioSettingsConfigurable
 import io.mockk.every
+import io.mockk.justRun
 import io.mockk.mockk
 import io.mockk.mockkConstructor
+import io.mockk.mockkObject
+import io.mockk.mockkStatic
+import io.mockk.slot
 import io.mockk.unmockkConstructor
+import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import java.awt.Color
 import java.awt.Container
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.JButton
 import javax.swing.JCheckBox
+import javax.swing.JLabel
 import javax.swing.JTabbedPane
+import javax.swing.UIManager
 import kotlin.io.path.createTempDirectory
 
 class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
-    fun testSettingsAdapterOpensStudio() =
-        withStudioService { studio, configDir ->
+    override fun getProjectDescriptor(): LightProjectDescriptor = SETTINGS_PROJECT
+
+    fun testSettingsAdapterOpensStudio() {
+        val licensed = AtomicBoolean(false)
+        withStudioService(readLicense = { if (licensed.get()) true else null }) { studio, configDir ->
             val options = Files.createDirectory(configDir.resolve("options"))
             val originals = writeLegacyOptions(options)
-            PlatformTestUtil.callOnBgtSynchronously({
-                runBlocking { StudioStartupActivity().execute(project) }
-            }, SETTINGS_TIMEOUT_SECONDS)
-            val accepted = requireNotNull(studio.platform.studio.confirmedDocument())
-            val record = accepted.currents.projects.single()
-            assertEquals(project.name, record.displayName)
-            val imported = requireNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
-            assertTrue(imported.settings.accentRotationEnabled)
-            assertEquals("WAVEFORM", imported.settings.glowShape)
-            assertEquals("CYBERPUNK", imported.syntax.selectedPreset)
-            val projectAccents = imported.mappings.projectAccents
-            assertEquals(listOf("/work/z", "/work/a"), projectAccents.keys.toList())
-            verifyStudioSettings(StudioSettingsConfigurable())
+            withLicensedProject(studio, licensed) {
+                val accepted = requireNotNull(studio.platform.studio.confirmedDocument())
+                val record = accepted.currents.projects.single()
+                assertEquals(project.name, record.displayName)
+                assertEquals(LicenseEntitlement.LICENSED, accepted.runtime.confirmedEntitlement())
+                val imported = requireNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
+                assertTrue(imported.settings.accentRotationEnabled)
+                assertEquals("WAVEFORM", imported.settings.glowShape)
+                assertEquals("CYBERPUNK", imported.syntax.selectedPreset)
+                assertEquals(
+                    listOf("/work/z", "/work/a"),
+                    imported.mappings.projectAccents.keys
+                        .toList(),
+                )
+                verifyStudioSettings(StudioSettingsConfigurable())
+                val afterPreview = requireNotNull(studio.platform.studio.confirmedDocument())
+                assertEquals(accepted.currents, afterPreview.currents)
+            }
             for ((file, original) in originals) {
                 val saved = Files.readAllBytes(file)
                 assertTrue("Opening Studio must preserve ${file.fileName}", original.contentEquals(saved))
             }
         }
+    }
 
-    private fun withStudioService(exercise: (StudioApplicationLifetime, Path) -> Unit) {
+    fun testStudioSettingsOpensWithAnExternalTheme() {
+        withStudioService(readLicense = { false }) { studio, _ ->
+            val configurable = StudioSettingsConfigurable()
+            try {
+                mockkObject(AccentApplicator, AyuVariant.Companion) {
+                    every { AccentApplicator.resolveFocusedProject() } returns null
+                    every { AyuVariant.detect() } returns null
+
+                    assertEquals("Ayu Islands", configurable.displayName)
+                    assertFalse(configurable.isModified)
+                    val content = requireNotNull(configurable.createComponent())
+                    assertTrue(descendants(content, StudioProfileControls::class.java).isNotEmpty())
+                    assertFalse(configurable.isModified)
+                    val global = requireNotNull(studio.platform.studio.confirmedDocument())
+                    assertTrue(global.currents.projects.isEmpty())
+                    verifyCommunityLinks(content)
+                }
+            } finally {
+                configurable.disposeUIResources()
+            }
+        }
+    }
+
+    private fun verifyCommunityLinks(content: Container) {
+        mockkStatic(BrowserUtil::class)
+        try {
+            justRun { BrowserUtil.browse(any<String>()) }
+            val links = descendants(content, ActionLink::class.java)
+            links.single { it.text == "Share Your Setup" }.doClick()
+            links.single { it.text == "Request a Feature" }.doClick()
+            verify(exactly = 1) { BrowserUtil.browse(OnboardingUrls.DISCUSSIONS_SHOW_SETUP) }
+            verify(exactly = 1) { BrowserUtil.browse(OnboardingUrls.DISCUSSIONS_FEATURE_REQUESTS) }
+        } finally {
+            unmockkStatic(BrowserUtil::class)
+        }
+    }
+
+    private fun withLicensedProject(
+        studio: StudioApplicationLifetime,
+        licensed: AtomicBoolean,
+        exercise: () -> Unit,
+    ) {
+        mockkStatic(::resolveActiveProject)
+        try {
+            mockkObject(AccentApplicator, AyuVariant.Companion) {
+                every { resolveActiveProject() } returns project
+                every { AccentApplicator.resolveFocusedProject() } returns project
+                every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+                isolateLifecycleEditor(testRootDisposable)
+                val retryStartup = slot<() -> Unit>()
+                val scheduler = mockk<LicenseRecheckScheduler>(relaxUnitFun = true)
+                justRun { scheduler.schedule(LicenseRecheckSlot.STARTUP, any(), capture(retryStartup)) }
+                ApplicationManager.getApplication().replaceService(
+                    LicenseRecheckScheduler::class.java,
+                    scheduler,
+                    testRootDisposable,
+                )
+                PlatformTestUtil.callOnBgtSynchronously({
+                    runBlocking { StudioStartupActivity().execute(project) }
+                }, SETTINGS_TIMEOUT_SECONDS)
+                licensed.set(true)
+                retryStartup.captured()
+                PlatformTestUtil.waitWithEventsDispatching(
+                    "The scheduled startup retry must apply the licensed startup defaults",
+                    {
+                        val accepted = studio.platform.studio.confirmedDocument()
+                        val projected = accepted?.let { StudioLegacyProjection.project(it, StudioTarget.Global) }
+                        projected?.settings?.proDefaultsApplied == true
+                    },
+                    SETTINGS_TIMEOUT_SECONDS,
+                )
+                assertTrue(
+                    PlatformTestUtil.callOnBgtSynchronously(
+                        { runBlocking { studio.platform.studio.publishedState() } },
+                        SETTINGS_TIMEOUT_SECONDS,
+                    ) is StudioApplicationState.Ready,
+                )
+                exercise()
+            }
+        } finally {
+            unmockkStatic(::resolveActiveProject)
+        }
+    }
+
+    private fun withStudioService(
+        readLicense: () -> Boolean? = LicenseChecker::isLicensed,
+        exercise: (StudioApplicationLifetime, Path) -> Unit,
+    ) {
         val config = createTempDirectory("ayu-studio-settings-entry")
+        val defaults = UIManager.getDefaults()
+        val before = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
             val lifetime = SupervisorJob()
-            val studio = StudioApplicationLifetime(CoroutineScope(lifetime), StudioPlatformStorage(io, config))
+            val storage = StudioPlatformStorage(io, config)
+            val studio = StudioApplicationLifetime(CoroutineScope(lifetime), storage, readLicense)
             val service = mockk<StudioService> { every { application } returns studio }
             ApplicationManager.getApplication().replaceService(StudioService::class.java, service, testRootDisposable)
             try {
@@ -76,6 +204,8 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                     },
                     SETTINGS_TIMEOUT_SECONDS,
                 )
+                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                before.forEach(UIManager::put)
             }
         }
     }
@@ -113,16 +243,57 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
     }
 
     private fun verifyStudioSettings(configurable: Configurable) {
+        mockkStatic(ColorPicker::class)
         try {
             val content = requireNotNull(configurable.createComponent())
+            assertSame(content, configurable.createComponent())
             configurable.reset()
             assertTrue(
                 "Studio Settings must show profile controls",
                 descendants(content, StudioProfileControls::class.java).isNotEmpty(),
             )
             assertFalse(configurable.isModified)
+            val palette =
+                descendants(content, StudioAccentPalette::class.java).single { candidate ->
+                    descendants(candidate, JButton::class.java).any { it.text == "Shuffle" }
+                }
+            val custom = descendants(palette, JButton::class.java).single { it.text == "Custom…" }
+            every {
+                ColorPicker.showDialog(any(), "Choose Accent Color", any(), false, emptyList(), false)
+            } returnsMany listOf(null, Color(0x5CCFE6))
+            val accentSample =
+                descendants(content, JLabel::class.java).single { it.text.startsWith("Global accent sample ·") }
+            val current = accentSample.text
+            custom.doClick()
+            assertFalse(configurable.isModified)
+            assertEquals(current, accentSample.text)
+            custom.doClick()
+            assertTrue(configurable.isModified)
+            assertTrue("Global accent sample · #5CCFE6".equals(accentSample.text, ignoreCase = true))
+            mockkObject(ContrastAwareColorGenerator) {
+                every { ContrastAwareColorGenerator.generate(AyuVariant.MIRAGE) } returns "#FFA659"
+                descendants(palette, JButton::class.java).single { it.text == "Shuffle" }.doClick()
+                assertEquals("Global accent sample · #FFA659", accentSample.text)
+            }
+            verifyExternalAccentPicker(content, palette)
         } finally {
             configurable.disposeUIResources()
+            unmockkStatic(ColorPicker::class)
+        }
+    }
+
+    private fun verifyExternalAccentPicker(
+        content: Container,
+        profilePalette: StudioAccentPalette,
+    ) {
+        val sections = descendants(content, JTabbedPane::class.java).single()
+        sections.selectedIndex = sections.indexOfTab("Plugins")
+        val palette = descendants(content, StudioAccentPalette::class.java).single { it !== profilePalette }
+        val custom = descendants(palette, JButton::class.java).single { it.text == "Custom…" }
+        every { ColorPicker.showDialog(any(), "Choose External Accent", any(), false, emptyList(), false) } returns null
+        custom.doClick()
+        verify(exactly = 1) {
+            ColorPicker.showDialog(any(), "Choose External Accent", any(), false, emptyList(), false)
         }
     }
 
@@ -267,5 +438,6 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
 
     private companion object {
         const val SETTINGS_TIMEOUT_SECONDS = 10
+        val SETTINGS_PROJECT = LightProjectDescriptor()
     }
 }

@@ -223,6 +223,8 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         lifetime.cancelAndJoin()
                         assertNull(studio.platform.studio.confirmedDocument())
                         prepareInterruptedBackgroundApply(storage, accepted)
+                        val recovered = assertIs<Submission.Admitted<StudioDocument>>(peer.startProject(project))
+                        assertEquals(accepted, recovered.result)
                         val settings =
                             peer.openSettings(
                                 AyuVariant.MIRAGE,
@@ -476,6 +478,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         assertEquals(Submission.NoChanges, focus.activate(ready))
         activeProject.set(null)
         assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.SYSTEM_APPEARANCE))
+        assertTrue(focus.shouldReapply(StudioPlatformFocus.Activation.FOCUSED_PROJECT))
         activeProject.set(project)
         assertEquals(Submission.NoChanges, focus.activate(ready))
         withContext(Dispatchers.EDT) {

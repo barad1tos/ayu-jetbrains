@@ -68,17 +68,22 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.Rule
 import org.junit.Test
@@ -101,6 +106,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -337,12 +343,31 @@ class StudioSystemSettingsTest {
                     every { SystemAppearanceProvider.resolve() } returns SystemAppearanceProvider.Appearance.LIGHT
                     verifySystemThemeRotation(ready, accepted, target.generation, nativeTheme, themes)
 
-                    every { SystemAppearanceProvider.resolve() } returns SystemAppearanceProvider.Appearance.DARK
-                    val submitted = application.projectActivated(syncAppearance = true)
-                    val synced = assertIs<Submission.Admitted<ApplyExecution>>(submitted)
-                    assertIs<ApplySettlement.Accepted>(synced.result.settlement)
+                    val observations = Channel<Unit>(Channel.UNLIMITED)
+                    every { SystemAppearanceProvider.resolve() } answers {
+                        observations.trySend(Unit)
+                        SystemAppearanceProvider.Appearance.DARK
+                    }
+                    val release = CompletableDeferred<Unit>()
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        application.studio.submitWhenReady {
+                            release.await()
+                            Submission.NoChanges
+                        }
+                    }
+                    try {
+                        val first = async { application.projectActivated(syncAppearance = true) }
+                        withTimeout(5.seconds) { observations.receive() }
+                        val second = async { application.projectActivated(syncAppearance = true) }
+                        assertNull(withTimeoutOrNull(250.milliseconds) { observations.receive() })
+                        release.complete(Unit)
+                        val synced = assertIs<Submission.Admitted<ApplyExecution>>(first.await())
+                        assertIs<ApplySettlement.Accepted>(synced.result.settlement)
+                        assertEquals(Submission.NoChanges, second.await())
+                    } finally {
+                        release.complete(Unit)
+                    }
                     withContext(Dispatchers.EDT) { assertEquals(themes.dark, nativeTheme.observe().theme) }
-                    assertEquals(Submission.NoChanges, application.projectActivated(syncAppearance = true))
                 } finally {
                     try {
                         application.close()

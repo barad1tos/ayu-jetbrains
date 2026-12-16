@@ -73,9 +73,14 @@ internal class StudioApplicationLifetime(
         }
     }
 
-    suspend fun open(retry: Boolean = false): StudioApplicationState {
+    suspend fun open(): StudioApplicationState {
         scope.ensureActive()
-        return platform.open(scope, retry)
+        val state = platform.open(scope)
+        val reason = (state as? StudioApplicationState.Unavailable)?.reason
+        return when ((reason as? StudioBootstrapResult.ReadOnly)?.state?.issue) {
+            StoreIssue.LOCKED, StoreIssue.IO -> platform.open(scope, retry = true)
+            else -> state
+        }
     }
 
     fun startApplication() {
@@ -165,11 +170,7 @@ internal class StudioApplicationLifetime(
         openCommunityLink: (StudioCommunityLink) -> Unit,
     ): StudioNativeSettings? {
         scope.ensureActive()
-        val state = platform.studio.publishedState()
-        val readOnly = (state as? StudioApplicationState.Unavailable)?.reason as? StudioBootstrapResult.ReadOnly
-        val issue = readOnly?.state?.issue
-        val retry = issue == StoreIssue.LOCKED || issue == StoreIssue.IO
-        if (state == StudioApplicationState.Loading || retry) open(retry = retry)
+        if (platform.studio.publishedState() !is StudioApplicationState.Ready) open()
 
         suspend fun openCapturedSettings() =
             platform.openSettings(scope, variant, createAccentSection, openCommunityLink) { context }
