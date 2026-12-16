@@ -107,7 +107,9 @@ internal class StudioApplication(
         request: StudioProjectOpen,
         operation: UUID,
         lifetime: StudioTargetLifetime<TargetObservation>,
-    ): Submission<StudioDocument> = submitWhenReady { it.coordinator.projects.open(request, operation, lifetime) }
+        isIconAccentLicensed: suspend (StudioDocument) -> Boolean,
+    ): Submission<StudioDocument> =
+        submitWhenReady { it.coordinator.projects.open(request, operation, lifetime, isIconAccentLicensed) }
 
     suspend fun <T> submitWhenReady(submit: suspend (StudioApplicationState.Ready) -> Submission<T>): Submission<T> =
         lifecycle.withLock {

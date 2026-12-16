@@ -10,8 +10,10 @@ import com.intellij.testFramework.replaceService
 import com.intellij.ui.ColorPicker
 import com.intellij.ui.components.ActionLink
 import dev.ayuislands.accent.AccentApplicator
+import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.color.ProjectIconAccentExtractor
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.accent.uiDefaultsOwner
@@ -53,10 +55,12 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import java.awt.Color
 import java.awt.Container
+import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.imageio.ImageIO
 import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JLabel
@@ -131,6 +135,58 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
             verify(exactly = 1) { BrowserUtil.browse(OnboardingUrls.DISCUSSIONS_FEATURE_REQUESTS) }
         } finally {
             unmockkStatic(BrowserUtil::class)
+        }
+    }
+
+    fun testStartupPinsProjectIconInStudio() {
+        val licensed = AtomicBoolean(false)
+        withStudioService(readLicense = licensed::get) { studio, configDir ->
+            val options = Files.createDirectory(configDir.resolve("options"))
+            Files.writeString(
+                options.resolve("ayuIslands.xml"),
+                """
+                <application><component name="AyuIslandsSettings">
+                    <option name="projectIconAccentEnabled" value="true" />
+                </component></application>
+                """.trimIndent(),
+            )
+            val projectKey = requireNotNull(AccentResolver.projectKey(project))
+            val iconDir = Files.createDirectories(configDir.resolve(".idea"))
+            val icon = iconDir.resolve("icon.png").toFile()
+            val image = BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB)
+            val pixels = IntArray(4) { Color(0xF07178).rgb }
+            image.setRGB(0, 0, 2, 2, pixels, 0, 2)
+            assertTrue(ImageIO.write(image, "png", icon))
+            val expected = requireNotNull(ProjectIconAccentExtractor.extract(icon))
+
+            mockkObject(ProjectIconAccentExtractor) {
+                every { ProjectIconAccentExtractor.projectIconFile(projectKey) } returns icon
+                PlatformTestUtil.callOnBgtSynchronously({
+                    runBlocking { StudioStartupActivity().execute(project) }
+                }, SETTINGS_TIMEOUT_SECONDS)
+                val unlicensed = requireNotNull(studio.platform.studio.confirmedDocument())
+                val admittedProject = unlicensed.currents.projects.single()
+                val importedOptions = requireNotNull(StudioLegacyProjection.project(unlicensed, StudioTarget.Global))
+                assertEquals(project.name, admittedProject.displayName)
+                assertTrue(importedOptions.settings.projectIconAccentEnabled)
+                assertNull(importedOptions.mappings.projectAccents[projectKey])
+                verify(exactly = 0) { ProjectIconAccentExtractor.projectIconFile(projectKey) }
+
+                licensed.set(true)
+                PlatformTestUtil.callOnBgtSynchronously({
+                    runBlocking {
+                        StudioStartupActivity().execute(project)
+                        studio.startProject(project)
+                    }
+                }, SETTINGS_TIMEOUT_SECONDS)
+                verify(exactly = 1) { ProjectIconAccentExtractor.projectIconFile(projectKey) }
+            }
+
+            val accepted = requireNotNull(studio.platform.studio.confirmedDocument())
+            val imported = requireNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
+            assertEquals(expected.value, imported.mappings.projectAccents[projectKey])
+            assertEquals(project.name, imported.mappings.projectDisplayNames[projectKey])
+            assertFalse(Files.exists(options.resolve("ayuIslandsAccentMappings.xml")))
         }
     }
 

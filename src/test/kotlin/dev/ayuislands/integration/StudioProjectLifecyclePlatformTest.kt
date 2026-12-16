@@ -25,6 +25,7 @@ import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.color.ProjectIconAccentExtractor
 import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
@@ -115,6 +116,7 @@ import java.awt.Window
 import java.awt.event.AWTEventListener
 import java.awt.event.AWTEventListenerProxy
 import java.awt.event.WindowEvent
+import java.awt.image.BufferedImage
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -122,6 +124,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import javax.imageio.ImageIO
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JFrame
@@ -281,7 +284,18 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         mockkObject(AyuVariant.Companion)
         try {
             val peerDirectory = config.resolve("peer")
-            withContext(io) { Files.createDirectories(peerDirectory.resolve(Project.DIRECTORY_STORE_FOLDER)) }
+            withContext(io) {
+                val options = Files.createDirectory(config.resolve("options"))
+                Files.writeString(
+                    options.resolve("ayuIslands.xml"),
+                    """
+                    <application><component name="AyuIslandsSettings">
+                        <option name="projectIconAccentEnabled" value="true" />
+                    </component></application>
+                    """.trimIndent(),
+                )
+                Files.createDirectories(peerDirectory.resolve(Project.DIRECTORY_STORE_FOLDER))
+            }
             val peerLifetime = Disposer.newDisposable(lifetime, "Studio peer project")
             val peer = PeerWindow(PlatformTestUtil.loadAndOpenProject(peerDirectory, peerLifetime))
             every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -540,12 +554,44 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             )
         val settlement = assertIs<ApplySettlement.Accepted>(refreshed.result.settlement)
         assertEquals(LicenseEntitlement.LICENSED, settlement.document.runtime.confirmedEntitlement())
+        verifyFocusedProjectIcon(platform, target, peer, io)
         assertNull(platform.observeNativeEntitlement(null) { error("Global target must wait for project closure") })
         val background =
             platform.observeNativeEntitlement(project) {
                 error("Background project must not read the license")
             }
         assertNull(background)
+    }
+
+    private suspend fun verifyFocusedProjectIcon(
+        platform: StudioPlatformApplication,
+        target: StudioTarget.Project,
+        peer: Project,
+        io: CoroutineDispatcher,
+    ) {
+        val buttonKey = "Button.default.startBackground"
+        val accent =
+            withContext(io) {
+                val icon = Path.of(target.key.value, Project.DIRECTORY_STORE_FOLDER, "icon.png").toFile()
+                val image = BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB)
+                val pixels = IntArray(4) { AccentHex.unsafeOf("#F07178").toColor().rgb }
+                image.setRGB(0, 0, 2, 2, pixels, 0, 2)
+                assertTrue(ImageIO.write(image, "png", icon))
+                checkNotNull(ProjectIconAccentExtractor.extract(icon))
+            }
+        val before = withContext(Dispatchers.EDT) { UIManager.getColor(buttonKey) }
+        assertTrue("The new icon must change the focused accent", before != accent.toColor())
+        val opened = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(peer)).result
+        val mappings = checkNotNull(StudioLegacyProjection.project(opened, target)).mappings
+        assertEquals(accent.value, mappings.projectAccents[target.key.value])
+        val applied =
+            withTimeoutOrNull(5.seconds) {
+                while (withContext(Dispatchers.EDT) { UIManager.getColor(buttonKey) } != accent.toColor()) {
+                    delay(10.milliseconds)
+                }
+                true
+            }
+        assertEquals("Pinning must refresh the already focused project", true, applied)
     }
 
     private suspend fun awaitRotationOwner(

@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.persistence
 
+import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.TargetObservation
@@ -32,6 +34,9 @@ internal class StudioProjectStore(
         request: StudioProjectOpen,
         operation: UUID,
         lifetime: StudioTargetLifetime<TargetObservation>,
+        isIconAccentLicensed: suspend (StudioDocument) -> Boolean = {
+            it.runtime.confirmedEntitlement() == LicenseEntitlement.LICENSED
+        },
     ): Submission<StudioDocument> {
         val expected = request.target
         return submit(
@@ -43,7 +48,8 @@ internal class StudioProjectStore(
             if (observed == null || !observed.sameLifetime(expected)) {
                 ProjectMetadataPlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
             } else {
-                planProjectOpen(document, request.copy(target = observed), operation)
+                val iconAccent = request.iconAccent?.takeIf { isIconAccentLicensed(document) }
+                planProjectOpen(document, request.copy(target = observed, iconAccent = iconAccent), operation)
             }
         }
     }
@@ -88,7 +94,7 @@ internal class StudioProjectStore(
     private suspend fun submit(
         admits: () -> Boolean,
         onResult: suspend (Submission<StudioDocument>) -> Submission<StudioDocument> = { it },
-        plan: (StudioDocument) -> ProjectMetadataPlan,
+        plan: suspend (StudioDocument) -> ProjectMetadataPlan,
     ): Submission<StudioDocument> =
         queue.withLock {
             withContext(ioDispatcher) {
