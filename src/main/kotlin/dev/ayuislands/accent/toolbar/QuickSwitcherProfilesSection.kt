@@ -137,11 +137,9 @@ internal class QuickSwitcherProfilesSection(
         if (hasCurrentTheme(context)) runCommand(PopupCommand.TOGGLE) { session.setToggle(toggle, selected) }
     }
 
-    fun pinAccent(
-        context: AccentContext,
-        color: AccentHex,
-    ) {
-        if (hasCurrentTheme(context)) runCommand(PopupCommand.PIN) { session.pinAccent(color) }
+    fun toggleProjectPin(context: AccentContext) {
+        if (context !is AccentContext.Ayu || !hasCurrentTheme(context)) return
+        runCommand(PopupCommand.PIN) { session.toggleProjectPin(context) }
     }
 
     private fun hasCurrentTheme(context: AccentContext): Boolean {
@@ -332,12 +330,12 @@ private enum class PopupCommand(
         "Accent change could not be confirmed",
     ),
     PIN(
-        "Pinning accent…",
-        "Accent pinned",
-        "Accent pinned",
-        "Accent already pinned",
-        "Accent could not be pinned",
-        "Accent pin could not be confirmed",
+        "Updating project accent…",
+        "Project accent updated",
+        "Project accent updated",
+        "Project accent already set",
+        "Project accent could not be updated",
+        "Project accent change could not be confirmed",
     ),
     TOGGLE(
         "Applying setting…",

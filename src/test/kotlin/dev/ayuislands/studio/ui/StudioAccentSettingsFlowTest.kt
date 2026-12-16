@@ -24,6 +24,8 @@ import com.intellij.ui.components.ActionLink
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AccentResolutionChain
+import dev.ayuislands.accent.AccentResolutionStep
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
@@ -35,6 +37,7 @@ import dev.ayuislands.accent.ProjectLanguageDetectionListener
 import dev.ayuislands.accent.ProjectLanguageDetector
 import dev.ayuislands.accent.ProjectLanguageVerdict
 import dev.ayuislands.accent.ResolvedAccent
+import dev.ayuislands.accent.StepOutcome
 import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
@@ -3114,28 +3117,47 @@ internal object StudioAccentSettingsScenarios {
 
     fun pinAccentFromPopup() =
         exercise { fixture, _ ->
-            val key = StudioProjectKey("/work/a")
-            val before = fixture.saveProjectAppearance(MIGRATED_ACCENT, key)
+            val key = StudioProjectKey("/work/new")
+            val chosen = "#D4BFFF"
+            val before = fixture.saveProjectAppearance(chosen, key)
             val target = StudioTarget.Project(key)
             val observation = TargetObservation(target, GENERATION, TargetPresence.ACTIVE)
+            val context = AccentContext.Ayu(AyuVariant.MIRAGE)
             fixture.observedTarget = target
-            val popup = fixture.openProfilePopup(observation, before)
-            val chosen = AccentHex.unsafeOf("#D4BFFF")
+            val popup =
+                fixture.openProfilePopup(observation, before) { accepted ->
+                    val mappings = StudioMappingsSnapshot(accepted.shared.mappings, emptyList())
+                    val pin = mappings.projectAccent(key.value)
+                    val source =
+                        if (pin == null) AccentResolver.Source.GLOBAL else AccentResolver.Source.PROJECT_OVERRIDE
+                    val winner = AccentResolutionStep(source, pin ?: chosen, StepOutcome.WON, "Confirmed accent")
+                    AccentResolutionChain(listOf(winner), winner, null)
+                }
+
             fixture.afterEffects = { error("Native pin failed") }
-            assertEquals(ApplySettlement.NotAccepted, popup.pinAccent(chosen).settlement())
+            assertEquals(ApplySettlement.NotAccepted, popup.toggleProjectPin(context).settlement())
             assertEquals(before, fixture.stored())
             fixture.afterEffects = {}
-            val accepted = assertIs<ApplySettlement.Accepted>(popup.pinAccent(chosen).settlement()).document
-            val pins =
-                accepted.shared.mappings.records
-                    .single { it.key.name == "projectAccents" }
-            val entries = assertIs<RawValue.OrderedMap>(pins.value).entries
-            assertEquals(listOf("/work/z", key.value), entries.map { it.key })
-            assertEquals(listOf(RawValue.Text("#5CCFE6"), RawValue.Text(chosen.value)), entries.map { it.value })
-            assertEquals(before.currents, accepted.currents)
-            assertEquals(before.catalog, accepted.catalog)
-            assertEquals(before.sessions, accepted.sessions)
-            assertEquals(accepted, fixture.reopen())
+
+            val pinned = assertIs<ApplySettlement.Accepted>(popup.toggleProjectPin(context).settlement()).document
+            val mappings = StudioMappingsSnapshot(pinned.shared.mappings, emptyList())
+            assertEquals(listOf("/work/z", "/work/a", key.value), mappings.keys(StudioPinKind.PROJECT).toList())
+            assertEquals(chosen, mappings.projectAccent(key.value))
+            assertEquals("Project", mappings.projectDisplayName(key.value))
+
+            fixture.afterEffects = { error("Native unpin failed") }
+            assertEquals(ApplySettlement.NotAccepted, popup.toggleProjectPin(context).settlement())
+            assertEquals(pinned, fixture.stored())
+            fixture.afterEffects = {}
+            val unpinned = assertIs<ApplySettlement.Accepted>(popup.toggleProjectPin(context).settlement()).document
+            val originalFields = before.shared.mappings.records
+            val restoredFields = unpinned.shared.mappings.records
+            assertEquals(originalFields.map { it.key to it.value }, restoredFields.map { it.key to it.value })
+            assertEquals(before.shared.copy(mappings = unpinned.shared.mappings), unpinned.shared)
+            assertEquals(before.currents, unpinned.currents)
+            assertEquals(before.catalog, unpinned.catalog)
+            assertEquals(before.sessions, unpinned.sessions)
+            assertEquals(unpinned, fixture.reopen())
         }
 
     fun toggleSystemAccentFromPopup() =
@@ -4209,7 +4231,8 @@ internal object StudioAccentSettingsScenarios {
         fun openProfilePopup(
             target: TargetObservation = TargetObservation(StudioTarget.Global, GENERATION, TargetPresence.ACTIVE),
             captured: StudioDocument = document,
-        ) = StudioQuickSwitcherSession(captured, target, settingsCoordinator) { _, _, _ -> null }
+            readAccent: (StudioDocument) -> AccentResolutionChain? = { null },
+        ) = StudioQuickSwitcherSession(captured, target, settingsCoordinator) { accepted, _, _ -> readAccent(accepted) }
 
         fun openFreeProfilePopup(): StudioQuickSwitcherSession {
             val rotation =

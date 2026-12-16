@@ -5,7 +5,11 @@ import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentResolutionChain
+import dev.ayuislands.accent.AccentResolutionStep
+import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.StepOutcome
 import dev.ayuislands.accent.toolbar.actions.CopyHexAction
 import dev.ayuislands.accent.toolbar.actions.DarkerAccentAction
 import dev.ayuislands.accent.toolbar.actions.LighterAccentAction
@@ -72,6 +76,27 @@ class QuickSwitcherQuickActionsRowTest {
             assertEquals("", child.text, "Child $index must be icon-only (empty text)")
             assertTrue(child.toolTipText.isNotEmpty(), "Child $index tooltip must be set")
         }
+    }
+
+    @Test
+    fun `project pin tooltip and accessible name follow the available action`() {
+        val row = QuickSwitcherQuickActionsRow(anchor, AccentContext.Ayu(AyuVariant.MIRAGE))
+        val pin =
+            row.component.components
+                .filterIsInstance<IconPillButton>()
+                .single { it.action is PinAccentAction }
+
+        val project =
+            AccentResolutionStep(AccentResolver.Source.PROJECT_OVERRIDE, "#F07178", StepOutcome.WON, "Project")
+        row.showProjectPin(AccentResolutionChain(listOf(project), project, null))
+        assertEquals("Unpin the accent from the focused project", pin.toolTipText)
+        assertEquals(pin.toolTipText, pin.accessibleContext.accessibleName)
+        val global = project.copy(source = AccentResolver.Source.GLOBAL, detail = "Global accent")
+        row.showProjectPin(AccentResolutionChain(listOf(global), global, null))
+        assertEquals("Pin the current accent to the focused project", pin.toolTipText)
+        assertEquals(pin.toolTipText, pin.accessibleContext.accessibleName)
+        row.showProjectPin(null)
+        assertEquals("Pin the current accent to the focused project", pin.toolTipText)
     }
 
     @Test

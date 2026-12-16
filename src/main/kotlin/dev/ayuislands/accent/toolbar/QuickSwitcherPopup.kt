@@ -187,7 +187,7 @@ internal object QuickSwitcherPopup {
                 showPremiumActions = isLicensed,
                 submitPin =
                     profiles?.let { section ->
-                        { confirmedColor?.let { section.pinAccent(context, it) } }
+                        { confirmedColor?.let { section.toggleProjectPin(context) } }
                     },
                 capturedAccent =
                     profiles?.let { section ->
@@ -203,6 +203,7 @@ internal object QuickSwitcherPopup {
                         )
                     },
             )
+        quickActions.showProjectPin(initialAccent)
         val stripe = AccentStripe { if (profiles == null) resolveCurrentAccentHex(context) else displayedAccent }
         val variant = buildVariantRow(context, profiles) { displayedAccent }
         profiles?.bindAccentControls(
@@ -217,6 +218,7 @@ internal object QuickSwitcherPopup {
                 val color = AccentHex.of(next?.winner?.hex)
                 confirmedColor = color
                 diagnosticsPanel.updateFromChain(next ?: fallbackChain(null))
+                quickActions.showProjectPin(next)
                 if (color != null) {
                     displayedAccent = color.value
                     accentGrid.showResolvedAccent(displayedAccent)

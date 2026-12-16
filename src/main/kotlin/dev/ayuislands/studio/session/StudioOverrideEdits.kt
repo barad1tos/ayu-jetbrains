@@ -94,6 +94,8 @@ internal class StudioMappingsSnapshot(
 
     override fun projectAccent(projectKey: String): String? = mappedText(PROJECT.fieldName, projectKey)
 
+    fun projectDisplayName(projectKey: String): String? = mappedText(PROJECT_NAMES, projectKey)
+
     override fun forcedLanguageId(projectKey: String): String? =
         mappedText(FORCED_LANGUAGES, projectKey)?.trim()?.takeIf { it.isNotEmpty() }
 
