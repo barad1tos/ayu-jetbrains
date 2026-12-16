@@ -83,6 +83,17 @@ internal fun canPinStudioProjectIcon(
     StudioThemeEditing.project(document.shared.system, StudioList(emptyList())).projectIconAccent &&
         StudioMappingsSnapshot(document.shared.mappings, emptyList()).projectAccent(project.value) == null
 
+internal fun didPinProjectIcon(
+    document: StudioDocument,
+    request: StudioProjectOpen,
+    operation: UUID,
+): Boolean {
+    val color = request.iconAccent ?: return false
+    val project = request.target.target as? StudioTarget.Project ?: return false
+    return document.header.transactionId == operation.toString() &&
+        StudioMappingsSnapshot(document.shared.mappings, emptyList()).projectAccent(project.key.value) == color.value
+}
+
 private fun projectIconPreferences(
     document: StudioDocument,
     project: StudioProjectKey,

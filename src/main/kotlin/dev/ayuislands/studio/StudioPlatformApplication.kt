@@ -76,6 +76,7 @@ import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.appearanceRefreshProblem
 import dev.ayuislands.studio.session.canRetryAppearanceRefresh
+import dev.ayuislands.studio.session.didPinProjectIcon
 import dev.ayuislands.studio.session.hasInstalledFont
 import dev.ayuislands.studio.session.observeSystemAppearance
 import dev.ayuislands.studio.session.withSystemAppearance
@@ -706,7 +707,8 @@ internal class StudioPlatformApplication(
                     initial
                 }
             if (submission is Submission.Admitted && withContext(Dispatchers.EDT) { targets.isFocused(project) }) {
-                focus.requestActivation(project)
+                val pinnedIcon = didPinProjectIcon(submission.result, request, operation)
+                focus.requestActivation(project, reapplyAppearance = pinnedIcon)
             }
             submission
         } finally {

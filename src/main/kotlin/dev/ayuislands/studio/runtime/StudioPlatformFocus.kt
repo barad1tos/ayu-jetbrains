@@ -139,9 +139,13 @@ internal class StudioPlatformFocus(
         return refreshed.takeIf { state.compareAndSet(captured, captured.copy(observed = it, accepted = accepted)) }
     }
 
-    fun requestActivation(project: Project) {
+    fun requestActivation(
+        project: Project,
+        reapplyAppearance: Boolean = false,
+    ) {
         val activations = pendingActivations.get() ?: return
         recordActivation(project)
+        if (reapplyAppearance) awaitingAppearance.compareAndSet(null, Activation.REAPPLY_APPEARANCE)
         activations.trySend(Unit)
     }
 
