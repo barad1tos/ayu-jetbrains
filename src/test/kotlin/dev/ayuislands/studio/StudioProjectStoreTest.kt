@@ -8,6 +8,7 @@ import dev.ayuislands.rotation.RotationOutput
 import dev.ayuislands.rotation.RotationResume
 import dev.ayuislands.rotation.RotationSchedule
 import dev.ayuislands.rotation.RuntimeOwner
+import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftWriteResult
@@ -45,6 +46,7 @@ import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioLastProjectClose
 import dev.ayuislands.studio.session.StudioLastProjectObservation
+import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioProjectOpen
 import dev.ayuislands.studio.session.StudioSessionRecords
 import dev.ayuislands.studio.session.StudioTargets
@@ -67,6 +69,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -168,6 +171,57 @@ class StudioProjectStoreTest {
                         .single()
                         .appearance,
                 )
+            }
+        }
+
+    @Test
+    fun `queued project open skips its icon after entitlement ends and can pin it on reopen`() =
+        runBlocking {
+            StudioAppearanceStore(openStudioFiles(studio)).use { store ->
+                val before = migrate(store, iconAccent = true)
+                val iconTarget = StudioTarget.Project(StudioProjectKey("/work/icon"))
+                val observed = project.copy(target = iconTarget)
+                val icon = StudioProjectOpen(observed, "Icon", iconAccent = AccentHex.unsafeOf("#5CCFE6"))
+                val lifetime = StudioTargetLifetime(observed)
+                val queue = Mutex(locked = true)
+                val writer = StudioProjectStore(store, queue, ioDispatcher)
+                val opening =
+                    async(start = CoroutineStart.UNDISPATCHED) {
+                        writer.open(icon, UUID.randomUUID(), lifetime)
+                    }
+                try {
+                    val revoked =
+                        before.copy(
+                            header =
+                                before.header.copy(
+                                    revision = before.header.revision + 1,
+                                    transactionId = "unlicensed",
+                                ),
+                            runtime = before.runtime.observeEntitlement(false, 0),
+                        )
+                    accept(store, before, revoked, StudioTarget.Global)
+                } finally {
+                    queue.unlock()
+                }
+                val opened = assertIs<Submission.Admitted<StudioDocument>>(opening.await()).result
+                assertNotNull(StudioTargets.current(opened, iconTarget))
+                assertEquals(before.shared, opened.shared)
+
+                val licensed =
+                    opened.copy(
+                        header = opened.header.copy(revision = opened.header.revision + 1, transactionId = "licensed"),
+                        runtime = opened.runtime.observeEntitlement(true, 1),
+                    )
+                accept(store, opened, licensed, StudioTarget.Global)
+                val reopened = writer.open(icon, UUID.randomUUID(), lifetime)
+                val accepted = assertIs<Submission.Admitted<StudioDocument>>(reopened).result
+                val mappings = StudioMappingsSnapshot(accepted.shared.mappings, emptyList())
+                assertEquals(icon.iconAccent?.value, mappings.projectAccent(iconTarget.key.value))
+                assertEquals("#F07178", mappings.projectAccent(target.key.value))
+                assertEquals(opened.currents, accepted.currents)
+
+                val staleCandidate = icon.copy(iconAccent = AccentHex.unsafeOf("#FFCD66"))
+                assertEquals(Submission.Admitted(accepted), writer.open(staleCandidate, UUID.randomUUID(), lifetime))
             }
         }
 
@@ -805,7 +859,10 @@ class StudioProjectStoreTest {
             projects(store).open(request, UUID.randomUUID(), firstLifetime),
         ).result
 
-    private fun migrate(store: StudioAppearanceStore): StudioDocument {
+    private fun migrate(
+        store: StudioAppearanceStore,
+        iconAccent: Boolean = false,
+    ): StudioDocument {
         Files.createDirectories(options)
         Files.writeString(
             options.resolve("ayuIslands.xml"),
@@ -815,6 +872,7 @@ class StudioProjectStoreTest {
                 <option name="glowShape" value="WAVEFORM" />
                 <option name="accentRotationEnabled" value="true" />
                 <option name="accentRotationIntervalHours" value="6" />
+                <option name="projectIconAccentEnabled" value="$iconAccent" />
             </component></application>
             """.trimIndent(),
         )

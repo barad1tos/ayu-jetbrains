@@ -680,6 +680,7 @@ internal class StudioPlatformApplication(
         val opened =
             targets.openProjectTargets().singleOrNull { it.project === project }
                 ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        val iconColor = studio.confirmedDocument()?.let { accent.projectIconAccent(it, opened.target.key) }
         val subscription = Disposer.newDisposable("Studio project open")
         return try {
             val (request, lifetime) =
@@ -694,12 +695,16 @@ internal class StudioPlatformApplication(
                             }
                         },
                     )
-                    StudioProjectOpen(observation, project.name) to openLifetime
+                    StudioProjectOpen(observation, project.name, iconAccent = iconColor) to openLifetime
                 } ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
             val operation = UUID.randomUUID()
-            val initial = studio.openProject(request, operation, lifetime)
+            val initial = studio.openProject(request, operation, lifetime, accent::isIconAccentLicensed)
             val submission =
-                if (initial is Submission.Recovery) studio.openProject(request, operation, lifetime) else initial
+                if (initial is Submission.Recovery) {
+                    studio.openProject(request, operation, lifetime, accent::isIconAccentLicensed)
+                } else {
+                    initial
+                }
             if (submission is Submission.Admitted && withContext(Dispatchers.EDT) { targets.isFocused(project) }) {
                 focus.requestActivation(project)
             }

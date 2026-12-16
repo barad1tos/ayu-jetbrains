@@ -24,6 +24,7 @@ import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.StepOutcome
 import dev.ayuislands.accent.SystemAccentProvider
 import dev.ayuislands.accent.accentUiPolicy
+import dev.ayuislands.accent.color.ProjectIconAccentExtractor
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RuntimeOwner
@@ -36,6 +37,7 @@ import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioAcceptedInput
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.AyuSettingsView
 import dev.ayuislands.studio.persistence.RecoveryPurpose
@@ -50,6 +52,7 @@ import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioAccentObservations
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioTargets
+import dev.ayuislands.studio.session.canPinStudioProjectIcon
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -156,6 +159,21 @@ internal class StudioPlatformAccent(
         val selected = palette(document, project, licensed, captureInputs = false)
         return { selected(it).hex }
     }
+
+    suspend fun projectIconAccent(
+        document: StudioDocument,
+        project: StudioProjectKey,
+    ): AccentHex? {
+        if (!canPinStudioProjectIcon(document, project) || !isIconAccentLicensed(document)) {
+            return null
+        }
+        return withContext(ioDispatcher) {
+            ProjectIconAccentExtractor.projectIconFile(project.value)?.let(ProjectIconAccentExtractor::extract)
+        }
+    }
+
+    suspend fun isIconAccentLicensed(document: StudioDocument): Boolean =
+        withContext(Dispatchers.EDT) { isLicensed(document) }
 
     /** A trace of the same palette that supplies native colors for this confirmed document. */
     suspend fun chains(
