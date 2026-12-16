@@ -2,8 +2,6 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.ui.ColorPicker
-import com.intellij.ui.ColorUtil
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.conflict.ConflictRegistry
@@ -107,17 +105,6 @@ internal class StudioSharedSections(
     ): StudioPluginsPreviewFacts =
         StudioPluginsPreviewFacts(previewAccent(view, mode), view.variant, ignore.native, ignore.ayu)
 
-    private fun chooseExternalAccent(before: AccentHex?): AccentHex? {
-        val panel = plugins.content.component
-        val chosen =
-            ColorPicker.showDialog(
-                panel.topLevelAncestor ?: panel,
-                "Choose External Accent",
-                before?.toColor(),
-                false,
-                emptyList(),
-                false,
-            )
-        return chosen?.let { AccentHex.of("#${ColorUtil.toHex(it)}") }
-    }
+    private fun chooseExternalAccent(before: AccentHex?): AccentHex? =
+        chooseStudioAccent(plugins.content.component, "Choose External Accent", before)
 }

@@ -179,15 +179,43 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     try {
                         val scope = CoroutineScope(coroutineContext + lifetime)
                         val studio = StudioApplicationLifetime(scope, storage) { null }
+                        val template = withContext(Dispatchers.EDT) { ProjectManager.getInstance().defaultProject }
+                        assertEquals(
+                            Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE),
+                            studio.startProject(template),
+                        )
                         assertFalse(Files.exists(config.resolve("ayu-islands/studio")))
 
                         val ready = assertIs<StudioApplicationState.Ready>(studio.open())
+                        val directory = config.resolve("ayu-islands/studio").toFile()
+                        assertTrue(directory.setWritable(false))
+                        try {
+                            assertEquals(Submission.StoreUnavailable(StoreIssue.IO), studio.startProject(project))
+                        } finally {
+                            assertTrue(directory.setWritable(true))
+                        }
+                        assertTrue(checkNotNull(ready.document).currents.projects.isEmpty())
+                        assertNotNull(
+                            studio.openSettings(
+                                AyuVariant.MIRAGE,
+                                SettingsOpenContext(project, activeFile = null),
+                                createAccentSection = { _, _ -> error("The test only opens the Settings adapter") },
+                                openCommunityLink = {},
+                            ),
+                        )
+                        val accepted = checkNotNull(ready.document)
+                        val projects = accepted.currents.projects
+                        assertEquals(project.name, projects.single().displayName)
                         assertSame(ready, studio.open())
-                        val opened = studio.platform.projectOpened(project)
-                        val accepted = assertIs<Submission.Admitted<StudioDocument>>(opened).result
+                        assertEquals(accepted, ready.document)
+                        val repeatOpen = studio.startProject(project)
+                        val reopenedProject = assertIs<Submission.Admitted<StudioDocument>>(repeatOpen).result
+                        assertEquals(accepted.header, reopenedProject.header)
+                        assertEquals(accepted.currents, reopenedProject.currents)
 
                         val peerScope = CoroutineScope(coroutineContext + peerLifetime)
                         val peer = StudioApplicationLifetime(peerScope, storage) { null }
+                        assertEquals(Submission.Blocked(AcceptanceBlock.READ_ONLY), peer.startProject(project))
                         val unavailable = assertIs<StudioApplicationState.Unavailable>(peer.open())
                         val readOnly = assertIs<StudioBootstrapResult.ReadOnly>(unavailable.reason)
                         assertEquals(StoreIssue.LOCKED, readOnly.state.issue)
@@ -195,7 +223,15 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         lifetime.cancelAndJoin()
                         assertNull(studio.platform.studio.confirmedDocument())
                         prepareInterruptedBackgroundApply(storage, accepted)
-                        val reopened = assertIs<StudioApplicationState.Ready>(peer.open(retry = true))
+                        val settings =
+                            peer.openSettings(
+                                AyuVariant.MIRAGE,
+                                SettingsOpenContext(project, activeFile = null),
+                                createAccentSection = { _, _ -> error("The test only opens the Settings adapter") },
+                                openCommunityLink = {},
+                            )
+                        assertNotNull(settings)
+                        val reopened = assertIs<StudioApplicationState.Ready>(peer.open())
                         assertEquals(accepted, reopened.document)
                     } finally {
                         lifetime.cancelAndJoin()
@@ -438,6 +474,10 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             assertIs<Submission.Admitted<ApplyExecution>>(activation, "Focus must resume the deferred refresh")
         assertIs<ApplySettlement.Accepted>(execution.result.settlement)
         assertEquals(Submission.NoChanges, focus.activate(ready))
+        activeProject.set(null)
+        assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.SYSTEM_APPEARANCE))
+        activeProject.set(project)
+        assertEquals(Submission.NoChanges, focus.activate(ready))
         withContext(Dispatchers.EDT) {
             val actualAccent = UIManager.getColor("Button.default.startBackground")
             kotlin.test.assertEquals(expected = expectedAccent, actual = actualAccent)
@@ -481,10 +521,28 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer }
         val target = checkNotNull(StudioPlatformTargets(ioDispatcher = io).focusedTarget())
         assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), platform.projectActivated())
+        assertNull(platform.observeNativeEntitlement(peer) { error("Unaccepted project must not read the license") })
         val opened = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(peer)).result
         val accepted = awaitRotationOwner(ready, target)
         assertNotNull("First admission should restore its already focused project", accepted)
         assertEquals(opened.currents, checkNotNull(accepted).currents)
+
+        platform.projectActivated()
+        val observation = checkNotNull(platform.observeNativeEntitlement(peer) { true })
+        assertEquals(target, observation.target.target)
+        assertEquals(true, observation.rawLicense)
+        val refreshed =
+            assertIs<Submission.Admitted<ApplyExecution>>(
+                platform.refreshEntitlement { platform.observeNativeEntitlement(peer) { true } },
+            )
+        val settlement = assertIs<ApplySettlement.Accepted>(refreshed.result.settlement)
+        assertEquals(LicenseEntitlement.LICENSED, settlement.document.runtime.confirmedEntitlement())
+        assertNull(platform.observeNativeEntitlement(null) { error("Global target must wait for project closure") })
+        val background =
+            platform.observeNativeEntitlement(project) {
+                error("Background project must not read the license")
+            }
+        assertNull(background)
     }
 
     private suspend fun awaitRotationOwner(
@@ -777,6 +835,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 }
             }
             val ready = checkNotNull(platform.studio.confirmedDocument())
+            assertTrue(ready.currents.projects.any { it.displayName == project.name })
             assertEquals("#FFCD66", StudioAccentEditing.stored(ready.currents.global.appearance, AyuVariant.MIRAGE))
             val legacyAfterRetry = withContext(io) { Files.readString(legacyFile) }
             assertEquals(legacy, legacyAfterRetry)

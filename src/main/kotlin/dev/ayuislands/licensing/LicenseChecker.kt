@@ -81,7 +81,7 @@ internal fun resolveEntitlement(
                 lastLicensedMs = 0,
                 isStampReset = true,
             )
-        lastLicensedMs > 0 && nowMs - lastLicensedMs in 0 until OFFLINE_GRACE_MS ->
+        remainingGraceMs(lastLicensedMs, nowMs) != null ->
             EntitlementResult(
                 entitlement = LicenseEntitlement.LICENSED,
                 lastLicensedMs = lastLicensedMs,
@@ -92,6 +92,19 @@ internal fun resolveEntitlement(
                 lastLicensedMs = lastLicensedMs,
             )
     }
+
+internal fun LicenseEntitlement.licenseRecheckDelayMs(
+    lastLicensedMs: Long,
+    nowMs: Long,
+): Long? = if (this == LicenseEntitlement.LICENSED) remainingGraceMs(lastLicensedMs, nowMs) else null
+
+private fun remainingGraceMs(
+    lastLicensedMs: Long,
+    nowMs: Long,
+): Long? {
+    if (lastLicensedMs !in 1..nowMs) return null
+    return (OFFLINE_GRACE_MS - (nowMs - lastLicensedMs)).takeIf { it > 0 }
+}
 
 object LicenseChecker {
     const val PRODUCT_CODE = "PAYUISLANDS"
@@ -224,15 +237,8 @@ object LicenseChecker {
 
     internal fun nextRecheckDelayMs(): Long? {
         val state = AyuIslandsSettings.getInstance().state
-        if (LicenseEntitlement.fromName(state.lastConfirmedEntitlement) != LicenseEntitlement.LICENSED) {
-            return null
-        }
-        val now = nowMsSupplier()
-        val stamp = state.lastKnownLicensedMs
-        if (stamp !in 1..now) return null
-        val elapsed = now - stamp
-        if (elapsed >= OFFLINE_GRACE_MS) return null
-        return OFFLINE_GRACE_MS - elapsed
+        val entitlement = LicenseEntitlement.fromName(state.lastConfirmedEntitlement)
+        return entitlement.licenseRecheckDelayMs(state.lastKnownLicensedMs, nowMsSupplier())
     }
 
     /** Open the JetBrains registration / purchase dialog. */

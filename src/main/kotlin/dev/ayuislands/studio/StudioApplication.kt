@@ -55,7 +55,11 @@ internal sealed interface StudioApplicationState {
 
     data class Unavailable(
         val reason: StudioBootstrapResult,
-    ) : StudioApplicationState
+    ) : StudioApplicationState {
+        val acceptanceBlock: AcceptanceBlock
+            get() =
+                if (reason is StudioBootstrapResult.Recovering) AcceptanceBlock.RECOVERY else AcceptanceBlock.READ_ONLY
+    }
 
     data object Closed : StudioApplicationState
 }
@@ -112,8 +116,7 @@ internal class StudioApplication(
                 submit(authority)
             } else {
                 val unavailable = authority as? StudioApplicationState.Unavailable
-                val recovering = unavailable?.reason is StudioBootstrapResult.Recovering
-                Submission.Blocked(if (recovering) AcceptanceBlock.RECOVERY else AcceptanceBlock.READ_ONLY)
+                Submission.Blocked(unavailable?.acceptanceBlock ?: AcceptanceBlock.READ_ONLY)
             }
         }
 

@@ -38,7 +38,7 @@ internal data class StudioAccentView(
 /** The Settings EDT owns this local sample. The host owns draft selection and acceptance. */
 internal class StudioAccentSection(
     private val onDraftChanged: (DraftRecord) -> Unit,
-    private val chooseCustom: (AccentHex) -> AccentHex?,
+    chooseCustom: ((AccentHex) -> AccentHex?)? = null,
     private val shuffleColor: (AyuVariant) -> AccentHex,
     val systemAppearanceAvailable: Boolean = SystemInfo.isMac,
     revealSystemRule: () -> Unit = {},
@@ -59,12 +59,21 @@ internal class StudioAccentSection(
     private val palette =
         StudioAccentPalette(
             onSelect = { color -> edit { color } },
-            onCustom = { edit { chooseCustom(StudioAccentEditing.sample(it.draft.appearance, it.variant)) } },
+            onCustom = {
+                edit { view ->
+                    val current = StudioAccentEditing.sample(view.draft.appearance, view.variant)
+                    val pickAccent = chooseCustom ?: ::chooseProfileAccent
+                    pickAccent(current)
+                }
+            },
             onShuffle = { edit { shuffleColor(it.variant) } },
         )
     private var rendered: StudioAccentView? = null
     private var mode = PreviewMode.CURRENT
     val content = StudioSectionContent(StudioSettingsSection.ACCENT, component(), ::preview)
+
+    private fun chooseProfileAccent(current: AccentHex): AccentHex? =
+        chooseStudioAccent(content.component, "Choose Accent Color", current)
 
     fun render(view: StudioAccentView) {
         rendered = view

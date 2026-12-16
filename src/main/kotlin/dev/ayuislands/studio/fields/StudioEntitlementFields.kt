@@ -2,6 +2,7 @@ package dev.ayuislands.studio.fields
 
 import dev.ayuislands.licensing.EntitlementResult
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.licensing.licenseRecheckDelayMs
 import dev.ayuislands.licensing.resolveEntitlement
 import dev.ayuislands.studio.model.LegacyFieldKey
 import dev.ayuislands.studio.model.LegacyStore
@@ -20,10 +21,10 @@ internal fun StudioRuntimeState.confirmedEntitlement(): LicenseEntitlement {
 internal fun StudioRuntimeState.resolveEntitlement(
     rawLicense: Boolean?,
     observedAtMs: Long,
-): EntitlementResult {
-    val stamp = legacy.records.single { it.key == lastLicensedKey }.value as RawValue.LongValue
-    return resolveEntitlement(rawLicense, stamp.value, observedAtMs)
-}
+): EntitlementResult = resolveEntitlement(rawLicense, lastLicensedMs(), observedAtMs)
+
+internal fun StudioRuntimeState.licenseRecheckDelayMs(nowMs: Long): Long? =
+    confirmedEntitlement().licenseRecheckDelayMs(lastLicensedMs(), nowMs)
 
 internal fun StudioRuntimeState.observeEntitlement(
     rawLicense: Boolean?,
@@ -43,3 +44,6 @@ internal fun StudioRuntimeState.observeEntitlement(
         }
     return if (records == legacy.records) this else copy(legacy = legacy.copy(records = StudioList(records)))
 }
+
+private fun StudioRuntimeState.lastLicensedMs(): Long =
+    (legacy.records.single { it.key == lastLicensedKey }.value as RawValue.LongValue).value

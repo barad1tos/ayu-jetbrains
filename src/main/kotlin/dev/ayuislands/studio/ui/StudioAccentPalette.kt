@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.ui.ColorPicker
+import com.intellij.ui.ColorUtil
 import com.intellij.util.ui.ColorIcon
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
@@ -10,6 +12,7 @@ import java.awt.FlowLayout
 import java.awt.GridLayout
 import javax.swing.ButtonGroup
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.JToggleButton
 
@@ -75,4 +78,21 @@ internal class StudioAccentPalette(
         const val COLUMNS = 6
         const val SWATCH_ICON_SIZE = 18
     }
+}
+
+internal fun chooseStudioAccent(
+    panel: JComponent,
+    title: String,
+    current: AccentHex?,
+): AccentHex? {
+    val chosen =
+        ColorPicker.showDialog(
+            panel.topLevelAncestor ?: panel,
+            title,
+            current?.toColor(),
+            false,
+            emptyList(),
+            false,
+        )
+    return chosen?.let { AccentHex.of("#${ColorUtil.toHex(it)}") }
 }
