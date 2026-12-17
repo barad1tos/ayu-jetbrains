@@ -6,6 +6,7 @@ import com.intellij.ui.JBColor
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentDetectorLookup
+import dev.ayuislands.accent.AccentElementId
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentHexPolicy
 import dev.ayuislands.accent.AccentOverrideTrace
@@ -26,6 +27,7 @@ import dev.ayuislands.accent.StepOutcome
 import dev.ayuislands.accent.SystemAccentProvider
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.color.ProjectIconAccentExtractor
+import dev.ayuislands.accent.conflict.ConflictRegistry
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RuntimeOwner
@@ -52,6 +54,7 @@ import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioAccentObservations
+import dev.ayuislands.studio.session.StudioBracketEffects
 import dev.ayuislands.studio.session.StudioElementEditing
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioTargets
@@ -67,6 +70,7 @@ import java.util.concurrent.atomic.AtomicReference
 internal class StudioPlatformAccent(
     private val targets: StudioPlatformTargets,
     private val ioDispatcher: CoroutineDispatcher,
+    private val publishBracketScope: (Color?) -> Unit,
     private val observeEntitlement: () -> LicenseEntitlement,
 ) : StudioAccentObservations {
     private val publishedAccent = AtomicReference<PublishedAccent?>()
@@ -138,10 +142,12 @@ internal class StudioPlatformAccent(
                     policy = checkNotNull(policy),
                 )
             }
+        val brackets = bracketEffects(context?.variant, settings, licensed)
         return StudioAccentObservation(
             input,
-            publish = { publish(project, context, selected) },
+            publish = { publish(project, context, selected, brackets) },
             underlineHeight = height,
+            brackets = brackets,
             isCurrent = isCurrent,
         )
     }
@@ -169,17 +175,24 @@ internal class StudioPlatformAccent(
         purpose: RecoveryPurpose?,
     ) = withContext(Dispatchers.EDT) {
         val project = targets.openProjectTargets().singleOrNull { it.target == target }
-        val context = AccentContext.detect { appearanceSettings(document, target).externalThemeEnhancementsEnabled }
+        val settings = appearanceSettings(document, target)
+        val context = AccentContext.detect { settings.externalThemeEnhancementsEnabled }
         val licensed = isLicensed(document)
         val selected = context?.let { palette(document, project, licensed, captureInputs = true)(it) }
-        publish(project, context, selected)
+        publish(project, context, selected, bracketEffects(context?.variant, settings, licensed))
     }
+
+    suspend fun close(): Unit =
+        withContext(Dispatchers.EDT) {
+            publishBracketScope(null)
+        }
 
     @RequiresEdt
     private fun publish(
         project: OpenProject?,
         context: AccentContext?,
         selected: PaletteAccent?,
+        brackets: StudioBracketEffects?,
     ) {
         val color = selected?.hex
         publishedAccent.set(
@@ -194,6 +207,8 @@ internal class StudioPlatformAccent(
                 )
             },
         )
+        val scopeColor = color?.takeIf { brackets?.scopeEnabled == true }
+        publishBracketScope(scopeColor?.toColor())
     }
 
     @RequiresEdt
@@ -494,6 +509,24 @@ private fun externalFallbackSteps(winner: Source): List<AccentResolutionStep> =
 private val missingMaterialAccent =
     AccentResolutionStep(Source.MATERIAL_THEME, null, StepOutcome.NOT_SET, "No Material Theme accent")
 private val missingIdeAccent = AccentResolutionStep(Source.IDE_ACCENT, null, StepOutcome.NOT_SET, "No IDE accent")
+
+private fun bracketEffects(
+    variant: AyuVariant?,
+    settings: AyuSettingsView,
+    licensed: Boolean,
+): StudioBracketEffects? {
+    if (variant == null) return null
+    val element = AccentElementId.BRACKET_MATCH
+    val hasConflict = ConflictRegistry.getConflictFor(element) != null
+    val forced = licensed && element.name in settings.forceOverrides
+    val matchEnabled = (!licensed || settings.bracketMatch) && (!hasConflict || forced)
+    return StudioBracketEffects(
+        variant = variant,
+        matchEnabled = matchEnabled,
+        scopeEnabled = matchEnabled && licensed && settings.bracketScopeEnabled,
+        rearmOnDisable = licensed && !settings.bracketMatch,
+    )
+}
 
 private fun resolveUnderlineHeight(
     plan: AcceptancePlan.Commit,

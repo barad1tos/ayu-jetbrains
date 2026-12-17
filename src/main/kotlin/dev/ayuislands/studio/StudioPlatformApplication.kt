@@ -20,6 +20,7 @@ import dev.ayuislands.UpdateNotifier
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider
+import dev.ayuislands.accent.elements.BracketFadeManager
 import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.accent.toolbar.VariantThemeNameResolver
 import dev.ayuislands.font.FontCatalog
@@ -120,15 +121,23 @@ internal fun createStudioPlatformApplication(
 ): StudioPlatformApplication {
     val ioDispatcher = storage.ioDispatcher
     val configDirectory = storage.directory
+    val optionsDirectory = configDirectory.resolve("options")
+    val userHome = System.getProperty("user.home")
     val targets = StudioPlatformTargets(ioDispatcher = ioDispatcher)
-    val accent = StudioPlatformAccent(targets, ioDispatcher, observeEntitlement)
+    val bracketScopeOwner = Any()
+    val accent =
+        StudioPlatformAccent(
+            targets,
+            ioDispatcher,
+            publishBracketScope = { color -> BracketFadeManager.publishConfirmedScope(bracketScopeOwner, color) },
+            observeEntitlement = observeEntitlement,
+        )
     val focus = StudioPlatformFocus(targets, observeEntitlement)
     val observeAppearance = suspend { withContext(ioDispatcher) { SystemAppearanceProvider.resolve() } }
     val studio =
         StudioApplication(
             openStore = { StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio"))) },
-            optionsDirectory = configDirectory.resolve("options"),
-            userHome = System.getProperty("user.home"),
+            bootstrap = { store -> StudioBootstrap(store, optionsDirectory, userHome) },
             ioDispatcher = ioDispatcher,
             observations =
                 StudioObservations(
@@ -163,6 +172,7 @@ internal fun createStudioPlatformApplication(
                     .withPlatformGlowEffects(targets, accent, observeEntitlement),
             transactionId = { UUID.randomUUID().toString() },
             rotationBindings = rotationBindings?.withDefaultReadback(focus::readContext, focus::refreshRotationContext),
+            closeNativeEffects = accent::close,
         )
     val projectClose = StudioPlatformProjectClose(targets, focus, studio::confirmedDocument, accent)
     return StudioPlatformApplication(studio, targets, focus, projectClose, accent, observeAppearance)

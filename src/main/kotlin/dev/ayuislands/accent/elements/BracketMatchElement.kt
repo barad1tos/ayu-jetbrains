@@ -10,20 +10,28 @@ import dev.ayuislands.theme.EditorSchemeOwner
 import java.awt.Color
 import java.awt.Font
 
+internal val matchedBraceKey: TextAttributesKey
+    get() = TextAttributesKey.find("MATCHED_BRACE_ATTRIBUTES")
+
+internal fun accentBraceAttributes(
+    existing: TextAttributes?,
+    color: Color,
+): TextAttributes =
+    (existing?.clone() ?: TextAttributes()).apply {
+        foregroundColor = color
+        fontType = Font.BOLD
+    }
+
 class BracketMatchElement : AccentElement {
     override val id = AccentElementId.BRACKET_MATCH
     override val displayName = "Bracket Match"
     private val schemeOwner = EditorSchemeOwner.Element(id)
 
-    private val braceAttrKey = TextAttributesKey.find("MATCHED_BRACE_ATTRIBUTES")
-
     override fun apply(color: Color) {
         val scheme = AyuEditorSchemeScope.activeScheme() ?: return
-        val existing = scheme.getAttributes(braceAttrKey)
-        val updated = existing?.clone() ?: TextAttributes()
-        updated.foregroundColor = color
-        updated.fontType = Font.BOLD
-        AyuEditorSchemeScope.writeAttributes(scheme, schemeOwner, braceAttrKey, updated)
+        val key = matchedBraceKey
+        val updated = accentBraceAttributes(scheme.getAttributes(key), color)
+        AyuEditorSchemeScope.writeAttributes(scheme, schemeOwner, key, updated)
         BracketFadeManager.activate(color)
     }
 

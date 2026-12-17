@@ -35,7 +35,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.nio.file.Path
 import java.util.UUID
 
 internal sealed interface StudioApplicationState {
@@ -72,13 +71,13 @@ internal class StudioObservations(
 /** Holds the store lock for the application lifetime and exposes readiness after durable acceptance. */
 internal class StudioApplication(
     private val openStore: () -> StudioAppearanceStore,
-    private val optionsDirectory: Path,
-    private val userHome: String,
+    private val bootstrap: (StudioAppearanceStore) -> StudioBootstrap,
     private val ioDispatcher: CoroutineDispatcher,
     private val observations: StudioObservations,
     private val applyLeases: StudioApplyLeases,
     private val transactionId: () -> String,
     private val rotationBindings: StudioRotationBindings? = null,
+    private val closeNativeEffects: suspend () -> Unit = {},
 ) {
     private val lifecycle = Mutex()
     private val transactions = Mutex()
@@ -155,7 +154,11 @@ internal class StudioApplication(
                 } finally {
                     rotation = null
                     transactions.withLock {
-                        withContext(ioDispatcher) { releaseStore() }
+                        try {
+                            closeNativeEffects()
+                        } finally {
+                            withContext(ioDispatcher) { releaseStore() }
+                        }
                     }
                 }
             }
@@ -300,7 +303,7 @@ internal class StudioApplication(
                 val issue = (failure as? StoreDataException)?.issue ?: StoreIssue.IO
                 return StudioBootstrapResult.ReadOnly(StoreLoad.ReadOnly(issue))
             }
-        val result = StudioBootstrap(owner, optionsDirectory, userHome).load(transactionId(), retryMigration)
+        val result = bootstrap(owner).load(transactionId(), retryMigration)
         if (result is StudioBootstrapResult.ReadOnly && result.state.issue == StoreIssue.LOCKED) releaseStore()
         return result
     }

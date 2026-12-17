@@ -93,18 +93,21 @@ private class StudioSyntaxApplyLease(
                     document.header.transactionId,
                     nativeContext,
                     editor,
-                ) { scheme ->
-                    val change = byScheme[scheme]
-                    if (change == null || scheme.schemeState == SchemeState.NON_PERSISTENT) {
-                        emptyList()
-                    } else {
-                        EditorSchemeOverrides.Recovery.prepareSyntaxAttributes(
-                            scheme,
-                            change.attributes,
-                            change.materializedKeys,
-                        )
-                    }
-                }
+                    RegisteredSchemePreparation(
+                        registered = { scheme ->
+                            val change = byScheme[scheme]
+                            if (change == null || scheme.schemeState == SchemeState.NON_PERSISTENT) {
+                                emptyList()
+                            } else {
+                                EditorSchemeOverrides.Recovery.prepareSyntaxAttributes(
+                                    scheme,
+                                    change.attributes,
+                                    change.materializedKeys,
+                                )
+                            }
+                        },
+                    ),
+                )
             StudioEditorSchemeOperation.compose(operations)
         }
     }

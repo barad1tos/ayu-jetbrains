@@ -119,7 +119,10 @@ private class StudioVcsApplyLease(
             transactionId,
             nativeContext,
             editor,
-        ) { scheme ->
-            EditorSchemeOverrides.Recovery.prepareRestore(scheme, EditorSchemeOwner.Vcs, rearm)
-        }
+            RegisteredSchemePreparation(
+                registered = { scheme ->
+                    EditorSchemeOverrides.Recovery.prepareRestore(scheme, EditorSchemeOwner.Vcs, rearm)
+                },
+            ),
+        )
 }

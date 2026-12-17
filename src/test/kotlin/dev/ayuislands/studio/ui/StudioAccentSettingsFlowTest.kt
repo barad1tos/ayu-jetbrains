@@ -482,8 +482,7 @@ internal object StudioAccentSettingsScenarios {
                     val application =
                         StudioApplication(
                             openStore = { StudioAppearanceStore(openStudioFiles(root.resolve("studio"))) },
-                            optionsDirectory = options,
-                            userHome = root.toString(),
+                            bootstrap = { store -> StudioBootstrap(store, options, root.toString()) },
                             ioDispatcher = io,
                             observations =
                                 StudioObservations(applyInputs = { _, _ -> error("Apply was not requested") }),
