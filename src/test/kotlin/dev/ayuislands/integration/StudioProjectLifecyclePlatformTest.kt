@@ -7,6 +7,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.editor.colors.EditorColorsManager
+import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
@@ -27,8 +28,11 @@ import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.color.ProjectIconAccentExtractor
 import dev.ayuislands.accent.resolveActiveProject
+import dev.ayuislands.accent.toolbar.QuickSwitcherPopup
+import dev.ayuislands.accent.toolbar.QuickSwitcherProfilesSection
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
+import dev.ayuislands.licensing.LicenseRecheckScheduler
 import dev.ayuislands.rotation.ClockSample
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.studio.StudioApplicationLifetime
@@ -95,6 +99,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -171,6 +176,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             val retained = service.application
             assertSame(retained, service.application)
             assertNull(retained.platform.studio.confirmedDocument())
+            withContext(Dispatchers.EDT) { assertNull(retained.quickSwitcherAccent()) }
             val config = createTempDirectory("ayu-studio-service")
             mockkStatic(::resolveActiveProject)
             try {
@@ -215,6 +221,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         val reopenedProject = assertIs<Submission.Admitted<StudioDocument>>(repeatOpen).result
                         assertEquals(accepted.header, reopenedProject.header)
                         assertEquals(accepted.currents, reopenedProject.currents)
+                        verifyQuickSwitcherHost(studio, accepted)
 
                         val peerScope = CoroutineScope(coroutineContext + peerLifetime)
                         val peer = StudioApplicationLifetime(peerScope, storage) { null }
@@ -248,6 +255,155 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 config.toFile().deleteRecursively()
             }
         }
+
+    fun testQuickSwitcherUsesMigratedExternalSupport(): Unit =
+        runBlocking {
+            val config = createTempDirectory("ayu-studio-external-switcher")
+            val lifetime = Job(coroutineContext[Job])
+            val externalColor = "#40C1B2"
+            val context = AccentContext.External
+            val anchor = mockk<JLabel> { every { isShowing } returns true }
+            val opened = CompletableDeferred<QuickSwitcherProfilesSection>()
+            mockkStatic(::resolveActiveProject)
+            mockkObject(AyuLaf, QuickSwitcherPopup)
+            try {
+                ApplicationManager.getApplication().replaceService(
+                    LicenseRecheckScheduler::class.java,
+                    mockk<LicenseRecheckScheduler>(relaxUnitFun = true),
+                    testRootDisposable,
+                )
+                every { resolveActiveProject() } returns null
+                every { AyuLaf.currentThemeName(any()) } returns "External Theme"
+                every { QuickSwitcherPopup.showStudio(anchor, context, any(), licensed = true) } answers {
+                    assertTrue(opened.complete(thirdArg()))
+                }
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    try {
+                        withContext(io) {
+                            val options = Files.createDirectory(config.resolve("options"))
+                            Files.writeString(
+                                options.resolve("ayuIslands.xml"),
+                                """
+                                <application><component name="AyuIslandsSettings">
+                                    <option name="externalThemeEnhancementsEnabled" value="true" />
+                                    <option name="externalThemeQuickSwitcherEnabled" value="true" />
+                                    <option name="externalThemeAccentSource" value="MANUAL" />
+                                    <option name="externalThemeAccent" value="$externalColor" />
+                                </component></application>
+                                """.trimIndent(),
+                            )
+                        }
+                        val scope = CoroutineScope(coroutineContext + lifetime)
+                        val studio = StudioApplicationLifetime(scope, StudioPlatformStorage(io, config)) { true }
+                        assertIs<StudioApplicationState.Ready>(studio.open())
+                        withContext(Dispatchers.EDT) { studio.showQuickSwitcher(anchor) }
+                        val profiles = withTimeout(5.seconds) { opened.await() }
+                        withContext(Dispatchers.EDT) {
+                            try {
+                                assertFalse(profiles.canPinAccent)
+                                assertTrue(profiles.canReadAccent(context))
+                                assertEquals(externalColor, profiles.confirmedAccent(context)?.winner?.hex)
+                            } finally {
+                                profiles.close()
+                            }
+                        }
+                    } finally {
+                        lifetime.cancelAndJoin()
+                    }
+                }
+            } finally {
+                unmockkObject(QuickSwitcherPopup, AyuLaf)
+                unmockkStatic(::resolveActiveProject)
+                config.toFile().deleteRecursively()
+            }
+        }
+
+    private suspend fun verifyQuickSwitcherHost(
+        studio: StudioApplicationLifetime,
+        accepted: StudioDocument,
+    ) {
+        val accentContext = AccentContext.Ayu(AyuVariant.MIRAGE)
+        val anchor = mockk<JLabel> { every { isShowing } returns true }
+        val hiddenAnchor = mockk<JLabel> { every { isShowing } returns false }
+        val opened = CompletableDeferred<QuickSwitcherProfilesSection>()
+        val settings = mockk<ShowSettingsUtil>(relaxed = true)
+        mockkObject(AyuLaf, QuickSwitcherPopup)
+        mockkStatic(ShowSettingsUtil::class)
+        try {
+            every { ShowSettingsUtil.getInstance() } returns settings
+            every { QuickSwitcherPopup.showStudio(anchor, accentContext, any(), licensed = false) } answers {
+                assertTrue(ApplicationManager.getApplication().isDispatchThread)
+                assertTrue(opened.complete(thirdArg()))
+            }
+            withContext(Dispatchers.EDT) {
+                every { resolveActiveProject() } returns project
+                every { AyuLaf.currentThemeName(any()) } returns "External Theme"
+                studio.showQuickSwitcher(anchor)
+                every { AyuLaf.currentThemeName(any()) } returns "Ayu Mirage"
+                assertNull(studio.quickSwitcherAccent())
+                studio.showQuickSwitcher(hiddenAnchor)
+                studio.showQuickSwitcher(anchor)
+            }
+            val profiles = withTimeout(5.seconds) { opened.await() }
+            verifyQuickSwitcherPinThread(profiles, accentContext)
+            withContext(Dispatchers.EDT) {
+                try {
+                    val appearance =
+                        accepted.currents.projects
+                            .single()
+                            .current.appearance
+                    val color = StudioAccentEditing.sample(appearance, AyuVariant.MIRAGE).value
+                    assertTrue(profiles.canPinAccent)
+                    assertEquals(color, profiles.confirmedAccent(accentContext)?.winner?.hex)
+                    val openSettings =
+                        UIUtil
+                            .uiTraverser(profiles.component)
+                            .filter(JButton::class.java)
+                            .single { it.text == "Open settings…" }
+                    openSettings.doClick()
+                    verify(exactly = 1) { settings.showSettingsDialog(project, "Ayu Islands") }
+                    every { resolveActiveProject() } returns null
+                    assertFalse(profiles.canReadAccent(accentContext))
+                    assertNull(profiles.confirmedAccent(accentContext))
+                } finally {
+                    profiles.close()
+                }
+            }
+            assertEquals(accepted, studio.platform.studio.confirmedDocument())
+            verify(exactly = 1) { QuickSwitcherPopup.showStudio(any(), any(), any(), any()) }
+        } finally {
+            unmockkStatic(ShowSettingsUtil::class)
+            unmockkObject(QuickSwitcherPopup, AyuLaf)
+            every { resolveActiveProject() } returns null
+        }
+    }
+
+    private suspend fun verifyQuickSwitcherPinThread(
+        profiles: QuickSwitcherProfilesSection,
+        accentContext: AccentContext.Ayu,
+    ) {
+        val offEdtRead = AtomicBoolean(false)
+        val settled = CompletableDeferred<Unit>()
+        val application = ApplicationManager.getApplication()
+        withContext(Dispatchers.EDT) {
+            every { resolveActiveProject() } answers {
+                if (!application.isDispatchThread) offEdtRead.set(true)
+                project
+            }
+            var queued = false
+            profiles.bindAccentControls(
+                updateEnabled = { enabled ->
+                    if (!enabled) queued = true
+                    if (enabled && queued) settled.complete(Unit)
+                },
+                refresh = {},
+            )
+            profiles.toggleProjectPin(accentContext)
+            assertTrue(queued)
+        }
+        withTimeout(5.seconds) { settled.await() }
+        assertFalse("Native Pin must revalidate the opening project's focus on the EDT", offEdtRead.get())
+    }
 
     private suspend fun prepareInterruptedBackgroundApply(
         storage: StudioPlatformStorage,
@@ -1038,7 +1194,9 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 applyLeases =
                     StudioApplyLeases(
                         acquire = { plan ->
-                            assertTrue(plan.route.owners.isEmpty())
+                            if (withContext(Dispatchers.EDT) { resolveActiveProject() } == null) {
+                                assertTrue(plan.route.owners.isEmpty())
+                            }
                             leases.acquire(plan)
                         },
                         recover = { _, _ -> null },
@@ -1065,15 +1223,16 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             every { resolveActiveProject() } returns null
             val context = SettingsOpenContext(project, activeFile = null)
             assertNull(open(context))
-            assertNull(platform.openQuickSwitcher { project })
+            assertNull(platform.openQuickSwitcher(project))
             assertFalse(withContext(io) { Files.exists(config.resolve("ayu-islands/studio")) })
 
             val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
             val before = checkNotNull(ready.document)
             assertNull(open(context))
-            assertNull(platform.openQuickSwitcher { project })
+            assertNull(platform.openQuickSwitcher(project))
             val template = withContext(Dispatchers.EDT) { ProjectManager.getInstance().defaultProject }
             assertNull(open(context.copy(project = template)))
+            assertNull(platform.openQuickSwitcher(template))
             assertEquals(before, ready.document)
             val accepted = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(project)).result
             val delayedView = checkNotNull(open(context))
@@ -1111,16 +1270,34 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             assertEquals(accepted.currents.global, after.currents.global)
             assertEquals(accepted.shared, after.shared)
             val key = withContext(io) { StudioProjectKey(checkNotNull(AccentResolver.projectKey(project))) }
-            val popup = checkNotNull(platform.openQuickSwitcher { project })
-            assertTrue(popup.hasProject)
-            verifyAcceptedSettingsRefresh(delayedView, popup, color)
+            assertNull(platform.openQuickSwitcher(project))
+            every { resolveActiveProject() } returns project
+            try {
+                val popup = checkNotNull(platform.openQuickSwitcher(project))
+                assertTrue(popup.hasProject)
+                verifyAcceptedSettingsRefresh(delayedView, popup, color)
+            } finally {
+                every { resolveActiveProject() } returns null
+            }
 
-            val globalPopup = checkNotNull(platform.openQuickSwitcher())
+            val globalPopup = checkNotNull(platform.openQuickSwitcher(null))
             assertFalse(globalPopup.hasProject)
-            assertEquals(
-                StudioAccentEditing.sample(accepted.currents.global.appearance, AyuVariant.MIRAGE).value,
-                globalPopup.confirmedAccent(AccentContext.Ayu(AyuVariant.MIRAGE))?.winner?.hex,
-            )
+            withContext(Dispatchers.EDT) {
+                val accentContext = AccentContext.Ayu(AyuVariant.MIRAGE)
+                assertEquals(
+                    StudioAccentEditing.sample(accepted.currents.global.appearance, AyuVariant.MIRAGE).value,
+                    globalPopup.confirmedAccent(accentContext)?.winner?.hex,
+                )
+                every { resolveActiveProject() } returns project
+                try {
+                    assertNull(
+                        "A native popup must stop reading its accent after focus changes",
+                        globalPopup.confirmedAccent(accentContext),
+                    )
+                } finally {
+                    every { resolveActiveProject() } returns null
+                }
+            }
 
             val global =
                 checkNotNull(platform.openSettings(scope, AyuVariant.MIRAGE, createAccentSection, {}))

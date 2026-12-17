@@ -7,6 +7,7 @@ import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.PlatformTestUtil
+import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
@@ -290,6 +291,8 @@ class StudioLastProjectPlatformTest {
                         "Rotation must have accepted an output and scheduled its next step before close",
                     )
                 assertEquals(PIN_COLOR, visibleAccent())
+                val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+                assertEquals(PIN_COLOR, platform.toolbarAccent(project, context)?.hex?.let(Color::decode))
                 Disposer.dispose(projectLifetime)
                 if (timing == CloseTiming.BEFORE_OPEN_WITH_REPLACEMENT) {
                     scope.verifyReplacementKeepsGlobal(platform, ready, nextProjectDirectory, lifetime, before)
@@ -309,6 +312,20 @@ class StudioLastProjectPlatformTest {
                     )
                 assertTransferred(before, after, selected)
                 assertEquals(PIN_COLOR, visibleAccent())
+                val retainedAccent =
+                    withTimeoutOrNull(1.seconds) {
+                        var accent = platform.toolbarAccent(null, context)
+                        while (accent == null) {
+                            delay(10.milliseconds)
+                            accent = platform.toolbarAccent(null, context)
+                        }
+                        accent
+                    }
+                assertEquals(
+                    PIN_COLOR,
+                    retainedAccent?.hex?.let(Color::decode),
+                    "The toolbar retains the accepted color after close",
+                )
                 val next = applyOtherPin(ready, targets.observe(StudioTarget.Global))
                 assertEquals(after.runtime, next.runtime)
                 assertEquals(PIN_COLOR, visibleAccent())

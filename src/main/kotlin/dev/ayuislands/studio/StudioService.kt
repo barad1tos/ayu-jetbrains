@@ -3,11 +3,17 @@ package dev.ayuislands.studio
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.util.concurrency.AppExecutorUtil
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.StartupLicenseHandler
+import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.resolveActiveProject
+import dev.ayuislands.accent.toolbar.QuickSwitcherPopup
+import dev.ayuislands.accent.toolbar.QuickSwitcherProfilesSection
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.licensing.LicenseRecheckScheduler
@@ -20,8 +26,12 @@ import dev.ayuislands.studio.fields.resolveEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.runtime.StudioRotationBindings
+import dev.ayuislands.studio.session.StudioPluginsEditing
+import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.ui.StudioAccentSection
 import dev.ayuislands.studio.ui.StudioCommunityLink
@@ -34,6 +44,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import javax.swing.JComponent
 
 @Service(Service.Level.APP)
 internal class StudioService(
@@ -89,6 +100,46 @@ internal class StudioApplicationLifetime(
 
     fun licenseChanged() {
         scope.launch { refreshLicense() }
+    }
+
+    @RequiresEdt
+    fun showQuickSwitcher(anchor: JComponent) {
+        if (!anchor.isShowing) return
+        val project = platform.quickSwitcherProject
+        val context = quickSwitcherContext() ?: return
+        val currentContext = {
+            if (platform.quickSwitcherProject === project) quickSwitcherContext() else null
+        }
+        scope.launch(Dispatchers.EDT) {
+            if (currentContext() != context) return@launch
+            val session = platform.openQuickSwitcher(project) ?: return@launch
+            if (!anchor.isShowing || currentContext() != context) return@launch
+            val popupScope = CoroutineScope(scope.coroutineContext + Dispatchers.EDT)
+            val profiles =
+                QuickSwitcherProfilesSection(session, popupScope, currentContext = currentContext) {
+                    if (project?.isDisposed != true) {
+                        ShowSettingsUtil.getInstance().showSettingsDialog(project, "Ayu Islands")
+                    }
+                }
+            val licensed = observeEntitlement() == LicenseEntitlement.LICENSED
+            QuickSwitcherPopup.showStudio(anchor, context, profiles, licensed)
+        }
+    }
+
+    @RequiresEdt
+    fun quickSwitcherAccent(): ResolvedAccent? {
+        val context = quickSwitcherContext() ?: return null
+        return platform.toolbarAccent(platform.quickSwitcherProject, context)
+    }
+
+    private fun quickSwitcherContext(): AccentContext? {
+        val shared = platform.studio.confirmedDocument()?.shared ?: return null
+        if (!StudioThemeEditing.project(shared.system, StudioList(emptyList())).quickSwitcherVisible) return null
+        return AccentContext.detect {
+            val plugins = StudioPluginsEditing.settings(shared.plugins)
+            plugins.isEnabled(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS) &&
+                plugins.isEnabled(StudioPluginsToggle.EXTERNAL_QUICK_SWITCHER)
+        }
     }
 
     suspend fun startProject(project: Project): Submission<StudioDocument> {

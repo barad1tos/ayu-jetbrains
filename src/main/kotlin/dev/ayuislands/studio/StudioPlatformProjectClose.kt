@@ -10,7 +10,6 @@ import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.model.AcceptedAppearance
-import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
@@ -30,7 +29,7 @@ internal class StudioPlatformProjectClose(
     private val targets: StudioPlatformTargets,
     private val focus: StudioPlatformFocus,
     private val confirmedDocument: () -> StudioDocument?,
-    private val captureAccent: (Project) -> StudioAccentContinuation?,
+    private val accent: StudioPlatformAccent,
 ) : ProjectManagerListener {
     private data class ClosingProject(
         val project: Project,
@@ -93,12 +92,15 @@ internal class StudioPlatformProjectClose(
             ready.coordinator.projects.closeLast(
                 operation = UUID.randomUUID(),
                 admits = { !targets.hasOpenProjects() && focus.isAcceptedTarget(closing.target) },
-                onAccepted = { focus.continueWithoutProject(closing.project, outgoing, global) },
+                onAccepted = {
+                    accent.continuePublishedAccent(closing.project)
+                    focus.continueWithoutProject(closing.project, outgoing, global)
+                },
             ) { latest ->
                 val current = StudioTargets.current(latest, outgoing.target) ?: return@closeLast null
                 if (latest.currents.global != closing.previousGlobal) return@closeLast null
                 val owner = RuntimeOwner(outgoing.target, current.revision)
-                StudioLastProjectClose(owner, observation, latest, captureAccent(closing.project))
+                StudioLastProjectClose(owner, observation, latest, accent.closingAccent(closing.project))
             }
         when (result) {
             is Submission.Recovery -> LOG.warn("Studio last project close is awaiting recovery")

@@ -168,9 +168,15 @@ class StudioPlatformAccentTest {
             assertEquals(listOf(pinned.winner), pinned.steps.filter { it.outcome == StepOutcome.WON })
             assertNull(accent.chains(document, opened, licensed = true)(context))
             assertNull(accent.closingAccent(focused))
+            accent.continuePublishedAccent(focused)
+            assertNull(accent.toolbarAccent(focused, context))
             observed.publish()
             assertEquals(pin.value, accent.closingAccent(focused)?.resolved?.hex)
             assertNull(accent.closingAccent(mockk<Project>()))
+            assertEquals(accent.closingAccent(focused)?.resolved, accent.toolbarAccent(focused, context))
+            assertNull(accent.toolbarAccent(null, context))
+            assertNull(accent.toolbarAccent(mockk<Project>(), context))
+            assertNull(accent.toolbarAccent(focused, AccentContext.Ayu(AyuVariant.DARK)))
             assertEquals(Color(0x73D0FF), accent.observe(plan(candidate)).palette?.accent)
             entitlement = LicenseEntitlement.UNLICENSED
             val unlicensed = accent.observe(projectPlan)
@@ -183,8 +189,20 @@ class StudioPlatformAccentTest {
                     it.source == AccentResolver.Source.PROJECT_OVERRIDE && it.outcome == StepOutcome.LICENSE_BLOCKED
                 },
             )
+            assertEquals(pin.value, accent.toolbarAccent(focused, context)?.hex)
             unlicensed.publish()
             assertNull(accent.closingAccent(focused))
+            assertEquals(system.winner.hex, accent.toolbarAccent(focused, context)?.hex)
+
+            accent.continuePublishedAccent(mockk<Project>())
+            assertEquals(system.winner.hex, accent.toolbarAccent(focused, context)?.hex)
+            assertNull(accent.toolbarAccent(null, context))
+
+            accent.continuePublishedAccent(focused)
+            assertEquals(system.winner.hex, accent.toolbarAccent(null, context)?.hex)
+            assertNull(accent.toolbarAccent(focused, context))
+            accent.continuePublishedAccent(focused)
+            assertEquals(system.winner.hex, accent.toolbarAccent(null, context)?.hex)
         }
 
     @Test
