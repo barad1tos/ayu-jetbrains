@@ -164,6 +164,7 @@ internal object StudioApplyPreflight {
             integrations = if (EffectOwner.ACCENT in owners) requested.integrations else StudioIntegrationSelection(),
             glow = glow,
             syncAppearance = EffectOwner.SYSTEM in owners && requested.syncAppearance,
+            accentGeometryOnly = EffectOwner.ACCENT in owners && requested.accentGeometryOnly,
         )
     }
 

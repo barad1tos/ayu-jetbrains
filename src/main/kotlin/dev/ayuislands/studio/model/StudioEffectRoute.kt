@@ -11,6 +11,7 @@ internal data class StudioEffectRoute(
     val themeChoice: StudioThemeChoice? = null,
     val fontRemoval: StudioNativeChange.FontRemoval? = null,
     val fontSelection: FontSettings? = null,
+    val accentGeometryOnly: Boolean = false,
 )
 
 /** Ordinary reapplication never rearms suspended integrations. */

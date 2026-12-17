@@ -13,6 +13,7 @@ import dev.ayuislands.accent.UiDefaultsTarget
 import dev.ayuislands.accent.UiOverrideValue
 import dev.ayuislands.accent.accentUiPalette
 import dev.ayuislands.accent.combineUiFailures
+import dev.ayuislands.accent.resolveTabUnderlineArc
 import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.glow.GlowTabMode
@@ -34,9 +35,36 @@ import dev.ayuislands.theme.EditorSchemeOwner
 import kotlinx.coroutines.withContext
 import java.awt.Color
 import java.util.Locale
+import javax.swing.UIDefaults
+import javax.swing.UIManager
 import kotlin.coroutines.CoroutineContext
 
 internal fun Color.studioAccentHex(): String = "%02X%02X%02X".format(Locale.ROOT, red, green, blue)
+
+private fun accentDefaults(
+    selection: StudioAccentUiSelection,
+    islandArc: Int?,
+): Map<String, UiOverrideValue> =
+    buildMap {
+        val input = selection.palette
+        if (input != null && !selection.geometryOnly) {
+            for ((key, rgba) in accentUiPalette(input)) {
+                put(key, UiOverrideValue(rgba?.let { JBColor(Color(it, true), Color(it, true)) }))
+            }
+        }
+        selection.underlineHeight?.let { height ->
+            val arc = resolveTabUnderlineArc(requireNotNull(islandArc))
+            // Keep unique raw owners for numeric values while Swing still reads an Int.
+            put(AccentUiKeys.TAB_UNDERLINE_HEIGHT, UiOverrideValue(UIDefaults.ActiveValue { height }))
+            put(AccentUiKeys.TAB_UNDERLINE_ARC, UiOverrideValue(UIDefaults.ActiveValue { arc }))
+        }
+    }
+
+internal data class StudioAccentUiSelection(
+    val palette: AccentUiInput?,
+    val underlineHeight: Int? = null,
+    val geometryOnly: Boolean = false,
+)
 
 /** Retains the existing native UI-defaults owner until the outer Accent transaction settles. */
 internal class StudioAccentUiOperation private constructor(
@@ -117,20 +145,21 @@ internal class StudioAccentUiOperation private constructor(
         private const val UI_DEFAULTS = "accent-ui-defaults"
 
         suspend fun capture(
-            observeInput: () -> AccentUiInput?,
+            selection: StudioAccentUiSelection,
             observeProcess: () -> StudioProcess,
             transactionId: String,
             nativeDispatcher: CoroutineContext,
             owner: UiDefaultsOwnership,
         ): StudioAccentUiOperation? {
+            if (selection.geometryOnly && selection.underlineHeight == null) return null
             val writes =
                 withContext(nativeDispatcher) {
                     val target = UiDefaultsTarget()
-                    val palette = observeInput()?.let(::accentUiPalette).orEmpty()
-                    AccentUiKeys.colors.sortedBy(palette::containsKey).mapNotNull { key ->
-                        val color = palette[key]?.let { JBColor(Color(it, true), Color(it, true)) }
-                        val requested = if (key in palette) UiOverrideValue(color) else null
-                        owner.prepareOverride(key, requested, UiDefaultsCheckpoint(target))
+                    val islandArc = selection.underlineHeight?.let { UIManager.getInt(AccentUiKeys.ISLAND_ARC) }
+                    val values = accentDefaults(selection, islandArc)
+                    val keys = if (selection.geometryOnly) AccentUiKeys.tabGeometry else AccentUiKeys.managed
+                    keys.sortedBy(values::containsKey).mapNotNull { key ->
+                        owner.prepareOverride(key, values[key], UiDefaultsCheckpoint(target))
                     }
                 }
             if (writes.isEmpty()) return null
@@ -209,7 +238,7 @@ internal class StudioAccentUiOperation private constructor(
         ): Boolean {
             val field = receipt.identity.field
             return receipt.owner == EffectOwner.ACCENT &&
-                field in AccentUiKeys.colors &&
+                field in AccentUiKeys.managed &&
                 receipt.identity == identity(owner, field) &&
                 receipt.id == receiptId(owner, field)
         }
@@ -230,6 +259,7 @@ internal class StudioAccentUiOperation private constructor(
 internal class StudioAccentObservation(
     val palette: AccentUiInput?,
     val publish: () -> Unit = {},
+    val underlineHeight: Int? = null,
     val isCurrent: () -> Boolean = { true },
 )
 
@@ -274,27 +304,29 @@ internal fun StudioApplyLeases.withAccent(
 
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.ACCENT) return delegate.capture(owner)
-                    val input =
+                    val observed =
                         withContext(nativeDispatcher) {
-                            val observed = observeInput.observe(plan)
-                            if (!observed.isCurrent()) {
+                            val candidate = observeInput.observe(plan)
+                            if (!candidate.isCurrent()) {
                                 throw StudioAccentContextChanged(
                                     "IDE focus, theme, or licence changed during Accent Apply",
                                 )
                             }
-                            observation = observed
-                            observed.palette
+                            candidate
                         }
+                    observation = observed
+                    val input = observed.palette
                     val transactionId = plan.document.header.transactionId
                     val process by lazy { observeProcess().getOrThrow() }
                     val defaults =
                         StudioAccentUiOperation.capture(
-                            { input },
+                            StudioAccentUiSelection(input, observed.underlineHeight, plan.route.accentGeometryOnly),
                             { process },
                             transactionId,
                             nativeDispatcher,
                             defaultsOwner,
                         )
+                    if (plan.route.accentGeometryOnly) return defaults
                     editor =
                         editorSchemes?.let {
                             StudioEditorSchemeOperation.capture(
@@ -336,7 +368,9 @@ internal fun StudioApplyLeases.withAccent(
 
                 override suspend fun release(accepted: StudioDocument?) {
                     delegate.release(accepted)
-                    if (accepted != null) withContext(nativeDispatcher) { observation?.publish?.invoke() }
+                    if (accepted != null && !plan.route.accentGeometryOnly) {
+                        withContext(nativeDispatcher) { observation?.publish?.invoke() }
+                    }
                 }
             }
         },

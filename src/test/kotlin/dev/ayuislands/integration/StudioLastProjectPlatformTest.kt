@@ -108,7 +108,7 @@ class StudioLastProjectPlatformTest {
                     val config = withContext(io) { temporary.newFolder().toPath() }
                     verifyGlobalStartup(StudioPlatformStorage(io, config), this)
                 } finally {
-                    withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.colors) }
+                    withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.managed) }
                     Disposer.dispose(lifetime)
                     unmockkObject(AyuVariant.Companion)
                     unmockkStatic(::resolveActiveProject)
@@ -146,7 +146,7 @@ class StudioLastProjectPlatformTest {
             }
         val accent = visibleAccent()
         withContext(Dispatchers.EDT) {
-            uiDefaultsOwner.restore(AccentUiKeys.colors)
+            uiDefaultsOwner.restore(AccentUiKeys.managed)
             check(accent != UIManager.getColor("Button.default.startBackground")) {
                 "Expected the native palette to reset before startup"
             }
@@ -336,7 +336,7 @@ class StudioLastProjectPlatformTest {
                 try {
                     platform.close()
                 } finally {
-                    withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.colors) }
+                    withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.managed) }
                 }
             }
         } finally {

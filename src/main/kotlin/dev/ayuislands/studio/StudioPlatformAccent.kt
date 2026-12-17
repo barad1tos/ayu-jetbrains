@@ -16,6 +16,7 @@ import dev.ayuislands.accent.AccentResolutionStep
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentResolver.Source
 import dev.ayuislands.accent.AccentUiInput
+import dev.ayuislands.accent.AccentUiPolicy
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ExternalAccentSource
 import dev.ayuislands.accent.ProjectLanguageDetector
@@ -28,6 +29,7 @@ import dev.ayuislands.accent.color.ProjectIconAccentExtractor
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RuntimeOwner
+import dev.ayuislands.settings.AyuIslandsState.Companion.DEFAULT_TAB_UNDERLINE_HEIGHT
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
@@ -50,6 +52,7 @@ import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioAccentObservations
+import dev.ayuislands.studio.session.StudioElementEditing
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioTargets
 import dev.ayuislands.studio.session.canPinStudioProjectIcon
@@ -106,22 +109,58 @@ internal class StudioPlatformAccent(
         if (rotationVariant != null && (!licensed || context?.variant != rotationVariant)) {
             return StudioAccentObservation(null) { false }
         }
+        val isCurrent = { matchesObservation(plan, project, theme, confirmed) }
+        val geometryOnly = plan.route.accentGeometryOnly
+        if (geometryOnly && !licensed) return StudioAccentObservation(null, isCurrent = isCurrent)
+
+        val tabMode = if (licensed) GlowTabMode.fromName(settings.glowTabMode.orEmpty()) else GlowTabMode.MINIMAL
+        val policy =
+            context?.let {
+                accentUiPolicy(
+                    external = it == AccentContext.External,
+                    overrideEnabled = settings.externalThemeAccentOverrideEnabled,
+                    chromeAllowed = licensed && settings.externalThemeChromeTintEnabled,
+                    tabMode = tabMode,
+                )
+            }
+        val height = resolveUnderlineHeight(plan, policy, licensed)
+        if (geometryOnly) return StudioAccentObservation(null, underlineHeight = height, isCurrent = isCurrent)
+
         val selected = context?.let { palette(plan.document, project, licensed, captureInputs = true)(it) }
         val input =
             context?.let {
                 val accent = checkNotNull(selected?.hex) { "Invalid configured Accent color" }
-                paletteInput(it, settings, accent, licensed)
+                AccentUiInput(
+                    accent = accent.toColor(),
+                    neutral = it.variant?.let { variant -> Color.decode(variant.neutralGray) },
+                    tabMode = tabMode,
+                    foregroundOnDark = JBColor.WHITE.rgb,
+                    policy = checkNotNull(policy),
+                )
             }
-        return StudioAccentObservation(input, publish = { publish(project, context, selected) }) {
-            val focusMatches =
-                when (plan.trigger) {
-                    AcceptanceTrigger.USER_APPLY, AcceptanceTrigger.ROTATION_STEP -> targets.isFocused(project?.project)
-                    else -> true
-                }
-            focusMatches &&
-                AyuVariant.currentThemeName() == theme &&
-                plan.effectiveEntitlement(observeEntitlement) == confirmed
-        }
+        return StudioAccentObservation(
+            input,
+            publish = { publish(project, context, selected) },
+            underlineHeight = height,
+            isCurrent = isCurrent,
+        )
+    }
+
+    @RequiresEdt
+    private fun matchesObservation(
+        plan: AcceptancePlan.Commit,
+        project: OpenProject?,
+        theme: String,
+        confirmed: LicenseEntitlement,
+    ): Boolean {
+        val focusMatches =
+            when (plan.trigger) {
+                AcceptanceTrigger.USER_APPLY, AcceptanceTrigger.ROTATION_STEP -> targets.isFocused(project?.project)
+                else -> true
+            }
+        return focusMatches &&
+            AyuVariant.currentThemeName() == theme &&
+            plan.effectiveEntitlement(observeEntitlement) == confirmed
     }
 
     override suspend fun restore(
@@ -456,28 +495,19 @@ private val missingMaterialAccent =
     AccentResolutionStep(Source.MATERIAL_THEME, null, StepOutcome.NOT_SET, "No Material Theme accent")
 private val missingIdeAccent = AccentResolutionStep(Source.IDE_ACCENT, null, StepOutcome.NOT_SET, "No IDE accent")
 
-private fun paletteInput(
-    context: AccentContext,
-    settings: AyuSettingsView,
-    accent: AccentHex,
+private fun resolveUnderlineHeight(
+    plan: AcceptancePlan.Commit,
+    policy: AccentUiPolicy?,
     licensed: Boolean,
-): AccentUiInput {
-    val tabMode = if (licensed) GlowTabMode.fromName(settings.glowTabMode.orEmpty()) else GlowTabMode.MINIMAL
-    val policy =
-        accentUiPolicy(
-            external = context == AccentContext.External,
-            overrideEnabled = settings.externalThemeAccentOverrideEnabled,
-            chromeAllowed = licensed && settings.externalThemeChromeTintEnabled,
-            tabMode = tabMode,
-        )
-    return AccentUiInput(
-        accent = accent.toColor(),
-        neutral = context.variant?.let { Color.decode(it.neutralGray) },
-        tabMode = tabMode,
-        foregroundOnDark = JBColor.WHITE.rgb,
-        policy = policy,
-    )
-}
+): Int? =
+    when {
+        policy?.overrideTabGeometry != true -> null
+        !licensed -> DEFAULT_TAB_UNDERLINE_HEIGHT
+        else -> {
+            val appearance = checkNotNull(StudioTargets.current(plan.document, plan.target)).appearance
+            StudioElementEditing.resolveUnderlineHeight(appearance)
+        }
+    }
 
 internal fun appearanceSettings(
     document: StudioDocument,

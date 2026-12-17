@@ -390,7 +390,7 @@ class StudioSystemSettingsTest {
         val previous =
             withContext(Dispatchers.EDT) {
                 val defaults = UIManager.getDefaults()
-                AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+                AccentUiKeys.managed.associateWith { readRawUiDefault(defaults, it) }
             }
         try {
             clickFreeOnboarding(application, "Dark", "Cyan")
@@ -407,7 +407,7 @@ class StudioSystemSettingsTest {
             return document
         } finally {
             withContext(Dispatchers.EDT) {
-                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                uiDefaultsOwner.restore(AccentUiKeys.managed)
                 previous.forEach(UIManager::put)
             }
         }
@@ -547,7 +547,7 @@ class StudioSystemSettingsTest {
         val originalDefaults =
             withContext(Dispatchers.EDT) {
                 val defaults = UIManager.getDefaults()
-                AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+                AccentUiKeys.managed.associateWith { readRawUiDefault(defaults, it) }
             }
         try {
             val submission = ready.coordinator.submit(request, UUID.randomUUID())
@@ -566,7 +566,7 @@ class StudioSystemSettingsTest {
             }
         } finally {
             withContext(Dispatchers.EDT) {
-                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                uiDefaultsOwner.restore(AccentUiKeys.managed)
                 originalDefaults.forEach(UIManager::put)
             }
         }

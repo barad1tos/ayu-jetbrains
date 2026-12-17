@@ -1,5 +1,6 @@
 package dev.ayuislands.studio
 
+import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.ApplyCandidate
@@ -20,6 +21,7 @@ import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.SourcePresence
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioFields
+import dev.ayuislands.studio.model.StudioGlowEdit
 import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProjectKey
@@ -34,6 +36,8 @@ import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyCandidate
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioEffectPolicy
+import dev.ayuislands.studio.session.StudioElementEditing
+import dev.ayuislands.studio.session.StudioGlowEditing
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -206,6 +210,29 @@ class StudioEffectRoutingTest {
 
         assertEquals(listOf(EffectOwner.WORKSPACE), route.owners.toList())
         assertEquals(listOf(FieldAddress(horizontal.before.key)), route.workspace.toList())
+    }
+
+    @Test
+    fun `Glow width updates only Accent geometry when the selected tab mode uses sync`() {
+        val initial = catalogTestDocument()
+        val draft = journalRecord(initial).work.drafts.single()
+        val enabled = StudioGlowEditing.edit(draft, StudioGlowEdit.Enable(true))
+        val synced = StudioElementEditing.syncGlowWidth(enabled, enabled = true)
+        val width = StudioGlowEditing.edit(synced, StudioGlowEdit.Width(12))
+        for (mode in listOf(GlowTabMode.MINIMAL, GlowTabMode.OFF)) {
+            val appearance = StudioElementEditing.selectTabMode(width, mode).appearance
+            val current = initial.currents.global.copy(appearance = appearance)
+            val document = initial.copy(currents = initial.currents.copy(global = current))
+            val session = journalRecord(document)
+            val resized = StudioGlowEditing.edit(session.work.drafts.single(), StudioGlowEdit.Width(16))
+            val route = plan(document, session.copy(work = session.work.copy(drafts = StudioList(listOf(resized)))))
+
+            val geometryChanges = mode == GlowTabMode.MINIMAL
+            val owners = if (geometryChanges) listOf(EffectOwner.ACCENT, EffectOwner.GLOW) else listOf(EffectOwner.GLOW)
+            assertEquals(owners, route.owners.toList())
+            assertEquals(geometryChanges, route.accentGeometryOnly)
+            assertTrue(route.glow.dependencies.isEmpty())
+        }
     }
 
     @Test

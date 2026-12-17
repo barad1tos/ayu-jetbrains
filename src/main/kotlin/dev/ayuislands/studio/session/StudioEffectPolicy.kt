@@ -49,9 +49,10 @@ internal object StudioEffectPolicy {
         val updated = requireNotNull(StudioTargets.current(after, target)).appearance
         val editor =
             if (previous.glow == updated.glow) StudioEffectRoute() else editorRoute(updated, listOf(StudioDomain.GLOW))
+        val appearance = editor.withTabGeometry(previous, updated)
         val workspace = changedFields(before.shared.workspace, after.shared.workspace)
-        if (workspace.isEmpty()) return editor
-        return editor.copy(owners = StudioList(editor.owners + EffectOwner.WORKSPACE), workspace = workspace)
+        if (workspace.isEmpty()) return appearance
+        return appearance.copy(owners = StudioList(appearance.owners + EffectOwner.WORKSPACE), workspace = workspace)
     }
 
     private fun editorRoute(
@@ -105,14 +106,28 @@ internal object StudioEffectPolicy {
         }
         owners.addAll(pluginOwners(before.shared.plugins, after.shared.plugins))
 
-        return StudioEffectRoute(
-            owners = StudioList(EffectOwner.entries.filter { it in owners }),
-            workspace = workspace,
-            integrations = integrations(before.shared.plugins, after.shared.plugins),
-            glow = glow,
-            syncAppearance = syncAppearance,
-            themeChoice = themeChoice,
-        )
+        val requested =
+            StudioEffectRoute(
+                owners = StudioList(EffectOwner.entries.filter { it in owners }),
+                workspace = workspace,
+                integrations = integrations(before.shared.plugins, after.shared.plugins),
+                glow = glow,
+                syncAppearance = syncAppearance,
+                themeChoice = themeChoice,
+            )
+        if (glow.fields.isEmpty() || EffectOwner.ACCENT in owners) return requested
+        val current = requireNotNull(StudioTargets.current(before, observed.target)).appearance
+        val proposed = requireNotNull(StudioTargets.current(after, observed.target)).appearance
+        return requested.withTabGeometry(current, proposed)
+    }
+
+    private fun StudioEffectRoute.withTabGeometry(
+        before: AppearanceSnapshot,
+        after: AppearanceSnapshot,
+    ): StudioEffectRoute {
+        val height = StudioElementEditing::resolveUnderlineHeight
+        if (height(before) == height(after)) return this
+        return copy(owners = StudioList((owners + EffectOwner.ACCENT).sorted()), accentGeometryOnly = true)
     }
 
     private fun appearanceOwners(

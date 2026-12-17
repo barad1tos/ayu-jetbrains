@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.session
 
 import dev.ayuislands.accent.AccentElementId
+import dev.ayuislands.accent.resolveTabUnderlineHeight
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.DraftRecord
@@ -46,11 +47,17 @@ internal object StudioElementEditing {
     fun settings(appearance: AppearanceSnapshot): StudioElementSettings =
         StudioElementSettings(
             toggles(appearance),
-            GlowTabMode.fromName((field(appearance, TAB_MODE).value as? RawValue.Text)?.value.orEmpty()),
-            (field(appearance, UNDERLINE_HEIGHT).value as RawValue.Integer).value,
+            tabMode(appearance),
+            manualHeight(appearance),
             flag(appearance, GLOW_SYNC),
             flag(appearance, BRACKET_SCOPE),
         )
+
+    fun resolveUnderlineHeight(appearance: AppearanceSnapshot): Int =
+        resolveTabUnderlineHeight(tabMode(appearance), manualHeight(appearance), flag(appearance, GLOW_SYNC)) {
+            val glow = StudioGlowProjection.settings(appearance)
+            if (glow.enabled) glow.width.getValue(glow.style) else null
+        }
 
     fun hasEdits(draft: DraftRecord): Boolean = draft.tracking.touched.any { it.field.name in fields }
 
@@ -94,6 +101,12 @@ internal object StudioElementEditing {
         appearance: AppearanceSnapshot,
         name: String,
     ): Boolean = (field(appearance, name).value as RawValue.BooleanValue).value
+
+    private fun tabMode(appearance: AppearanceSnapshot): GlowTabMode =
+        GlowTabMode.fromName((field(appearance, TAB_MODE).value as? RawValue.Text)?.value.orEmpty())
+
+    private fun manualHeight(appearance: AppearanceSnapshot): Int =
+        (field(appearance, UNDERLINE_HEIGHT).value as RawValue.Integer).value
 
     private fun field(
         appearance: AppearanceSnapshot,

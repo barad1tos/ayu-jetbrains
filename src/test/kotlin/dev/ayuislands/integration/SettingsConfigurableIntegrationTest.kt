@@ -335,7 +335,7 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
     ) {
         val config = createTempDirectory("ayu-studio-settings-entry")
         val defaults = UIManager.getDefaults()
-        val before = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+        val before = AccentUiKeys.managed.associateWith { readRawUiDefault(defaults, it) }
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
             val lifetime = SupervisorJob()
             val storage = StudioPlatformStorage(io, config)
@@ -352,7 +352,7 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                     },
                     SETTINGS_TIMEOUT_SECONDS,
                 )
-                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                uiDefaultsOwner.restore(AccentUiKeys.managed)
                 before.forEach(UIManager::put)
             }
         }

@@ -60,9 +60,6 @@ object AccentApplicator {
     // Paired gate; see osActiveFrameFailureLogged above for the WARN/DEBUG rationale.
     internal val windowManagerUnavailableLogged = AtomicBoolean(false)
 
-    private const val KEY_TAB_UNDERLINE_HEIGHT = "EditorTabs.underlineHeight"
-    private const val KEY_TAB_UNDERLINE_ARC = "EditorTabs.underlineArc"
-    private const val DEFAULT_UNDERLINE_ARC = 8
     private val EDITOR_SCHEME_ELEMENTS =
         setOf(
             AccentElementId.INLAY_HINTS,
@@ -619,7 +616,7 @@ object AccentApplicator {
                 tabMode,
             )
         if (!policy.overrideTabGeometry) {
-            uiDefaultsOwner.restore(setOf(KEY_TAB_UNDERLINE_HEIGHT, KEY_TAB_UNDERLINE_ARC), uiDefaults)
+            uiDefaultsOwner.restore(AccentUiKeys.tabGeometry, uiDefaults)
             return
         }
         if (tabMode == GlowTabMode.OFF && variant != null) {
@@ -640,10 +637,10 @@ object AccentApplicator {
             } else {
                 AyuIslandsState.DEFAULT_TAB_UNDERLINE_HEIGHT
             }
-        uiDefaultsOwner.put(KEY_TAB_UNDERLINE_HEIGHT, Integer.valueOf(height), uiDefaults)
+        uiDefaultsOwner.put(AccentUiKeys.TAB_UNDERLINE_HEIGHT, Integer.valueOf(height), uiDefaults)
 
-        val arc = UIManager.getInt("Island.arc").let { if (it > 0) it else DEFAULT_UNDERLINE_ARC }
-        uiDefaultsOwner.put(KEY_TAB_UNDERLINE_ARC, Integer.valueOf(arc), uiDefaults)
+        val arc = resolveTabUnderlineArc(UIManager.getInt(AccentUiKeys.ISLAND_ARC))
+        uiDefaultsOwner.put(AccentUiKeys.TAB_UNDERLINE_ARC, Integer.valueOf(arc), uiDefaults)
 
         log.info("Tab underline: height=${height}px, arc=${arc}px")
     }
@@ -1013,15 +1010,15 @@ private fun canForceOverride(
 internal fun resolveUnderlineHeight(
     state: AyuIslandsState,
     tabMode: GlowTabMode,
-): Int {
-    if (tabMode == GlowTabMode.OFF) return state.tabUnderlineHeight
-
-    if (state.tabUnderlineGlowSync && state.glowEnabled) {
-        val style = GlowStyle.fromName(state.glowStyle ?: GlowStyle.SOFT.name)
-        return state.getWidthForStyle(style)
+): Int =
+    resolveTabUnderlineHeight(tabMode, state.tabUnderlineHeight, state.tabUnderlineGlowSync) {
+        if (state.glowEnabled) {
+            val style = GlowStyle.fromName(state.glowStyle ?: GlowStyle.SOFT.name)
+            state.getWidthForStyle(style)
+        } else {
+            null
+        }
     }
-    return state.tabUnderlineHeight
-}
 
 /**
  * Publish [AccentChangedTopic.TOPIC] once per usable open project AFTER

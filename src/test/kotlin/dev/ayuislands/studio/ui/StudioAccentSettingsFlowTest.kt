@@ -139,6 +139,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioAccentUiOperation
+import dev.ayuislands.studio.session.StudioAccentUiSelection
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
@@ -4456,7 +4457,7 @@ internal object StudioAccentSettingsScenarios {
                         if (owner != EffectOwner.ACCENT) return@withContext null
                         val prepared =
                             StudioAccentUiOperation.capture(
-                                observeInput = { accentInput(candidate, target) },
+                                selection = StudioAccentUiSelection(accentInput(candidate, target)),
                                 observeProcess = { observeProcess().getOrThrow() },
                                 transactionId = candidate.header.transactionId,
                                 nativeDispatcher = edt,

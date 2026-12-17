@@ -298,6 +298,9 @@ internal object AccentUiKeys {
         listOf("Button.default.focusedBorderColor", "Button.default.startBorderColor", "Button.default.endBorderColor")
     const val TAB_UNDERLINE = "EditorTabs.underlinedBorderColor"
     const val TAB_BACKGROUND = "EditorTabs.underlinedTabBackground"
+    const val TAB_UNDERLINE_HEIGHT = "EditorTabs.underlineHeight"
+    const val TAB_UNDERLINE_ARC = "EditorTabs.underlineArc"
+    const val ISLAND_ARC = "Island.arc"
     val colors =
         buildSet {
             addAll(accent)
@@ -305,9 +308,22 @@ internal object AccentUiKeys {
             addAll(borders)
             add(TAB_BACKGROUND)
         }
+    val tabGeometry = setOf(TAB_UNDERLINE_HEIGHT, TAB_UNDERLINE_ARC)
+    val managed = colors + tabGeometry
     const val TAB_ALPHA = 50
     const val DARK_FOREGROUND_RGBA = 0xFF1F2430.toInt()
 }
+
+internal fun resolveTabUnderlineHeight(
+    mode: GlowTabMode,
+    manualHeight: Int,
+    syncGlowWidth: Boolean,
+    activeGlowWidth: () -> Int?,
+): Int = if (mode != GlowTabMode.OFF && syncGlowWidth) activeGlowWidth() ?: manualHeight else manualHeight
+
+internal fun resolveTabUnderlineArc(islandArc: Int): Int = islandArc.takeIf { it > 0 } ?: DEFAULT_TAB_UNDERLINE_ARC
+
+private const val DEFAULT_TAB_UNDERLINE_ARC = 8
 
 internal data class AccentUiPolicy(
     val overrideNative: Boolean,

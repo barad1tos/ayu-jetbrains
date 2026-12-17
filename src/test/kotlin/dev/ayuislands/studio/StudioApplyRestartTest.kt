@@ -80,6 +80,7 @@ import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentUiOperation
+import dev.ayuislands.studio.session.StudioAccentUiSelection
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDraftPolicy
@@ -492,15 +493,16 @@ class StudioApplyRestartTest {
                     val operation =
                         requireNotNull(
                             StudioAccentUiOperation.capture(
-                                observeInput = {
-                                    AccentUiInput(
-                                        Color.decode(restartAccent.value),
-                                        null,
-                                        mode,
-                                        Color.WHITE.rgb,
-                                        policy,
-                                    )
-                                },
+                                selection =
+                                    StudioAccentUiSelection(
+                                        AccentUiInput(
+                                            Color.decode(restartAccent.value),
+                                            null,
+                                            mode,
+                                            Color.WHITE.rgb,
+                                            policy,
+                                        ),
+                                    ),
                                 observeProcess = { process },
                                 transactionId = transaction.toString(),
                                 nativeDispatcher = accentEdt,

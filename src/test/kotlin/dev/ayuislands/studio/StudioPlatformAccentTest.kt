@@ -24,6 +24,7 @@ import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectObservation
+import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
@@ -45,6 +46,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.verify
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import java.awt.Color
@@ -316,6 +318,24 @@ class StudioPlatformAccentTest {
             } finally {
                 UIManager.put("material.accent", previous)
             }
+        }
+
+    @Test
+    fun `geometry-only observation does not resolve an unrelated system accent`() =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val document = initial.copy(shared = initial.shared.copy(systemAccentPolicy = SystemAccentPolicy.FORCE_ON))
+            val route = StudioEffectRoute(owners = StudioList(listOf(EffectOwner.ACCENT)), accentGeometryOnly = true)
+            val geometry = plan(document).copy(route = route)
+            mockkObject(SystemAccentProvider)
+            every { SystemAccentProvider.resolve() } returns "#73D0FF"
+
+            val licensed = accent.observe(geometry)
+            assertNull(licensed.palette)
+            assertEquals(4, licensed.underlineHeight)
+            entitlement = LicenseEntitlement.UNLICENSED
+            assertNull(accent.observe(geometry).underlineHeight)
+            verify(exactly = 0) { SystemAccentProvider.resolve() }
         }
 
     @Test
