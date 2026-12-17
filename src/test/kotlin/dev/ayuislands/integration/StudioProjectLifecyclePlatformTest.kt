@@ -49,6 +49,7 @@ import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.ApplyContext
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.AuthorityStatus
@@ -105,11 +106,14 @@ import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -157,6 +161,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         val observationFailure = AtomicReference<CompletableDeferred<Unit>?>(null)
         val nextEntitlementRead = AtomicReference<CompletableDeferred<Unit>?>(null)
         val rejectNextApply = AtomicBoolean(false)
+        val nextFocusRelease = AtomicReference<(suspend () -> Unit)?>(null)
 
         fun observeEntitlement(): LicenseEntitlement {
             observationFailure.getAndSet(null)?.let {
@@ -599,6 +604,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     verifyClosingPeerKeepsGlobal(platform, ready, io, peer, peerLifetime)
                     verifyThemeNotification(platform, ready, peer)
                     verifyDeferredAppearance(ready, io)
+                    verifyQueuedLanguageRefresh(platform, peer)
                 } finally {
                     try {
                         platform.close()
@@ -733,7 +739,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
     private suspend fun verifyDeferredAppearance(
         ready: StudioApplicationState.Ready,
         io: CoroutineDispatcher,
-    ) {
+    ) = coroutineScope {
         val activeProject = AtomicReference<Project?>(null)
         val targets = StudioPlatformTargets(ioDispatcher = io, focusedProject = activeProject::get)
         val focus = StudioPlatformFocus(targets) { LicenseEntitlement.LICENSED }
@@ -760,6 +766,37 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             val actualAccent = UIManager.getColor("Button.default.startBackground")
             kotlin.test.assertEquals(expected = expectedAccent, actual = actualAccent)
         }
+
+        activeProject.set(null)
+        assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.SYSTEM_APPEARANCE))
+        val refreshed = CompletableDeferred<Submission<ApplyExecution>>()
+        val watcher =
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                focus.watch(
+                    activate = {
+                        val submission = focus.activate(ready, StudioPlatformFocus.Activation.WINDOW_EVENT)
+                        refreshed.complete(submission)
+                    },
+                    refreshRotation = {},
+                    reapplyAppearance = {},
+                    syncAppearance = {},
+                )
+            }
+        try {
+            withContext(Dispatchers.EDT) {
+                activeProject.set(project)
+                focus.requestActivation(project, reapplyAppearance = true)
+            }
+            val resumed = withTimeout(5.seconds) { refreshed.await() }
+            val applied =
+                assertIs<Submission.Admitted<ApplyExecution>>(
+                    resumed,
+                    "A deferred System notification must not consume the requested accent refresh",
+                )
+            assertIs<ApplySettlement.Accepted>(applied.result.settlement)
+        } finally {
+            watcher.cancelAndJoin()
+        }
     }
 
     private fun focusApplication(
@@ -773,7 +810,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             observeEntitlement = peer::observeEntitlement,
             applyLeases =
                 StudioApplyLeases(
-                    acquire = {
+                    acquire = { plan ->
                         object : StudioApplyLease {
                             override suspend fun qualifies(): Boolean = !peer.rejectNextApply.getAndSet(false)
 
@@ -782,13 +819,46 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                             override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState =
                                 candidate.runtime
 
-                            override suspend fun release(accepted: StudioDocument?) = Unit
+                            override suspend fun release(accepted: StudioDocument?) {
+                                if (plan.trigger == AcceptanceTrigger.FOCUS_HANDOFF && accepted != null) {
+                                    peer.nextFocusRelease.getAndSet(null)?.invoke()
+                                }
+                            }
                         }
                     },
                     recover = { _, _ -> null },
                 ),
             rotationBindings = rotation,
         )
+
+    private suspend fun verifyQueuedLanguageRefresh(
+        platform: StudioPlatformApplication,
+        peer: PeerWindow,
+    ) {
+        val firstSettling = CompletableDeferred<Unit>()
+        val finishFirst = CompletableDeferred<Unit>()
+        val secondSettling = CompletableDeferred<Unit>()
+        try {
+            withContext(Dispatchers.EDT) {
+                peer.nextFocusRelease.set {
+                    firstSettling.complete(Unit)
+                    finishFirst.await()
+                }
+                platform.refreshLanguageAccent(project)
+            }
+            withTimeout(5.seconds) { firstSettling.await() }
+            withContext(Dispatchers.EDT) {
+                peer.nextFocusRelease.set { secondSettling.complete(Unit) }
+                platform.refreshLanguageAccent(project)
+            }
+            finishFirst.complete(Unit)
+            val refreshed = withTimeoutOrNull(5.seconds) { secondSettling.await() }
+            assertNotNull("A newer language refresh must survive the previous Apply settlement", refreshed)
+        } finally {
+            finishFirst.complete(Unit)
+            peer.nextFocusRelease.set(null)
+        }
+    }
 
     private suspend fun verifyActiveProjectAdmission(
         platform: StudioPlatformApplication,

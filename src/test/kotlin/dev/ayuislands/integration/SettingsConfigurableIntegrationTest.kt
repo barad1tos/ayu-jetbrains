@@ -13,6 +13,11 @@ import dev.ayuislands.accent.AccentApplicator
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ProjectLanguageDetectionListener
+import dev.ayuislands.accent.ProjectLanguageDetector
+import dev.ayuislands.accent.ProjectLanguageVerdict
+import dev.ayuislands.accent.ResolvedAccent
+import dev.ayuislands.accent.ScanOutcome
 import dev.ayuislands.accent.color.ProjectIconAccentExtractor
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.accent.resolveActiveProject
@@ -60,6 +65,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.imageio.ImageIO
 import javax.swing.JButton
 import javax.swing.JCheckBox
@@ -187,6 +193,75 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
             assertEquals(expected.value, imported.mappings.projectAccents[projectKey])
             assertEquals(project.name, imported.mappings.projectDisplayNames[projectKey])
             assertFalse(Files.exists(options.resolve("ayuIslandsAccentMappings.xml")))
+        }
+    }
+
+    fun testStudioStartupRefreshesAccentAfterLanguageScan() {
+        val licensed = AtomicBoolean(false)
+        val verdict = AtomicReference<ProjectLanguageVerdict>(ProjectLanguageVerdict.Empty)
+        withStudioService(readLicense = { if (licensed.get()) true else null }) { studio, configDir ->
+            val options = Files.createDirectory(configDir.resolve("options"))
+            Files.writeString(
+                options.resolve("ayuIslands.xml"),
+                """
+                <application><component name="AyuIslandsSettings">
+                    <option name="freeOnboardingShown" value="true" />
+                    <option name="premiumOnboardingShown" value="true" />
+                </component></application>
+                """.trimIndent(),
+            )
+            val mappingsFile = options.resolve("ayuIslandsAccentMappings.xml")
+            val projectKey = requireNotNull(AccentResolver.projectKey(project))
+            val original =
+                """
+                <application><component name="AyuIslandsAccentMappings">
+                    <option name="languageAccents"><map>
+                        <entry key="kotlin" value="#5CCFE6" />
+                    </map></option>
+                    <option name="projectFallbackAccents"><map>
+                        <entry key="$projectKey" value="#F07178" />
+                    </map></option>
+                </component></application>
+                """.trimIndent()
+            Files.writeString(mappingsFile, original)
+            mockkObject(ProjectLanguageDetector) {
+                every { ProjectLanguageDetector.verdict(project, any()) } answers { verdict.get() }
+                every { ProjectLanguageDetector.cachedVerdict(any()) } answers { verdict.get() }
+                withLicensedProject(studio, licensed) {
+                    val accepted = requireNotNull(studio.platform.studio.confirmedDocument())
+                    val imported = requireNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
+                    assertEquals("#5CCFE6", imported.mappings.languageAccents["kotlin"])
+                    assertEquals("#F07178", imported.mappings.projectFallbackAccents[projectKey])
+                    PlatformTestUtil.waitWithEventsDispatching(
+                        "Studio must publish the opening accent before the scan",
+                        { studio.quickSwitcherAccent() != null },
+                        SETTINGS_TIMEOUT_SECONDS,
+                    )
+                    val scans = project.messageBus.syncPublisher(ProjectLanguageDetectionListener.TOPIC)
+                    verdict.set(ProjectLanguageVerdict.Detected("kotlin", mapOf("kotlin" to 10L)))
+                    scans.scanCompleted(ScanOutcome.Detected("kotlin"))
+                    val kotlinAccent = ResolvedAccent(AccentResolver.Source.LANGUAGE_OVERRIDE, "#5CCFE6")
+                    PlatformTestUtil.waitWithEventsDispatching(
+                        "The settled scan must publish the imported Kotlin accent in Studio",
+                        { studio.quickSwitcherAccent() == kotlinAccent },
+                        SETTINGS_TIMEOUT_SECONDS,
+                    )
+
+                    verdict.set(ProjectLanguageVerdict.NoWinner(mapOf("kotlin" to 5L, "java" to 5L)))
+                    scans.scanCompleted(ScanOutcome.Polyglot)
+                    val fallback = ResolvedAccent(AccentResolver.Source.PROJECT_FALLBACK, "#F07178")
+                    PlatformTestUtil.waitWithEventsDispatching(
+                        "The polyglot scan must publish the imported project fallback in Studio",
+                        { studio.quickSwitcherAccent()?.hex == fallback.hex },
+                        SETTINGS_TIMEOUT_SECONDS,
+                    )
+                    assertEquals(fallback, studio.quickSwitcherAccent())
+                    val after = requireNotNull(studio.platform.studio.confirmedDocument())
+                    assertEquals(accepted.currents, after.currents)
+                    assertEquals(accepted.shared.mappings, after.shared.mappings)
+                }
+            }
+            assertEquals(original, Files.readString(mappingsFile))
         }
     }
 

@@ -10,6 +10,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.IdeFrame
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.AyuLaf
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplicationState
@@ -57,10 +58,15 @@ internal class StudioPlatformFocus(
         val accepted: RotationReadbackContext? = null,
     )
 
+    private class AppearanceRefresh(
+        val syncAppearance: Boolean,
+        val reapplyAccepted: Boolean,
+    )
+
     private val serviceGeneration = nextGeneration.incrementAndGet()
     private val state = AtomicReference<Focus?>(null)
     private val pendingActivations = AtomicReference<Channel<Unit>?>(null)
-    private val awaitingAppearance = AtomicReference<Activation?>()
+    private val awaitingAppearance = AtomicReference<AppearanceRefresh?>()
 
     fun readContext(): RotationReadbackContext? = state.get()?.observed
 
@@ -145,8 +151,19 @@ internal class StudioPlatformFocus(
     ) {
         val activations = pendingActivations.get() ?: return
         recordActivation(project)
-        if (reapplyAppearance) awaitingAppearance.compareAndSet(null, Activation.REAPPLY_APPEARANCE)
+        if (reapplyAppearance) {
+            // A completed Apply may clear only the request it processed.
+            awaitingAppearance.updateAndGet { pending ->
+                AppearanceRefresh(syncAppearance = pending?.syncAppearance == true, reapplyAccepted = true)
+            }
+        }
         activations.trySend(Unit)
+    }
+
+    @RequiresEdt
+    fun refreshLanguageAccent(project: Project) {
+        if (project.isDisposed || !targets.isFocused(project) || AyuVariant.detect() == null) return
+        requestActivation(project, reapplyAppearance = true)
     }
 
     suspend fun watch(
@@ -214,11 +231,16 @@ internal class StudioPlatformFocus(
         reapply: Boolean = shouldReapply(activation),
         observedTheme: String? = null,
     ): Submission<ApplyExecution> {
-        if (activation == Activation.SYSTEM_APPEARANCE) awaitingAppearance.set(activation)
-        val refresh = awaitingAppearance.get()
+        val refresh = captureAppearanceRefresh(activation)
         val pending = observeActivation(activation, reapply)
         if (pending == null) {
-            if (reapply) awaitingAppearance.compareAndSet(null, activation)
+            if (reapply) {
+                val systemNotification = activation == Activation.SYSTEM_APPEARANCE
+                awaitingAppearance.compareAndSet(
+                    null,
+                    AppearanceRefresh(syncAppearance = systemNotification, reapplyAccepted = !systemNotification),
+                )
+            }
             return Submission.NoChanges
         }
         val target =
@@ -255,19 +277,28 @@ internal class StudioPlatformFocus(
                     }
                 }
             }
-        val syncAppearance = refresh == Activation.SYSTEM_APPEARANCE
+        val syncAppearance = refresh?.syncAppearance == true
         val nativeChoice =
             observedTheme?.takeIf { name ->
                 withContext(Dispatchers.EDT) { AyuLaf.currentThemeName() == name }
             }
         val projection =
             StudioFocusProjection(
-                reapplyAccepted = reapply && !syncAppearance,
+                reapplyAccepted = reapply && (!syncAppearance || refresh.reapplyAccepted),
                 syncAppearance = syncAppearance,
                 observedTheme = nativeChoice,
             )
         return ready.coordinator.submitFocus(previous, incoming, UUID.randomUUID(), projection, readback)
     }
+
+    private fun captureAppearanceRefresh(activation: Activation): AppearanceRefresh? =
+        if (activation == Activation.SYSTEM_APPEARANCE) {
+            awaitingAppearance.updateAndGet { pending ->
+                AppearanceRefresh(syncAppearance = true, reapplyAccepted = pending?.reapplyAccepted == true)
+            }
+        } else {
+            awaitingAppearance.get()
+        }
 
     private suspend fun observeActivation(
         activation: Activation,
