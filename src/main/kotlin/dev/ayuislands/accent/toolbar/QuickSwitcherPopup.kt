@@ -72,9 +72,27 @@ internal object QuickSwitcherPopup {
     ) {
         val context = AccentContext.detectQuickSwitcher() ?: return
         val focusedProject = AccentApplicator.resolveFocusedProject()
+        val opening = PopupContext(context, LicenseChecker.isLicensedOrGrace(), focusedProject)
+        showPopup(anchor, chip, profiles, opening)
+    }
 
-        val isLicensed = LicenseChecker.isLicensedOrGrace()
-        val controls = buildAccentControls(anchor, focusedProject, context, profiles, isLicensed)
+    fun showStudio(
+        anchor: JComponent,
+        context: AccentContext,
+        profiles: QuickSwitcherProfilesSection,
+        licensed: Boolean,
+    ) {
+        val opening = PopupContext(context, licensed)
+        showPopup(anchor, anchor as? QuickSwitcherChipComponent, profiles, opening)
+    }
+
+    private fun showPopup(
+        anchor: JComponent,
+        chip: QuickSwitcherChipComponent?,
+        profiles: QuickSwitcherProfilesSection?,
+        opening: PopupContext,
+    ) {
+        val controls = buildAccentControls(anchor, opening.legacyProject, opening.accent, profiles, opening.licensed)
         val variantCard = controls.variant?.let { SectionCard("Variant").apply { setContent(it.component) } }
         val accentCard =
             SectionCard("Accent").apply {
@@ -86,7 +104,7 @@ internal object QuickSwitcherPopup {
                 setContent(controls.actions)
             }
         val premiumCard =
-            if (isLicensed) {
+            if (opening.licensed) {
                 null
             } else {
                 SectionCard("Premium").apply {
@@ -150,6 +168,12 @@ internal object QuickSwitcherPopup {
         popup.showUnderneathOf(anchor)
     }
 
+    private data class PopupContext(
+        val accent: AccentContext,
+        val licensed: Boolean,
+        val legacyProject: Project? = null,
+    )
+
     private fun buildAccentControls(
         anchor: JComponent,
         focusedProject: Project?,
@@ -191,13 +215,11 @@ internal object QuickSwitcherPopup {
                     },
                 capturedAccent =
                     profiles?.let { section ->
+                        val currentContext = { context.takeIf(section::canReadAccent) }
                         QuickSwitcherAccentAccess(
+                            currentContext = currentContext,
                             read = {
-                                if (section.canReadAccent(context)) {
-                                    AccentHex.of(confirmedAccent(section, context)?.winner?.hex)
-                                } else {
-                                    null
-                                }
+                                currentContext()?.let { AccentHex.of(confirmedAccent(section, it)?.winner?.hex) }
                             },
                             write = { section.chooseAccent(context, it) },
                         )

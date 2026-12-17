@@ -2,6 +2,8 @@ package dev.ayuislands.accent.toolbar
 
 import com.intellij.ide.ui.LafManager
 import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.ide.CopyPasteManager
@@ -31,6 +33,7 @@ import dev.ayuislands.accent.toolbar.popup.PopupSwatch
 import dev.ayuislands.accent.toolbar.popup.SegmentedControl
 import dev.ayuislands.accent.toolbar.popup.ToggleTile
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.rotation.ContrastAwareColorGenerator
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.catalogTestDocument
@@ -60,6 +63,7 @@ import dev.ayuislands.studio.session.Submission
 import io.mockk.CapturingSlot
 import io.mockk.Runs
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -216,7 +220,9 @@ class QuickSwitcherPopupTest {
 
     @Test
     fun `the Free popup offers saved profiles in catalog order without activating them when browsing`() {
+        val context = AccentContext.Ayu(AyuVariant.MIRAGE)
         stubPopupBodyDependencies()
+        every { AccentContext.detectQuickSwitcher() } returns null
         mockkStatic(CopyPasteManager::class)
         val clipboard = mockk<CopyPasteManager>(relaxed = true)
         every { CopyPasteManager.getInstance() } returns clipboard
@@ -245,8 +251,11 @@ class QuickSwitcherPopupTest {
             }
 
         SwingUtilities.invokeAndWait {
-            val section = QuickSwitcherProfilesSection(profiles, scope) { error("Nothing selected for review") }
-            QuickSwitcherPopup.show(JLabel(), profiles = section)
+            val section =
+                QuickSwitcherProfilesSection(profiles, scope, currentContext = { context }) {
+                    error("Nothing selected for review")
+                }
+            QuickSwitcherPopup.showStudio(JLabel(), context, section, licensed = false)
             val content = contentSlot.captured
             val picker = assertIs<JComboBox<ProfileDefinition>>(content.descendants().single { it is JComboBox<*> })
             assertEquals(document.catalog.toList(), List(picker.itemCount, picker::getItemAt))
@@ -260,9 +269,14 @@ class QuickSwitcherPopupTest {
             assertTrue("Glow" !in content.visibleTexts())
             assertEquals(listOf("CopyHexAction"), content.actionTypes())
             val copy = content.descendants().filterIsInstance<IconPillButton>().single()
-            assertIs<CopyHexAction>(copy.action).actionPerformed(mockk(relaxed = true))
+            val event = mockk<AnActionEvent>(relaxed = true)
+            every { event.presentation } returns Presentation()
+            val copyHex = assertIs<CopyHexAction>(copy.action)
+            copyHex.update(event)
+            assertTrue(event.presentation.isEnabledAndVisible)
+            copyHex.actionPerformed(event)
             readbackAvailable = false
-            assertIs<CopyHexAction>(copy.action).actionPerformed(mockk(relaxed = true))
+            copyHex.actionPerformed(event)
             verify(exactly = 1) {
                 (clipboard::setContents)(match { it.getTransferData(DataFlavor.stringFlavor) == accent.winner.hex })
             }
@@ -291,8 +305,15 @@ class QuickSwitcherPopupTest {
 
     @Test
     fun `the Studio popup swatch and premium controls submit scoped edits through Apply`() {
+        val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+        var currentContext: AccentContext? = context
         stubPopupBodyDependencies(licensed = true)
+        every { AccentContext.detectQuickSwitcher() } returns null
+        every { AccentContext.isQuickSwitcherActive() } returns false
         every { AccentApplicator.applyFromHexString(any()) } answers { AccentApplyOutcome.Rejected(firstArg()) }
+        val generatedAccent = "#5CCFE6"
+        mockkObject(ContrastAwareColorGenerator)
+        every { ContrastAwareColorGenerator.generate(AyuVariant.MIRAGE) } returns generatedAccent
         val content = slot<JComponent>()
         stubPopupBuilder(content)
         val document = catalogTestDocument()
@@ -313,9 +334,9 @@ class QuickSwitcherPopupTest {
                 document,
                 TargetObservation(StudioTarget.Global, 7, TargetPresence.ACTIVE),
                 coordinator,
-                readAccent = { accepted, target, context ->
+                readAccent = { accepted, target, observedContext ->
                     assertEquals(TargetObservation(StudioTarget.Global, 7, TargetPresence.ACTIVE), target)
-                    assertEquals(AccentContext.Ayu(AyuVariant.MIRAGE), context)
+                    assertEquals(context, observedContext)
                     val hex = StudioAccentEditing.sample(accepted.currents.global.appearance, AyuVariant.MIRAGE).value
                     val step =
                         AccentResolutionStep(AccentResolver.Source.GLOBAL, hex, StepOutcome.WON, "Accepted accent")
@@ -325,11 +346,12 @@ class QuickSwitcherPopupTest {
         val scope = CoroutineScope(edt)
         lateinit var swatch: PopupSwatch
         lateinit var glow: ToggleTile
+        lateinit var random: RandomAccentAction
         var initialGlow = false
         try {
             SwingUtilities.invokeAndWait {
-                val profiles = QuickSwitcherProfilesSection(popup, scope) {}
-                QuickSwitcherPopup.show(JLabel(), profiles = profiles)
+                val profiles = QuickSwitcherProfilesSection(popup, scope, currentContext = { currentContext }) {}
+                QuickSwitcherPopup.showStudio(JLabel(), context, profiles, licensed = true)
                 val current = StudioAccentEditing.sample(document.currents.global.appearance, AyuVariant.MIRAGE)
                 swatch =
                     content.captured
@@ -372,17 +394,45 @@ class QuickSwitcherPopupTest {
             }
             SwingUtilities.invokeAndWait {
                 assertEquals(!initialGlow, glow.toggleSwitch.isSelected)
-                val lighter =
+                val event = mockk<AnActionEvent>(relaxed = true)
+                every { event.presentation } returns Presentation()
+                val actions =
                     content.captured
                         .descendants()
                         .filterIsInstance<IconPillButton>()
-                        .single { it.action is LighterAccentAction }
-                assertIs<LighterAccentAction>(lighter.action).actionPerformed(mockk(relaxed = true))
+                        .map { it.action }
+                val darker = actions.filterIsInstance<DarkerAccentAction>().single()
+                darker.update(event)
+                assertTrue(event.presentation.isEnabledAndVisible, "Darker uses the Studio context")
+                val lighter = actions.filterIsInstance<LighterAccentAction>().single()
+                lighter.update(event)
+                assertTrue(event.presentation.isEnabledAndVisible, "Lighter uses the Studio context")
+                lighter.actionPerformed(event)
                 val updated =
                     request.captured.session.work.drafts
                         .single()
                         .appearance
                 assertEquals(AccentHsl.lighten(swatch.hex), StudioAccentEditing.sample(updated, AyuVariant.MIRAGE))
+                random = actions.filterIsInstance<RandomAccentAction>().single()
+                random.update(event)
+                assertTrue(event.presentation.isEnabledAndVisible, "Random uses the Studio context")
+            }
+            SwingUtilities.invokeAndWait {
+                random.actionPerformed(mockk(relaxed = true))
+                val randomized =
+                    request.captured.session.work.drafts
+                        .single()
+                        .appearance
+                assertEquals(generatedAccent, StudioAccentEditing.sample(randomized, AyuVariant.MIRAGE).value)
+            }
+            SwingUtilities.invokeAndWait {
+                currentContext = AccentContext.Ayu(AyuVariant.DARK)
+                random.actionPerformed(mockk(relaxed = true))
+                coVerify(exactly = 4) { coordinator.submit(any(), any()) }
+                verify(exactly = 1) { ContrastAwareColorGenerator.generate(AyuVariant.MIRAGE) }
+                verify(exactly = 0) { AccentContext.detectQuickSwitcher() }
+                verify(exactly = 0) { AccentContext.isQuickSwitcherActive() }
+                verify(exactly = 0) { AccentApplicator.resolveFocusedProject() }
                 verify(exactly = 0) { AccentApplicator.applyFromHexString(any()) }
             }
         } finally {
@@ -395,7 +445,7 @@ class QuickSwitcherPopupTest {
         val context = AccentContext.Ayu(AyuVariant.MIRAGE)
         val chain = polyglotFallbackChain()
         stubPopupBodyDependencies(context = context, chain = chain, licensed = true)
-        every { AccentContext.detect() } returns context
+        every { AccentContext.detect() } returns null
         val content = slot<JComponent>()
         stubPopupBuilder(content)
         val initial = catalogTestDocument()
@@ -418,7 +468,8 @@ class QuickSwitcherPopupTest {
         try {
             SwingUtilities.invokeAndWait {
                 fun showPin(): IconPillButton {
-                    QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(popup, scope) {})
+                    val profiles = QuickSwitcherProfilesSection(popup, scope, currentContext = { context }) {}
+                    QuickSwitcherPopup.showStudio(JLabel(), context, profiles, licensed = true)
                     assertEquals(
                         listOf(
                             "PinAccentAction",
@@ -445,6 +496,10 @@ class QuickSwitcherPopupTest {
                 val pill = showPin()
                 assertTrue(pill.isEnabled)
                 val action = assertIs<PinAccentAction>(pill.action)
+                val event = mockk<AnActionEvent>(relaxed = true)
+                every { event.presentation } returns Presentation()
+                action.update(event)
+                assertTrue(event.presentation.isEnabledAndVisible)
                 every { LicenseChecker.isLicensedOrGrace() } returns false
                 action.actionPerformed(mockk(relaxed = true))
                 assertFalse(request.isCaptured)

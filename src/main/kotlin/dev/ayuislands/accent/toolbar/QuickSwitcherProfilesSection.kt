@@ -41,6 +41,7 @@ internal class QuickSwitcherProfilesSection(
     private val session: StudioQuickSwitcherSession,
     private val scope: CoroutineScope,
     private val edt: CoroutineContext? = null,
+    private val currentContext: () -> AccentContext? = AccentContext::detectQuickSwitcher,
     openSettings: (StudioList<AcceptanceReview>) -> Unit,
 ) {
     private var closed = false
@@ -144,7 +145,7 @@ internal class QuickSwitcherProfilesSection(
 
     private fun hasCurrentTheme(context: AccentContext): Boolean {
         if (!commandsEnabled || closed) return false
-        if (AccentContext.detectQuickSwitcher() == context) return true
+        if (currentContext() == context) return true
         showStaleTheme()
         return false
     }

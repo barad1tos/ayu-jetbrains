@@ -24,7 +24,7 @@ class CopyHexAction internal constructor(
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(event: AnActionEvent) {
-        event.presentation.isEnabledAndVisible = AccentContext.isQuickSwitcherActive()
+        event.presentation.isEnabledAndVisible = capturedAccent.hasQuickSwitcherContext()
     }
 
     override fun actionPerformed(event: AnActionEvent) {

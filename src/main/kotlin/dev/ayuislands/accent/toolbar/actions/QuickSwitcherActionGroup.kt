@@ -1,6 +1,7 @@
 package dev.ayuislands.accent.toolbar.actions
 
 import com.intellij.openapi.actionSystem.DefaultActionGroup
+import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 
 /**
@@ -26,6 +27,7 @@ object QuickSwitcherActionGroup {
 }
 
 internal class QuickSwitcherAccentAccess(
+    val currentContext: () -> AccentContext?,
     val read: () -> AccentHex?,
     val write: (AccentHex) -> Unit,
 ) {
@@ -33,3 +35,6 @@ internal class QuickSwitcherAccentAccess(
         read()?.let { write(change(it)) }
     }
 }
+
+internal fun QuickSwitcherAccentAccess?.hasQuickSwitcherContext(): Boolean =
+    this != null || AccentContext.isQuickSwitcherActive()
