@@ -66,11 +66,27 @@ internal class StudioPlatformAccent(
     private val ioDispatcher: CoroutineDispatcher,
     private val observeEntitlement: () -> LicenseEntitlement,
 ) : StudioAccentObservations {
-    @Volatile
-    private var acceptedProjectAccent: AcceptedProjectAccent? = null
+    private val publishedAccent = AtomicReference<PublishedAccent?>()
 
-    fun closingAccent(project: Project): StudioAccentContinuation? =
-        acceptedProjectAccent?.takeIf { it.project.get() === project }?.accent
+    fun closingAccent(project: Project): StudioAccentContinuation? = publishedFor(project)?.continuation
+
+    fun toolbarAccent(
+        project: Project?,
+        context: AccentContext,
+    ): ResolvedAccent? = publishedFor(project)?.takeIf { it.context == context }?.accent
+
+    fun continuePublishedAccent(project: Project) {
+        publishedAccent.updateAndGet { published ->
+            if (published?.project?.get() === project) published.copy(project = null) else published
+        }
+    }
+
+    private fun publishedFor(project: Project?): PublishedAccent? {
+        val published = publishedAccent.get() ?: return null
+        val owner = published.project
+        val matches = if (project == null) owner == null else owner?.get() === project
+        return published.takeIf { matches }
+    }
 
     @RequiresEdt
     override suspend fun observe(plan: AcceptancePlan.Commit): StudioAccentObservation {
@@ -126,13 +142,19 @@ internal class StudioPlatformAccent(
         context: AccentContext?,
         selected: PaletteAccent?,
     ) {
-        val retained = selected?.continuation(context)
-        acceptedProjectAccent =
-            if (project == null || retained == null) {
+        val color = selected?.hex
+        publishedAccent.set(
+            if (color == null || context == null) {
                 null
             } else {
-                AcceptedProjectAccent(WeakReference(project.project), retained)
-            }
+                PublishedAccent(
+                    project?.project?.let(::WeakReference),
+                    context,
+                    ResolvedAccent(selected.winner.source, color.value),
+                    selected.continuation(context),
+                )
+            },
+        )
     }
 
     @RequiresEdt
@@ -335,9 +357,11 @@ internal class StudioPlatformAccent(
         }
     }
 
-    private data class AcceptedProjectAccent(
-        val project: WeakReference<Project>,
-        val accent: StudioAccentContinuation,
+    private data class PublishedAccent(
+        val project: WeakReference<Project>?,
+        val context: AccentContext,
+        val accent: ResolvedAccent,
+        val continuation: StudioAccentContinuation?,
     )
 
     private data class MappedAccent(

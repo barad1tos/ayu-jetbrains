@@ -17,6 +17,7 @@ import dev.ayuislands.AyuLaf
 import dev.ayuislands.AyuPlugin
 import dev.ayuislands.StartupLicenseHandler
 import dev.ayuislands.UpdateNotifier
+import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.SystemAppearanceProvider
 import dev.ayuislands.accent.rethrowIfCancelled
@@ -163,7 +164,7 @@ internal fun createStudioPlatformApplication(
             transactionId = { UUID.randomUUID().toString() },
             rotationBindings = rotationBindings?.withDefaultReadback(focus::readContext, focus::refreshRotationContext),
         )
-    val projectClose = StudioPlatformProjectClose(targets, focus, studio::confirmedDocument, accent::closingAccent)
+    val projectClose = StudioPlatformProjectClose(targets, focus, studio::confirmedDocument, accent)
     return StudioPlatformApplication(studio, targets, focus, projectClose, accent, observeAppearance)
 }
 
@@ -244,7 +245,7 @@ internal class StudioPlatformApplication(
         }
         val authority = state as? StudioApplicationState.Ready ?: return null
         val context = withContext(Dispatchers.EDT) { captureContext() }
-        val target = observeOpeningTarget(context.project) ?: return null
+        val target = targets.observeOpeningTarget(context.project) ?: return null
         val document = authority.document ?: return null
         if (StudioTargets.current(document, target.target) == null) return null
 
@@ -286,13 +287,20 @@ internal class StudioPlatformApplication(
         )
     }
 
-    /** Captures one opening project and prepares its accepted accent before showing the popup. */
-    suspend fun openQuickSwitcher(
-        captureProject: () -> Project? = targets::activeProject,
-    ): StudioQuickSwitcherSession? {
-        val project = withContext(Dispatchers.EDT) { captureProject() }
+    @get:RequiresEdt
+    val quickSwitcherProject: Project?
+        get() = targets.activeProject()
+
+    fun toolbarAccent(
+        project: Project?,
+        context: AccentContext,
+    ) = accent.toolbarAccent(project, context)
+
+    /** Prepares the opening project's accepted accent for readback on the EDT. */
+    suspend fun openQuickSwitcher(project: Project?): StudioQuickSwitcherSession? {
         val authority = studio.readyAuthority() ?: return null
-        val target = observeOpeningTarget(project) ?: return null
+        val target = targets.observeOpeningTarget(project) ?: return null
+        if (target.presence != TargetPresence.ACTIVE) return null
         val document = authority.document ?: return null
         if (StudioTargets.current(document, target.target) == null) return null
         val opened = project?.let { StudioPlatformTargets.OpenProject(it, target.target as StudioTarget.Project) }
@@ -308,13 +316,10 @@ internal class StudioPlatformApplication(
             { context ->
                 val sameRevision = authority.document?.header == accepted.header
                 val sameProject = project == null || targets.matchesLifetime(project, target.generation)
-                if (sameRevision && sameProject) readback(context) else null
+                if (sameRevision && sameProject && targets.isFocused(project)) readback(context) else null
             }
         }
     }
-
-    private suspend fun observeOpeningTarget(project: Project?): TargetObservation? =
-        if (project == null) targets.observe(StudioTarget.Global) else targets.observeProjectInstance(project)
 
     fun observeNativeEntitlement(
         project: Project?,
@@ -586,7 +591,7 @@ internal class StudioPlatformApplication(
     ): Submission<ApplyExecution> =
         studio.submitWhenReady { ready ->
             val target =
-                observeOpeningTarget(project)
+                targets.observeOpeningTarget(project)
                     ?: return@submitWhenReady Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
             ready.coordinator.submitFont(StudioFontCommand.Select(preset, target), UUID.randomUUID())
         }
@@ -620,7 +625,7 @@ internal class StudioPlatformApplication(
     ): Submission<ApplyExecution> =
         studio.submitWhenReady { ready ->
             val target =
-                observeOpeningTarget(project)
+                targets.observeOpeningTarget(project)
                     ?: return@submitWhenReady Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
             val operation = UUID.randomUUID()
             try {

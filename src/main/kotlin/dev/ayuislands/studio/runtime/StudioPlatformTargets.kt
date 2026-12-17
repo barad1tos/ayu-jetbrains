@@ -58,6 +58,9 @@ internal class StudioPlatformTargets(
     suspend fun observeFocusedProject(project: Project): TargetObservation? =
         observeProjectInstance(project)?.takeIf { it.presence == TargetPresence.ACTIVE }
 
+    suspend fun observeOpeningTarget(project: Project?): TargetObservation? =
+        if (project == null) observe(StudioTarget.Global) else observeProjectInstance(project)
+
     suspend fun observeProjectInstance(project: Project): TargetObservation? {
         val context = nativeContext ?: Dispatchers.EDT
         val opened = openProjectTargets().singleOrNull { it.project === project } ?: return null
