@@ -10,12 +10,14 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.IdeFrame
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.AyuLaf
-import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.ExternalAccentSource
 import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -24,6 +26,7 @@ import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioApplyCoordinator.FocusReadback
 import dev.ayuislands.studio.session.StudioFocusProjection
+import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -161,9 +164,19 @@ internal class StudioPlatformFocus(
     }
 
     @RequiresEdt
-    fun refreshLanguageAccent(project: Project) {
-        if (project.isDisposed || !targets.isFocused(project) || AyuVariant.detect() == null) return
-        requestActivation(project, reapplyAppearance = true)
+    fun refreshLanguageAccent(
+        project: Project,
+        document: StudioDocument?,
+    ) {
+        if (project.isDisposed || !targets.isFocused(project)) return
+        val context =
+            AccentContext.detect {
+                val shared = document?.shared ?: return@detect false
+                val plugins = StudioPluginsEditing.settings(shared.plugins)
+                plugins.isEnabled(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS) &&
+                    ExternalAccentSource.fromName(plugins.externalAccentSource) == ExternalAccentSource.AUTOMATIC
+            }
+        if (context != null) requestActivation(project, reapplyAppearance = true)
     }
 
     suspend fun watch(

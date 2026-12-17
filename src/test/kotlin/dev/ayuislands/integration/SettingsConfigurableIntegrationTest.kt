@@ -196,8 +196,12 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
         }
     }
 
-    fun testStudioStartupRefreshesAccentAfterLanguageScan() {
-        val licensed = AtomicBoolean(false)
+    fun testStudioStartupRefreshesAccentAfterLanguageScan() = verifyStudioScanRefresh(AyuVariant.MIRAGE)
+
+    fun testStudioStartupRefreshesAutomaticExternalAccentAfterLanguageScan() = verifyStudioScanRefresh(null)
+
+    private fun verifyStudioScanRefresh(variant: AyuVariant?) {
+        val licensed = AtomicBoolean(variant == null)
         val verdict = AtomicReference<ProjectLanguageVerdict>(ProjectLanguageVerdict.Empty)
         withStudioService(readLicense = { if (licensed.get()) true else null }) { studio, configDir ->
             val options = Files.createDirectory(configDir.resolve("options"))
@@ -207,6 +211,9 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                 <application><component name="AyuIslandsSettings">
                     <option name="freeOnboardingShown" value="true" />
                     <option name="premiumOnboardingShown" value="true" />
+                    <option name="externalThemeEnhancementsEnabled" value="true" />
+                    <option name="externalThemeQuickSwitcherEnabled" value="true" />
+                    <option name="externalThemeAccentSource" value="AUTOMATIC" />
                 </component></application>
                 """.trimIndent(),
             )
@@ -227,7 +234,7 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
             mockkObject(ProjectLanguageDetector) {
                 every { ProjectLanguageDetector.verdict(project, any()) } answers { verdict.get() }
                 every { ProjectLanguageDetector.cachedVerdict(any()) } answers { verdict.get() }
-                withLicensedProject(studio, licensed) {
+                withLicensedProject(studio, licensed, variant) {
                     val accepted = requireNotNull(studio.platform.studio.confirmedDocument())
                     val imported = requireNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global))
                     assertEquals("#5CCFE6", imported.mappings.languageAccents["kotlin"])
@@ -246,6 +253,13 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                         { studio.quickSwitcherAccent() == kotlinAccent },
                         SETTINGS_TIMEOUT_SECONDS,
                     )
+
+                    verdict.set(ProjectLanguageVerdict.Empty)
+                    scans.scanCompleted(ScanOutcome.Unavailable)
+                    PlatformTestUtil.callOnBgtSynchronously({
+                        runBlocking { studio.platform.projectActivated() }
+                    }, SETTINGS_TIMEOUT_SECONDS)
+                    assertEquals(kotlinAccent, studio.quickSwitcherAccent())
 
                     verdict.set(ProjectLanguageVerdict.NoWinner(mapOf("kotlin" to 5L, "java" to 5L)))
                     scans.scanCompleted(ScanOutcome.Polyglot)
@@ -268,6 +282,7 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
     private fun withLicensedProject(
         studio: StudioApplicationLifetime,
         licensed: AtomicBoolean,
+        variant: AyuVariant? = AyuVariant.MIRAGE,
         exercise: () -> Unit,
     ) {
         mockkStatic(::resolveActiveProject)
@@ -275,7 +290,7 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
             mockkObject(AccentApplicator, AyuVariant.Companion) {
                 every { resolveActiveProject() } returns project
                 every { AccentApplicator.resolveFocusedProject() } returns project
-                every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+                every { AyuVariant.detect() } returns variant
                 isolateLifecycleEditor(testRootDisposable)
                 val retryStartup = slot<() -> Unit>()
                 val scheduler = mockk<LicenseRecheckScheduler>(relaxUnitFun = true)
@@ -288,17 +303,19 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                 PlatformTestUtil.callOnBgtSynchronously({
                     runBlocking { StudioStartupActivity().execute(project) }
                 }, SETTINGS_TIMEOUT_SECONDS)
-                licensed.set(true)
-                retryStartup.captured()
-                PlatformTestUtil.waitWithEventsDispatching(
-                    "The scheduled startup retry must apply the licensed startup defaults",
-                    {
-                        val accepted = studio.platform.studio.confirmedDocument()
-                        val projected = accepted?.let { StudioLegacyProjection.project(it, StudioTarget.Global) }
-                        projected?.settings?.proDefaultsApplied == true
-                    },
-                    SETTINGS_TIMEOUT_SECONDS,
-                )
+                if (variant != null) {
+                    licensed.set(true)
+                    retryStartup.captured()
+                    PlatformTestUtil.waitWithEventsDispatching(
+                        "The scheduled startup retry must apply the licensed startup defaults",
+                        {
+                            val accepted = studio.platform.studio.confirmedDocument()
+                            val projected = accepted?.let { StudioLegacyProjection.project(it, StudioTarget.Global) }
+                            projected?.settings?.proDefaultsApplied == true
+                        },
+                        SETTINGS_TIMEOUT_SECONDS,
+                    )
+                }
                 assertTrue(
                     PlatformTestUtil.callOnBgtSynchronously(
                         { runBlocking { studio.platform.studio.publishedState() } },
