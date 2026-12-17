@@ -33,13 +33,15 @@ class RandomAccentAction internal constructor(
 
     override fun update(event: AnActionEvent) {
         event.presentation.isEnabledAndVisible =
-            AccentContext.isQuickSwitcherActive() &&
+            capturedAccent.hasQuickSwitcherContext() &&
             LicenseChecker.isLicensedOrGrace()
     }
 
     override fun actionPerformed(event: AnActionEvent) {
         if (!LicenseChecker.isLicensedOrGrace()) return
-        val context = AccentContext.detectQuickSwitcher() ?: return
+        val context =
+            if (capturedAccent == null) AccentContext.detectQuickSwitcher() else capturedAccent.currentContext()
+        if (context == null) return
         val hex =
             try {
                 when (context) {

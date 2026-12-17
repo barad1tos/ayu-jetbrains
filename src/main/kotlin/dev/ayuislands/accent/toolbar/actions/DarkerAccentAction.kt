@@ -31,7 +31,7 @@ class DarkerAccentAction internal constructor(
 
     override fun update(event: AnActionEvent) {
         event.presentation.isEnabledAndVisible =
-            AccentContext.isQuickSwitcherActive() &&
+            capturedAccent.hasQuickSwitcherContext() &&
             LicenseChecker.isLicensedOrGrace()
     }
 

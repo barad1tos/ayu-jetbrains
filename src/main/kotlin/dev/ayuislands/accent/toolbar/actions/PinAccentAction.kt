@@ -22,10 +22,8 @@ import dev.ayuislands.settings.mappings.ProjectAccentSwapService
  * into a Shared (`.idea/`) vs Personal (app-level) lane is planned — the
  * follow-up marker below keeps the integration point discoverable.
  *
- * Premium gate via Pattern J two-level predicate
- * (`AccentContext.detect() is AccentContext.Ayu && LicenseChecker.isLicensedOrGrace()`) on every
- * `update` tick — both the right-click context menu and the popup quick-action
- * row must go through this gate.
+ * The right-click menu requires an Ayu theme and a license. A Studio popup
+ * supplies its own Ayu context and revalidates it when the action runs.
  */
 class PinAccentAction internal constructor(
     private val submitPin: (() -> Unit)?,
@@ -36,18 +34,18 @@ class PinAccentAction internal constructor(
 
     override fun update(event: AnActionEvent) {
         event.presentation.isEnabledAndVisible =
-            AccentContext.detect() is AccentContext.Ayu &&
+            (submitPin != null || AccentContext.detect() is AccentContext.Ayu) &&
             LicenseChecker.isLicensedOrGrace()
     }
 
     override fun actionPerformed(event: AnActionEvent) {
         if (!LicenseChecker.isLicensedOrGrace()) return
-        val context = AccentContext.detect()
-        if (context !is AccentContext.Ayu) return
         if (submitPin != null) {
             submitPin.invoke()
             return
         }
+        val context = AccentContext.detect()
+        if (context !is AccentContext.Ayu) return
         val variant = context.ayuVariant
         val project = AccentApplicator.resolveFocusedProject() ?: return
         val hex =
