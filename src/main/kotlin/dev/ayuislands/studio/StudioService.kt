@@ -30,7 +30,10 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.runtime.StudioRotationBindings
+import dev.ayuislands.studio.session.ApplyExecution
+import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioPluginsEditing
+import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.ui.StudioAccentSection
@@ -38,7 +41,9 @@ import dev.ayuislands.studio.ui.StudioCommunityLink
 import dev.ayuislands.studio.ui.StudioNativeSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
@@ -107,9 +112,7 @@ internal class StudioApplicationLifetime(
         if (!anchor.isShowing) return
         val project = platform.quickSwitcherProject
         val context = quickSwitcherContext() ?: return
-        val currentContext = {
-            if (platform.quickSwitcherProject === project) quickSwitcherContext() else null
-        }
+        val currentContext = { quickSwitcherContext(project) }
         scope.launch(Dispatchers.EDT) {
             if (currentContext() != context) return@launch
             val session = platform.openQuickSwitcher(project) ?: return@launch
@@ -131,6 +134,47 @@ internal class StudioApplicationLifetime(
         val context = quickSwitcherContext() ?: return null
         return platform.toolbarAccent(platform.quickSwitcherProject, context)
     }
+
+    @RequiresEdt
+    fun pinQuickSwitcherAccent(onPublished: (ResolvedAccent) -> Unit = {}): Deferred<Submission<ApplyExecution>>? =
+        submitQuickSwitcherPin(StudioQuickSwitcherSession::pinProjectAccent, onPublished)
+
+    @RequiresEdt
+    fun toggleQuickSwitcherPin(onPublished: (ResolvedAccent) -> Unit = {}): Deferred<Submission<ApplyExecution>>? =
+        submitQuickSwitcherPin(StudioQuickSwitcherSession::toggleProjectPin, onPublished)
+
+    @RequiresEdt
+    private fun submitQuickSwitcherPin(
+        execute: suspend (StudioQuickSwitcherSession, AccentContext.Ayu, () -> Boolean) -> Submission<ApplyExecution>,
+        onPublished: (ResolvedAccent) -> Unit,
+    ): Deferred<Submission<ApplyExecution>>? {
+        val project = platform.quickSwitcherProject ?: return null
+        val theme = AyuVariant.currentThemeName()
+        val context = quickSwitcherContext() as? AccentContext.Ayu ?: return null
+        val qualifyCommand = {
+            AyuVariant.currentThemeName() == theme && observeEntitlement() == LicenseEntitlement.LICENSED
+        }
+        if (!qualifyCommand()) return null
+
+        return scope.async(Dispatchers.EDT) {
+            val session =
+                platform.openQuickSwitcher(project)
+                    ?: return@async Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            if (!qualifyCommand() || platform.quickSwitcherProject !== project) {
+                return@async Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
+            }
+            val result = execute(session, context, qualifyCommand)
+            val settlement = (result as? Submission.Admitted)?.result?.settlement
+            if (settlement is ApplySettlement.Accepted && quickSwitcherContext(project) == context) {
+                platform.toolbarAccent(project, context)?.let(onPublished)
+            }
+            result
+        }
+    }
+
+    @RequiresEdt
+    private fun quickSwitcherContext(project: Project?): AccentContext? =
+        if (platform.quickSwitcherProject === project) quickSwitcherContext() else null
 
     private fun quickSwitcherContext(): AccentContext? {
         val shared = platform.studio.confirmedDocument()?.shared ?: return null

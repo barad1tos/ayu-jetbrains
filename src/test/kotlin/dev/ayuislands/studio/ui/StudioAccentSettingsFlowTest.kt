@@ -3134,8 +3134,23 @@ internal object StudioAccentSettingsScenarios {
                     AccentResolutionChain(listOf(winner), winner, null)
                 }
 
+            val openedTheme = checkNotNull(fixture.themeHost.observe().theme)
+            val qualifyPin = { fixture.themeHost.observe().theme == openedTheme }
+            fixture.beforeObservation = { fixture.themeHost.switchTo(fixture.themeHost.dark) }
+            assertEquals(ApplySettlement.NotAccepted, popup.pinProjectAccent(context, qualifyPin).settlement())
+            assertEquals(before, fixture.stored())
+            assertEquals(fixture.themeHost.dark, fixture.themeHost.observe().theme)
+            fixture.beforeObservation = {}
+            fixture.themeHost.switchTo(openedTheme)
+
+            fixture.afterEffects = { fixture.themeHost.switchTo(fixture.themeHost.dark) }
+            assertEquals(ApplySettlement.NotAccepted, popup.pinProjectAccent(context, qualifyPin).settlement())
+            assertEquals(before, fixture.stored())
+            assertEquals(fixture.themeHost.dark, fixture.themeHost.observe().theme)
+            fixture.themeHost.switchTo(openedTheme)
+
             fixture.afterEffects = { error("Native pin failed") }
-            assertEquals(ApplySettlement.NotAccepted, popup.toggleProjectPin(context).settlement())
+            assertEquals(ApplySettlement.NotAccepted, popup.pinProjectAccent(context).settlement())
             assertEquals(before, fixture.stored())
             fixture.afterEffects = {}
 
@@ -3144,6 +3159,8 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(listOf("/work/z", "/work/a", key.value), mappings.keys(StudioPinKind.PROJECT).toList())
             assertEquals(chosen, mappings.projectAccent(key.value))
             assertEquals("Project", mappings.projectDisplayName(key.value))
+            assertEquals(Submission.NoChanges, popup.pinProjectAccent(context))
+            assertEquals(pinned, fixture.stored())
 
             fixture.afterEffects = { error("Native unpin failed") }
             assertEquals(ApplySettlement.NotAccepted, popup.toggleProjectPin(context).settlement())
