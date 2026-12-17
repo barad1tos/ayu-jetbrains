@@ -100,11 +100,12 @@ internal class StudioEditorSchemeOperation private constructor(
         index: Int,
     ) {
         val record = fields[index].record
-        val result = capture.writes[index].apply()
+        val write = capture.writes[index]
+        val result = write.apply()
         check(result != OverrideWriteResult.SKIPPED) {
             "The prepared ${group.domain.owner} editor cell changed: ${record.metadataKey}"
         }
-        check(Recovery.observe(capture.scheme, record) == record.written) {
+        check(write.isApplied(capture.scheme)) {
             "The ${group.domain.owner} editor write did not settle: ${record.metadataKey}"
         }
         settle(index, RestoreStatus.OWNED)
@@ -146,15 +147,19 @@ internal class StudioEditorSchemeOperation private constructor(
                 if (StudioReceiptPolicy.isTerminal(receipt)) continue
                 if (resolve(editor.observe()) !== target) return
                 val before = Recovery.observe(target, record)
+                val prepared = live?.writes?.get(index)
+                val status = prepared?.restore(target) ?: Recovery.restore(target, record)
                 settled[index] =
-                    when (Recovery.restore(target, record)) {
+                    when (status) {
                         Recovery.Status.RESTORED -> RestoreStatus.RESTORED
                         Recovery.Status.FOREIGN -> RestoreStatus.FOREIGN
                         Recovery.Status.OWNED -> error("The ${group.domain.owner} editor restore did not settle")
                     }
                 val after = Recovery.observe(target, record)
                 observed[record] = after
-                changed = changed || before != after
+                val restoredLiveAttributes =
+                    status == Recovery.Status.RESTORED && prepared?.changesLiveAttributes == true
+                changed = changed || before != after || restoredLiveAttributes
             }
             if (observed.isNotEmpty()) {
                 saveScheme(target, observed)
@@ -346,7 +351,7 @@ internal class StudioEditorSchemeOperation private constructor(
 
         private fun changedWrites(prepared: List<PreparedOverride>): List<PreparedOverride> =
             prepared.filter { candidate ->
-                candidate.recovery?.let { it.before != it.written } == true
+                candidate.recovery?.let { it.before != it.written || candidate.changesLiveAttributes } == true
             }
 
         private fun selectId(

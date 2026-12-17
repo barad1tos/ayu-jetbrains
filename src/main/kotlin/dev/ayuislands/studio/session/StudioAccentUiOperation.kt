@@ -261,7 +261,7 @@ internal class StudioAccentObservation(
     val palette: AccentUiInput?,
     val publish: () -> Unit = {},
     val underlineHeight: Int? = null,
-    val brackets: StudioBracketEffects? = null,
+    val editorAccentEffects: StudioEditorAccentEffects? = null,
     val isCurrent: () -> Boolean = { true },
 )
 
@@ -420,9 +420,8 @@ private suspend fun captureAccentEditor(
     editor: StudioEditorSchemes,
 ): List<StudioEditorSchemeOperation> {
     val input = observation.palette
-    val effects = observation.brackets
+    val effects = observation.editorAccentEffects
     val manualApply = plan.trigger == AcceptanceTrigger.USER_APPLY && plan.route.themeChoice == null
-    val rearm = effects?.rearmOnDisable == true && manualApply
     return StudioEditorSchemeOperation.captureRegistered(
         StudioEditorSchemeDomain.ACCENT,
         plan.document.header.transactionId,
@@ -430,7 +429,7 @@ private suspend fun captureAccentEditor(
         editor,
         RegisteredSchemePreparation(
             registered = { scheme ->
-                if (effects?.matchEnabled == true) emptyList() else restoreBracketMatch(scheme, rearm)
+                prepareEditorAccentElements(scheme, effects, accent = null, active = false, manualApply = manualApply)
             },
             active = { scheme ->
                 val palette =
@@ -439,7 +438,14 @@ private suspend fun captureAccentEditor(
                     } else {
                         prepareAccentEditorPalette(scheme, input)
                     }
-                palette + prepareBracketMatch(scheme, effects, input?.accent, rearm)
+                palette +
+                    prepareEditorAccentElements(
+                        scheme,
+                        effects,
+                        input?.accent,
+                        active = true,
+                        manualApply = manualApply,
+                    )
             },
         ),
     )

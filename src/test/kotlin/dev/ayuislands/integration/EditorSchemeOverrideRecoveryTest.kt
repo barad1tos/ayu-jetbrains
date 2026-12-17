@@ -7,6 +7,7 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.ex.ApplicationEx
 import com.intellij.openapi.components.SettingsCategory
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
+import com.intellij.openapi.editor.HighlighterColors
 import com.intellij.openapi.editor.colors.ColorKey
 import com.intellij.openapi.editor.colors.EditorColors
 import com.intellij.openapi.editor.colors.EditorColorsManager
@@ -23,6 +24,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
+import com.intellij.ui.ColorUtil
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentEditorPalette
 import dev.ayuislands.accent.AccentElementId
@@ -1296,6 +1298,7 @@ class EditorSchemeOverrideRecoveryTest {
                 for ((key, attributes) in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
                     scheme.setAttributes(key, attributes)
                 }
+                seedEditorAccentAttributes(scheme)
                 scheme.setAttributes(bracket, baseline)
             }
             withPlatformSchemeService {
@@ -1365,6 +1368,151 @@ class EditorSchemeOverrideRecoveryTest {
             }
         }
 
+    @Test
+    fun platformEditorAccentElementsRestoreTheirValuesAfterInterruptedApply(): Unit =
+        runBlocking {
+            val accent = AccentHex.unsafeOf("#FF55AD")
+            val requested = accent.toColor()
+            val keys = EditorAccentKeys()
+            val attributes =
+                TextAttributes(Color.CYAN, Color.BLUE, Color.GREEN, EffectType.LINE_UNDERSCORE, Font.ITALIC)
+            val baselineInlay = attributes.clone().apply { foregroundColor = ColorUtil.toAlpha(Color.CYAN, 112) }
+            val baseline = EditorAccentValues(baselineInlay, attributes, Color.RED, Color.WHITE, Color.YELLOW)
+            val expected =
+                EditorAccentValues(
+                    attributes.clone().apply { foregroundColor = ColorUtil.toAlpha(requested, 140) },
+                    attributes.clone().apply {
+                        foregroundColor = null
+                        backgroundColor = Color(0x4A2E43)
+                    },
+                    ColorUtil.toAlpha(requested, 0x1A),
+                    requested,
+                    requested,
+                )
+            val originalDefaults =
+                withContext(Dispatchers.EDT) {
+                    uiDefaultsOwner.restore(AccentUiKeys.managed)
+                    val defaults = AccentUiKeys.managed.associateWith { readRawUiDefault(UIManager.getDefaults(), it) }
+                    scheme.name = "Ayu Islands Mirage"
+                    for ((key, value) in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
+                        scheme.setAttributes(key, value)
+                    }
+                    scheme.setAttributes(
+                        HighlighterColors.TEXT,
+                        TextAttributes().apply { backgroundColor = Color(0x20252A) },
+                    )
+                    scheme.setAttributes(keys.inlay, baseline.inlay)
+                    scheme.setAttributes(keys.tag, baseline.tag)
+                    scheme.setColor(keys.caretRow, baseline.caretRow)
+                    scheme.setColor(keys.caret, baseline.caret)
+                    scheme.setColor(keys.lineNumber, baseline.lineNumber)
+                    defaults
+                }
+            try {
+                withPlatformSchemeService {
+                    Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                        verifyEditorAccentApply(io, keys, baseline, expected, accent)
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.EDT) {
+                    uiDefaultsOwner.restore(AccentUiKeys.managed)
+                    originalDefaults.forEach(UIManager::put)
+                }
+            }
+        }
+
+    private suspend fun verifyEditorAccentApply(
+        io: CoroutineDispatcher,
+        keys: EditorAccentKeys,
+        baseline: EditorAccentValues,
+        expected: EditorAccentValues,
+        accent: AccentHex,
+    ) {
+        withContext(io) {
+            StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio")))
+                .use { store -> seed(store, catalogTestDocument()) }
+        }
+        var interrupt = true
+        var entitlement = LicenseEntitlement.LICENSED
+        var applied: EditorAccentValues? = null
+        val application =
+            createStudioPlatformApplication(
+                storage = StudioPlatformStorage(io, configDirectory, editorSchemes(scheme, io).files),
+                observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                observeEntitlement = { entitlement },
+                applyLeases =
+                    testLeases {
+                        applied = withContext(Dispatchers.EDT) { keys.read(scheme) }
+                        if (interrupt) entitlement = LicenseEntitlement.UNLICENSED
+                    },
+            ).studio
+        try {
+            val ready = assertIs<StudioApplicationState.Ready>(application.start())
+            val edit: (DraftRecord) -> DraftRecord = { draft ->
+                val colored = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, accent)
+                val inlay = StudioElementEditing.select(colored, AccentElementId.INLAY_HINTS, enabled = true)
+                val caret = StudioElementEditing.select(inlay, AccentElementId.CARET_ROW, enabled = true)
+                StudioElementEditing.select(caret, AccentElementId.MATCHING_TAG, enabled = true)
+            }
+            val aborted = applyPlatformDraft(ready, edit)
+            val savedBaselineInlay = baseline.inlay.clone().apply { foregroundColor = Color.CYAN }
+            (aborted.failure as? ApplyFailure.Native)?.let { throw it.cause }
+            assertEquals(ApplyFailure.LeaseLost, aborted.failure)
+            assertEquals(expected, applied, "All three elements must be applied before settlement")
+            assertEquals(baseline, withContext(Dispatchers.EDT) { keys.read(scheme) })
+            assertEquals(baseline.copy(inlay = savedBaselineInlay), withContext(io) { keys.read(readSavedScheme()) })
+
+            interrupt = false
+            entitlement = LicenseEntitlement.LICENSED
+            assertIs<ApplySettlement.Accepted>(applyPlatformDraft(ready, edit).settlement)
+            val savedInlay = expected.inlay.clone().apply { foregroundColor = accent.toColor() }
+            val saved = expected.copy(inlay = savedInlay)
+            assertEquals(expected, withContext(Dispatchers.EDT) { keys.read(scheme) })
+            assertEquals(saved, withContext(io) { keys.read(readSavedScheme()) })
+
+            val disabled =
+                applyPlatformDraft(ready) {
+                    StudioElementEditing.select(it, AccentElementId.INLAY_HINTS, enabled = false)
+                }
+            assertIs<ApplySettlement.Accepted>(disabled.settlement)
+            assertEquals(expected.copy(inlay = baseline.inlay), withContext(Dispatchers.EDT) { keys.read(scheme) })
+            assertEquals(saved.copy(inlay = savedBaselineInlay), withContext(io) { keys.read(readSavedScheme()) })
+
+            withContext(Dispatchers.EDT) { scheme.setColor(keys.caret, Color.GREEN) }
+            assertIs<ApplySettlement.Accepted>(applyPlatformDraft(ready, edit).settlement)
+            assertEquals(expected.copy(caret = Color.GREEN), withContext(Dispatchers.EDT) { keys.read(scheme) })
+            assertEquals(saved.copy(caret = Color.GREEN), withContext(io) { keys.read(readSavedScheme()) })
+        } finally {
+            application.close()
+        }
+    }
+
+    private class EditorAccentKeys {
+        val inlay = TextAttributesKey.find("INLAY_TEXT_WITHOUT_BACKGROUND")
+        val tag = TextAttributesKey.find("MATCHED_TAG_NAME")
+        val caretRow = ColorKey.find("CARET_ROW_COLOR")
+        val caret = ColorKey.find("CARET_COLOR")
+        val lineNumber = ColorKey.find("LINE_NUMBER_ON_CARET_ROW_COLOR")
+
+        fun read(scheme: EditorColorsScheme): EditorAccentValues =
+            EditorAccentValues(
+                scheme.getAttributes(inlay).clone(),
+                scheme.getAttributes(tag).clone(),
+                scheme.getColor(caretRow),
+                scheme.getColor(caret),
+                scheme.getColor(lineNumber),
+            )
+    }
+
+    private data class EditorAccentValues(
+        val inlay: TextAttributes,
+        val tag: TextAttributes,
+        val caretRow: Color?,
+        val caret: Color?,
+        val lineNumber: Color?,
+    )
+
     private suspend fun verifyInactiveBracketRestoration(
         ready: StudioApplicationState.Ready,
         bracket: TextAttributesKey,
@@ -1376,6 +1524,7 @@ class EditorSchemeOverrideRecoveryTest {
             withContext(Dispatchers.EDT) {
                 InterruptedColorScheme(scheme.parentScheme).apply {
                     name = "Ayu Islands Dark"
+                    seedEditorAccentAttributes(this)
                     for ((key, attributes) in AccentEditorPalette.attributes(Color.ORANGE) { TextAttributes() }) {
                         setAttributes(key, attributes)
                     }
@@ -1404,6 +1553,13 @@ class EditorSchemeOverrideRecoveryTest {
             assertEquals(baseline, dark.getAttributes(bracket))
             assertEquals(foreign, mirage.getAttributes(bracket))
         }
+    }
+
+    private fun seedEditorAccentAttributes(target: EditorColorsScheme) {
+        val keys = EditorAccentKeys()
+        val attributes = TextAttributes().apply { foregroundColor = Color.CYAN }
+        target.setAttributes(keys.inlay, attributes)
+        target.setAttributes(keys.tag, attributes)
     }
 
     private suspend fun verifySyncedTabWidth(
