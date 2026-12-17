@@ -56,11 +56,13 @@ import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
+import dev.ayuislands.studio.model.StudioGlowEdit
 import dev.ayuislands.studio.model.StudioIntegrationSelection
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsEdit
@@ -95,6 +97,8 @@ import dev.ayuislands.studio.session.StudioEditorSchemeFiles
 import dev.ayuislands.studio.session.StudioEditorSchemeOperation
 import dev.ayuislands.studio.session.StudioEditorSchemeTargets
 import dev.ayuislands.studio.session.StudioEditorSchemes
+import dev.ayuislands.studio.session.StudioElementEditing
+import dev.ayuislands.studio.session.StudioGlowEditing
 import dev.ayuislands.studio.session.StudioIndentRainbowOwnership
 import dev.ayuislands.studio.session.StudioOwnerJournal
 import dev.ayuislands.studio.session.StudioOwnerWork
@@ -1164,11 +1168,19 @@ class EditorSchemeOverrideRecoveryTest {
             val accent = AccentHex.unsafeOf("#FF55AD")
             val editorKey = AccentEditorPalette.colorKeys.first()
             val swingKey = "Button.default.startBackground"
+            val underlineHeightKey = AccentUiKeys.TAB_UNDERLINE_HEIGHT
+            val underlineArcKey = AccentUiKeys.TAB_UNDERLINE_ARC
+            val islandArcKey = "Island.arc"
             val originalDefaults =
                 withContext(Dispatchers.EDT) {
+                    uiDefaultsOwner.restore(AccentUiKeys.managed)
                     val defaults = UIManager.getDefaults()
-                    val snapshot = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+                    val keys = AccentUiKeys.managed + islandArcKey
+                    val snapshot = keys.associateWith { readRawUiDefault(defaults, it) }
                     UIManager.put(swingKey, Color.BLUE)
+                    UIManager.put(underlineHeightKey, 4)
+                    UIManager.put(underlineArcKey, 3)
+                    UIManager.put(islandArcKey, 14)
                     scheme.setColor(editorKey, Color.CYAN)
                     for ((key, attributes) in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
                         scheme.setAttributes(key, attributes)
@@ -1184,7 +1196,7 @@ class EditorSchemeOverrideRecoveryTest {
                         }
                         var interrupt = true
                         var entitlement = LicenseEntitlement.LICENSED
-                        var nativeWrites: Pair<Int, Color?>? = null
+                        var nativeWrites: Triple<Int, Color?, Pair<Int, Int>>? = null
                         val application =
                             createStudioPlatformApplication(
                                 storage = StudioPlatformStorage(io, configDirectory, editorSchemes(scheme, io).files),
@@ -1194,18 +1206,30 @@ class EditorSchemeOverrideRecoveryTest {
                                     testLeases {
                                         nativeWrites =
                                             withContext(Dispatchers.EDT) {
-                                                UIManager.getColor(swingKey).rgb to scheme.getColor(editorKey)
+                                                val height = UIManager.getInt(underlineHeightKey)
+                                                val arc = UIManager.getInt(underlineArcKey)
+                                                Triple(
+                                                    UIManager.getColor(swingKey).rgb,
+                                                    scheme.getColor(editorKey),
+                                                    height to arc,
+                                                )
                                             }
                                         if (interrupt) entitlement = LicenseEntitlement.UNLICENSED
                                     },
                             ).studio
                         try {
                             val ready = assertIs<StudioApplicationState.Ready>(application.start())
-                            val aborted = applyPlatformAccentDraft(ready, accent)
+                            val editAccent: (DraftRecord) -> DraftRecord = { draft ->
+                                StudioElementEditing.setUnderlineHeight(
+                                    StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, accent),
+                                    9,
+                                )
+                            }
+                            val aborted = applyPlatformDraft(ready, editAccent)
                             assertIs<ApplySettlement.NotAccepted>(aborted.settlement)
                             assertEquals(ApplyFailure.LeaseLost, aborted.failure)
                             val requested = accent.toColor()
-                            assertEquals(requested.rgb to requested, nativeWrites)
+                            assertEquals(Triple(requested.rgb, requested, 9 to 14), nativeWrites)
                             val afterAbort = assertNotNull(ready.document)
                             assertEquals(original.currents, afterAbort.currents)
                             val session = afterAbort.sessions.single()
@@ -1214,12 +1238,14 @@ class EditorSchemeOverrideRecoveryTest {
                             withContext(Dispatchers.EDT) {
                                 assertEquals(Color.BLUE.rgb, UIManager.getColor(swingKey).rgb)
                                 assertEquals(Color.CYAN, scheme.getColor(editorKey))
+                                assertEquals(4, UIManager.getInt(underlineHeightKey))
+                                assertEquals(3, UIManager.getInt(underlineArcKey))
                             }
                             assertEquals(Color.CYAN, withContext(io) { readSavedScheme() }.getColor(editorKey))
 
                             interrupt = false
                             entitlement = LicenseEntitlement.LICENSED
-                            val accepted = applyPlatformAccentDraft(ready, accent)
+                            val accepted = applyPlatformDraft(ready, editAccent)
                             assertIs<ApplySettlement.Accepted>(accepted.settlement)
                             withContext(Dispatchers.EDT) {
                                 assertEquals(requested.rgb, UIManager.getColor(swingKey).rgb)
@@ -1228,6 +1254,16 @@ class EditorSchemeOverrideRecoveryTest {
                             assertEquals(requested, withContext(io) { readSavedScheme() }.getColor(editorKey))
                             val current = assertNotNull(ready.document).currents.global.appearance
                             assertEquals(accent, StudioAccentEditing.sample(current, AyuVariant.MIRAGE))
+                            assertEquals(9, StudioElementEditing.settings(current).underlineHeight)
+                            withContext(Dispatchers.EDT) {
+                                assertEquals(
+                                    9,
+                                    UIManager.getInt(underlineHeightKey),
+                                    "Apply must update the editor tab",
+                                )
+                                assertEquals(14, UIManager.getInt(underlineArcKey))
+                            }
+                            verifySyncedTabWidth(ready, swingKey)
                         } finally {
                             application.close()
                         }
@@ -1235,25 +1271,59 @@ class EditorSchemeOverrideRecoveryTest {
                 }
             } finally {
                 withContext(Dispatchers.EDT) {
-                    uiDefaultsOwner.restore(AccentUiKeys.colors)
+                    uiDefaultsOwner.restore(AccentUiKeys.managed)
                     originalDefaults.forEach(UIManager::put)
                 }
             }
         }
 
-    private suspend fun applyPlatformAccentDraft(
+    private suspend fun verifySyncedTabWidth(
         ready: StudioApplicationState.Ready,
-        accent: AccentHex,
+        accentKey: String,
+    ) {
+        val enabled =
+            applyPlatformDraft(ready) { draft ->
+                val synced = StudioElementEditing.syncGlowWidth(draft, enabled = true)
+                val glow = StudioGlowEditing.edit(synced, StudioGlowEdit.Enable(true))
+                StudioGlowEditing.edit(glow, StudioGlowEdit.Width(12))
+            }
+        assertIs<ApplySettlement.Accepted>(enabled.settlement)
+        val accentBefore = withContext(Dispatchers.EDT) { readRawUiDefault(UIManager.getDefaults(), accentKey) }
+        val heightKey = AccentUiKeys.TAB_UNDERLINE_HEIGHT
+        withContext(Dispatchers.EDT) { assertEquals(12, UIManager.getInt(heightKey)) }
+
+        val resized = applyPlatformDraft(ready) { StudioGlowEditing.edit(it, StudioGlowEdit.Width(16)) }
+        assertIs<ApplySettlement.Accepted>(resized.settlement)
+        withContext(Dispatchers.EDT) {
+            assertEquals(16, UIManager.getInt(heightKey))
+            assertSame(accentBefore, readRawUiDefault(UIManager.getDefaults(), accentKey))
+        }
+
+        val disabled = applyPlatformDraft(ready) { StudioGlowEditing.edit(it, StudioGlowEdit.Enable(false)) }
+        assertIs<ApplySettlement.Accepted>(disabled.settlement)
+        withContext(Dispatchers.EDT) { assertEquals(9, UIManager.getInt(heightKey)) }
+        val reenabled = applyPlatformDraft(ready) { StudioGlowEditing.edit(it, StudioGlowEdit.Enable(true)) }
+        assertIs<ApplySettlement.Accepted>(reenabled.settlement)
+        withContext(Dispatchers.EDT) { assertEquals(16, UIManager.getInt(heightKey)) }
+    }
+
+    private suspend fun applyPlatformDraft(
+        ready: StudioApplicationState.Ready,
+        edit: (DraftRecord) -> DraftRecord,
     ): ApplyExecution {
         val document = assertNotNull(ready.document)
         val target = StudioTarget.Global
         val id = DraftId("platform-accent")
         val retained = document.sessions.singleOrNull { it.target == target }
         val session = retained ?: assertNotNull(StudioSessionRecords.current(document, target, "settings", id))
-        val edited = StudioAccentEditing.choose(session.work.drafts.single(), AyuVariant.MIRAGE, accent)
-        val pending = session.copy(work = session.work.copy(drafts = StudioList(listOf(edited))))
+        val edited = edit(session.work.drafts.single())
+        val pending =
+            session.copy(
+                generation = session.generation + 1,
+                work = session.work.copy(drafts = StudioList(listOf(edited))),
+            )
         val submission = ready.coordinator.submit(ApplyRequest(pending, targetGeneration = 0), UUID.randomUUID())
-        return assertIs<Submission.Admitted<ApplyExecution>>(submission).result
+        return assertIs<Submission.Admitted<ApplyExecution>>(submission, submission.toString()).result
     }
 
     private suspend fun applyPlatformEditorDraft(

@@ -214,7 +214,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             val originalDefaults =
                 withContext(Dispatchers.EDT) {
                     val defaults = UIManager.getDefaults()
-                    AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+                    AccentUiKeys.managed.associateWith { readRawUiDefault(defaults, it) }
                 }
             val startupLoss = scenario == Scenario.STARTUP_LOSS
             val confirmed = if (startupLoss) LicenseEntitlement.UNLICENSED else LicenseEntitlement.LICENSED
@@ -323,7 +323,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
             } finally {
                 withContext(Dispatchers.EDT) {
                     Disposer.dispose(nativeLifetime)
-                    uiDefaultsOwner.restore(AccentUiKeys.colors)
+                    uiDefaultsOwner.restore(AccentUiKeys.managed)
                     originalDefaults.forEach(UIManager::put)
                 }
                 unmockkObject(AyuVariant.Companion)

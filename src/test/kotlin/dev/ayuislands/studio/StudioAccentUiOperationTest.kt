@@ -10,6 +10,7 @@ import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.StudioAccentUiOperation
+import dev.ayuislands.studio.session.StudioAccentUiSelection
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -138,11 +139,29 @@ class StudioAccentUiOperationTest {
             assertSame(expected = Color.PINK, actual = UIManager.get(FIRST))
         }
 
+    @Test
+    fun `rollback preserves a foreign write of the same underline height`() =
+        exercise { fixture ->
+            val heightKey = AccentUiKeys.TAB_UNDERLINE_HEIGHT
+            val arcKey = AccentUiKeys.TAB_UNDERLINE_ARC
+            UIManager.put(heightKey, 4)
+            UIManager.put(arcKey, 3)
+            val operation = fixture.capture(Color.CYAN, height = 9)
+            assertTrue(operation.applyUnchecked())
+            assertEquals(9, UIManager.getInt(heightKey))
+
+            UIManager.put(heightKey, Integer.valueOf("9"))
+            assertEquals(RestoreContinuation.COMPLETE, operation.restore(emptyList()))
+
+            assertEquals(9, UIManager.getInt(heightKey))
+            assertEquals(3, UIManager.getInt(arcKey))
+        }
+
     private fun exercise(action: suspend (Fixture) -> Unit) {
         runBlocking {
             withContext(edt) {
                 val defaults = UIManager.getDefaults()
-                val previous = AccentUiKeys.colors.associateWith { readRawUiDefault(defaults, it) }
+                val previous = AccentUiKeys.managed.associateWith { readRawUiDefault(defaults, it) }
                 val fixture = Fixture()
                 UIManager.put(FIRST, fixture.original)
                 UIManager.put(SECOND, fixture.original)
@@ -162,13 +181,15 @@ class StudioAccentUiOperationTest {
         suspend fun capture(
             color: Color,
             hasOverride: Boolean = true,
+            height: Int? = null,
         ): StudioAccentUiOperation {
             val mode = GlowTabMode.MINIMAL
             val policy =
                 accentUiPolicy(external = !hasOverride, overrideEnabled = false, chromeAllowed = false, tabMode = mode)
+            val input = AccentUiInput(color, null, mode, Color.WHITE.rgb, policy)
             return requireNotNull(
                 StudioAccentUiOperation.capture(
-                    observeInput = { AccentUiInput(color, null, mode, Color.WHITE.rgb, policy) },
+                    selection = StudioAccentUiSelection(input, underlineHeight = height),
                     observeProcess = {
                         val process = ProcessHandle.current()
                         StudioProcess(process.pid(), process.info().startInstant().orElse(null))

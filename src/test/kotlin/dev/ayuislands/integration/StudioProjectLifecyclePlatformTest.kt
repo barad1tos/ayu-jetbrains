@@ -364,7 +364,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         verifyToolbarProjectPins(studio, ready, key, license)
                     } finally {
                         lifetime.cancelAndJoin()
-                        withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.colors) }
+                        withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.managed) }
                     }
                 }
             } finally {
@@ -609,7 +609,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     try {
                         platform.close()
                     } finally {
-                        withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.colors) }
+                        withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.managed) }
                     }
                 }
                 platform.close()
@@ -705,7 +705,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             withContext(Dispatchers.EDT) {
                 val key = "Button.default.startBackground"
                 val expected = checkNotNull(UIManager.getColor(key))
-                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                uiDefaultsOwner.restore(AccentUiKeys.managed)
                 assertTrue("Native theme reload should remove the applied accent", expected != UIManager.getColor(key))
                 val manager = LafManager.getInstance()
                 peer.rejectNextApply.set(true)
@@ -746,7 +746,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         val expectedAccent =
             withContext(Dispatchers.EDT) {
                 val expected = checkNotNull(UIManager.getColor("Button.default.startBackground"))
-                uiDefaultsOwner.restore(AccentUiKeys.colors)
+                uiDefaultsOwner.restore(AccentUiKeys.managed)
                 expected
             }
         assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.REAPPLY_APPEARANCE))
