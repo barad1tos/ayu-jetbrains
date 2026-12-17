@@ -60,9 +60,19 @@ internal object EditorSchemeOverrides {
 
     internal class PreparedOverride(
         val recovery: Recovery.Record?,
+        private val liveAttributes: Recovery.LiveAttributes? = null,
         private val write: () -> OverrideWriteResult,
     ) {
+        val changesLiveAttributes: Boolean
+            get() = liveAttributes?.changesValue == true
+
         fun apply(): OverrideWriteResult = write()
+
+        fun isApplied(scheme: AbstractColorsScheme): Boolean =
+            Recovery.isApplied(scheme, checkNotNull(recovery), liveAttributes)
+
+        fun restore(scheme: AbstractColorsScheme): Recovery.Status =
+            Recovery.restore(scheme, checkNotNull(recovery), liveAttributes)
     }
 
     internal object Recovery {
@@ -76,6 +86,14 @@ internal object EditorSchemeOverrides {
             val before: Cell,
             val written: Cell,
         )
+
+        // The platform's attribute XML drops alpha. A live Apply can still compare and restore the exact attribute.
+        data class LiveAttributes(
+            val before: CheckpointEntry,
+            val written: CheckpointEntry,
+        ) {
+            val changesValue: Boolean get() = before.directValue != written.directValue
+        }
 
         enum class Status { RESTORED, OWNED, FOREIGN }
 
@@ -97,6 +115,18 @@ internal object EditorSchemeOverrides {
             record: Record,
         ): Cell = synchronized(lock) { observe(scheme, entry(record.metadataKey)) }
 
+        fun isApplied(
+            scheme: AbstractColorsScheme,
+            record: Record,
+            liveAttributes: LiveAttributes?,
+        ): Boolean =
+            synchronized(lock) {
+                val entry = entry(record.metadataKey)
+                val direct = read(scheme, entry, isBaseline = true)
+                observe(scheme, entry, direct) == record.written &&
+                    (liveAttributes == null || direct == liveAttributes.written.directValue)
+            }
+
         fun classify(
             record: Record,
             current: Cell,
@@ -113,21 +143,23 @@ internal object EditorSchemeOverrides {
         fun restore(
             scheme: AbstractColorsScheme,
             record: Record,
+            liveAttributes: LiveAttributes? = null,
         ): Status =
             synchronized(lock) {
                 val entry = entry(record.metadataKey)
                 val live = read(scheme, entry, isBaseline = true)
                 val current = observe(scheme, entry, live)
-                val status = classify(record, current)
+                val status = classify(record, current, live, liveAttributes)
                 if (status != Status.OWNED) return status
 
-                val baseline = OverrideMetadata.decode(record.before.metadata)
-                val applied = OverrideMetadata.decode(record.written.metadata)
+                val baseline = liveAttributes?.before?.overrideState ?: OverrideMetadata.decode(record.before.metadata)
+                val applied = liveAttributes?.written?.overrideState ?: OverrideMetadata.decode(record.written.metadata)
                 val owner = baseline?.owner ?: applied?.owner
                 val vcsBackground = entry is SchemeEntry.AttributesEntry && owner == EditorSchemeOwner.Vcs
                 val cached = states[scheme]?.get(entry)
                 if (!matchesRecordedOwner(cached, baseline, applied, record, vcsBackground)) return Status.FOREIGN
-                val original = OverrideCodec.decodeValue(record.before.directValue)
+                val original =
+                    liveAttributes?.before?.directValue ?: OverrideCodec.decodeValue(record.before.directValue)
                 val restoreValue =
                     if (vcsBackground) {
                         restoreVcsValue(original, record, cached, live) { read(scheme, entry) }
@@ -138,12 +170,13 @@ internal object EditorSchemeOverrides {
                 val restoredOwner = restoreOwnerState(baseline, cached, live, restoreValue)
                 val desired = CheckpointEntry(restoreValue, restoredOwner, record.before.metadata)
                 scheme.setSaveNeeded(true)
-                if (current.directValue != record.before.directValue) {
+                if (!isBaselineValue(record, current, live, liveAttributes)) {
                     writeComponent(scheme, entry, desired, RestoreComponent.VALUE)
                 }
-                val afterValue = observe(scheme, entry)
-                if (classify(record, afterValue) == Status.FOREIGN) return Status.FOREIGN
-                check(afterValue.directValue == record.before.directValue) {
+                val afterDirect = read(scheme, entry, isBaseline = true)
+                val afterValue = observe(scheme, entry, afterDirect)
+                if (classify(record, afterValue, afterDirect, liveAttributes) == Status.FOREIGN) return Status.FOREIGN
+                check(isBaselineValue(record, afterValue, afterDirect, liveAttributes)) {
                     "Could not restore editor value for ${entry.metadataKey}"
                 }
                 // Keep the live owner aligned even if the metadata setter writes and then fails.
@@ -156,6 +189,34 @@ internal object EditorSchemeOverrides {
                 }
                 Status.RESTORED
             }
+
+        private fun isBaselineValue(
+            record: Record,
+            current: Cell,
+            direct: SchemeValue,
+            liveAttributes: LiveAttributes?,
+        ): Boolean =
+            if (liveAttributes == null) {
+                current.directValue == record.before.directValue
+            } else {
+                direct == liveAttributes.before.directValue
+            }
+
+        private fun classify(
+            record: Record,
+            current: Cell,
+            direct: SchemeValue,
+            liveAttributes: LiveAttributes?,
+        ): Status {
+            if (liveAttributes == null) return classify(record, current)
+            val before = direct == liveAttributes.before.directValue
+            return when {
+                before && current.metadata == record.before.metadata -> Status.RESTORED
+                (before || direct == liveAttributes.written.directValue) &&
+                    current.metadata == record.written.metadata -> Status.OWNED
+                else -> Status.FOREIGN
+            }
+        }
 
         private fun restoreOwnerState(
             baseline: OverrideState?,
@@ -1010,14 +1071,16 @@ internal object EditorSchemeOverrides {
             if (persistence != null && before.metadata != before.state?.let(OverrideCodec::encode)) return null
             val plan = decide(before) ?: return null
             val recovery = if (persistence != null) captureRecovery(entry, before, plan) else null
+            val liveAttributes = recovery?.let { captureLiveAttributes(entry, owner, before, plan, it) }
             val mode =
                 when {
                     recovery == null -> SchemeCheckpoints.MutationMode.IMMEDIATE
-                    recovery.before.directValue == recovery.written.directValue ->
+                    recovery.before.directValue == recovery.written.directValue &&
+                        liveAttributes?.changesValue != true ->
                         SchemeCheckpoints.MutationMode.PREPARED_OWNERSHIP
                     else -> SchemeCheckpoints.MutationMode.PREPARED_VALUE
                 }
-            return PreparedOverride(recovery) {
+            return PreparedOverride(recovery, liveAttributes) {
                 synchronized(lock) {
                     checkpoints.prepare()
                     val metadata = scheme.metaProperties.getProperty(entry.metadataKey)
@@ -1138,6 +1201,27 @@ internal object EditorSchemeOverrides {
                 Recovery.Cell(OverrideCodec.encodeValue(desired.directValue), desired.metadataValue),
             )
         }
+
+        private fun captureLiveAttributes(
+            entry: SchemeEntry,
+            owner: EditorSchemeOwner,
+            before: OverrideObservation,
+            plan: OverridePlan,
+            record: Recovery.Record,
+        ): Recovery.LiveAttributes? {
+            if (entry !is SchemeEntry.AttributesEntry || owner !is EditorSchemeOwner.Element) return null
+            val original = CheckpointEntry(checkNotNull(before.directValue), before.state, before.metadata)
+            val written = checkNotNull(plan.desired)
+            if (roundTrips(original, record.before) && roundTrips(written, record.written)) return null
+            return Recovery.LiveAttributes(original, written)
+        }
+
+        private fun roundTrips(
+            live: CheckpointEntry,
+            serialized: Recovery.Cell,
+        ): Boolean =
+            live.directValue == OverrideCodec.decodeValue(serialized.directValue) &&
+                live.overrideState == OverrideMetadata.decode(serialized.metadata)
 
         fun write(
             scheme: EditorColorsScheme,

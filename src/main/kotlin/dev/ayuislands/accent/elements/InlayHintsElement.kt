@@ -12,7 +12,17 @@ import dev.ayuislands.theme.EditorSchemeOwner
 import java.awt.Color
 
 private const val MUTED_ALPHA = 140
-private val INLAY_KEY = TextAttributesKey.find("INLAY_TEXT_WITHOUT_BACKGROUND")
+
+internal val inlayHintAttributesKey: TextAttributesKey
+    get() = TextAttributesKey.find("INLAY_TEXT_WITHOUT_BACKGROUND")
+
+internal fun accentInlayHintAttributes(
+    existing: TextAttributes?,
+    color: Color,
+): TextAttributes {
+    val muted = ColorUtil.toAlpha(color, MUTED_ALPHA)
+    return (existing?.clone() ?: TextAttributes()).apply { foregroundColor = JBColor(muted, muted) }
+}
 
 class InlayHintsElement : AccentElement {
     override val id = AccentElementId.INLAY_HINTS
@@ -20,13 +30,10 @@ class InlayHintsElement : AccentElement {
     private val schemeOwner = EditorSchemeOwner.Element(id)
 
     override fun apply(color: Color) {
-        val mutedAccent = ColorUtil.toAlpha(color, MUTED_ALPHA)
-        val muted = JBColor(mutedAccent, mutedAccent)
         val scheme = AyuEditorSchemeScope.activeScheme() ?: return
-        val existing = scheme.getAttributes(INLAY_KEY)
-        val updated = existing?.clone() ?: TextAttributes()
-        updated.foregroundColor = muted
-        AyuEditorSchemeScope.writeAttributes(scheme, schemeOwner, INLAY_KEY, updated)
+        val key = inlayHintAttributesKey
+        val updated = accentInlayHintAttributes(scheme.getAttributes(key), color)
+        AyuEditorSchemeScope.writeAttributes(scheme, schemeOwner, key, updated)
     }
 
     override fun applyNeutral(variant: AyuVariant) {
