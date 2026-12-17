@@ -10,11 +10,14 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.wm.IdeFrame
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.AyuLaf
+import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.ExternalAccentSource
 import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
@@ -23,6 +26,7 @@ import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioApplyCoordinator.FocusReadback
 import dev.ayuislands.studio.session.StudioFocusProjection
+import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.Submission
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -57,10 +61,15 @@ internal class StudioPlatformFocus(
         val accepted: RotationReadbackContext? = null,
     )
 
+    private class AppearanceRefresh(
+        val syncAppearance: Boolean,
+        val reapplyAccepted: Boolean,
+    )
+
     private val serviceGeneration = nextGeneration.incrementAndGet()
     private val state = AtomicReference<Focus?>(null)
     private val pendingActivations = AtomicReference<Channel<Unit>?>(null)
-    private val awaitingAppearance = AtomicReference<Activation?>()
+    private val awaitingAppearance = AtomicReference<AppearanceRefresh?>()
 
     fun readContext(): RotationReadbackContext? = state.get()?.observed
 
@@ -145,8 +154,29 @@ internal class StudioPlatformFocus(
     ) {
         val activations = pendingActivations.get() ?: return
         recordActivation(project)
-        if (reapplyAppearance) awaitingAppearance.compareAndSet(null, Activation.REAPPLY_APPEARANCE)
+        if (reapplyAppearance) {
+            // A completed Apply may clear only the request it processed.
+            awaitingAppearance.updateAndGet { pending ->
+                AppearanceRefresh(syncAppearance = pending?.syncAppearance == true, reapplyAccepted = true)
+            }
+        }
         activations.trySend(Unit)
+    }
+
+    @RequiresEdt
+    fun refreshLanguageAccent(
+        project: Project,
+        document: StudioDocument?,
+    ) {
+        if (project.isDisposed || !targets.isFocused(project)) return
+        val context =
+            AccentContext.detect {
+                val shared = document?.shared ?: return@detect false
+                val plugins = StudioPluginsEditing.settings(shared.plugins)
+                plugins.isEnabled(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS) &&
+                    ExternalAccentSource.fromName(plugins.externalAccentSource) == ExternalAccentSource.AUTOMATIC
+            }
+        if (context != null) requestActivation(project, reapplyAppearance = true)
     }
 
     suspend fun watch(
@@ -214,11 +244,16 @@ internal class StudioPlatformFocus(
         reapply: Boolean = shouldReapply(activation),
         observedTheme: String? = null,
     ): Submission<ApplyExecution> {
-        if (activation == Activation.SYSTEM_APPEARANCE) awaitingAppearance.set(activation)
-        val refresh = awaitingAppearance.get()
+        val refresh = captureAppearanceRefresh(activation)
         val pending = observeActivation(activation, reapply)
         if (pending == null) {
-            if (reapply) awaitingAppearance.compareAndSet(null, activation)
+            if (reapply) {
+                val systemNotification = activation == Activation.SYSTEM_APPEARANCE
+                awaitingAppearance.compareAndSet(
+                    null,
+                    AppearanceRefresh(syncAppearance = systemNotification, reapplyAccepted = !systemNotification),
+                )
+            }
             return Submission.NoChanges
         }
         val target =
@@ -255,19 +290,28 @@ internal class StudioPlatformFocus(
                     }
                 }
             }
-        val syncAppearance = refresh == Activation.SYSTEM_APPEARANCE
+        val syncAppearance = refresh?.syncAppearance == true
         val nativeChoice =
             observedTheme?.takeIf { name ->
                 withContext(Dispatchers.EDT) { AyuLaf.currentThemeName() == name }
             }
         val projection =
             StudioFocusProjection(
-                reapplyAccepted = reapply && !syncAppearance,
+                reapplyAccepted = reapply && (!syncAppearance || refresh.reapplyAccepted),
                 syncAppearance = syncAppearance,
                 observedTheme = nativeChoice,
             )
         return ready.coordinator.submitFocus(previous, incoming, UUID.randomUUID(), projection, readback)
     }
+
+    private fun captureAppearanceRefresh(activation: Activation): AppearanceRefresh? =
+        if (activation == Activation.SYSTEM_APPEARANCE) {
+            awaitingAppearance.updateAndGet { pending ->
+                AppearanceRefresh(syncAppearance = true, reapplyAccepted = pending?.reapplyAccepted == true)
+            }
+        } else {
+            awaitingAppearance.get()
+        }
 
     private suspend fun observeActivation(
         activation: Activation,

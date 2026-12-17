@@ -181,6 +181,9 @@ internal class StudioPlatformApplication(
     private val appearanceSync = Mutex()
     private val openEvents = MutableSharedFlow<Unit>(replay = 1)
     val opened = openEvents.asSharedFlow()
+    val refreshLanguageAccent: (Project) -> Unit = { project ->
+        focus.refreshLanguageAccent(project, studio.confirmedDocument())
+    }
     private var focusWatcher: Job? = null
     private var trialEndAwaitingSave = false
     private var systemAppearance: SystemAppearanceProvider.Appearance? = null
