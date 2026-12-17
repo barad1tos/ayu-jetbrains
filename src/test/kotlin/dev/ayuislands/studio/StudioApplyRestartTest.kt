@@ -1123,8 +1123,7 @@ class StudioApplyRestartTest {
             val application =
                 StudioApplication(
                     openStore = { StudioAppearanceStore(openStudioFiles(directory)) },
-                    optionsDirectory = directory.resolve("options"),
-                    userHome = "/home/ayu",
+                    bootstrap = { store -> StudioBootstrap(store, directory.resolve("options"), "/home/ayu") },
                     ioDispatcher = dispatcher,
                     observations = StudioObservations(applyInputs = observeApply),
                     applyLeases =

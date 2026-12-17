@@ -675,8 +675,7 @@ class StudioBootstrapTest {
     private fun createApplication(openStore: () -> StudioAppearanceStore = ::open): StudioApplication =
         StudioApplication(
             openStore = openStore,
-            optionsDirectory = options,
-            userHome = "/home/ayu",
+            bootstrap = ::bootstrap,
             ioDispatcher = ioDispatcher,
             observations = StudioObservations(applyInputs = { _, _ -> error("Bootstrap must not plan an Apply") }),
             applyLeases =

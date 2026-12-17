@@ -25,6 +25,7 @@ import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AccentEditorPalette
+import dev.ayuislands.accent.AccentElementId
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentUiInput
 import dev.ayuislands.accent.AccentUiKeys
@@ -46,6 +47,7 @@ import dev.ayuislands.indent.IrPart
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioBootstrap
 import dev.ayuislands.studio.StudioObservations
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.catalogTestDocument
@@ -1277,6 +1279,133 @@ class EditorSchemeOverrideRecoveryTest {
             }
         }
 
+    @Test
+    fun platformBracketMatchRestoresItsEditorAttributesAfterInterruptedApply(): Unit =
+        runBlocking {
+            val initial = catalogTestDocument()
+            val accent = AccentHex.unsafeOf("#FF55AD")
+            val bracket = TextAttributesKey.find("MATCHED_BRACE_ATTRIBUTES")
+            val baseline =
+                TextAttributes().apply {
+                    foregroundColor = Color.CYAN
+                    backgroundColor = Color.BLUE
+                    fontType = Font.PLAIN
+                }
+            withContext(Dispatchers.EDT) {
+                scheme.name = "Ayu Islands Mirage"
+                for ((key, attributes) in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
+                    scheme.setAttributes(key, attributes)
+                }
+                scheme.setAttributes(bracket, baseline)
+            }
+            withPlatformSchemeService {
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    withContext(io) {
+                        StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio")))
+                            .use { store -> seed(store, initial) }
+                    }
+                    var interrupt = true
+                    var entitlement = LicenseEntitlement.LICENSED
+                    var applied: TextAttributes? = null
+                    val application =
+                        createStudioPlatformApplication(
+                            storage = StudioPlatformStorage(io, configDirectory, editorSchemes(scheme, io).files),
+                            observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                            observeEntitlement = { entitlement },
+                            applyLeases =
+                                testLeases {
+                                    applied = withContext(Dispatchers.EDT) { scheme.getAttributes(bracket).clone() }
+                                    if (interrupt) entitlement = LicenseEntitlement.UNLICENSED
+                                },
+                        ).studio
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(application.start())
+                        val edit: (DraftRecord) -> DraftRecord = { draft ->
+                            val colored = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, accent)
+                            StudioElementEditing.select(colored, AccentElementId.BRACKET_MATCH, enabled = true)
+                        }
+                        val aborted = applyPlatformDraft(ready, edit)
+                        (aborted.failure as? ApplyFailure.Native)?.let { throw it.cause }
+                        assertEquals(ApplyFailure.LeaseLost, aborted.failure)
+                        val expected =
+                            baseline.clone().apply {
+                                foregroundColor = accent.toColor()
+                                fontType = Font.BOLD
+                            }
+                        assertEquals(expected, applied)
+                        assertEquals(baseline, withContext(Dispatchers.EDT) { scheme.getAttributes(bracket) })
+                        assertEquals(baseline, withContext(io) { readSavedScheme().getAttributes(bracket) })
+
+                        interrupt = false
+                        entitlement = LicenseEntitlement.LICENSED
+                        assertIs<ApplySettlement.Accepted>(applyPlatformDraft(ready, edit).settlement)
+                        assertEquals(expected, withContext(io) { readSavedScheme().getAttributes(bracket) })
+
+                        val disabled =
+                            applyPlatformDraft(ready) {
+                                StudioElementEditing.select(it, AccentElementId.BRACKET_MATCH, enabled = false)
+                            }
+                        assertIs<ApplySettlement.Accepted>(disabled.settlement)
+                        assertEquals(baseline, withContext(io) { readSavedScheme().getAttributes(bracket) })
+
+                        assertIs<ApplySettlement.Accepted>(applyPlatformDraft(ready, edit).settlement)
+                        val foreign = baseline.clone().apply { foregroundColor = Color.GREEN }
+                        withContext(Dispatchers.EDT) { scheme.setAttributes(bracket, foreign) }
+                        val recolored =
+                            applyPlatformDraft(ready) { draft ->
+                                StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, AccentHex.unsafeOf("#80CBC4"))
+                            }
+                        assertIs<ApplySettlement.Accepted>(recolored.settlement)
+                        assertEquals(foreign, withContext(Dispatchers.EDT) { scheme.getAttributes(bracket) })
+                        verifyInactiveBracketRestoration(ready, bracket, foreign)
+                    } finally {
+                        application.close()
+                    }
+                }
+            }
+        }
+
+    private suspend fun verifyInactiveBracketRestoration(
+        ready: StudioApplicationState.Ready,
+        bracket: TextAttributesKey,
+        foreign: TextAttributes,
+    ) {
+        val mirage = scheme
+        val baseline = foreign.clone().apply { foregroundColor = Color.ORANGE }
+        val dark =
+            withContext(Dispatchers.EDT) {
+                InterruptedColorScheme(scheme.parentScheme).apply {
+                    name = "Ayu Islands Dark"
+                    for ((key, attributes) in AccentEditorPalette.attributes(Color.ORANGE) { TextAttributes() }) {
+                        setAttributes(key, attributes)
+                    }
+                    setAttributes(bracket, baseline)
+                    schemeManager.addScheme(this)
+                }
+            }
+        scheme = dark
+        every { AyuLaf.currentThemeName(any()) } returns "Ayu Dark"
+        val accent = AccentHex.unsafeOf("#C792EA")
+        try {
+            val enabled = applyPlatformDraft(ready) { StudioAccentEditing.choose(it, AyuVariant.DARK, accent) }
+            assertIs<ApplySettlement.Accepted>(enabled.settlement)
+            assertEquals(accent.toColor(), withContext(Dispatchers.EDT) { dark.getAttributes(bracket).foregroundColor })
+        } finally {
+            scheme = mirage
+            every { AyuLaf.currentThemeName(any()) } returns "Ayu Mirage"
+        }
+
+        val disabled =
+            applyPlatformDraft(ready) {
+                StudioElementEditing.select(it, AccentElementId.BRACKET_MATCH, enabled = false)
+            }
+        assertIs<ApplySettlement.Accepted>(disabled.settlement)
+        withContext(Dispatchers.EDT) {
+            assertEquals(baseline, dark.getAttributes(bracket))
+            assertEquals(foreign, mirage.getAttributes(bracket))
+        }
+    }
+
     private suspend fun verifySyncedTabWidth(
         ready: StudioApplicationState.Ready,
         accentKey: String,
@@ -1481,8 +1610,7 @@ class EditorSchemeOverrideRecoveryTest {
         val application =
             StudioApplication(
                 openStore = { StudioAppearanceStore(openStudioFiles(directory)) },
-                optionsDirectory = configDirectory,
-                userHome = configDirectory.toString(),
+                bootstrap = { store -> StudioBootstrap(store, configDirectory, configDirectory.toString()) },
                 ioDispatcher = io,
                 observations =
                     StudioObservations(applyInputs = { _, _ -> error("Startup must use the accepted document") }),

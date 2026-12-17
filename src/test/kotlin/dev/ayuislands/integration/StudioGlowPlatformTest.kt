@@ -944,7 +944,7 @@ class StudioGlowPlatformTest : BasePlatformTestCase() {
         val pin = AccentHex.unsafeOf("#95E6CB")
         val mapping = StudioOverrideEdit.Put(StudioPinKind.PROJECT, peerPath, pin)
         val mappingIntents = StudioOverrideEdits.edit(saved.shared.mappings, StudioList(emptyList()), mapping)
-        val accent = StudioPlatformAccent(targets, io) { LicenseEntitlement.LICENSED }
+        val accent = StudioPlatformAccent(targets, io, publishBracketScope = {}) { LicenseEntitlement.LICENSED }
 
         fun planShared(intents: StudioList<SharedIntent>): AcceptancePlan.Commit {
             val request = ApplyRequest(session.copy(work = session.work.copy(shared = intents)), active.generation)

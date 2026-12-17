@@ -27,6 +27,11 @@ internal class StudioEditorSchemes(
     val files: StudioEditorSchemeFiles = StudioEditorSchemeFiles.ide(ioDispatcher),
 )
 
+internal class RegisteredSchemePreparation(
+    val registered: (AbstractColorsScheme) -> List<PreparedOverride>,
+    val active: ((AbstractColorsScheme) -> List<PreparedOverride>)? = null,
+)
+
 /** Applies and recovers native editor cells owned by a Studio effect. */
 internal class StudioEditorSchemeOperation private constructor(
     private val group: StudioEditorSchemeReceipts.Group,
@@ -264,25 +269,31 @@ internal class StudioEditorSchemeOperation private constructor(
                 StudioEditorSchemeOperation(group, nativeContext, editor, live)
             }
 
+        /** An active plan and independent registered releases are captured from the same scheme census. */
         suspend fun captureRegistered(
             domain: StudioEditorSchemeDomain,
             transactionId: String,
             nativeContext: CoroutineContext,
             editor: StudioEditorSchemes,
-            prepare: (AbstractColorsScheme) -> List<PreparedOverride>,
+            preparation: RegisteredSchemePreparation,
         ): List<StudioEditorSchemeOperation> =
             withContext(nativeContext) {
                 val targets = editor.observe()
                 targets.registered.filterIsInstance<AbstractColorsScheme>().mapNotNull { scheme ->
-                    val planned = changedWrites(prepare(scheme))
+                    val activePlan = preparation.active?.takeIf { targets.active === scheme }
+                    val persistent = scheme.schemeState != SchemeState.NON_PERSISTENT
+                    if (activePlan != null && !persistent) return@mapNotNull null
+                    val planned = changedWrites((activePlan ?: preparation.registered)(scheme))
                     if (planned.isEmpty()) return@mapNotNull null
-                    check(scheme.schemeState != SchemeState.NON_PERSISTENT) {
+                    check(persistent) {
                         "Cannot save a registered ${domain.owner} scheme"
                     }
                     val existing = scheme.metaProperties[domain.metadataKey]
-                    val enrollmentId = UUID.randomUUID().toString()
+                    val enrollmentId = if (activePlan != null) transactionId else UUID.randomUUID().toString()
+                    val candidateId = selectId(domain, targets, scheme, existing, enrollmentId)
+                    if (activePlan != null && candidateId == null) return@mapNotNull null
                     val schemeId =
-                        checkNotNull(selectId(domain, targets, scheme, existing, enrollmentId)) {
+                        checkNotNull(candidateId) {
                             "The registered ${domain.owner} scheme does not have a unique identity"
                         }
                     val group =
@@ -293,7 +304,7 @@ internal class StudioEditorSchemeOperation private constructor(
                             enroll = existing == null,
                             records = planned.map { checkNotNull(it.recovery) },
                         )
-                    val live = Live(scheme, planned, requiresActive = false)
+                    val live = Live(scheme, planned, requiresActive = activePlan != null)
                     StudioEditorSchemeOperation(group, nativeContext, editor, live)
                 }
             }

@@ -67,6 +67,7 @@ class StudioPlatformAccentTest {
     private var theme = "Ayu Mirage"
     private var entitlement = LicenseEntitlement.LICENSED
     private var active: Project? = null
+    private var publishedBracketScope: Color? = null
     private val io = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val targets =
         StudioPlatformTargets(
@@ -74,7 +75,8 @@ class StudioPlatformAccentTest {
             ioDispatcher = io,
             openProjects = { listOfNotNull(active) },
         )
-    private val accent = StudioPlatformAccent(targets, io) { entitlement }
+    private val accent =
+        StudioPlatformAccent(targets, io, publishBracketScope = { publishedBracketScope = it }) { entitlement }
 
     @BeforeTest
     fun setUp() {
@@ -172,7 +174,9 @@ class StudioPlatformAccentTest {
             assertNull(accent.closingAccent(focused))
             accent.continuePublishedAccent(focused)
             assertNull(accent.toolbarAccent(focused, context))
+            assertNull(publishedBracketScope)
             observed.publish()
+            assertEquals(pin.toColor(), publishedBracketScope)
             assertEquals(pin.value, accent.closingAccent(focused)?.resolved?.hex)
             assertNull(accent.closingAccent(mockk<Project>()))
             assertEquals(accent.closingAccent(focused)?.resolved, accent.toolbarAccent(focused, context))

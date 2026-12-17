@@ -6,6 +6,8 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.colors.EditorColorsListener
+import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.event.CaretEvent
 import com.intellij.openapi.editor.event.CaretListener
 import com.intellij.openapi.editor.event.EditorFactoryEvent
@@ -16,6 +18,7 @@ import com.intellij.openapi.editor.markup.LineMarkerRenderer
 import com.intellij.openapi.editor.markup.RangeHighlighter
 import com.intellij.openapi.util.Disposer
 import com.intellij.psi.PsiDocumentManager
+import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AccentApplyPlanRunner
 import dev.ayuislands.accent.AccentApplyScope
 import dev.ayuislands.accent.AccentCheckpoint
@@ -24,6 +27,7 @@ import dev.ayuislands.accent.combineUiFailures
 import dev.ayuislands.accent.restoreAccentCheckpoints
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
+import dev.ayuislands.theme.AyuEditorSchemeScope
 import java.awt.Color
 import javax.swing.SwingUtilities
 
@@ -35,9 +39,51 @@ object BracketFadeManager {
     @Volatile private var currentColor: Color? = null
     private val activeHighlighters = mutableMapOf<Editor, List<RangeHighlighter>>()
     private val pending = mutableListOf<FadeCheckpoint>()
+    private var confirmedScope: ConfirmedScope? = null
+
+    private data class ConfirmedScope(
+        val owner: Any,
+        val parent: Disposable,
+    )
 
     fun activate(color: Color) {
         if (checkpointChange(color)) return
+        install(color, ::handleCaretMove)
+    }
+
+    @RequiresEdt
+    internal fun publishConfirmedScope(
+        owner: Any,
+        color: Color?,
+    ) {
+        val active = confirmedScope
+        val ownsScope = active != null && active.owner === owner && active.parent === disposable
+        if (color == null) {
+            if (ownsScope) uninstall()
+            if (active?.owner === owner) confirmedScope = null
+            return
+        }
+        if (ownsScope && currentColor == color) return
+        val parent = install(color, ::handleConfirmedCaretMove)
+        confirmedScope = ConfirmedScope(owner, parent)
+        ApplicationManager
+            .getApplication()
+            .messageBus
+            .connect(parent)
+            .subscribe(
+                EditorColorsManager.TOPIC,
+                EditorColorsListener { scheme ->
+                    // A null scheme is an attribute refresh, including writes staged by Apply.
+                    if (scheme != null) refreshConfirmedScopes(parent)
+                },
+            )
+        refreshConfirmedScopes(parent)
+    }
+
+    private fun install(
+        color: Color,
+        moveCaret: (Editor) -> Unit,
+    ): Disposable {
         currentColor = color
         // Always reinstall listeners: early calls (appFrameCreated) may land on an
         // incompletely initialized EditorFactory; later calls provide valid listeners.
@@ -47,16 +93,22 @@ object BracketFadeManager {
         }
         val parentDisposable = Disposer.newDisposable("BracketFadeManager")
         disposable = parentDisposable
-        installListeners(parentDisposable)
+        installListeners(parentDisposable, moveCaret)
         LOG.info("BracketFadeManager activated, color=$color")
+        return parentDisposable
     }
 
     fun deactivate() {
         if (checkpointChange(null)) return
+        uninstall()
+    }
+
+    private fun uninstall() {
         removeAllHighlighters()
         disposable?.let { Disposer.dispose(it) }
         disposable = null
         currentColor = null
+        confirmedScope = null
     }
 
     private fun checkpointChange(color: Color?): Boolean {
@@ -176,13 +228,16 @@ object BracketFadeManager {
         }
     }
 
-    private fun installListeners(parentDisposable: Disposable) {
+    private fun installListeners(
+        parentDisposable: Disposable,
+        moveCaret: (Editor) -> Unit = ::handleCaretMove,
+    ) {
         val factory = EditorFactory.getInstance()
 
         factory.eventMulticaster.addCaretListener(
             object : CaretListener {
                 override fun caretPositionChanged(event: CaretEvent) {
-                    if (disposable === parentDisposable) handleCaretMove(event.editor)
+                    if (disposable === parentDisposable) moveCaret(event.editor)
                 }
             },
             parentDisposable,
@@ -198,7 +253,6 @@ object BracketFadeManager {
         )
     }
 
-    @Suppress("TooGenericExceptionCaught")
     private fun handleCaretMove(editor: Editor) {
         val scope = AccentApplyScope.active
         if (scope != null) {
@@ -216,6 +270,28 @@ object BracketFadeManager {
             LOG.debug("BracketFade: bracketScopeEnabled=false")
             return
         }
+        renderScope(editor)
+    }
+
+    private fun handleConfirmedCaretMove(editor: Editor) {
+        removeHighlighters(editor)
+        if (AyuEditorSchemeScope.activeScheme() != null) renderScope(editor)
+    }
+
+    private fun refreshConfirmedScopes(parent: Disposable) {
+        AccentApplyPlanRunner.post {
+            if (disposable !== parent) return@post
+            removeAllHighlighters()
+            if (AyuEditorSchemeScope.activeScheme() != null) {
+                for (editor in EditorFactory.getInstance().allEditors) {
+                    if (!editor.isDisposed) renderScope(editor)
+                }
+            }
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
+    private fun renderScope(editor: Editor) {
         val color = currentColor ?: return
 
         val project = editor.project ?: return

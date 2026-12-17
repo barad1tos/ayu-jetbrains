@@ -18,6 +18,7 @@ import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.studio.model.AcceptancePlan
+import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
@@ -260,6 +261,7 @@ internal class StudioAccentObservation(
     val palette: AccentUiInput?,
     val publish: () -> Unit = {},
     val underlineHeight: Int? = null,
+    val brackets: StudioBracketEffects? = null,
     val isCurrent: () -> Boolean = { true },
 )
 
@@ -290,7 +292,7 @@ internal fun StudioApplyLeases.withAccent(
         acquireOwner = { plan, acquireDelegate ->
             val delegate = acquireDelegate()
             object : StudioApplyLease by delegate {
-                private var editor: StudioEditorSchemeOperation? = null
+                private var editor = emptyList<StudioEditorSchemeOperation>()
                 private var observation: StudioAccentObservation? = null
                 private var indentRainbow: StudioIndentRainbowCapture? = null
                 private var codeGlance: StudioCodeGlanceCapture? = null
@@ -298,7 +300,7 @@ internal fun StudioApplyLeases.withAccent(
                 override suspend fun qualifies(): Boolean =
                     delegate.qualifies() &&
                         withContext(nativeDispatcher) { observation?.isCurrent?.invoke() != false } &&
-                        editor?.qualifies() != false &&
+                        editor.all { it.qualifies() } &&
                         indentRainbow?.qualifies() != false &&
                         codeGlance?.qualifies() != false
 
@@ -327,25 +329,11 @@ internal fun StudioApplyLeases.withAccent(
                             defaultsOwner,
                         )
                     if (plan.route.accentGeometryOnly) return defaults
-                    editor =
-                        editorSchemes?.let {
-                            StudioEditorSchemeOperation.capture(
-                                StudioEditorSchemeDomain.ACCENT,
-                                transactionId,
-                                nativeDispatcher,
-                                it,
-                            ) { scheme ->
-                                if (input == null) {
-                                    EditorSchemeOverrides.Recovery.prepareRestore(scheme, EditorSchemeOwner.AlwaysOn)
-                                } else {
-                                    prepareAccentEditorPalette(scheme, input)
-                                }
-                            }
-                        }
+                    editor = editorSchemes?.let { captureAccentEditor(plan, observed, nativeDispatcher, it) }.orEmpty()
                     val accentHex = input?.accent?.studioAccentHex()
                     indentRainbow = StudioIndentRainbowCapture.capture(plan, accentHex, nativeDispatcher) { process }
                     codeGlance = StudioCodeGlanceCapture.capture(plan, accentHex, nativeDispatcher) { process }
-                    return composeAccent(defaults, editor)
+                    return composeAccent(defaults, StudioEditorSchemeOperation.compose(editor))
                         .withIndependentRollback(indentRainbow?.operation)
                         .withIndependentRollback(codeGlance?.operation)
                 }
@@ -394,7 +382,7 @@ internal fun StudioApplyLeases.withAccent(
                     null
                 } else {
                     val schemes = editorSchemes ?: return@reattach null
-                    StudioEditorSchemeOperation.reattach(
+                    StudioEditorSchemeOperation.reattachRegistered(
                         StudioEditorSchemeDomain.ACCENT,
                         journal.token.transactionId,
                         editorReceipts,
@@ -424,6 +412,38 @@ internal fun StudioApplyLeases.withAccent(
         publishAccepted = observeInput::restore,
         publishOnApply = false,
     )
+
+private suspend fun captureAccentEditor(
+    plan: AcceptancePlan.Commit,
+    observation: StudioAccentObservation,
+    nativeDispatcher: CoroutineContext,
+    editor: StudioEditorSchemes,
+): List<StudioEditorSchemeOperation> {
+    val input = observation.palette
+    val effects = observation.brackets
+    val manualApply = plan.trigger == AcceptanceTrigger.USER_APPLY && plan.route.themeChoice == null
+    val rearm = effects?.rearmOnDisable == true && manualApply
+    return StudioEditorSchemeOperation.captureRegistered(
+        StudioEditorSchemeDomain.ACCENT,
+        plan.document.header.transactionId,
+        nativeDispatcher,
+        editor,
+        RegisteredSchemePreparation(
+            registered = { scheme ->
+                if (effects?.matchEnabled == true) emptyList() else restoreBracketMatch(scheme, rearm)
+            },
+            active = { scheme ->
+                val palette =
+                    if (input == null) {
+                        EditorSchemeOverrides.Recovery.prepareRestore(scheme, EditorSchemeOwner.AlwaysOn)
+                    } else {
+                        prepareAccentEditorPalette(scheme, input)
+                    }
+                palette + prepareBracketMatch(scheme, effects, input?.accent, rearm)
+            },
+        ),
+    )
+}
 
 internal fun prepareAccentEditorPalette(
     scheme: EditorColorsScheme,
