@@ -148,16 +148,32 @@ internal class StudioQuickSwitcherSession private constructor(
             }
         }
 
-    suspend fun toggleProjectPin(context: AccentContext.Ayu): Submission<ApplyExecution> {
+    suspend fun pinProjectAccent(
+        context: AccentContext.Ayu,
+        qualifyCommand: (() -> Boolean)? = null,
+    ): Submission<ApplyExecution> = editProjectPin(context, removeExisting = false, qualifyCommand = qualifyCommand)
+
+    suspend fun toggleProjectPin(
+        context: AccentContext.Ayu,
+        qualifyCommand: (() -> Boolean)? = null,
+    ): Submission<ApplyExecution> = editProjectPin(context, removeExisting = true, qualifyCommand = qualifyCommand)
+
+    private suspend fun editProjectPin(
+        context: AccentContext.Ayu,
+        removeExisting: Boolean,
+        qualifyCommand: (() -> Boolean)?,
+    ): Submission<ApplyExecution> {
         val project =
             target.target as? StudioTarget.Project ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
         val winner = confirmedAccent(context)?.winner ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
         val color = AccentHex.of(winner.hex) ?: return Submission.Blocked(AcceptanceBlock.INVALID_REQUEST)
+        val pinned = winner.source == AccentResolver.Source.PROJECT_OVERRIDE
+        if (pinned && !removeExisting) return Submission.NoChanges
         val key = project.key.value
-        return submit { work, baseline ->
+        return submit(qualifyCommand = qualifyCommand) { work, baseline ->
             val mappings = baseline.shared.mappings
             val edit =
-                if (winner.source == AccentResolver.Source.PROJECT_OVERRIDE) {
+                if (pinned) {
                     StudioOverrideEdit.Remove(StudioPinKind.PROJECT, key)
                 } else {
                     val record = baseline.currents.projects.single { it.key == project.key }
@@ -170,6 +186,7 @@ internal class StudioQuickSwitcherSession private constructor(
 
     private suspend fun submit(
         themeChoice: StudioThemeChoice? = null,
+        qualifyCommand: (() -> Boolean)? = null,
         edit: (SessionWork, StudioDocument) -> SessionWork?,
     ): Submission<ApplyExecution> {
         if (!hasTarget) return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
@@ -190,7 +207,7 @@ internal class StudioQuickSwitcherSession private constructor(
         val result: Submission<ApplyExecution>
         val snapshot: ConfirmedAppearance?
         try {
-            result = coordinator.submit(request, operation)
+            result = coordinator.submit(request, operation, qualifyCommand)
             val acceptedDocument =
                 when (val settlement = (result as? Submission.Admitted)?.result?.settlement) {
                     is ApplySettlement.Accepted -> settlement.document

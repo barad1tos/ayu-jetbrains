@@ -133,13 +133,14 @@ internal class StudioApplyCoordinator(
     suspend fun submit(
         command: StudioApplyCommand,
         operation: UUID,
+        qualifyCommand: (() -> Boolean)? = null,
     ): Submission<ApplyExecution> =
         when (command) {
             is ApplyRequest ->
                 admission.submit(
                     command,
                     operation,
-                    consume = { plan -> execute(command, operation, plan) },
+                    consume = { plan -> execute(command, operation, plan, qualifyCommand) },
                     beforeAdmission = { settlePrior(command, operation) },
                 )
             is StudioApplyCommand.Onboarding ->
@@ -147,7 +148,7 @@ internal class StudioApplyCoordinator(
                     operation = operation,
                     createRequest = { latest -> onboardingRequest(latest, operation, command) },
                     beforeAdmission = { settlePrior(command, operation) },
-                ) { plan -> execute(command, operation, plan) }
+                ) { plan -> execute(command, operation, plan, qualifyCommand) }
         }
 
     suspend fun submitFont(
@@ -372,7 +373,7 @@ internal class StudioApplyCoordinator(
         request: StudioApplyCommand?,
         operation: UUID,
         plan: AcceptancePlan.Commit,
-        qualifyTarget: (() -> Boolean)? = null,
+        qualifyContext: (() -> Boolean)? = null,
     ): ApplyExecution {
         val execution =
             try {
@@ -387,7 +388,7 @@ internal class StudioApplyCoordinator(
                             withContext(NonCancellable) {
                                 val native = leases.acquire(admitted)
                                 val lease =
-                                    if (qualifyTarget == null) native else QualifiedApplyLease(native, qualifyTarget)
+                                    if (qualifyContext == null) native else QualifiedApplyLease(native, qualifyContext)
                                 val purpose = admitted.recoveryPurpose(operation)
                                 ActiveApply(request, operation, admitted, lease, purpose).also { activeApply = it }
                             }
@@ -763,11 +764,11 @@ internal class StudioApplyCoordinator(
 
 private class QualifiedApplyLease(
     private val native: StudioApplyLease,
-    private val qualifyTarget: () -> Boolean,
+    private val qualifyContext: () -> Boolean,
 ) : StudioApplyLease by native {
-    override suspend fun qualifies(): Boolean = native.qualifies() && qualifyTarget()
+    override suspend fun qualifies(): Boolean = native.qualifies() && qualifyContext()
 
-    override fun qualifiesPublication(): Boolean = native.qualifiesPublication() && qualifyTarget()
+    override fun qualifiesPublication(): Boolean = native.qualifiesPublication() && qualifyContext()
 }
 
 private suspend fun StudioOwnerJournal.applyQualified(

@@ -26,6 +26,7 @@ import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.color.ProjectIconAccentExtractor
 import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.accent.toolbar.QuickSwitcherPopup
@@ -81,6 +82,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAcceptancePlanner
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
+import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioOwnerOperation
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioSessionRecords
@@ -303,7 +305,10 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                                 assertFalse(profiles.canPinAccent)
                                 assertTrue(profiles.canReadAccent(context))
                                 assertEquals(externalColor, profiles.confirmedAccent(context)?.winner?.hex)
+                                every { resolveActiveProject() } returns project
+                                assertNull(studio.pinQuickSwitcherAccent())
                             } finally {
+                                every { resolveActiveProject() } returns null
                                 profiles.close()
                             }
                         }
@@ -317,6 +322,105 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 config.toFile().deleteRecursively()
             }
         }
+
+    fun testToolbarPinCommandsUseTheOpeningProject(): Unit =
+        runBlocking {
+            val config = createTempDirectory("ayu-studio-toolbar-pin")
+            val lifetime = Job(coroutineContext[Job])
+            val license = AtomicReference<Boolean?>(true)
+            mockkStatic(::resolveActiveProject)
+            mockkObject(AyuLaf)
+            try {
+                every { AyuLaf.currentThemeName(any()) } returns "Ayu Mirage"
+                withContext(Dispatchers.EDT) {
+                    every { resolveActiveProject() } returns null
+                    isolateLifecycleEditor(testRootDisposable)
+                    ApplicationManager.getApplication().replaceService(
+                        LicenseRecheckScheduler::class.java,
+                        mockk<LicenseRecheckScheduler>(relaxUnitFun = true),
+                        testRootDisposable,
+                    )
+                }
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    try {
+                        val scope = CoroutineScope(coroutineContext + lifetime)
+                        val studio = StudioApplicationLifetime(scope, StudioPlatformStorage(io, config), license::get)
+                        val ready = assertIs<StudioApplicationState.Ready>(studio.open())
+                        assertIs<Submission.Admitted<StudioDocument>>(studio.startProject(project))
+                        withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
+                        studio.platform.projectActivated()
+                        studio.licenseChanged()
+                        withTimeout(5.seconds) {
+                            while (ready.document?.runtime?.confirmedEntitlement() != LicenseEntitlement.LICENSED) {
+                                delay(10.milliseconds)
+                            }
+                        }
+                        val key = withContext(io) { checkNotNull(AccentResolver.projectKey(project)) }
+                        verifyToolbarProjectPins(studio, ready, key, license)
+                    } finally {
+                        lifetime.cancelAndJoin()
+                        withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.colors) }
+                    }
+                }
+            } finally {
+                unmockkObject(AyuLaf)
+                unmockkStatic(::resolveActiveProject)
+                config.toFile().deleteRecursively()
+            }
+        }
+
+    private suspend fun verifyToolbarProjectPins(
+        studio: StudioApplicationLifetime,
+        ready: StudioApplicationState.Ready,
+        key: String,
+        license: AtomicReference<Boolean?>,
+    ) = withContext(Dispatchers.EDT) {
+        val initialAccent = checkNotNull(studio.quickSwitcherAccent())
+        val accepted = AtomicReference<ResolvedAccent>()
+        checkNotNull(studio.pinQuickSwitcherAccent(accepted::set)).join()
+        assertEquals(ResolvedAccent(AccentResolver.Source.PROJECT_OVERRIDE, initialAccent.hex), accepted.get())
+        val pinned = checkNotNull(ready.document)
+        val mappings = StudioMappingsSnapshot(pinned.shared.mappings, emptyList())
+        assertEquals(initialAccent.hex, mappings.projectAccent(key))
+        assertEquals(project.name, mappings.projectDisplayName(key))
+
+        accepted.set(null)
+        assertEquals(Submission.NoChanges, checkNotNull(studio.pinQuickSwitcherAccent(accepted::set)).await())
+        assertNull(accepted.get())
+        assertEquals(pinned, ready.document)
+
+        val stale = checkNotNull(studio.toggleQuickSwitcherPin(accepted::set))
+        every { resolveActiveProject() } returns null
+        stale.await()
+        assertNull(accepted.get())
+        assertEquals(pinned, ready.document)
+        assertNull(studio.pinQuickSwitcherAccent())
+
+        every { resolveActiveProject() } returns project
+        val changedTheme = checkNotNull(studio.toggleQuickSwitcherPin(accepted::set))
+        every { AyuLaf.currentThemeName(any()) } returns "Ayu Dark"
+        changedTheme.await()
+        assertNull(accepted.get())
+        assertEquals(pinned, ready.document)
+
+        every { AyuLaf.currentThemeName(any()) } returns "Ayu Mirage"
+        license.set(false)
+        assertEquals(Submission.NoChanges, checkNotNull(studio.pinQuickSwitcherAccent()).await())
+        assertEquals(pinned, ready.document)
+
+        val unknownLicense = checkNotNull(studio.toggleQuickSwitcherPin(accepted::set))
+        license.set(null)
+        unknownLicense.await()
+        assertNull(accepted.get())
+        assertEquals(pinned, ready.document)
+
+        license.set(true)
+        checkNotNull(studio.toggleQuickSwitcherPin(accepted::set)).join()
+        assertEquals(initialAccent, accepted.get())
+        val unpinned = StudioMappingsSnapshot(checkNotNull(ready.document).shared.mappings, emptyList())
+        assertNull(unpinned.projectAccent(key))
+        assertNull(unpinned.projectDisplayName(key))
+    }
 
     private suspend fun verifyQuickSwitcherHost(
         studio: StudioApplicationLifetime,
@@ -341,6 +445,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 studio.showQuickSwitcher(anchor)
                 every { AyuLaf.currentThemeName(any()) } returns "Ayu Mirage"
                 assertNull(studio.quickSwitcherAccent())
+                assertNull(studio.pinQuickSwitcherAccent())
                 studio.showQuickSwitcher(hiddenAnchor)
                 studio.showQuickSwitcher(anchor)
             }
@@ -1185,7 +1290,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         scope: CoroutineScope,
     ) {
         val config = withContext(io) { createTempDirectory("ayu-studio-settings") }
-        val leases = StudioPlatformTargets(ioDispatcher = io).createApplyLeases()
+        val acquireLease = StudioPlatformTargets(ioDispatcher = io).createApplyLeases().acquire
         val platform =
             createStudioPlatformApplication(
                 storage = StudioPlatformStorage(io, config),
@@ -1197,7 +1302,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                             if (withContext(Dispatchers.EDT) { resolveActiveProject() } == null) {
                                 assertTrue(plan.route.owners.isEmpty())
                             }
-                            leases.acquire(plan)
+                            acquireLease(plan)
                         },
                         recover = { _, _ -> null },
                     ),
