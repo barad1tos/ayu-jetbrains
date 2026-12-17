@@ -77,6 +77,7 @@ object BracketFadeManager {
                     if (scheme != null) refreshConfirmedScopes(parent)
                 },
             )
+        refreshConfirmedScopes(parent)
     }
 
     private fun install(

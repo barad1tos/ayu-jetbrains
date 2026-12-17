@@ -7,7 +7,9 @@ import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.ayuislands.AyuLaf
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentUiKeys
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.elements.BracketScopeRenderer
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
@@ -17,12 +19,14 @@ import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.model.ApplyRequest
 import dev.ayuislands.studio.model.DraftId
+import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioElementEditing
@@ -87,6 +91,7 @@ class StudioBracketScopePlatformTest : BasePlatformTestCase() {
                             withContext(Dispatchers.EDT) {
                                 myFixture.configureByText("brackets.json", "{\n  \"item\": {\n    \"value\": 1\n  }\n}")
                             }
+                            moveCaretToBracket()
                             verifyGutter(visible = true)
                             verifySchemeSwitch(oldScheme)
                             accept.set(false)
@@ -97,6 +102,7 @@ class StudioBracketScopePlatformTest : BasePlatformTestCase() {
                             verifyGutter(visible = false)
                             assertIs<ApplySettlement.Accepted>(setScope(ready, enabled = true).settlement)
                             verifyGutter(visible = true)
+                            verifyAccentChange(ready)
                         } finally {
                             platform.close()
                         }
@@ -133,13 +139,19 @@ class StudioBracketScopePlatformTest : BasePlatformTestCase() {
             recover = { _, _ -> null },
         )
 
-    private suspend fun verifyGutter(visible: Boolean) {
+    private suspend fun moveCaretToBracket() {
         withContext(Dispatchers.EDT) {
             val editor = myFixture.editor
             val brace = editor.document.text.lastIndexOf('{')
             editor.caretModel.moveToOffset(brace - 1)
             editor.caretModel.moveToOffset(brace)
-            assertEquals(visible, hasGutter())
+        }
+    }
+
+    private suspend fun verifyGutter(visible: Boolean) {
+        withContext(Dispatchers.EDT) {
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+            assertEquals(visible, gutterRenderer() != null)
         }
     }
 
@@ -150,32 +162,49 @@ class StudioBracketScopePlatformTest : BasePlatformTestCase() {
                 manager.globalScheme.also {
                     EditorColorsManager::setGlobalScheme.invoke(manager, foreign)
                     PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
-                    assertFalse(hasGutter())
+                    assertNull(gutterRenderer())
                 }
             }
+        moveCaretToBracket()
         verifyGutter(visible = false)
         withContext(Dispatchers.EDT) {
             EditorColorsManager::setGlobalScheme.invoke(EditorColorsManager.getInstance(), ayu)
             PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
-            assertTrue(hasGutter())
+            assertNotNull(gutterRenderer())
         }
     }
 
-    private fun hasGutter(): Boolean {
+    private suspend fun verifyAccentChange(ready: StudioApplicationState.Ready) {
+        val previous = withContext(Dispatchers.EDT) { checkNotNull(gutterRenderer()) }
+        val accent = AccentHex.unsafeOf("#80CBC4")
+        val applied = applyDraft(ready) { draft -> StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, accent) }
+        assertIs<ApplySettlement.Accepted>(applied.settlement)
+        withContext(Dispatchers.EDT) {
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+            assertNotSame(previous, checkNotNull(gutterRenderer()))
+        }
+    }
+
+    private fun gutterRenderer(): BracketScopeRenderer? {
         val markup = myFixture.editor.markupModel
-        return markup.allHighlighters.any { it.lineMarkerRenderer is BracketScopeRenderer }
+        return markup.allHighlighters.firstNotNullOfOrNull { it.lineMarkerRenderer as? BracketScopeRenderer }
     }
 
     private suspend fun setScope(
         ready: StudioApplicationState.Ready,
         enabled: Boolean,
+    ): ApplyExecution = applyDraft(ready) { draft -> StudioElementEditing.showBracketScope(draft, enabled) }
+
+    private suspend fun applyDraft(
+        ready: StudioApplicationState.Ready,
+        edit: (DraftRecord) -> DraftRecord,
     ): ApplyExecution {
         val target = StudioTarget.Global
         val document = checkNotNull(ready.document)
         val session =
             document.sessions.singleOrNull { it.target == target }
                 ?: checkNotNull(StudioSessionRecords.current(document, target, "brackets", DraftId("scope")))
-        val draft = StudioElementEditing.showBracketScope(session.work.drafts.single(), enabled)
+        val draft = edit(session.work.drafts.single())
         val request =
             session.copy(
                 generation = session.generation + 1,
