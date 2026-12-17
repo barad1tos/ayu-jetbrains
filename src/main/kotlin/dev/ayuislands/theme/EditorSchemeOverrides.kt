@@ -1071,7 +1071,7 @@ internal object EditorSchemeOverrides {
             if (persistence != null && before.metadata != before.state?.let(OverrideCodec::encode)) return null
             val plan = decide(before) ?: return null
             val recovery = if (persistence != null) captureRecovery(entry, before, plan) else null
-            val liveAttributes = recovery?.let { captureLiveAttributes(owner, before, plan, it) }
+            val liveAttributes = recovery?.let { captureLiveAttributes(entry, owner, before, plan, it) }
             val mode =
                 when {
                     recovery == null -> SchemeCheckpoints.MutationMode.IMMEDIATE
@@ -1203,24 +1203,25 @@ internal object EditorSchemeOverrides {
         }
 
         private fun captureLiveAttributes(
+            entry: SchemeEntry,
             owner: EditorSchemeOwner,
             before: OverrideObservation,
             plan: OverridePlan,
             record: Recovery.Record,
         ): Recovery.LiveAttributes? {
-            if (owner !is EditorSchemeOwner.Element) return null
-            val direct = checkNotNull(before.directValue)
+            if (entry !is SchemeEntry.AttributesEntry || owner !is EditorSchemeOwner.Element) return null
+            val original = CheckpointEntry(checkNotNull(before.directValue), before.state, before.metadata)
             val written = checkNotNull(plan.desired)
-            val hasOriginalAttributes = direct is SchemeValue.AttributesValue
-            val writesAttributes = written.directValue is SchemeValue.AttributesValue
-            if (!hasOriginalAttributes && !writesAttributes) return null
-            if (direct == OverrideCodec.decodeValue(record.before.directValue) &&
-                written.directValue == OverrideCodec.decodeValue(record.written.directValue)
-            ) {
-                return null
-            }
-            return Recovery.LiveAttributes(CheckpointEntry(direct, before.state, before.metadata), written)
+            if (roundTrips(original, record.before) && roundTrips(written, record.written)) return null
+            return Recovery.LiveAttributes(original, written)
         }
+
+        private fun roundTrips(
+            live: CheckpointEntry,
+            serialized: Recovery.Cell,
+        ): Boolean =
+            live.directValue == OverrideCodec.decodeValue(serialized.directValue) &&
+                live.overrideState == OverrideMetadata.decode(serialized.metadata)
 
         fun write(
             scheme: EditorColorsScheme,

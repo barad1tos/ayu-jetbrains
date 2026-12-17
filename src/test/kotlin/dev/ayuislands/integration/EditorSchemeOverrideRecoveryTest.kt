@@ -1377,7 +1377,8 @@ class EditorSchemeOverrideRecoveryTest {
             val attributes =
                 TextAttributes(Color.CYAN, Color.BLUE, Color.GREEN, EffectType.LINE_UNDERSCORE, Font.ITALIC)
             val baselineInlay = attributes.clone().apply { foregroundColor = ColorUtil.toAlpha(Color.CYAN, 112) }
-            val baseline = EditorAccentValues(baselineInlay, attributes, Color.RED, Color.WHITE, Color.YELLOW)
+            val baselineTag = attributes.clone().apply { foregroundColor = ColorUtil.toAlpha(Color.CYAN, 96) }
+            val baseline = EditorAccentValues(baselineInlay, baselineTag, Color.RED, Color.WHITE, Color.YELLOW)
             val expected =
                 EditorAccentValues(
                     attributes.clone().apply { foregroundColor = ColorUtil.toAlpha(requested, 140) },
@@ -1457,11 +1458,15 @@ class EditorSchemeOverrideRecoveryTest {
             }
             val aborted = applyPlatformDraft(ready, edit)
             val savedBaselineInlay = baseline.inlay.clone().apply { foregroundColor = Color.CYAN }
+            val savedBaselineTag = baseline.tag.clone().apply { foregroundColor = Color.CYAN }
             (aborted.failure as? ApplyFailure.Native)?.let { throw it.cause }
             assertEquals(ApplyFailure.LeaseLost, aborted.failure)
             assertEquals(expected, applied, "All three elements must be applied before settlement")
             assertEquals(baseline, withContext(Dispatchers.EDT) { keys.read(scheme) })
-            assertEquals(baseline.copy(inlay = savedBaselineInlay), withContext(io) { keys.read(readSavedScheme()) })
+            assertEquals(
+                baseline.copy(inlay = savedBaselineInlay, tag = savedBaselineTag),
+                withContext(io) { keys.read(readSavedScheme()) },
+            )
 
             interrupt = false
             entitlement = LicenseEntitlement.LICENSED
@@ -1471,9 +1476,31 @@ class EditorSchemeOverrideRecoveryTest {
             assertEquals(expected, withContext(Dispatchers.EDT) { keys.read(scheme) })
             assertEquals(saved, withContext(io) { keys.read(readSavedScheme()) })
 
-            val disabled =
+            interrupt = true
+            val rejectedAccent = AccentHex.unsafeOf("#73D0FF")
+            val recolored =
                 applyPlatformDraft(ready) {
-                    StudioElementEditing.select(it, AccentElementId.INLAY_HINTS, enabled = false)
+                    StudioAccentEditing.choose(it, AyuVariant.MIRAGE, rejectedAccent)
+                }
+            (recolored.failure as? ApplyFailure.Native)?.let { throw it.cause }
+            assertEquals(ApplyFailure.LeaseLost, recolored.failure)
+            assertNotEquals(expected.tag, assertNotNull(applied).tag)
+            assertEquals(expected, withContext(Dispatchers.EDT) { keys.read(scheme) })
+            assertEquals(saved, withContext(io) { keys.read(readSavedScheme()) })
+            val retained =
+                assertNotNull(ready.document)
+                    .sessions
+                    .single()
+                    .work.drafts
+                    .single()
+            assertEquals(rejectedAccent, StudioAccentEditing.sample(retained.appearance, AyuVariant.MIRAGE))
+
+            interrupt = false
+            entitlement = LicenseEntitlement.LICENSED
+            val disabled =
+                applyPlatformDraft(ready) { draft ->
+                    val acceptedAccent = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, accent)
+                    StudioElementEditing.select(acceptedAccent, AccentElementId.INLAY_HINTS, enabled = false)
                 }
             assertIs<ApplySettlement.Accepted>(disabled.settlement)
             assertEquals(expected.copy(inlay = baseline.inlay), withContext(Dispatchers.EDT) { keys.read(scheme) })
