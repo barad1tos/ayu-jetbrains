@@ -52,14 +52,14 @@ internal object ChromePeerOverrides {
         }
     }
 
-    private class PeerCheckpoint(
+    internal class PeerCheckpoint(
         val component: JComponent,
     ) : AccentCheckpoint {
         private enum class State { OWNED, RELINQUISHED, RESTORED }
 
         private val target = UiDefaultsTarget()
         private val attachment: List<Container> = parents()
-        private val original: Color? = rawBackground()
+        val original: Color? = rawBackground()
         private var expected: Color? = original
         private var state = State.OWNED
 
@@ -111,7 +111,7 @@ internal object ChromePeerOverrides {
             if (hasPending && this !in pending) pending += this
         }
 
-        private fun rawBackground(): Color? = if (component.isBackgroundSet) component.background else null
+        fun rawBackground(): Color? = if (component.isBackgroundSet) component.background else null
 
         private fun isAttached(): Boolean {
             val currentParents = parents()

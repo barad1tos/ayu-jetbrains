@@ -10,6 +10,7 @@ import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.RestoreStatus
 import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.StudioAccentUiOperation
+import dev.ayuislands.studio.session.StudioAccentUiOwner
 import dev.ayuislands.studio.session.StudioAccentUiSelection
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.runBlocking
@@ -196,7 +197,7 @@ class StudioAccentUiOperationTest {
                     },
                     transactionId = UUID.randomUUID().toString(),
                     nativeDispatcher = edt,
-                    owner = owner,
+                    owner = StudioAccentUiOwner(owner),
                 ),
             )
         }

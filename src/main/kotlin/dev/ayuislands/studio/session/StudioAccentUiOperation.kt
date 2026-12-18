@@ -77,10 +77,72 @@ internal data class StudioAccentUiSelection(
     val chromeTint: StudioChromeTint? = null,
 )
 
-/** Retains the existing native UI-defaults owner until the outer Accent transaction settles. */
-internal class StudioAccentUiOperation private constructor(
-    private val defaultsWrites: List<PreparedOverride>,
+private const val UI_DEFAULTS = "accent-ui-defaults"
+
+internal interface StudioAccentWrite {
+    val resource: String
+    val field: String
+    val before: Any?
+    val planned: Any?
+
+    fun apply(): Boolean
+
+    fun restore(isBlocked: Boolean)
+
+    fun accept()
+
+    fun observe(): AccentWriteState
+
+    fun relinquish()
+}
+
+private class DefaultAccentWrite(
+    private val prepared: PreparedOverride,
     private val chrome: StudioChromeDefaults?,
+) : StudioAccentWrite {
+    override val resource = UI_DEFAULTS
+    override val field = prepared.observation.key
+    override val before = prepared.observation.before
+    override val planned get() = prepared.planned
+
+    override fun apply(): Boolean = prepared.apply()
+
+    override fun restore(isBlocked: Boolean) = prepared.restore(isBlocked)
+
+    override fun accept() {
+        chrome?.accept(prepared)
+        prepared.accept()
+    }
+
+    override fun observe(): AccentWriteState = prepared.observe()
+
+    override fun relinquish() = prepared.relinquish()
+}
+
+internal class StudioAccentUiOwner(
+    private val defaults: UiDefaultsOwnership,
+) {
+    private val peers = StudioChromePeerOwner()
+
+    fun prepare(
+        target: UiDefaultsTarget,
+        values: Map<String, UiOverrideValue>,
+        keys: Set<String>,
+        chrome: StudioChromeDefaults?,
+    ): List<StudioAccentWrite> {
+        val defaultWrites =
+            (keys + chrome?.keys.orEmpty()).sortedBy(values::containsKey).mapNotNull { key ->
+                defaults.prepareOverride(key, values[key], UiDefaultsCheckpoint(target))?.let { prepared ->
+                    DefaultAccentWrite(prepared, chrome)
+                }
+            }
+        return defaultWrites + chrome?.let { peers.capture(it.peerTints) }.orEmpty()
+    }
+}
+
+/** Retains prepared Swing writes until the outer Accent transaction settles. */
+internal class StudioAccentUiOperation private constructor(
+    private val nativeWrites: List<StudioAccentWrite>,
     private val nativeDispatcher: CoroutineContext,
     prepared: List<PortableReceipt>,
 ) : StudioOwnerOperation {
@@ -90,10 +152,12 @@ internal class StudioAccentUiOperation private constructor(
     override suspend fun apply(writes: StudioNativeWrite): Boolean =
         withContext(nativeDispatcher) {
             try {
-                for (prepared in defaultsWrites) {
+                for (prepared in nativeWrites) {
                     val qualified =
                         writes.execute(nativeDispatcher) {
-                            check(prepared.apply()) { "Prepared Accent default changed: ${prepared.observation.key}" }
+                            check(prepared.apply()) {
+                                "Prepared Accent surface changed: ${prepared.resource}/${prepared.field}"
+                            }
                         }
                     if (!qualified) return@withContext false
                 }
@@ -105,18 +169,18 @@ internal class StudioAccentUiOperation private constructor(
 
     override suspend fun restore(blocked: List<PortableReceipt>): RestoreContinuation =
         withContext(nativeDispatcher) {
-            val blockedKeys =
+            val blockedFields =
                 blocked
-                    .filter { it.identity.resource == UI_DEFAULTS && !StudioNativeEvidence.isTerminal(it.status) }
-                    .mapTo(mutableSetOf()) { it.identity.field }
+                    .filterNot { StudioNativeEvidence.isTerminal(it.status) }
+                    .mapTo(mutableSetOf()) { it.identity.resource to it.identity.field }
             try {
                 var failure: Throwable? = null
-                for (index in defaultsWrites.indices.reversed()) {
+                for (index in nativeWrites.indices.reversed()) {
                     if (StudioNativeEvidence.isTerminal(receipts[index].status)) continue
-                    val prepared = defaultsWrites[index]
+                    val prepared = nativeWrites[index]
                     val problem =
                         runCatchingPreservingCancellation {
-                            prepared.restore(prepared.observation.key in blockedKeys)
+                            prepared.restore((prepared.resource to prepared.field) in blockedFields)
                         }.exceptionOrNull()
                     if (problem != null) failure = combineUiFailures(failure, problem)
                 }
@@ -129,10 +193,7 @@ internal class StudioAccentUiOperation private constructor(
 
     override suspend fun accept() =
         withContext(nativeDispatcher) {
-            for (prepared in defaultsWrites) {
-                chrome?.accept(prepared)
-                prepared.accept()
-            }
+            nativeWrites.forEach(StudioAccentWrite::accept)
         }
 
     private fun observeReceipts() {
@@ -140,7 +201,7 @@ internal class StudioAccentUiOperation private constructor(
             StudioList(
                 receipts.mapIndexed { index, receipt ->
                     if (StudioNativeEvidence.isTerminal(receipt.status)) return@mapIndexed receipt
-                    val prepared = defaultsWrites[index]
+                    val prepared = nativeWrites[index]
                     val status =
                         when (prepared.observe()) {
                             AccentWriteState.PREPARED -> RestoreStatus.PENDING
@@ -157,17 +218,15 @@ internal class StudioAccentUiOperation private constructor(
     }
 
     companion object {
-        private const val UI_DEFAULTS = "accent-ui-defaults"
-
         suspend fun capture(
             selection: StudioAccentUiSelection,
             observeProcess: () -> StudioProcess,
             transactionId: String,
             nativeDispatcher: CoroutineContext,
-            owner: UiDefaultsOwnership,
+            owner: StudioAccentUiOwner,
         ): StudioAccentUiOperation? {
             if (selection.geometryOnly && selection.underlineHeight == null) return null
-            val captured =
+            val writes =
                 withContext(nativeDispatcher) {
                     val target = UiDefaultsTarget()
                     val islandArc = selection.underlineHeight?.let { UIManager.getInt(AccentUiKeys.ISLAND_ARC) }
@@ -180,13 +239,8 @@ internal class StudioAccentUiOperation private constructor(
                     val chrome = selection.chromeTint?.capture(selection.palette?.accent)
                     val values = accentDefaults(selection, islandArc, backgrounds) + chrome?.values.orEmpty()
                     val keys = if (selection.geometryOnly) AccentUiKeys.tabGeometry else AccentUiKeys.managed
-                    val writes =
-                        (keys + chrome?.keys.orEmpty()).sortedBy(values::containsKey).mapNotNull { key ->
-                            owner.prepareOverride(key, values[key], UiDefaultsCheckpoint(target))
-                        }
-                    PreparedAccentDefaults(writes, chrome)
+                    owner.prepare(target, values, keys, chrome)
                 }
-            val writes = captured.writes
             if (writes.isEmpty()) return null
 
             val process = observeProcess()
@@ -200,17 +254,17 @@ internal class StudioAccentUiOperation private constructor(
                 )
             val receipts =
                 writes.map { prepared ->
-                    val field = prepared.observation
+                    val field = NativeFieldIdentity(prepared.resource, prepared.field, receiptOwner)
                     PortableReceipt(
-                        receiptId(receiptOwner, field.key),
+                        receiptId(field),
                         EffectOwner.ACCENT,
-                        identity(receiptOwner, field.key),
-                        evidence(field.before),
+                        field,
+                        evidence(prepared.before),
                         evidence(prepared.planned),
                         RestoreStatus.PENDING,
                     )
                 }
-            return StudioAccentUiOperation(writes, captured.chrome, nativeDispatcher, receipts)
+            return StudioAccentUiOperation(writes, nativeDispatcher, receipts)
         }
 
         fun reattach(
@@ -247,25 +301,26 @@ internal class StudioAccentUiOperation private constructor(
 
         private fun ownerToken(transactionId: String): String = "accent/$transactionId"
 
-        private fun identity(
-            owner: String,
-            field: String,
-        ): NativeFieldIdentity = NativeFieldIdentity(UI_DEFAULTS, field, owner)
-
-        private fun receiptId(
-            owner: String,
-            field: String,
-        ): String = "$owner/$UI_DEFAULTS/$field"
+        private fun receiptId(field: NativeFieldIdentity): String =
+            "${field.ownerToken}/${field.resource}/${field.field}"
 
         private fun matches(
             receipt: PortableReceipt,
             owner: String,
         ): Boolean {
-            val field = receipt.identity.field
+            val field = receipt.identity
+            val knownSurface =
+                when (field.resource) {
+                    UI_DEFAULTS ->
+                        field.field in AccentUiKeys.managed ||
+                            registeredChromeElements().any { field.field in it.tintKeys }
+                    CHROME_PEER -> field.field.toLongOrNull()?.let { it > 0 && it.toString() == field.field } == true
+                    else -> false
+                }
             return receipt.owner == EffectOwner.ACCENT &&
-                (field in AccentUiKeys.managed || registeredChromeElements().any { field in it.tintKeys }) &&
-                receipt.identity == identity(owner, field) &&
-                receipt.id == receiptId(owner, field)
+                knownSurface &&
+                field.ownerToken == owner &&
+                receipt.id == receiptId(field)
         }
     }
 
@@ -311,8 +366,9 @@ internal fun StudioApplyLeases.withAccent(
     defaultsOwner: UiDefaultsOwnership = uiDefaultsOwner,
     observeProcess: () -> Result<StudioProcess> = { observeStudioProcess() },
     editorSchemes: StudioEditorSchemes? = null,
-): StudioApplyLeases =
-    bindNativeOwner(
+): StudioApplyLeases {
+    val uiOwner = StudioAccentUiOwner(defaultsOwner)
+    return bindNativeOwner(
         EffectOwner.ACCENT,
         acquireOwner = { plan, acquireDelegate ->
             val delegate = acquireDelegate()
@@ -357,7 +413,7 @@ internal fun StudioApplyLeases.withAccent(
                             { process },
                             transactionId,
                             nativeDispatcher,
-                            defaultsOwner,
+                            uiOwner,
                         )
                     if (plan.route.accentGeometryOnly) return defaults
                     editor = editorSchemes?.let { captureAccentEditor(plan, observed, nativeDispatcher, it) }.orEmpty()
@@ -447,6 +503,7 @@ internal fun StudioApplyLeases.withAccent(
         publishAccepted = observeInput::restore,
         publishOnApply = false,
     )
+}
 
 private suspend fun captureAccentEditor(
     plan: AcceptancePlan.Commit,

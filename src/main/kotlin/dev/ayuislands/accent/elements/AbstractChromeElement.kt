@@ -17,6 +17,7 @@ internal class ChromeTintColors(
     val backgrounds: Map<String, Color>,
     val foregrounds: Map<String, Color>,
     val clearedBackgrounds: List<String>,
+    val peerTarget: ChromeTarget?,
 )
 
 /**
@@ -91,7 +92,7 @@ abstract class AbstractChromeElement : AccentElement {
         if (!isEnabled) return null
         val backgrounds = tintBackgrounds(color, intensity).toMap()
         if (backgrounds.isEmpty()) return null
-        return ChromeTintColors(backgrounds, foregroundColors(backgrounds), clearedBackgroundKeys)
+        return ChromeTintColors(backgrounds, foregroundColors(backgrounds), clearedBackgroundKeys, peerTarget)
     }
 
     private fun tintBackgrounds(
