@@ -7,10 +7,17 @@ import dev.ayuislands.accent.ChromeTintBlender
 import dev.ayuislands.accent.ChromeTintContext
 import dev.ayuislands.accent.ClassFqn
 import dev.ayuislands.accent.LiveChromeRefresher
+import dev.ayuislands.accent.TintIntensity
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.accent.putAccentUiDefault
 import dev.ayuislands.settings.AyuIslandsSettings
 import java.awt.Color
+
+internal class ChromeTintColors(
+    val backgrounds: Map<String, Color>,
+    val foregrounds: Map<String, Color>,
+    val clearedBackgrounds: List<String>,
+)
 
 /**
  * Base class for chrome tinting [AccentElement]s.
@@ -36,7 +43,7 @@ import java.awt.Color
  *    ignores it so keys written before the gate flipped are still cleaned up.
  *
  * Elements with split-fg pick requirements (StatusBar's normal vs hover fg,
- * ToolWindowStripe's stripe vs selected fg) override [writeForegrounds] to pick
+ * ToolWindowStripe's stripe vs selected fg) override [foregroundColors] to pick
  * the contrast per sampling-bg; the default implementation picks one contrast
  * color against the first tinted background key and writes it to every entry in
  * [foregroundKeys].
@@ -56,6 +63,8 @@ abstract class AbstractChromeElement : AccentElement {
     /** UIManager keys that receive a WCAG-picked contrast color on apply, nulled on revert. May be empty. */
     protected abstract val foregroundKeys: List<String>
 
+    protected open val clearedBackgroundKeys: List<String> get() = emptyList()
+
     /** WCAG target band for the contrast pick. [foregroundKeys] empty → ignored. */
     protected abstract val foregroundTextTarget: WcagForeground.TextTarget
 
@@ -65,6 +74,33 @@ abstract class AbstractChromeElement : AccentElement {
     /** Gate for `apply` (MainToolbar uses this for the probe). Always `true` by default. `revert` ignores it. */
     protected open val isEnabled: Boolean
         get() = true
+
+    internal val tintKeys: List<String>
+        get() =
+            buildList {
+                addAll(backgroundKeys)
+                addAll(clearedBackgroundKeys)
+                addAll(foregroundKeys)
+            }
+    internal val tintBackgroundKeys: List<String> get() = backgroundKeys
+
+    internal fun prepareTintColors(
+        color: Color,
+        intensity: TintIntensity,
+    ): ChromeTintColors? {
+        if (!isEnabled) return null
+        val backgrounds = tintBackgrounds(color, intensity).toMap()
+        if (backgrounds.isEmpty()) return null
+        return ChromeTintColors(backgrounds, foregroundColors(backgrounds), clearedBackgroundKeys)
+    }
+
+    private fun tintBackgrounds(
+        color: Color,
+        intensity: TintIntensity,
+    ): Sequence<Pair<String, Color>> =
+        backgroundKeys.asSequence().mapNotNull { key ->
+            ChromeBaseColors[key]?.let { base -> key to ChromeTintBlender.blend(color, base, intensity) }
+        }
 
     override fun apply(color: Color) {
         applyTint(
@@ -95,9 +131,9 @@ abstract class AbstractChromeElement : AccentElement {
         val intensity = ChromeTintContext.currentIntensity(state)
         val tintedBackgrounds = LinkedHashMap<String, Color>()
         var hasClaimedOwnership = false
-        for (key in backgroundKeys) {
-            val baseColor = ChromeBaseColors[key] ?: continue
-            val tinted = ChromeTintBlender.blend(color, baseColor, intensity)
+        for (background in tintBackgrounds(color, intensity)) {
+            val key = background.first
+            val tinted = background.second
             if (!hasClaimedOwnership) {
                 // Claim before the scoped write: property listeners can throw
                 // after the native table has already changed.
@@ -110,7 +146,7 @@ abstract class AbstractChromeElement : AccentElement {
         }
         if (tintedBackgrounds.isEmpty() && !canHandleEmpty) return
         onBackgroundsTinted(tintedBackgrounds)
-        writeForegrounds(tintedBackgrounds)
+        for (entry in foregroundColors(tintedBackgrounds).entries) putAccentUiDefault(entry.key, entry.value)
         val samplingBg = tintedBackgrounds.values.firstOrNull()
         if (samplingBg != null) {
             refreshPeer(samplingBg)
@@ -145,13 +181,11 @@ abstract class AbstractChromeElement : AccentElement {
      * opaque root bg, fan-out to every Breadcrumbs state) and
      * `ToolWindowStripeElement` (per-stripe vs selected sample).
      */
-    protected open fun writeForegrounds(tintedBackgrounds: Map<String, Color>) {
-        if (foregroundKeys.isEmpty()) return
-        val samplingBg = tintedBackgrounds.values.firstOrNull() ?: return
+    protected open fun foregroundColors(tintedBackgrounds: Map<String, Color>): Map<String, Color> {
+        if (foregroundKeys.isEmpty()) return emptyMap()
+        val samplingBg = tintedBackgrounds.values.firstOrNull() ?: return emptyMap()
         val contrast = WcagForeground.pickForeground(samplingBg, foregroundTextTarget)
-        for (key in foregroundKeys) {
-            putAccentUiDefault(key, contrast)
-        }
+        return foregroundKeys.associateWith { contrast }
     }
 
     /**

@@ -35,14 +35,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 
+internal fun registeredChromeElements(): List<AbstractChromeElement> =
+    AccentApplicator.registeredElements.filterIsInstance<AbstractChromeElement>()
+
 object AccentApplicator {
     /** Notification group ID declared in plugin.xml — shared with [dev.ayuislands.rotation.AccentRotationService]. */
     private const val NOTIFICATION_GROUP_ID = "Ayu Islands"
 
-    private val EP_NAME =
-        ExtensionPointName<AccentElement>(
-            "com.ayuislands.theme.accentElement",
-        )
+    private val EP_NAME = ExtensionPointName<AccentElement>("com.ayuislands.theme.accentElement")
+
+    internal val registeredElements: List<AccentElement>
+        get() = EP_NAME.extensionList
 
     private val log = logger<AccentApplicator>()
 
@@ -350,7 +353,8 @@ object AccentApplicator {
             }
             return null
         }
-        for ((index, frame) in windowManager.allProjectFrames.withIndex()) {
+        for (indexedFrame in windowManager.allProjectFrames.withIndex()) {
+            val frame = indexedFrame.value
             var probedName: String? = null
             try {
                 val project = frame.project ?: continue
@@ -365,7 +369,7 @@ object AccentApplicator {
                 if (window.isActive) return project
             } catch (exception: RuntimeException) {
                 val context =
-                    "index=$index, project=${probedName ?: "<unresolved>"}, " +
+                    "index=${indexedFrame.index}, project=${probedName ?: "<unresolved>"}, " +
                         "thread=${Thread.currentThread().name}"
                 if (osActiveFrameFailureLogged.compareAndSet(false, true)) {
                     log.warn(
@@ -463,7 +467,7 @@ object AccentApplicator {
     private fun clearReverseUiAndExtensions(): ElementRevertFailure? {
         val failedExternalReverts = mutableSetOf<AccentElementId>()
         var firstFailure = captureCleanupFailure { uiDefaultsOwner.restore() }
-        for (element in EP_NAME.extensionList) {
+        for (element in registeredElements) {
             val failure = captureCleanupFailure { element.revert() } ?: continue
             failedExternalReverts.add(element.id)
             firstFailure = combineUiFailures(firstFailure, failure)
@@ -489,7 +493,7 @@ object AccentApplicator {
         onFailure: (AccentApplyStepFailure) -> Unit,
     ) {
         if (context == AccentContext.External) {
-            EP_NAME.extensionList
+            registeredElements
                 .filter { it.id in EDITOR_SCHEME_ELEMENTS }
                 .forEach { element ->
                     AyuEditorSchemeScope.observeElementEnabled(
@@ -498,7 +502,7 @@ object AccentApplicator {
                     )
                 }
             ExternalChromeOwnership.apply(
-                elements = EP_NAME.extensionList,
+                elements = registeredElements,
                 state = state,
                 accent = accent,
                 isAllowed = canTintExternalChrome(state, context, isPremiumAllowed),
@@ -509,7 +513,7 @@ object AccentApplicator {
         ExternalChromeOwnership.clearOwnership()
 
         val variant = context.variant
-        for (element in EP_NAME.extensionList) {
+        for (element in registeredElements) {
             withAccentSegment { applyElement(state, element, accent, variant, isPremiumAllowed) }?.let(onFailure)
         }
     }
@@ -580,9 +584,9 @@ object AccentApplicator {
                 ),
             )
         uiDefaultsOwner.restore(AccentUiKeys.colors - palette.keys, uiDefaults)
-        for ((key, rgba) in palette) {
-            val color = rgba?.let { JBColor(Color(it, true), Color(it, true)) }
-            uiDefaultsOwner.put(key, color, uiDefaults)
+        for (entry in palette.entries) {
+            val color = entry.value?.let { JBColor(Color(it, true), Color(it, true)) }
+            uiDefaultsOwner.put(entry.key, color, uiDefaults)
         }
     }
 
@@ -593,8 +597,8 @@ object AccentApplicator {
             AyuEditorSchemeScope.writeColor(scheme, alwaysOnOwner, colorKey, accent)
         }
 
-        for ((key, value) in AccentEditorPalette.attributes(accent, scheme::getAttributes)) {
-            AyuEditorSchemeScope.writeAttributes(scheme, alwaysOnOwner, key, value)
+        for (attribute in AccentEditorPalette.attributes(accent, scheme::getAttributes)) {
+            AyuEditorSchemeScope.writeAttributes(scheme, alwaysOnOwner, attribute.first, attribute.second)
         }
 
         EditorSchemeChange.publish()

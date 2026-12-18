@@ -14,6 +14,7 @@ import dev.ayuislands.accent.UiOverrideValue
 import dev.ayuislands.accent.accentUiPalette
 import dev.ayuislands.accent.combineUiFailures
 import dev.ayuislands.accent.elements.searchResultBackgroundKeys
+import dev.ayuislands.accent.registeredChromeElements
 import dev.ayuislands.accent.resolveTabUnderlineArc
 import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.accent.uiDefaultsOwner
@@ -51,12 +52,12 @@ private fun accentDefaults(
     buildMap {
         val input = selection.palette
         if (input != null && !selection.geometryOnly) {
-            for ((key, rgba) in accentUiPalette(input)) {
-                put(key, UiOverrideValue(rgba?.let { JBColor(Color(it, true), Color(it, true)) }))
+            for (entry in accentUiPalette(input).entries) {
+                put(entry.key, UiOverrideValue(entry.value?.let { JBColor(Color(it, true), Color(it, true)) }))
             }
             selection.effects?.let { effects ->
-                for ((key, color) in accentElementUiColors(effects, input.accent, searchBackgrounds)) {
-                    put(key, UiOverrideValue(color))
+                for (entry in accentElementUiColors(effects, input.accent, searchBackgrounds).entries) {
+                    put(entry.key, UiOverrideValue(entry.value))
                 }
             }
         }
@@ -73,11 +74,13 @@ internal data class StudioAccentUiSelection(
     val underlineHeight: Int? = null,
     val geometryOnly: Boolean = false,
     val effects: StudioAccentEffects? = null,
+    val chromeTint: StudioChromeTint? = null,
 )
 
 /** Retains the existing native UI-defaults owner until the outer Accent transaction settles. */
 internal class StudioAccentUiOperation private constructor(
     private val defaultsWrites: List<PreparedOverride>,
+    private val chrome: StudioChromeDefaults?,
     private val nativeDispatcher: CoroutineContext,
     prepared: List<PortableReceipt>,
 ) : StudioOwnerOperation {
@@ -126,7 +129,10 @@ internal class StudioAccentUiOperation private constructor(
 
     override suspend fun accept() =
         withContext(nativeDispatcher) {
-            defaultsWrites.forEach(PreparedOverride::accept)
+            for (prepared in defaultsWrites) {
+                chrome?.accept(prepared)
+                prepared.accept()
+            }
         }
 
     private fun observeReceipts() {
@@ -161,7 +167,7 @@ internal class StudioAccentUiOperation private constructor(
             owner: UiDefaultsOwnership,
         ): StudioAccentUiOperation? {
             if (selection.geometryOnly && selection.underlineHeight == null) return null
-            val writes =
+            val captured =
                 withContext(nativeDispatcher) {
                     val target = UiDefaultsTarget()
                     val islandArc = selection.underlineHeight?.let { UIManager.getInt(AccentUiKeys.ISLAND_ARC) }
@@ -171,12 +177,16 @@ internal class StudioAccentUiOperation private constructor(
                         } else {
                             emptyMap()
                         }
-                    val values = accentDefaults(selection, islandArc, backgrounds)
+                    val chrome = selection.chromeTint?.capture(selection.palette?.accent)
+                    val values = accentDefaults(selection, islandArc, backgrounds) + chrome?.values.orEmpty()
                     val keys = if (selection.geometryOnly) AccentUiKeys.tabGeometry else AccentUiKeys.managed
-                    keys.sortedBy(values::containsKey).mapNotNull { key ->
-                        owner.prepareOverride(key, values[key], UiDefaultsCheckpoint(target))
-                    }
+                    val writes =
+                        (keys + chrome?.keys.orEmpty()).sortedBy(values::containsKey).mapNotNull { key ->
+                            owner.prepareOverride(key, values[key], UiDefaultsCheckpoint(target))
+                        }
+                    PreparedAccentDefaults(writes, chrome)
                 }
+            val writes = captured.writes
             if (writes.isEmpty()) return null
 
             val process = observeProcess()
@@ -200,7 +210,7 @@ internal class StudioAccentUiOperation private constructor(
                         RestoreStatus.PENDING,
                     )
                 }
-            return StudioAccentUiOperation(writes, nativeDispatcher, receipts)
+            return StudioAccentUiOperation(writes, captured.chrome, nativeDispatcher, receipts)
         }
 
         fun reattach(
@@ -253,7 +263,7 @@ internal class StudioAccentUiOperation private constructor(
         ): Boolean {
             val field = receipt.identity.field
             return receipt.owner == EffectOwner.ACCENT &&
-                field in AccentUiKeys.managed &&
+                (field in AccentUiKeys.managed || registeredChromeElements().any { field in it.tintKeys }) &&
                 receipt.identity == identity(owner, field) &&
                 receipt.id == receiptId(owner, field)
         }
@@ -276,6 +286,7 @@ internal class StudioAccentObservation(
     val publish: () -> Unit = {},
     val underlineHeight: Int? = null,
     val effects: StudioAccentEffects? = null,
+    val chromeTint: StudioChromeTint? = null,
     val isCurrent: () -> Boolean = { true },
 )
 
@@ -341,6 +352,7 @@ internal fun StudioApplyLeases.withAccent(
                                 underlineHeight = observed.underlineHeight,
                                 geometryOnly = plan.route.accentGeometryOnly,
                                 effects = observed.effects,
+                                chromeTint = observed.chromeTint,
                             ),
                             { process },
                             transactionId,
@@ -382,10 +394,14 @@ internal fun StudioApplyLeases.withAccent(
             }
         },
         reattach = reattach@{ journal, receipts ->
-            val (viewportReceipts, otherReceipts) = receipts.partition(StudioCodeGlanceCapture::captures)
-            val (indentReceipts, accentReceipts) = otherReceipts.partition(StudioIndentRainbowOperation::captures)
-            val (editorReceipts, defaultsReceipts) =
-                accentReceipts.partition { StudioEditorSchemeReceipts.includes(StudioEditorSchemeDomain.ACCENT, it) }
+            val byViewport = receipts.partition(StudioCodeGlanceCapture::captures)
+            val byIndent = byViewport.second.partition(StudioIndentRainbowOperation::captures)
+            val byScheme =
+                byIndent.second.partition { StudioEditorSchemeReceipts.includes(StudioEditorSchemeDomain.ACCENT, it) }
+            val viewportReceipts = byViewport.first
+            val indentReceipts = byIndent.first
+            val editorReceipts = byScheme.first
+            val defaultsReceipts = byScheme.second
             val defaults =
                 if (defaultsReceipts.isEmpty()) {
                     null
@@ -485,8 +501,8 @@ internal fun prepareAccentEditorPalette(
                 }
             add(EditorSchemeOverrides.prepareColorOverride(scheme, owner, key, color))
         }
-        for ((key, value) in AccentEditorPalette.attributes(input.accent, scheme::getAttributes)) {
-            add(EditorSchemeOverrides.prepareAttributeOverride(scheme, owner, key, value))
+        for (attribute in AccentEditorPalette.attributes(input.accent, scheme::getAttributes)) {
+            add(EditorSchemeOverrides.prepareAttributeOverride(scheme, owner, attribute.first, attribute.second))
         }
     }
 
