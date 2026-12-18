@@ -20,17 +20,14 @@ internal data class ChromeTintSnapshot(
     val intensity: TintIntensity,
     val chromeTintingEnabled: Boolean = true,
 ) {
-    fun isToggleEnabled(
-        id: AccentElementId,
-        fallbackState: AyuIslandsState,
-    ): Boolean =
+    fun isToggleEnabled(id: AccentElementId): Boolean? =
         when (id) {
             AccentElementId.STATUS_BAR -> chromeTintingEnabled && chromeStatusBar
             AccentElementId.MAIN_TOOLBAR -> chromeTintingEnabled && chromeMainToolbar
             AccentElementId.TOOL_WINDOW_STRIPE -> chromeTintingEnabled && chromeToolWindowStripe
             AccentElementId.NAV_BAR -> chromeTintingEnabled && chromeNavBar
             AccentElementId.PANEL_BORDER -> chromeTintingEnabled && chromePanelBorder
-            else -> fallbackState.isToggleEnabled(id)
+            else -> null
         }
 }
 
@@ -43,7 +40,7 @@ internal object ChromeTintContext {
     fun isToggleEnabled(
         fallbackState: AyuIslandsState,
         id: AccentElementId,
-    ): Boolean = current.get()?.isToggleEnabled(id, fallbackState) ?: fallbackState.isToggleEnabled(id)
+    ): Boolean = current.get()?.isToggleEnabled(id) ?: fallbackState.isToggleEnabled(id)
 
     fun <T> withSnapshot(
         snapshot: ChromeTintSnapshot?,

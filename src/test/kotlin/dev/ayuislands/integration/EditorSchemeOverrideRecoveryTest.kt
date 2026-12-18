@@ -34,10 +34,14 @@ import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.CgpViewport
 import dev.ayuislands.accent.CgpViewportProvider
+import dev.ayuislands.accent.ChromeBaseColors
+import dev.ayuislands.accent.ChromeTintBlender
 import dev.ayuislands.accent.TestCgpService
+import dev.ayuislands.accent.TintIntensity
 import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
+import dev.ayuislands.accent.registeredChromeElements
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.font.FONT_OWNERSHIP_ID_KEY
 import dev.ayuislands.glow.GlowTabMode
@@ -96,6 +100,7 @@ import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioApplySettlement
+import dev.ayuislands.studio.session.StudioChromeTintEditing
 import dev.ayuislands.studio.session.StudioEditorSchemeDomain
 import dev.ayuislands.studio.session.StudioEditorSchemeFiles
 import dev.ayuislands.studio.session.StudioEditorSchemeOperation
@@ -1144,9 +1149,9 @@ class EditorSchemeOverrideRecoveryTest {
                         val submitted = applyPlatformEditorDraft(ready, original)
                         assertIs<ApplySettlement.NotAccepted>(submitted.settlement)
                         assertEquals(stopBeforeCommit, assertIs<ApplyFailure.Native>(submitted.failure).cause.message)
-                        val (appliedSyntax, appliedVcs) = assertNotNull(nativeWrites)
-                        assertNotEquals(keyword, appliedSyntax, "Apply must update the native Syntax scheme")
-                        assertNotEquals(Color.YELLOW, appliedVcs, "Apply must update the native VCS color")
+                        val applied = assertNotNull(nativeWrites)
+                        assertNotEquals(keyword, applied.first, "Apply must update the native Syntax scheme")
+                        assertNotEquals(Color.YELLOW, applied.second, "Apply must update the native VCS color")
                         val savedDraft = assertNotNull(preApply)
                         assertEquals(original.currents, savedDraft.currents)
                         assertEquals(original.header.revision + 1, savedDraft.header.revision)
@@ -1186,8 +1191,8 @@ class EditorSchemeOverrideRecoveryTest {
                     UIManager.put(underlineArcKey, 3)
                     UIManager.put(islandArcKey, 14)
                     scheme.setColor(editorKey, Color.CYAN)
-                    for ((key, attributes) in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
-                        scheme.setAttributes(key, attributes)
+                    for (attribute in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
+                        scheme.setAttributes(attribute.first, attribute.second)
                     }
                     snapshot
                 }
@@ -1295,8 +1300,8 @@ class EditorSchemeOverrideRecoveryTest {
                 }
             withContext(Dispatchers.EDT) {
                 scheme.name = "Ayu Islands Mirage"
-                for ((key, attributes) in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
-                    scheme.setAttributes(key, attributes)
+                for (attribute in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
+                    scheme.setAttributes(attribute.first, attribute.second)
                 }
                 seedEditorAccentAttributes(scheme)
                 scheme.setAttributes(bracket, baseline)
@@ -1395,8 +1400,8 @@ class EditorSchemeOverrideRecoveryTest {
                     uiDefaultsOwner.restore(AccentUiKeys.managed)
                     val defaults = AccentUiKeys.managed.associateWith { readRawUiDefault(UIManager.getDefaults(), it) }
                     scheme.name = "Ayu Islands Mirage"
-                    for ((key, value) in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
-                        scheme.setAttributes(key, value)
+                    for (attribute in AccentEditorPalette.attributes(Color.CYAN, scheme::getAttributes)) {
+                        scheme.setAttributes(attribute.first, attribute.second)
                     }
                     scheme.setAttributes(
                         HighlighterColors.TEXT,
@@ -1530,8 +1535,8 @@ class EditorSchemeOverrideRecoveryTest {
                     UIManager.put("List.background", Color(0x202020))
                     scheme.name = "Ayu Islands Mirage"
                     seedEditorAccentAttributes(scheme)
-                    for ((key, attributes) in AccentEditorPalette.attributes(Color.CYAN) { TextAttributes() }) {
-                        scheme.setAttributes(key, attributes)
+                    for (attribute in AccentEditorPalette.attributes(Color.CYAN) { TextAttributes() }) {
+                        scheme.setAttributes(attribute.first, attribute.second)
                     }
                     keys.editor.forEach { scheme.setColor(it, Color.BLUE) }
                     scheme.setAttributes(keys.linkAttributes, keys.originalLink)
@@ -1630,6 +1635,135 @@ class EditorSchemeOverrideRecoveryTest {
         }
     }
 
+    @Test
+    fun platformChromeTintRestoresDefaultsWhenApplyLosesItsLease(): Unit = verifyPlatformChromeTint(external = false)
+
+    @Test
+    fun externalChromeTintWorksWithNativeAccentOverrideOff(): Unit = verifyPlatformChromeTint(external = true)
+
+    private fun verifyPlatformChromeTint(external: Boolean): Unit =
+        runBlocking {
+            val backgroundKey = "StatusBar.background"
+            val foregroundKey = "StatusBar.Widget.foreground"
+            val baseline = Color(0x20252A)
+            val original =
+                withContext(Dispatchers.EDT) {
+                    val chromeKeys = registeredChromeElements().flatMap { it.tintKeys }
+                    val keys = AccentUiKeys.managed + chromeKeys
+                    uiDefaultsOwner.restore(keys)
+                    val defaults = keys.associateWith { readRawUiDefault(UIManager.getDefaults(), it) }
+                    UIManager.put(backgroundKey, baseline)
+                    UIManager.put(foregroundKey, Color.GRAY)
+                    ChromeBaseColors.refresh()
+                    scheme.name = "Ayu Islands Mirage"
+                    seedEditorAccentAttributes(scheme)
+                    for (attribute in AccentEditorPalette.attributes(Color.CYAN) { TextAttributes() }) {
+                        scheme.setAttributes(attribute.first, attribute.second)
+                    }
+                    defaults
+                }
+            try {
+                withPlatformSchemeService {
+                    if (external) every { AyuLaf.currentThemeName(any()) } returns "Darcula"
+                    Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                        verifyChromeTint(io, backgroundKey, foregroundKey, baseline, external)
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.EDT) {
+                    uiDefaultsOwner.restore(original.keys)
+                    original.forEach(UIManager::put)
+                    for (element in registeredChromeElements()) {
+                        element.tintBackgroundKeys.forEach(ChromeBaseColors::forgetPluginTint)
+                    }
+                    ChromeBaseColors.refresh()
+                }
+            }
+        }
+
+    private suspend fun verifyChromeTint(
+        io: CoroutineDispatcher,
+        backgroundKey: String,
+        foregroundKey: String,
+        baseline: Color,
+        external: Boolean,
+    ) {
+        val accent = AccentHex.unsafeOf("#80CBC4")
+        val initial = catalogTestDocument().let { if (external) withExternalChrome(it, accent) else it }
+        withContext(io) {
+            StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio")))
+                .use { store -> seed(store, initial) }
+        }
+        var interrupt = true
+        var entitlement = LicenseEntitlement.LICENSED
+        var painted: Color? = null
+        val application =
+            createStudioPlatformApplication(
+                storage = StudioPlatformStorage(io, configDirectory, editorSchemes(scheme, io).files),
+                observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                observeEntitlement = { entitlement },
+                applyLeases =
+                    testLeases {
+                        painted = withContext(Dispatchers.EDT) { UIManager.getColor(backgroundKey) }
+                        if (interrupt) entitlement = LicenseEntitlement.UNLICENSED
+                    },
+            ).studio
+        try {
+            val ready = assertIs<StudioApplicationState.Ready>(application.start())
+            val expected = ChromeTintBlender.blend(accent.toColor(), baseline, TintIntensity.of(32))
+            val edit: (DraftRecord) -> DraftRecord = { draft ->
+                val colored = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, accent)
+                val enabled = StudioChromeTintEditing.setEnabled(colored, enabled = true)
+                val selected = StudioChromeTintEditing.select(enabled, AccentElementId.STATUS_BAR, checked = true)
+                StudioChromeTintEditing.setIntensity(selected, percent = 32)
+            }
+            val aborted = applyPlatformDraft(ready, edit)
+            (aborted.failure as? ApplyFailure.Native)?.let { throw it.cause }
+            assertEquals(ApplyFailure.LeaseLost, aborted.failure)
+            assertEquals(expected, painted)
+            withContext(Dispatchers.EDT) {
+                assertSame(baseline, UIManager.getColor(backgroundKey))
+                assertSame(Color.GRAY, UIManager.getColor(foregroundKey))
+            }
+
+            interrupt = false
+            entitlement = LicenseEntitlement.LICENSED
+            assertIs<ApplySettlement.Accepted>(applyPlatformDraft(ready, edit).settlement)
+            withContext(Dispatchers.EDT) {
+                assertEquals(expected, UIManager.getColor(backgroundKey))
+                ChromeBaseColors.refresh()
+                assertSame(baseline, ChromeBaseColors[backgroundKey])
+                UIManager.put(foregroundKey, Color.GREEN)
+            }
+            val disabled = applyPlatformDraft(ready) { StudioChromeTintEditing.setEnabled(it, enabled = false) }
+            assertIs<ApplySettlement.Accepted>(disabled.settlement)
+            withContext(Dispatchers.EDT) {
+                assertSame(baseline, UIManager.getColor(backgroundKey))
+                assertSame(Color.GREEN, UIManager.getColor(foregroundKey))
+            }
+            val reenabled = applyPlatformDraft(ready) { StudioChromeTintEditing.setEnabled(it, enabled = true) }
+            assertIs<ApplySettlement.Accepted>(reenabled.settlement)
+            assertEquals(expected, withContext(Dispatchers.EDT) { UIManager.getColor(backgroundKey) })
+        } finally {
+            application.close()
+        }
+    }
+
+    private fun withExternalChrome(
+        document: StudioDocument,
+        accent: AccentHex,
+    ): StudioDocument {
+        val fields = document.shared.plugins
+        val edits =
+            listOf(
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS, true),
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.EXTERNAL_CHROME_TINT, true),
+                StudioPluginsEdit.Toggle(StudioPluginsToggle.OVERRIDE_NATIVE_ACCENT, false),
+                StudioPluginsEdit.Accent(accent),
+            ).flatMap { StudioPluginsEditing.edits(fields, it) }
+        return document.copy(shared = document.shared.copy(plugins = StudioSharedDraft.project(fields, edits)))
+    }
+
     private class MixedAccentKeys {
         val ui =
             listOf(
@@ -1702,8 +1836,8 @@ class EditorSchemeOverrideRecoveryTest {
                 InterruptedColorScheme(scheme.parentScheme).apply {
                     name = "Ayu Islands Dark"
                     seedEditorAccentAttributes(this)
-                    for ((key, attributes) in AccentEditorPalette.attributes(Color.ORANGE) { TextAttributes() }) {
-                        setAttributes(key, attributes)
+                    for (attribute in AccentEditorPalette.attributes(Color.ORANGE) { TextAttributes() }) {
+                        setAttributes(attribute.first, attribute.second)
                     }
                     setAttributes(bracket, baseline)
                     schemeManager.addScheme(this)

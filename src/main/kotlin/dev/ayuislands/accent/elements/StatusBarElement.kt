@@ -7,7 +7,7 @@ import dev.ayuislands.accent.putAccentUiDefault
 import java.awt.Color
 
 /**
- * Tints the status bar surface. [writeForegrounds] is overridden because
+ * Tints the status bar surface. [foregroundColors] is overridden because
  * StatusBar uses a light-family foreground and extends that pick across the
  * 2026.1 Compact Navigation breadcrumb states.
  *
@@ -56,7 +56,7 @@ class StatusBarElement : AbstractChromeElement() {
             "StatusBar.borderColor",
         )
 
-    private val overlayBackgroundKeys =
+    override val clearedBackgroundKeys =
         listOf(
             "StatusBar.Widget.hoverBackground",
             "StatusBar.Widget.pressedBackground",
@@ -103,7 +103,7 @@ class StatusBarElement : AbstractChromeElement() {
             "StatusBar.Breadcrumbs.hoverForeground",
         )
 
-    /** Flat aggregation used by the base class's revert(); writes happen via [writeForegrounds]. */
+    /** Flat aggregation shared by the foreground palette and revert. */
     override val foregroundKeys: List<String> = normalForegroundKeys + stateForegroundKeys
 
     override val foregroundTextTarget = WcagForeground.TextTarget.PRIMARY_TEXT
@@ -116,12 +116,10 @@ class StatusBarElement : AbstractChromeElement() {
      * standalone fills; sampling them directly would choose the dark-family fallback
      * for what is visually still a dark status-bar surface.
      */
-    override fun writeForegrounds(tintedBackgrounds: Map<String, Color>) {
-        val tintedBg = tintedBackgrounds[STATUS_BAR_BG_KEY] ?: return
+    override fun foregroundColors(tintedBackgrounds: Map<String, Color>): Map<String, Color> {
+        val tintedBg = tintedBackgrounds[STATUS_BAR_BG_KEY] ?: return emptyMap()
         val contrast = WcagForeground.pickLightFamilyForeground(tintedBg, foregroundTextTarget)
-        for (key in foregroundKeys) {
-            putAccentUiDefault(key, contrast)
-        }
+        return foregroundKeys.associateWith { contrast }
     }
 
     override fun onBackgroundsTinted(tintedBackgrounds: Map<String, Color>) {
@@ -134,7 +132,7 @@ class StatusBarElement : AbstractChromeElement() {
     }
 
     private fun clearOverlayBackgrounds() {
-        for (key in overlayBackgroundKeys) {
+        for (key in clearedBackgroundKeys) {
             putAccentUiDefault(key, null)
         }
     }

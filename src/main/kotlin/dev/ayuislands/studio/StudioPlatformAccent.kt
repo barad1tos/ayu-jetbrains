@@ -56,6 +56,7 @@ import dev.ayuislands.studio.session.StudioAccentElement
 import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioAccentObservations
 import dev.ayuislands.studio.session.StudioAccentSelection
+import dev.ayuislands.studio.session.StudioChromeTint
 import dev.ayuislands.studio.session.StudioElementEditing
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioTargets
@@ -150,6 +151,7 @@ internal class StudioPlatformAccent(
             publish = { publish(project, context, selected, effects?.bracketScopeEnabled == true) },
             underlineHeight = height,
             effects = effects,
+            chromeTint = StudioChromeTint(settings, context, licensed),
             isCurrent = isCurrent,
         )
     }
@@ -530,12 +532,12 @@ private fun accentEffects(
             StudioAccentElement.SEARCH_RESULTS to settings.searchResults,
         )
     val selections =
-        enabled.mapValues { (element, selected) ->
+        enabled.mapValues { entry ->
             accentSelection(
                 licensed = licensed,
-                selected = selected,
-                hasConflict = ConflictRegistry.getConflictFor(element.id) != null,
-                forceOverride = element.id.name in settings.forceOverrides,
+                selected = entry.value,
+                hasConflict = ConflictRegistry.getConflictFor(entry.key.id) != null,
+                forceOverride = entry.key.id.name in settings.forceOverrides,
             )
         }
     val bracketMatch = selections.getValue(StudioAccentElement.BRACKET_MATCH) == StudioAccentSelection.APPLY
