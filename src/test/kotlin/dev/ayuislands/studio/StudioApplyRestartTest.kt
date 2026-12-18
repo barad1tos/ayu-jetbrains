@@ -80,6 +80,7 @@ import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentUiOperation
+import dev.ayuislands.studio.session.StudioAccentUiOwner
 import dev.ayuislands.studio.session.StudioAccentUiSelection
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLeases
@@ -134,7 +135,7 @@ class StudioApplyRestartTest {
     @Test
     fun `application startup finishes accepted recovery before publishing settings`() {
         val owner = receipt(EffectOwner.GLOW)
-        val (_, accepted) = prepare(listOf(owner), committed = true)
+        val accepted = prepare(listOf(owner), committed = true).second
         val effects = NativeState(owner to 1)
         reopenApplication(effects::resume) { application ->
             val ready = assertIs<StudioApplicationState.Ready>(application.start())
@@ -151,7 +152,7 @@ class StudioApplyRestartTest {
     @Test
     fun `application can retry rollback when the native owner becomes available`() {
         val owner = receipt(EffectOwner.GLOW)
-        val (before, _) = prepare(listOf(owner))
+        val before = prepare(listOf(owner)).first
         val effects = NativeState(owner to 1).apply { canReattach = { false } }
         reopenApplication(effects::resume) { application ->
             val unavailable = assertIs<StudioApplicationState.Unavailable>(application.start())
@@ -255,7 +256,7 @@ class StudioApplyRestartTest {
 
     @Test
     fun `Glow alone can finish rollback after restart with no other native lease`() {
-        val (initial, _) = prepare(glowReceipts())
+        val initial = prepare(glowReceipts()).first
         reopenGlow({ GLOW_RESTART }, recordRelease = null) { coordinator, store ->
             assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
             assertEquals(StoreLoad.Ready(initial), store.load())
@@ -265,7 +266,7 @@ class StudioApplyRestartTest {
     @Test
     fun `mixed recovery keeps Glow records when another owner cannot attach`() {
         val receipts = glowReceipts() + receipt(EffectOwner.WORKSPACE)
-        val (initial, _) = prepare(receipts)
+        val initial = prepare(receipts).first
         reopenGlow({ GLOW_RESTART }, recordRelease = null) { coordinator, store ->
             assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
             val pending = assertIs<StoreLoad.Recovering>(store.load())
@@ -277,7 +278,7 @@ class StudioApplyRestartTest {
     @Test
     fun `mixed recovery finishes Glow and the attached Workspace owner together`() {
         val workspace = receipt(EffectOwner.WORKSPACE)
-        val (initial, _) = prepare(glowReceipts() + workspace)
+        val initial = prepare(glowReceipts() + workspace).first
         val effects = NativeState(workspace to 1)
         reopen(
             resume = effects::resume,
@@ -293,7 +294,7 @@ class StudioApplyRestartTest {
     @Test
     fun `Glow and Workspace settle one journal after their original process is gone`() {
         val receipts = glowReceipts() + workspaceScrollbarReceipt()
-        val (initial, _) = prepare(receipts)
+        val initial = prepare(receipts).first
         var process = GLOW_ORIGIN
         reopen(
             resume = { _, _ -> null },
@@ -340,7 +341,7 @@ class StudioApplyRestartTest {
 
     private fun assertWorkspaceJournalRetained(vararg receipts: PortableReceipt) {
         val stored = receipts.toList()
-        val (initial, _) = prepare(stored)
+        val initial = prepare(stored).first
         reopen(
             resume = { _, _ -> null },
             decorateLeases = { leases, dispatcher -> bindWorkspaceRecovery(leases, dispatcher) { GLOW_RESTART } },
@@ -393,7 +394,7 @@ class StudioApplyRestartTest {
     fun `Accent rollback already recorded can finish without a process probe`() {
         val receipts = capturedAccentDefaults(restored = true)
         assertTrue(receipts.all { it.status == RestoreStatus.RESTORED })
-        val (initial, _) = prepare(receipts, applyingRecord = ::accentJournalRecord)
+        val initial = prepare(receipts, applyingRecord = ::accentJournalRecord).first
         reopenAccentDefaults({ null }) { coordinator, store ->
             assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
             assertEquals(initial, assertIs<StoreLoad.Ready>(store.load()).document)
@@ -401,7 +402,7 @@ class StudioApplyRestartTest {
     }
 
     private fun assertAccentJournalRetained(receipts: List<PortableReceipt>) {
-        val (initial, _) = prepare(receipts, applyingRecord = ::accentJournalRecord)
+        val initial = prepare(receipts, applyingRecord = ::accentJournalRecord).first
         reopenAccentDefaults({ GLOW_RESTART }) { coordinator, store ->
             assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
             val pending = assertIs<StoreLoad.Recovering>(store.load())
@@ -412,7 +413,9 @@ class StudioApplyRestartTest {
 
     private fun verifyAccentDefaultsRecovery(committed: Boolean) {
         val receipts = capturedAccentDefaults()
-        val (initial, candidate) = prepare(receipts, committed, applyingRecord = ::accentJournalRecord)
+        val documents = prepare(receipts, committed, applyingRecord = ::accentJournalRecord)
+        val initial = documents.first
+        val candidate = documents.second
         var currentProcess: StudioProcess? = null
         reopenAccentDefaults({ currentProcess }) { coordinator, store ->
             val key = receipts.first().identity.field
@@ -506,7 +509,7 @@ class StudioApplyRestartTest {
                                 observeProcess = { process },
                                 transactionId = transaction.toString(),
                                 nativeDispatcher = accentEdt,
-                                owner = UiDefaultsOwnership(),
+                                owner = StudioAccentUiOwner(UiDefaultsOwnership()),
                             ),
                         )
                     assertTrue(
@@ -589,7 +592,7 @@ class StudioApplyRestartTest {
     @Test
     fun `a lost Glow handle does not settle until a different process is confirmed`() {
         val receipts = glowReceipts()
-        val (initial, _) = prepare(receipts)
+        val initial = prepare(receipts).first
         val releases = mutableListOf<StudioDocument?>()
         var current: StudioProcess? = null
         reopenGlow({ current }, releases::add) { coordinator, store ->
@@ -634,7 +637,7 @@ class StudioApplyRestartTest {
     @Test
     fun `an interrupted rollback can close a settled Glow journal in the same process`() {
         val foreign = glowReceipts(recordRestore = true).single { it.status == RestoreStatus.FOREIGN }
-        val (initial, _) = prepare(listOf(foreign))
+        val initial = prepare(listOf(foreign)).first
         val releases = mutableListOf<StudioDocument?>()
         reopenGlow({ GLOW_ORIGIN }, releases::add) { coordinator, store ->
             assertEquals(ApplySettlement.NotAccepted, coordinator.retry(APPLY)?.settlement)
@@ -683,7 +686,7 @@ class StudioApplyRestartTest {
     @Test
     fun `restart resumes accepted cleanup without applying or releasing twice after a lost acknowledgement`() {
         val owner = receipt(EffectOwner.GLOW)
-        val (_, accepted) = prepare(listOf(owner), committed = true)
+        val accepted = prepare(listOf(owner), committed = true).second
         val effects = NativeState(owner to 1)
         reopen(effects::resume, loseCleanup = true) { coordinator, store ->
             val pending = assertIs<ApplySettlement.AcceptedCleanupPending>(coordinator.retry(APPLY)?.settlement)
@@ -705,7 +708,7 @@ class StudioApplyRestartTest {
     @Test
     fun `accepted recovery remains retryable when its host cannot provide a lease`() {
         val owner = receipt(EffectOwner.GLOW)
-        val (_, accepted) = prepare(listOf(owner), committed = true)
+        val accepted = prepare(listOf(owner), committed = true).second
         val effects = NativeState(owner to 1).apply { canReattach = { false } }
         val failure = IllegalStateException("Recovery host initialization failed")
         reopen(effects::resume) { coordinator, store ->
@@ -734,7 +737,7 @@ class StudioApplyRestartTest {
     @Test
     fun `a missing restored owner keeps the journal until it can be attached`() {
         val owner = receipt(EffectOwner.GLOW)
-        val (initial, _) = prepare(listOf(owner))
+        val initial = prepare(listOf(owner)).first
         val effects = NativeState(owner to 1).apply { unavailable = true }
         reopen(effects::resume) { coordinator, store ->
             assertNull(coordinator.retry(OTHER))
@@ -754,7 +757,7 @@ class StudioApplyRestartTest {
     @Test
     fun `failed journal read leaves the pending Apply retryable without touching native values`() {
         val owner = receipt(EffectOwner.GLOW)
-        val (initial, _) = prepare(listOf(owner))
+        val initial = prepare(listOf(owner)).first
         val effects = NativeState(owner to 1)
         reopen(effects::resume, readFault = ReadFault.JOURNAL) { coordinator, store ->
             assertEquals(
@@ -776,7 +779,7 @@ class StudioApplyRestartTest {
     @Test
     fun `restart with unreadable authority reports recovery and leaves native state untouched`() {
         val owner = receipt(EffectOwner.GLOW)
-        val (initial, _) = prepare(listOf(owner))
+        val initial = prepare(listOf(owner)).first
         val effects = NativeState(owner to 1)
         reopen(effects::resume, readFault = ReadFault.OUTCOME) { coordinator, store ->
             assertIs<ApplySettlement.RecoveryRequired>(coordinator.retry(APPLY)?.settlement)
@@ -790,7 +793,7 @@ class StudioApplyRestartTest {
     @Test
     fun `cancellation after recovery lease acquisition does not acquire it again`() {
         val owner = receipt(EffectOwner.GLOW)
-        val (_, accepted) = prepare(listOf(owner), committed = true)
+        val accepted = prepare(listOf(owner), committed = true).second
         val effects = NativeState(owner to 1)
         val attached = CompletableDeferred<Unit>()
         val deliver = CompletableDeferred<Unit>()
@@ -818,7 +821,7 @@ class StudioApplyRestartTest {
 
     @Test
     fun `Retry cannot claim a different operation or a draft store journal`() {
-        val (initial, _) = prepare(emptyList(), purpose = RecoveryPurpose.Metadata)
+        val initial = prepare(emptyList(), purpose = RecoveryPurpose.Metadata).first
         val effects = NativeState()
         reopen(effects::resume) { coordinator, store ->
             assertNull(coordinator.retry(OTHER))
@@ -830,7 +833,9 @@ class StudioApplyRestartTest {
 
     private fun verifyGlowRecovery(committed: Boolean) {
         val receipts = glowReceipts(recordRestore = !committed)
-        val (initial, candidate) = prepare(receipts, committed)
+        val documents = prepare(receipts, committed)
+        val initial = documents.first
+        val candidate = documents.second
         val releases = mutableListOf<StudioDocument?>()
         var recoveredReceipts = emptyList<PortableReceipt>()
         lateinit var reopenedStore: StudioAppearanceStore
@@ -866,7 +871,7 @@ class StudioApplyRestartTest {
     }
 
     private fun assertGlowJournalRetained(receipts: List<PortableReceipt>) {
-        val (initial, _) = prepare(receipts)
+        val initial = prepare(receipts).first
         val releases = mutableListOf<StudioDocument?>()
         reopenGlow({ GLOW_RESTART }, releases::add) { coordinator, store ->
             val settlement = coordinator.retry(APPLY)?.settlement
@@ -1188,7 +1193,7 @@ class StudioApplyRestartTest {
     private class NativeState(
         vararg initial: Pair<PortableReceipt, Int>,
     ) {
-        val values = initial.associate { (receipt, value) -> receipt.id to value }.toMutableMap()
+        val values = initial.associate { it.first.id to it.second }.toMutableMap()
         val events = mutableListOf<String>()
         var unavailable = false
         var canReattach: () -> Boolean = { true }

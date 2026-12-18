@@ -78,6 +78,7 @@ internal object LiveChromeRefresher {
      * already used elsewhere in this file for `MainToolbar` / `OnePixelDivider`).
      */
     private const val NAVBAR_COMPACT_PANEL_FQN = "com.intellij.platform.navbar.frontend.ui.NewNavBarPanel"
+    private val navBarCompactPanel = ClassFqn.require(NAVBAR_COMPACT_PANEL_FQN)
 
     /**
      * Test-only reset for [brokenContainerLogged]. `ChromeBaseColors` clears
@@ -102,99 +103,40 @@ internal object LiveChromeRefresher {
     fun refresh(
         target: ChromeTarget,
         color: Color,
+    ) = paint(target, color)
+
+    /** Clears installed backgrounds so the live peer can inherit the LAF default. */
+    fun clear(target: ChromeTarget) = paint(target, null)
+
+    private fun paint(
+        target: ChromeTarget,
+        color: Color?,
+    ) = visitPeers(target, { ChromePeerOverrides.put(it, color) }, JComponent::repaint)
+
+    /** Visits the same realized components for both direct refresh and a prepared Studio Apply. */
+    internal fun visitPeers(
+        target: ChromeTarget,
+        visit: (JComponent) -> Unit,
+        repaint: (JComponent) -> Unit = {},
     ) {
+        val visitAndRepaint: (JComponent) -> Unit = {
+            visit(it)
+            repaint(it)
+        }
         when (target) {
-            ChromeTarget.StatusBar -> {
-                forEachUsableStatusBarComponent { component ->
-                    ChromePeerOverrides.put(component, color)
-                    paintNavBarCompactPanel(component, color)
-                    component.repaint()
+            ChromeTarget.StatusBar ->
+                forEachUsableStatusBarComponent { root ->
+                    visit(root)
+                    // Compact navigation pins its own background instead of inheriting the status bar's.
+                    visitOnTree(root, navBarCompactPanel, visit = visitAndRepaint)
+                    repaint(root)
                 }
-            }
 
-            is ChromeTarget.ByClassName -> {
-                forEachShowingWindow { refreshOnTree(it, target.fqn, color) }
-            }
+            is ChromeTarget.ByClassName ->
+                forEachShowingWindow { visitOnTree(it, target.fqn, visit = visitAndRepaint) }
 
-            is ChromeTarget.ByClassNameInside -> {
-                forEachShowingWindow {
-                    refreshOnTreeInsideAncestor(it, target.target, target.ancestor, color)
-                }
-            }
-        }
-    }
-
-    /** Pattern G mirror of [refresh] — hands [target]'s peer back to LAF default. */
-    fun clear(target: ChromeTarget) {
-        when (target) {
-            ChromeTarget.StatusBar -> {
-                forEachUsableStatusBarComponent { component ->
-                    ChromePeerOverrides.put(component, null)
-                    clearNavBarCompactPanel(component)
-                    component.repaint()
-                }
-            }
-
-            is ChromeTarget.ByClassName -> {
-                forEachShowingWindow { clearOnTree(it, target.fqn) }
-            }
-
-            is ChromeTarget.ByClassNameInside -> {
-                forEachShowingWindow {
-                    clearOnTreeInsideAncestor(it, target.target, target.ancestor)
-                }
-            }
-        }
-    }
-
-    /**
-     * IntelliJ 2026.1 Compact Navigation moved the path widget into the
-     * status bar tree as `NavBarItemComponent` instances under `NewNavBarPanel`.
-     * The panel pins its own bg to `List.background` in its initialiser, which
-     * shadows the chrome tint we set on the root status bar peer. Walk descends to
-     * the panel by class-name match and writes our tinted color directly. The
-     * `NavBarItemComponent` items remain transparent and inherit the panel bg, so
-     * we touch the panel only — no per-item iteration required.
-     *
-     * `repaint()` of the status bar root cascades to descendants, invalidating
-     * `NavBarItemComponent`'s internal `cache: EnumMap<ImageType, ScaleContextCache>`
-     * (per intellij-community master `NavBarItemComponent.kt`). No reflection into
-     * private fields needed.
-     *
-     * Tree walk reuses [walk]'s iterative `ArrayDeque` BFS so a pathological
-     * deeply nested status-bar subtree can't blow the EDT stack, and inherits
-     * its per-visit `try/catch` so one flaky descendant peer cannot abort
-     * tinting for the rest of the tree.
-     *
-     * Old NavBar wrapper (`MyNavBarWrapperPanel`) is still tinted via
-     * `dev.ayuislands.accent.elements.NavBarElement` for users on platforms older
-     * than the 2026.1 Compact Navigation rollout. Both peer types coexist
-     * gracefully — the walk simply doesn't find one when the other is in use.
-     */
-    private fun paintNavBarCompactPanel(
-        statusBarRoot: Container,
-        color: Color,
-    ) {
-        walk(statusBarRoot) { component ->
-            if (component.javaClass.name == NAVBAR_COMPACT_PANEL_FQN && component is JComponent) {
-                ChromePeerOverrides.put(component, color)
-                // Match `refreshOnTree`: the matched panel pins its own bg in init and
-                // ignores Swing inheritance, so a parent-only repaint is not enough.
-                component.repaint()
-            }
-        }
-    }
-
-    /**
-     * Pattern G mirror of [paintNavBarCompactPanel] — walks [statusBarRoot]
-     * and nulls the bg of every NavBar Compact panel, repainting each.
-     */
-    private fun clearNavBarCompactPanel(statusBarRoot: Container) {
-        walk(statusBarRoot) { component ->
-            if (component.javaClass.name == NAVBAR_COMPACT_PANEL_FQN && component is JComponent) {
-                ChromePeerOverrides.put(component, null)
-                component.repaint()
-            }
+            is ChromeTarget.ByClassNameInside ->
+                forEachShowingWindow { visitOnTree(it, target.target, target.ancestor, visitAndRepaint) }
         }
     }
 
@@ -285,71 +227,51 @@ internal object LiveChromeRefresher {
         }
     }
 
-    /**
-     * Visible for tests — traverses [root] (and every descendant Container) and mutates
-     * any [JComponent] whose runtime class name equals [classNameFqn].
-     */
+    /** Applies a tint using the same tree traversal as a live refresh. */
     internal fun refreshOnTree(
         root: Component,
         classNameFqn: ClassFqn,
         color: Color,
-    ) {
-        walk(root) { component ->
-            if (component is JComponent && component.javaClass.name == classNameFqn.value) {
-                ChromePeerOverrides.put(component, color)
-                component.repaint()
-            }
-        }
-    }
+    ) = paintOnTree(root, classNameFqn, color)
 
-    /** Visible for tests — mirror of [refreshOnTree] for the revert path. */
     internal fun clearOnTree(
         root: Component,
         classNameFqn: ClassFqn,
-    ) {
-        walk(root) { component ->
-            if (component is JComponent && component.javaClass.name == classNameFqn.value) {
-                ChromePeerOverrides.put(component, null)
-                component.repaint()
-            }
-        }
-    }
+    ) = paintOnTree(root, classNameFqn, null)
 
-    /**
-     * Visible for tests — ancestor-constrained variant of [refreshOnTree]. Only mutates a
-     * matching [targetFqn] when a parent in its container chain has runtime class name
-     * equal to [ancestorFqn].
-     */
     internal fun refreshOnTreeInsideAncestor(
         root: Component,
         targetFqn: ClassFqn,
         ancestorFqn: ClassFqn,
         color: Color,
-    ) {
-        walk(root) { component ->
-            if (component is JComponent &&
-                component.javaClass.name == targetFqn.value &&
-                hasAncestorWithClassName(component, ancestorFqn)
-            ) {
-                ChromePeerOverrides.put(component, color)
-                component.repaint()
-            }
-        }
-    }
+    ) = paintOnTree(root, targetFqn, color, ancestorFqn)
 
-    /** Visible for tests — mirror of [refreshOnTreeInsideAncestor] for the revert path. */
     internal fun clearOnTreeInsideAncestor(
         root: Component,
         targetFqn: ClassFqn,
         ancestorFqn: ClassFqn,
+    ) = paintOnTree(root, targetFqn, null, ancestorFqn)
+
+    private fun paintOnTree(
+        root: Component,
+        target: ClassFqn,
+        color: Color?,
+        ancestor: ClassFqn? = null,
+    ) = visitOnTree(root, target, ancestor) { component ->
+        ChromePeerOverrides.put(component, color)
+        component.repaint()
+    }
+
+    private fun visitOnTree(
+        root: Component,
+        target: ClassFqn,
+        ancestor: ClassFqn? = null,
+        visit: (JComponent) -> Unit,
     ) {
         walk(root) { component ->
-            if (component is JComponent &&
-                component.javaClass.name == targetFqn.value &&
-                hasAncestorWithClassName(component, ancestorFqn)
-            ) {
-                ChromePeerOverrides.put(component, null)
-                component.repaint()
+            if (component !is JComponent || component.javaClass.name != target.value) return@walk
+            if (ancestor == null || hasAncestorWithClassName(component, ancestor)) {
+                visit(component)
             }
         }
     }

@@ -139,6 +139,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioAccentUiOperation
+import dev.ayuislands.studio.session.StudioAccentUiOwner
 import dev.ayuislands.studio.session.StudioAccentUiSelection
 import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
@@ -705,7 +706,7 @@ internal object StudioAccentSettingsScenarios {
             val newFields = accepted.shared.system.records
             assertEquals(
                 listOf("syncEditorScheme"),
-                oldFields.zip(newFields).filter { (old, new) -> old != new }.map { it.first.key.name },
+                oldFields.zip(newFields).filter { it.first != it.second }.map { it.first.key.name },
             )
             assertEquals(RawValue.BooleanValue(false), newFields.single { it.key.name == "syncEditorScheme" }.value)
             assertEquals(before.currents, accepted.currents)
@@ -920,7 +921,9 @@ internal object StudioAccentSettingsScenarios {
                     StudioSettingsSection.GLOW to "Enable glow",
                     StudioSettingsSection.VCS to "Enable VCS color customization",
                 )
-            for ((section, name) in controls) {
+            for (item in controls) {
+                val section = item.first
+                val name = item.second
                 val before = fixture.stored()
                 tabs.selectedIndex = section.ordinal
                 val button = host.button(name)
@@ -991,10 +994,14 @@ internal object StudioAccentSettingsScenarios {
     fun keepPremiumSharedDrafts() =
         exercise { fixture, host ->
             val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
-            for ((section, name) in listOf(
-                StudioSettingsSection.WORKSPACE to "Hide vertical scrollbar",
-                StudioSettingsSection.PLUGINS to "Chrome tint",
-            )) {
+            val controls =
+                listOf(
+                    StudioSettingsSection.WORKSPACE to "Hide vertical scrollbar",
+                    StudioSettingsSection.PLUGINS to "Chrome tint",
+                )
+            for (item in controls) {
+                val section = item.first
+                val name = item.second
                 val before = fixture.stored()
                 tabs.selectedIndex = section.ordinal
                 val control = host.button(name)
@@ -1990,8 +1997,9 @@ internal object StudioAccentSettingsScenarios {
         before: StudioFields,
         after: StudioFields,
     ): List<String> =
-        before.records.zip(after.records).mapNotNull { (old, new) ->
-            old.key.name.takeIf { old != new }
+        before.records.zip(after.records).mapNotNull { entry ->
+            entry.first.key.name
+                .takeIf { entry.first != entry.second }
         }
 
     private fun assertOnlyTabVisitChanged(
@@ -2270,8 +2278,8 @@ internal object StudioAccentSettingsScenarios {
     ): List<String> =
         before.currents.global.appearance.accent.records
             .zip(after.currents.global.appearance.accent.records)
-            .filter { (old, new) -> old != new }
-            .map { (old, _) -> old.key.name }
+            .filter { it.first != it.second }
+            .map { it.first.key.name }
 
     fun editSystemAppearance() =
         exercise(systemExpanded = true) { fixture, portableHost ->
@@ -2929,9 +2937,9 @@ internal object StudioAccentSettingsScenarios {
                         FontAvailability.RESTART_REQUIRED to "Restart to use the profile font",
                         FontAvailability.UNCONFIRMED to "Profile could not be activated",
                     )
-                for ((availability, status) in statuses) {
-                    fixture.fontAvailability = availability
-                    assertEquals(status, activateAndReadStatus(section))
+                for (entry in statuses) {
+                    fixture.fontAvailability = entry.first
+                    assertEquals(entry.second, activateAndReadStatus(section))
                     assertEquals(fixture.document.currents, fixture.stored().currents)
                     assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
                 }
@@ -4460,7 +4468,7 @@ internal object StudioAccentSettingsScenarios {
                                 observeProcess = { observeProcess().getOrThrow() },
                                 transactionId = candidate.header.transactionId,
                                 nativeDispatcher = edt,
-                                owner = defaultsOwner,
+                                owner = StudioAccentUiOwner(defaultsOwner),
                             )
                         afterCapture()
                         prepared

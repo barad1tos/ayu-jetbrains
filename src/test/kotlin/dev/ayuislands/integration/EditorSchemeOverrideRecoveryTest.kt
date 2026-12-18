@@ -20,8 +20,12 @@ import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.options.SchemeManager
 import com.intellij.openapi.options.SchemeManagerFactory
 import com.intellij.openapi.options.SchemeProcessor
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.JDOMUtil
+import com.intellij.openapi.wm.StatusBar
+import com.intellij.openapi.wm.WindowManager
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
 import com.intellij.ui.ColorUtil
@@ -137,7 +141,9 @@ import dev.ayuislands.theme.OverrideWriteResult
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
+import io.mockk.mockkStatic
 import io.mockk.unmockkObject
+import io.mockk.unmockkStatic
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -157,6 +163,7 @@ import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.test.assertEquals
@@ -1646,6 +1653,8 @@ class EditorSchemeOverrideRecoveryTest {
             val backgroundKey = "StatusBar.background"
             val foregroundKey = "StatusBar.Widget.foreground"
             val baseline = Color(0x20252A)
+            val initialBackground = if (external) null else Color.BLUE
+            val peer = withContext(Dispatchers.EDT) { JPanel().apply { background = initialBackground } }
             val original =
                 withContext(Dispatchers.EDT) {
                     val chromeKeys = registeredChromeElements().flatMap { it.tintKeys }
@@ -1665,8 +1674,10 @@ class EditorSchemeOverrideRecoveryTest {
             try {
                 withPlatformSchemeService {
                     if (external) every { AyuLaf.currentThemeName(any()) } returns "Darcula"
-                    Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
-                        verifyChromeTint(io, backgroundKey, foregroundKey, baseline, external)
+                    withStatusBar(peer) {
+                        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                            verifyChromeTint(io, backgroundKey, foregroundKey, external, peer)
+                        }
                     }
                 }
             } finally {
@@ -1685,9 +1696,11 @@ class EditorSchemeOverrideRecoveryTest {
         io: CoroutineDispatcher,
         backgroundKey: String,
         foregroundKey: String,
-        baseline: Color,
         external: Boolean,
+        peer: JPanel,
     ) {
+        val baseline = withContext(Dispatchers.EDT) { UIManager.getColor(backgroundKey) }
+        val originalPeer = withContext(Dispatchers.EDT) { peer.background }
         val accent = AccentHex.unsafeOf("#80CBC4")
         val initial = catalogTestDocument().let { if (external) withExternalChrome(it, accent) else it }
         withContext(io) {
@@ -1697,6 +1710,7 @@ class EditorSchemeOverrideRecoveryTest {
         var interrupt = true
         var entitlement = LicenseEntitlement.LICENSED
         var painted: Color? = null
+        var peerPainted: Color? = null
         val application =
             createStudioPlatformApplication(
                 storage = StudioPlatformStorage(io, configDirectory, editorSchemes(scheme, io).files),
@@ -1704,7 +1718,10 @@ class EditorSchemeOverrideRecoveryTest {
                 observeEntitlement = { entitlement },
                 applyLeases =
                     testLeases {
-                        painted = withContext(Dispatchers.EDT) { UIManager.getColor(backgroundKey) }
+                        withContext(Dispatchers.EDT) {
+                            painted = UIManager.getColor(backgroundKey)
+                            peerPainted = peer.background
+                        }
                         if (interrupt) entitlement = LicenseEntitlement.UNLICENSED
                     },
             ).studio
@@ -1721,7 +1738,9 @@ class EditorSchemeOverrideRecoveryTest {
             (aborted.failure as? ApplyFailure.Native)?.let { throw it.cause }
             assertEquals(ApplyFailure.LeaseLost, aborted.failure)
             assertEquals(expected, painted)
+            assertEquals(expected, peerPainted)
             withContext(Dispatchers.EDT) {
+                assertSame(originalPeer, peer.background)
                 assertSame(baseline, UIManager.getColor(backgroundKey))
                 assertSame(Color.GRAY, UIManager.getColor(foregroundKey))
             }
@@ -1730,22 +1749,53 @@ class EditorSchemeOverrideRecoveryTest {
             entitlement = LicenseEntitlement.LICENSED
             assertIs<ApplySettlement.Accepted>(applyPlatformDraft(ready, edit).settlement)
             withContext(Dispatchers.EDT) {
+                assertEquals(expected, peer.background)
                 assertEquals(expected, UIManager.getColor(backgroundKey))
                 ChromeBaseColors.refresh()
                 assertSame(baseline, ChromeBaseColors[backgroundKey])
                 UIManager.put(foregroundKey, Color.GREEN)
             }
+            val adjusted = applyPlatformDraft(ready) { StudioChromeTintEditing.setIntensity(it, percent = 48) }
+            assertIs<ApplySettlement.Accepted>(adjusted.settlement)
+            val adjustedTint = ChromeTintBlender.blend(accent.toColor(), baseline, TintIntensity.of(48))
+            assertEquals(adjustedTint, withContext(Dispatchers.EDT) { peer.background })
             val disabled = applyPlatformDraft(ready) { StudioChromeTintEditing.setEnabled(it, enabled = false) }
             assertIs<ApplySettlement.Accepted>(disabled.settlement)
             withContext(Dispatchers.EDT) {
+                assertSame(originalPeer, peer.background)
                 assertSame(baseline, UIManager.getColor(backgroundKey))
                 assertSame(Color.GREEN, UIManager.getColor(foregroundKey))
             }
             val reenabled = applyPlatformDraft(ready) { StudioChromeTintEditing.setEnabled(it, enabled = true) }
             assertIs<ApplySettlement.Accepted>(reenabled.settlement)
-            assertEquals(expected, withContext(Dispatchers.EDT) { UIManager.getColor(backgroundKey) })
+            withContext(Dispatchers.EDT) {
+                assertEquals(adjustedTint, UIManager.getColor(backgroundKey))
+                assertEquals(adjustedTint, peer.background)
+                peer.background = Color.MAGENTA
+            }
+            val disabledAgain = applyPlatformDraft(ready) { StudioChromeTintEditing.setEnabled(it, enabled = false) }
+            assertIs<ApplySettlement.Accepted>(disabledAgain.settlement)
+            assertSame(Color.MAGENTA, withContext(Dispatchers.EDT) { peer.background })
         } finally {
             application.close()
+        }
+    }
+
+    private suspend fun withStatusBar(
+        peer: JPanel,
+        action: suspend () -> Unit,
+    ) {
+        val project = mockk<Project>(relaxed = true) { every { basePath } returns null }
+        val statusBar = mockk<StatusBar> { every { component } returns peer }
+        val projects = mockk<ProjectManager> { every { openProjects } returns arrayOf(project) }
+        val windows = mockk<WindowManager>(relaxed = true) { every { getStatusBar(project) } returns statusBar }
+        mockkStatic(ProjectManager::class, WindowManager::class)
+        try {
+            every { ProjectManager.getInstance() } returns projects
+            every { WindowManager.getInstance() } returns windows
+            action()
+        } finally {
+            unmockkStatic(WindowManager::class, ProjectManager::class)
         }
     }
 
