@@ -310,6 +310,16 @@ class StudioPlatformAccentTest {
                 assertEquals(Color.GREEN, automatic.accent)
                 assertFalse(automatic.policy.overrideNative)
                 assertEquals(color.toColor(), accent.observe(plan(manual)).palette?.accent)
+                val manualOverride =
+                    plugins(
+                        manual,
+                        StudioPluginsEdit.Toggle(StudioPluginsToggle.OVERRIDE_NATIVE_ACCENT, enabled = true),
+                    )
+                val overridden = accent.observe(plan(manualOverride))
+                val palette = assertNotNull(overridden.palette)
+                assertEquals(color.toColor(), palette.accent)
+                assertTrue(palette.policy.overrideNative)
+                assertNull(overridden.effects)
                 val automaticTrace =
                     assertNotNull(accent.chains(external, project = null, licensed = true)(AccentContext.External))
                 assertEquals(AccentResolver.Source.MATERIAL_THEME, automaticTrace.winner.source)

@@ -1,6 +1,10 @@
 package dev.ayuislands.accent
 
 import com.intellij.ui.ColorUtil
+import dev.ayuislands.accent.elements.linkUiKeys
+import dev.ayuislands.accent.elements.progressBarUiKeys
+import dev.ayuislands.accent.elements.scrollbarUiKeys
+import dev.ayuislands.accent.elements.searchResultUiKeys
 import dev.ayuislands.glow.GlowTabMode
 import java.awt.Color
 import javax.swing.SwingUtilities
@@ -309,7 +313,7 @@ internal object AccentUiKeys {
             add(TAB_BACKGROUND)
         }
     val tabGeometry = setOf(TAB_UNDERLINE_HEIGHT, TAB_UNDERLINE_ARC)
-    val managed = colors + tabGeometry
+    val managed = colors + tabGeometry + progressBarUiKeys + scrollbarUiKeys + linkUiKeys + searchResultUiKeys
     const val TAB_ALPHA = 50
     const val DARK_FOREGROUND_RGBA = 0xFF1F2430.toInt()
 }
