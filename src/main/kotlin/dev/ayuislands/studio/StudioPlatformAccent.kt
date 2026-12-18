@@ -51,11 +51,11 @@ import dev.ayuislands.studio.session.LANGUAGE_FALLBACK_ACCENT
 import dev.ayuislands.studio.session.StudioAccentContextChanged
 import dev.ayuislands.studio.session.StudioAccentContinuationPolicy
 import dev.ayuislands.studio.session.StudioAccentEditing
+import dev.ayuislands.studio.session.StudioAccentEffects
+import dev.ayuislands.studio.session.StudioAccentElement
 import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioAccentObservations
-import dev.ayuislands.studio.session.StudioEditorAccentEffects
-import dev.ayuislands.studio.session.StudioEditorAccentElement
-import dev.ayuislands.studio.session.StudioEditorAccentSelection
+import dev.ayuislands.studio.session.StudioAccentSelection
 import dev.ayuislands.studio.session.StudioElementEditing
 import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import dev.ayuislands.studio.session.StudioTargets
@@ -144,12 +144,12 @@ internal class StudioPlatformAccent(
                     policy = checkNotNull(policy),
                 )
             }
-        val editorEffects = editorAccentEffects(context?.variant, settings, licensed)
+        val effects = accentEffects(context?.variant, settings, licensed)
         return StudioAccentObservation(
             input,
-            publish = { publish(project, context, selected, editorEffects?.bracketScopeEnabled == true) },
+            publish = { publish(project, context, selected, effects?.bracketScopeEnabled == true) },
             underlineHeight = height,
-            editorAccentEffects = editorEffects,
+            effects = effects,
             isCurrent = isCurrent,
         )
     }
@@ -181,8 +181,8 @@ internal class StudioPlatformAccent(
         val context = AccentContext.detect { settings.externalThemeEnhancementsEnabled }
         val licensed = isLicensed(document)
         val selected = context?.let { palette(document, project, licensed, captureInputs = true)(it) }
-        val editorEffects = editorAccentEffects(context?.variant, settings, licensed)
-        publish(project, context, selected, editorEffects?.bracketScopeEnabled == true)
+        val effects = accentEffects(context?.variant, settings, licensed)
+        publish(project, context, selected, effects?.bracketScopeEnabled == true)
     }
 
     suspend fun close(): Unit =
@@ -512,46 +512,50 @@ private val missingMaterialAccent =
     AccentResolutionStep(Source.MATERIAL_THEME, null, StepOutcome.NOT_SET, "No Material Theme accent")
 private val missingIdeAccent = AccentResolutionStep(Source.IDE_ACCENT, null, StepOutcome.NOT_SET, "No IDE accent")
 
-private fun editorAccentEffects(
+private fun accentEffects(
     variant: AyuVariant?,
     settings: AyuSettingsView,
     licensed: Boolean,
-): StudioEditorAccentEffects? {
+): StudioAccentEffects? {
     if (variant == null) return null
     val enabled =
         mapOf(
-            StudioEditorAccentElement.BRACKET_MATCH to settings.bracketMatch,
-            StudioEditorAccentElement.INLAY_HINTS to settings.inlayHints,
-            StudioEditorAccentElement.CARET_ROW to settings.caretRow,
-            StudioEditorAccentElement.MATCHING_TAG to settings.matchingTag,
+            StudioAccentElement.BRACKET_MATCH to settings.bracketMatch,
+            StudioAccentElement.INLAY_HINTS to settings.inlayHints,
+            StudioAccentElement.CARET_ROW to settings.caretRow,
+            StudioAccentElement.MATCHING_TAG to settings.matchingTag,
+            StudioAccentElement.PROGRESS_BAR to settings.progressBar,
+            StudioAccentElement.SCROLLBAR to settings.scrollbar,
+            StudioAccentElement.LINKS to settings.links,
+            StudioAccentElement.SEARCH_RESULTS to settings.searchResults,
         )
     val selections =
         enabled.mapValues { (element, selected) ->
-            editorAccentSelection(
+            accentSelection(
                 licensed = licensed,
                 selected = selected,
                 hasConflict = ConflictRegistry.getConflictFor(element.id) != null,
                 forceOverride = element.id.name in settings.forceOverrides,
             )
         }
-    val bracketMatch = selections.getValue(StudioEditorAccentElement.BRACKET_MATCH) == StudioEditorAccentSelection.APPLY
-    return StudioEditorAccentEffects(
+    val bracketMatch = selections.getValue(StudioAccentElement.BRACKET_MATCH) == StudioAccentSelection.APPLY
+    return StudioAccentEffects(
         variant = variant,
         selections = Collections.unmodifiableMap(selections),
         bracketScopeEnabled = bracketMatch && licensed && settings.bracketScopeEnabled,
     )
 }
 
-private fun editorAccentSelection(
+private fun accentSelection(
     licensed: Boolean,
     selected: Boolean,
     hasConflict: Boolean,
     forceOverride: Boolean,
-): StudioEditorAccentSelection =
+): StudioAccentSelection =
     when {
-        licensed && !selected -> StudioEditorAccentSelection.REARM
-        !hasConflict || (licensed && forceOverride) -> StudioEditorAccentSelection.APPLY
-        else -> StudioEditorAccentSelection.RESTORE
+        licensed && !selected -> StudioAccentSelection.REARM
+        !hasConflict || (licensed && forceOverride) -> StudioAccentSelection.APPLY
+        else -> StudioAccentSelection.RESTORE
     }
 
 private fun resolveUnderlineHeight(

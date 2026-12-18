@@ -13,6 +13,7 @@ import dev.ayuislands.accent.UiDefaultsTarget
 import dev.ayuislands.accent.UiOverrideValue
 import dev.ayuislands.accent.accentUiPalette
 import dev.ayuislands.accent.combineUiFailures
+import dev.ayuislands.accent.elements.searchResultBackgroundKeys
 import dev.ayuislands.accent.resolveTabUnderlineArc
 import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.accent.uiDefaultsOwner
@@ -45,12 +46,18 @@ internal fun Color.studioAccentHex(): String = "%02X%02X%02X".format(Locale.ROOT
 private fun accentDefaults(
     selection: StudioAccentUiSelection,
     islandArc: Int?,
+    searchBackgrounds: Map<String, Color?>,
 ): Map<String, UiOverrideValue> =
     buildMap {
         val input = selection.palette
         if (input != null && !selection.geometryOnly) {
             for ((key, rgba) in accentUiPalette(input)) {
                 put(key, UiOverrideValue(rgba?.let { JBColor(Color(it, true), Color(it, true)) }))
+            }
+            selection.effects?.let { effects ->
+                for ((key, color) in accentElementUiColors(effects, input.accent, searchBackgrounds)) {
+                    put(key, UiOverrideValue(color))
+                }
             }
         }
         selection.underlineHeight?.let { height ->
@@ -65,6 +72,7 @@ internal data class StudioAccentUiSelection(
     val palette: AccentUiInput?,
     val underlineHeight: Int? = null,
     val geometryOnly: Boolean = false,
+    val effects: StudioAccentEffects? = null,
 )
 
 /** Retains the existing native UI-defaults owner until the outer Accent transaction settles. */
@@ -157,7 +165,13 @@ internal class StudioAccentUiOperation private constructor(
                 withContext(nativeDispatcher) {
                     val target = UiDefaultsTarget()
                     val islandArc = selection.underlineHeight?.let { UIManager.getInt(AccentUiKeys.ISLAND_ARC) }
-                    val values = accentDefaults(selection, islandArc)
+                    val backgrounds =
+                        if (selection.effects?.applies(StudioAccentElement.SEARCH_RESULTS) == true) {
+                            searchResultBackgroundKeys.associateWith(UIManager::getColor)
+                        } else {
+                            emptyMap()
+                        }
+                    val values = accentDefaults(selection, islandArc, backgrounds)
                     val keys = if (selection.geometryOnly) AccentUiKeys.tabGeometry else AccentUiKeys.managed
                     keys.sortedBy(values::containsKey).mapNotNull { key ->
                         owner.prepareOverride(key, values[key], UiDefaultsCheckpoint(target))
@@ -261,7 +275,7 @@ internal class StudioAccentObservation(
     val palette: AccentUiInput?,
     val publish: () -> Unit = {},
     val underlineHeight: Int? = null,
-    val editorAccentEffects: StudioEditorAccentEffects? = null,
+    val effects: StudioAccentEffects? = null,
     val isCurrent: () -> Boolean = { true },
 )
 
@@ -322,7 +336,12 @@ internal fun StudioApplyLeases.withAccent(
                     val process by lazy { observeProcess().getOrThrow() }
                     val defaults =
                         StudioAccentUiOperation.capture(
-                            StudioAccentUiSelection(input, observed.underlineHeight, plan.route.accentGeometryOnly),
+                            StudioAccentUiSelection(
+                                palette = input,
+                                underlineHeight = observed.underlineHeight,
+                                geometryOnly = plan.route.accentGeometryOnly,
+                                effects = observed.effects,
+                            ),
                             { process },
                             transactionId,
                             nativeDispatcher,
@@ -420,7 +439,7 @@ private suspend fun captureAccentEditor(
     editor: StudioEditorSchemes,
 ): List<StudioEditorSchemeOperation> {
     val input = observation.palette
-    val effects = observation.editorAccentEffects
+    val effects = observation.effects
     val manualApply = plan.trigger == AcceptanceTrigger.USER_APPLY && plan.route.themeChoice == null
     return StudioEditorSchemeOperation.captureRegistered(
         StudioEditorSchemeDomain.ACCENT,

@@ -1515,6 +1515,156 @@ class EditorSchemeOverrideRecoveryTest {
         }
     }
 
+    @Test
+    fun platformMixedAccentElementsApplyTogetherAndRestoreOnlyOwnedValues(): Unit =
+        runBlocking {
+            val keys = MixedAccentKeys()
+            val defaults =
+                withContext(Dispatchers.EDT) {
+                    uiDefaultsOwner.restore(AccentUiKeys.managed)
+                    val snapshot =
+                        (AccentUiKeys.managed + keys.ui + "List.background").associateWith {
+                            readRawUiDefault(UIManager.getDefaults(), it)
+                        }
+                    keys.ui.forEach { UIManager.put(it, Color.BLUE) }
+                    UIManager.put("List.background", Color(0x202020))
+                    scheme.name = "Ayu Islands Mirage"
+                    seedEditorAccentAttributes(scheme)
+                    for ((key, attributes) in AccentEditorPalette.attributes(Color.CYAN) { TextAttributes() }) {
+                        scheme.setAttributes(key, attributes)
+                    }
+                    keys.editor.forEach { scheme.setColor(it, Color.BLUE) }
+                    scheme.setAttributes(keys.linkAttributes, keys.originalLink)
+                    snapshot
+                }
+            try {
+                withPlatformSchemeService {
+                    Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                        verifyMixedAccentApply(io, keys)
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.EDT) {
+                    uiDefaultsOwner.restore(AccentUiKeys.managed)
+                    defaults.forEach(UIManager::put)
+                }
+            }
+        }
+
+    private suspend fun verifyMixedAccentApply(
+        io: CoroutineDispatcher,
+        keys: MixedAccentKeys,
+    ) {
+        withContext(io) {
+            StudioAppearanceStore(openStudioFiles(configDirectory.resolve("ayu-islands/studio")))
+                .use { store -> seed(store, catalogTestDocument()) }
+        }
+        val baseline = withContext(Dispatchers.EDT) { keys.read(scheme) }
+        val accent = AccentHex.unsafeOf("#80CBC4")
+        val color = accent.toColor()
+        val thumb = ColorUtil.toAlpha(color, 0x59)
+        val expected =
+            MixedAccentValues(
+                listOf(color, thumb, color, Color(0x2E3938)),
+                listOf(color, thumb, color),
+                keys.originalLink.clone().apply {
+                    foregroundColor = color
+                    effectColor = color
+                },
+            )
+        var interrupt = true
+        var entitlement = LicenseEntitlement.LICENSED
+        var painted: MixedAccentValues? = null
+        val application =
+            createStudioPlatformApplication(
+                storage = StudioPlatformStorage(io, configDirectory, editorSchemes(scheme, io).files),
+                observeEffects = { _, _ -> EffectObservation(capabilityRevision = 1) },
+                observeEntitlement = { entitlement },
+                applyLeases =
+                    testLeases {
+                        painted = withContext(Dispatchers.EDT) { keys.read(scheme) }
+                        if (interrupt) entitlement = LicenseEntitlement.UNLICENSED
+                    },
+            ).studio
+        try {
+            val ready = assertIs<StudioApplicationState.Ready>(application.start())
+            val edit: (DraftRecord) -> DraftRecord = { draft ->
+                val colored = StudioAccentEditing.choose(draft, AyuVariant.MIRAGE, accent)
+                keys.elements.fold(colored) { selected, element ->
+                    StudioElementEditing.select(selected, element, enabled = true)
+                }
+            }
+            val aborted = applyPlatformDraft(ready, edit)
+            (aborted.failure as? ApplyFailure.Native)?.let { throw it.cause }
+            assertEquals(ApplyFailure.LeaseLost, aborted.failure)
+            assertEquals(expected, painted)
+            assertEquals(baseline, withContext(Dispatchers.EDT) { keys.read(scheme) })
+
+            interrupt = false
+            entitlement = LicenseEntitlement.LICENSED
+            assertIs<ApplySettlement.Accepted>(applyPlatformDraft(ready, edit).settlement)
+            assertEquals(expected, withContext(Dispatchers.EDT) { keys.read(scheme) })
+            assertEquals(expected.editor, withContext(io) { keys.readEditor(readSavedScheme()) })
+
+            withContext(Dispatchers.EDT) { UIManager.put(keys.ui.first(), Color.GREEN) }
+            val disabled =
+                applyPlatformDraft(
+                    ready,
+                ) { StudioElementEditing.select(it, AccentElementId.SCROLLBAR, enabled = false) }
+            assertIs<ApplySettlement.Accepted>(disabled.settlement)
+            val disabledValues =
+                expected.copy(
+                    ui = listOf(Color.GREEN, Color.BLUE, color, Color(0x2E3938)),
+                    editor = listOf(color, Color.BLUE, color),
+                )
+            assertEquals(disabledValues, withContext(Dispatchers.EDT) { keys.read(scheme) })
+            assertEquals(disabledValues.editor, withContext(io) { keys.readEditor(readSavedScheme()) })
+
+            assertIs<ApplySettlement.Accepted>(applyPlatformDraft(ready, edit).settlement)
+            assertEquals(
+                expected.copy(ui = listOf(Color.GREEN, thumb, color, Color(0x2E3938))),
+                withContext(Dispatchers.EDT) { keys.read(scheme) },
+            )
+        } finally {
+            application.close()
+        }
+    }
+
+    private class MixedAccentKeys {
+        val ui =
+            listOf(
+                "ProgressBar.foreground",
+                "ScrollBar.thumbColor",
+                "Link.activeForeground",
+                "List.selectionBackground",
+            )
+        val editor = listOf("PROGRESS_BAR_TRACK", "ScrollBar.thumbColor", "HYPERLINK_COLOR").map(ColorKey::find)
+        val linkAttributes = TextAttributesKey.find("HYPERLINK_ATTRIBUTES")
+        val originalLink = TextAttributes(Color.BLUE, Color.GRAY, Color.CYAN, EffectType.LINE_UNDERSCORE, Font.ITALIC)
+        val elements =
+            listOf(
+                AccentElementId.PROGRESS_BAR,
+                AccentElementId.SCROLLBAR,
+                AccentElementId.LINKS,
+                AccentElementId.SEARCH_RESULTS,
+            )
+
+        fun read(scheme: EditorColorsScheme): MixedAccentValues =
+            MixedAccentValues(
+                ui.map(UIManager::getColor),
+                readEditor(scheme),
+                scheme.getAttributes(linkAttributes).clone(),
+            )
+
+        fun readEditor(scheme: EditorColorsScheme): List<Color?> = editor.map(scheme::getColor)
+    }
+
+    private data class MixedAccentValues(
+        val ui: List<Color?>,
+        val editor: List<Color?>,
+        val link: TextAttributes,
+    )
+
     private class EditorAccentKeys {
         val inlay = TextAttributesKey.find("INLAY_TEXT_WITHOUT_BACKGROUND")
         val tag = TextAttributesKey.find("MATCHED_TAG_NAME")
