@@ -348,6 +348,7 @@ internal class StudioSettingsHost(
             selectSection = ::visitSettings,
             openCommunityLink = openCommunityLink,
             profileActions = profileMenu,
+            variant = variant,
         ).also { render(it) }
 
     init {

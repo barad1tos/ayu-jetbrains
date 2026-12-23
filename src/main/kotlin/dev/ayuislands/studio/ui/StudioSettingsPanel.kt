@@ -1,11 +1,9 @@
 package dev.ayuislands.studio.ui
 
-import com.intellij.openapi.util.IconLoader
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBTabbedPane
-import com.intellij.util.IconUtil
-import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.toolbar.popup.AccentStripe
 import dev.ayuislands.settings.SettingsBadges
 import dev.ayuislands.settings.badgeTabComponent
@@ -20,9 +18,7 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
-import java.awt.Font
 import javax.swing.BorderFactory
-import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
@@ -46,9 +42,11 @@ internal class StudioSettingsPanel(
     selectSection: (StudioSettingsSection) -> Unit,
     openCommunityLink: (StudioCommunityLink) -> Unit,
     profileActions: JPopupMenu? = null,
+    variant: AyuVariant = AyuVariant.MIRAGE,
 ) : JPanel() {
     private val content = orderedContent(sections)
-    private val profiles = StudioProfileControls(selectProfile, selectPreview, profileActions)
+    private val profiles =
+        StudioProfileControls(selectProfile, selectPreview, profileActions, StudioSettingsIdentity(version, variant))
     private val tabs = JBTabbedPane().apply { minimumSize = Dimension(0, 0) }
     private val defaultTabs = mutableListOf<Component?>()
     private var reviewTarget: String? = null
@@ -74,17 +72,15 @@ internal class StudioSettingsPanel(
         val spacing = StudioUiTokens.spacing()
         layout = BorderLayout(0, spacing.groupGap)
         border = BorderFactory.createEmptyBorder(spacing.groupGap, spacing.groupGap, spacing.groupGap, spacing.groupGap)
-        val identity = brandHeader(version, spacing)
         val header =
-            JPanel(BorderLayout(0, spacing.fieldGap)).apply {
+            JPanel(BorderLayout(0, spacing.groupGap)).apply {
                 add(stripe, BorderLayout.NORTH)
-                add(identity, BorderLayout.CENTER)
                 add(
                     JPanel(BorderLayout(0, spacing.fieldGap)).apply {
                         add(profiles, BorderLayout.CENTER)
                         add(badgeReview, BorderLayout.SOUTH)
                     },
-                    BorderLayout.SOUTH,
+                    BorderLayout.CENTER,
                 )
             }
         for (entry in content) {
@@ -133,7 +129,7 @@ internal class StudioSettingsPanel(
     }
 
     private fun showSharedCaption(section: StudioSettingsSection) {
-        sharedCaptions.forEach { (id, caption) -> caption.isVisible = id == section }
+        sharedCaptions.forEach { entry -> entry.value.isVisible = entry.key == section }
     }
 
     private fun renderTabBadges(view: StudioSettingsView) {
@@ -141,7 +137,7 @@ internal class StudioSettingsPanel(
         val pending = anchors.filter { it.id in view.pendingBadgeIds }
         val pendingTabs = pending.map { it.tabTitle }.toSet()
         val accent = view.acceptedAccent.toColor()
-        for ((index, entry) in content.withIndex()) {
+        content.forEachIndexed { index, entry ->
             val title = entry.section.title
             val original = defaultTabs[index]
             val next = if (title in pendingTabs) badgeTabComponent(original, title, accent) else original
@@ -176,22 +172,6 @@ private fun statusText(view: StudioSettingsView): String =
         AuthorityStatus.READY -> if (view.profiles.hasPendingChanges) "Pending changes" else "No pending changes"
     }
 
-private fun brandHeader(
-    version: String,
-    spacing: StudioSpacing,
-): JComponent {
-    val title =
-        JLabel("Ayu Islands").apply {
-            font = font.deriveFont(Font.BOLD)
-            icon = settingsLogo()
-            iconTextGap = spacing.fieldGap
-        }
-    return JPanel(BorderLayout(spacing.fieldGap, 0)).apply {
-        add(title, BorderLayout.CENTER)
-        add(JLabel("v$version").apply { font = JBUI.Fonts.smallFont() }, BorderLayout.EAST)
-    }
-}
-
 private fun communityFooter(
     status: JLabel,
     spacing: StudioSpacing,
@@ -207,13 +187,3 @@ private fun communityFooter(
         add(links, BorderLayout.SOUTH)
     }
 }
-
-private fun settingsLogo(): Icon =
-    IconUtil.scale(
-        IconLoader.getIcon("/META-INF/pluginIcon.svg", StudioSettingsPanel::class.java),
-        null,
-        SETTINGS_LOGO_SCALE,
-    )
-
-// The bundled icon is 40 logical pixels; the header keeps it at 28.
-private const val SETTINGS_LOGO_SCALE = 0.7f
