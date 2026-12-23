@@ -48,9 +48,10 @@ class StudioAccentSectionTest {
             editor.swatch(preset.hex).doClick()
 
             assertEquals(RawValue.Text(preset.hex), editor.raw("mirageAccent"))
-            val tracking = editor.view.draft.tracking
-            assertEquals(listOf("mirageAccent"), tracking.touched.map { it.field.name })
-            assertEquals(RotationAcceptanceOrigin.LOCAL_APPEARANCE_EDIT, tracking.rotationOrigin)
+            with(editor.view.draft.tracking) {
+                assertEquals(listOf("mirageAccent"), touched.map { it.field.name })
+                assertEquals(RotationAcceptanceOrigin.LOCAL_APPEARANCE_EDIT, rotationOrigin)
+            }
             assertEquals(accepted, editor.view.accepted)
             assertFalse(acceptedPixels.contentEquals(pixels(sample)))
             assertTrue(editor.swatch(preset.hex).isSelected)
@@ -175,21 +176,65 @@ class StudioAccentSectionTest {
     }
 
     @Test
-    fun `swatch icons scale once with the native IDE scale`() {
+    fun `the swatch fills its button and marks the selected preset without tinting its color`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            val preset = AYU_ACCENT_PRESETS.first { !editor.swatch(it.hex).isSelected }
+            val swatch = editor.swatch(preset.hex)
+            val width = 70
+            val height = swatch.preferredSize.height
+            val fill = AccentHex.require(preset.hex).toColor().rgb
+            val idlePixels = pixels(swatch, width)
+            assertEquals(fill, idlePixels[height / 2 * width + width / 4])
+
+            swatch.doClick()
+
+            assertTrue(swatch.isSelected)
+            val selectedPixels = pixels(swatch, width)
+            assertEquals(fill, selectedPixels[height / 2 * width + width / 4])
+            val center = height / 2 * width + width / 2
+            assertTrue((center - 4..center + 4).any { selectedPixels[it] != idlePixels[it] })
+        }
+    }
+
+    @Test
+    fun `an armed press is visible before a swatch changes the draft`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            val swatch = editor.swatches.first { !it.isSelected }
+            val width = 70
+            swatch.model.isRollover = true
+            val hover = pixels(swatch, width)
+
+            swatch.model.isArmed = true
+            swatch.model.isPressed = true
+            val pressed = pixels(swatch, width)
+
+            assertFalse(hover.contentEquals(pressed))
+            assertFalse(swatch.isSelected)
+            assertTrue(editor.edits.isEmpty())
+        }
+    }
+
+    @Test
+    fun `the swatch and custom color chip scale once with the native IDE scale`() {
         SwingUtilities.invokeAndWait {
             val originalScale = JBUIScale.scale(1f)
             try {
                 JBUIScale.setUserScaleFactorForTest(1f)
-                val standardIcon = AccentFixture().swatches.first().icon
-                val standardWidth = standardIcon.iconWidth
+                val standard = AccentFixture()
+                val standardSwatch = standard.swatches.first()
+                val standardHeight = standardSwatch.preferredSize.height
+                standardSwatch.doClick()
+                val standardChipWidth = standard.button("Custom…").icon.iconWidth
                 JBUIScale.setUserScaleFactorForTest(2f)
-                assertEquals(standardWidth * 2, standardIcon.iconWidth)
+                assertEquals(25, standardHeight)
                 val editor = AccentFixture()
                 val swatch = editor.swatches.first()
-                assertEquals(standardWidth * 2, swatch.icon.iconWidth)
+                assertEquals(standardHeight * 2, swatch.preferredSize.height)
                 swatch.doClick()
                 val customIcon = editor.button("Custom…").icon
-                assertEquals(standardWidth * 2, customIcon.iconWidth)
+                assertEquals(standardChipWidth * 2, customIcon.iconWidth)
             } finally {
                 JBUIScale.setUserScaleFactorForTest(originalScale)
             }
@@ -273,8 +318,10 @@ private fun layout(parent: Container) {
     parent.components.filterIsInstance<Container>().forEach(::layout)
 }
 
-private fun pixels(component: JComponent): IntArray {
-    val width = 360
+private fun pixels(
+    component: JComponent,
+    width: Int = 360,
+): IntArray {
     val height = component.preferredSize.height
     component.setSize(width, height)
     layout(component)
