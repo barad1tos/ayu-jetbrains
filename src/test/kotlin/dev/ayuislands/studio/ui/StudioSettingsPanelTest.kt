@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.ui
 
 import com.intellij.ui.components.ActionLink
+import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.font.FontWeight
@@ -32,12 +33,15 @@ import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.Point
 import java.awt.image.BufferedImage
+import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
@@ -90,12 +94,73 @@ class StudioSettingsPanelTest {
                 tabTitles(fixture.panel),
             )
             assertEquals(1, descendants(fixture.panel).filterIsInstance<JComboBox<*>>().size)
-            assertEquals(1, labels(fixture.panel).count { it.text == "Ayu Islands" })
-            assertTrue(labels(fixture.panel).single { it.text == "Ayu Islands" }.icon.iconWidth > 0)
+            val identity = descendants(fixture.panel).filterIsInstance<StudioSettingsIdentity>().single()
+            assertEquals(1, descendants(identity).count { it.accessibleContext?.accessibleName == "Ayu Islands" })
+            val landscape = labels(identity).mapNotNull(JLabel::getIcon).single()
+            assertEquals(JBUI.scale(44), landscape.iconWidth)
+            assertEquals(JBUI.scale(29), landscape.iconHeight)
             assertEquals(1, labels(fixture.panel).count { it.text == "v3.0.0" })
             assertEquals(1, labels(fixture.panel).count { it.text == "No pending changes" })
             assertEquals(1, descendants(fixture.panel).filterIsInstance<StudioProfileControls>().size)
             assertFalse(labels(fixture.panel).any { it.text == "Quick Switcher" })
+        }
+
+    @Test
+    fun `Mirage landscape shows the sun and green island in the header crop`() =
+        onEdt {
+            val thumbnail = labels(StudioSettingsIdentity("3.0.0", AyuVariant.MIRAGE)).single { it.icon != null }
+            val landscape = thumbnail.icon
+            val pixels = BufferedImage(landscape.iconWidth, landscape.iconHeight, BufferedImage.TYPE_INT_ARGB)
+            val canvas = pixels.createGraphics()
+            try {
+                landscape.paintIcon(thumbnail, canvas, 0, 0)
+            } finally {
+                canvas.dispose()
+            }
+
+            val sun = Color(pixels.getRGB(JBUI.scale(31), JBUI.scale(7)), true)
+            val island = Color(pixels.getRGB(JBUI.scale(14), JBUI.scale(13)), true)
+            assertTrue(sun.red > 200 && sun.green > 100 && sun.blue < 170, "The top right should show the warm sun")
+            assertTrue(
+                island.green > island.red && island.green > island.blue,
+                "The center should show the green island",
+            )
+        }
+
+    @Test
+    fun `brand and profile share a header until the whole profile group needs to wrap`() =
+        onEdt {
+            val fixture = fixture(profileActions = JPopupMenu())
+            val panel = fixture.panel
+            panel.render(view())
+            val components = descendants(panel)
+            val wordmark = components.single { it.accessibleContext?.accessibleName == "Ayu Islands" }
+            val picker = components.filterIsInstance<JComboBox<*>>().single()
+            val actions =
+                components.filterIsInstance<JButton>().single {
+                    it.accessibleContext.accessibleName == "Profile actions"
+                }
+            val current = components.filterIsInstance<JToggleButton>().single { it.text == "Current" }
+
+            for (width in listOf(679, 519, 402, 519)) {
+                panel.setSize(width, 955)
+                layoutTree(panel)
+                layoutTree(panel)
+                val brand = SwingUtilities.convertRectangle(wordmark.parent, wordmark.bounds, panel)
+                val profile = SwingUtilities.convertPoint(picker, Point(), panel)
+                val menu = SwingUtilities.convertPoint(actions, Point(), panel)
+                val preview = SwingUtilities.convertPoint(current, Point(), panel)
+                if (width >= 519) {
+                    assertTrue(profile.y < brand.y + brand.height, "Profile must align with the brand at $width px")
+                } else {
+                    assertTrue(profile.y >= brand.y + brand.height, "Profile must wrap below the brand at $width px")
+                }
+                assertTrue(menu.x >= profile.x + picker.width, "Profile actions must stay next to the picker")
+                assertEquals(actions.width, actions.height, "Profile actions must keep a square target")
+                assertTrue(preview.y >= menu.y + actions.height, "Preview controls must have a separate row")
+                assertTrue(fixture.events.selections.isEmpty())
+                assertTrue(fixture.events.previews.isEmpty())
+            }
         }
 
     @Test
@@ -187,7 +252,7 @@ class StudioSettingsPanelTest {
 
             assertEquals(listOf(StudioSettingsSection.GLOW, StudioSettingsSection.ACCENT), fixture.events.navigation)
             assertEquals(original, (0 until tabs.tabCount).map(tabs::getComponentAt))
-            for ((index, section) in fixture.sections.withIndex()) {
+            fixture.sections.forEachIndexed { index, section ->
                 val shown = descendants(tabs.getComponentAt(index) as Container)
                 assertTrue(shown.any { it === section.component }, "Missing original ${section.section} body")
                 assertEquals(childOrder[index], (section.component as JPanel).components.toList())
@@ -274,13 +339,13 @@ class StudioSettingsPanelTest {
         val whisper = StudioProfileChoice.Profile(ProfileId("whisper"))
         val ambient = StudioProfileChoice.Profile(ProfileId("ambient"))
         val rows =
-            listOf(whisper to "Whisper", ambient to "Ambient").map { (choice, name) ->
+            mapOf(whisper to "Whisper", ambient to "Ambient").map { entry ->
                 StudioProfileRow(
-                    choice,
-                    StudioProfileLabel(name),
+                    entry.key,
+                    StudioProfileLabel(entry.value),
                     StudioProfileKind.FACTORY,
                     StudioList(emptyList()),
-                    isCurrent = choice == whisper,
+                    isCurrent = entry.key == whisper,
                     isEnabled = true,
                 )
             }
@@ -302,6 +367,7 @@ class StudioSettingsPanelTest {
 
     private fun fixture(
         accent: StudioSectionContent? = null,
+        profileActions: JPopupMenu? = null,
         beforePreview: (StudioSettingsSection, PreviewMode) -> Unit = { _, _ -> },
     ): Fixture {
         val selections = mutableListOf<StudioProfileChoice>()
@@ -353,6 +419,7 @@ class StudioSettingsPanelTest {
                 previews::add,
                 navigation::add,
                 community::add,
+                profileActions,
             )
         return Fixture(
             panel,
@@ -446,7 +513,12 @@ class StudioSettingsPanelTest {
     private fun tabTitles(panel: StudioSettingsPanel): List<String> =
         tabs(panel).let { pane -> (0 until pane.tabCount).map(pane::getTitleAt) }
 
-    private fun labels(panel: StudioSettingsPanel): List<JLabel> = descendants(panel).filterIsInstance<JLabel>()
+    private fun labels(container: Container): List<JLabel> = descendants(container).filterIsInstance<JLabel>()
+
+    private fun layoutTree(container: Container) {
+        container.doLayout()
+        container.components.filterIsInstance<Container>().forEach(::layoutTree)
+    }
 
     private fun descendants(container: Container): List<Component> =
         container.components.flatMap { child ->

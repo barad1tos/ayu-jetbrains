@@ -2,6 +2,7 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.SimpleTextAttributes
+import com.intellij.util.ui.JBUI
 import dev.ayuislands.settings.newFeatureBadgeLabel
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.StudioProfileChange
@@ -12,6 +13,7 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.GridBagLayout
 import java.awt.event.ActionEvent
 import java.awt.event.ItemEvent
 import java.awt.event.KeyEvent
@@ -36,6 +38,7 @@ internal class StudioProfileControls(
     private val select: (StudioProfileChoice) -> Unit,
     private val preview: (PreviewMode) -> Unit,
     actions: JPopupMenu? = null,
+    identity: JComponent? = null,
 ) : JPanel() {
     private val picker = ProfilePicker()
     private val current = JToggleButton("Current")
@@ -47,6 +50,9 @@ internal class StudioProfileControls(
             JButton("…").apply {
                 accessibleContext.accessibleName = "Profile actions"
                 toolTipText = "Profile actions"
+                val side = JBUI.scale(PROFILE_ACTION_SIZE)
+                preferredSize = Dimension(side, side)
+                margin = JBUI.emptyInsets()
                 componentPopupMenu = menu
                 menu.invoker = this
                 addActionListener { menu.show(this, 0, height) }
@@ -58,20 +64,37 @@ internal class StudioProfileControls(
 
     init {
         val spacing = StudioUiTokens.spacing()
-        layout = BorderLayout(0, spacing.groupGap)
+        layout = BorderLayout(0, spacing.fieldGap)
         val modes = JPanel(FlowLayout(FlowLayout.LEADING, 0, 0))
         val selection = ButtonGroup()
         for (button in listOf(current, draft)) {
             selection.add(button)
             modes.add(button)
         }
-        val fields = JPanel(StudioResponsiveLayout())
-        fields.add(heading("Profile", picker, profileBadge))
-        fields.add(picker)
-        fields.add(heading("Preview", current, previewBadge))
-        fields.add(modes)
-        add(fields, BorderLayout.CENTER)
-        menuButton?.let { add(it, BorderLayout.EAST) }
+        val profile =
+            JPanel(BorderLayout(spacing.fieldGap, 0)).apply {
+                isOpaque = false
+                add(heading("Profile", picker, profileBadge), BorderLayout.WEST)
+                add(picker, BorderLayout.CENTER)
+                menuButton?.let { button ->
+                    add(
+                        JPanel(GridBagLayout()).apply {
+                            isOpaque = false
+                            add(button)
+                        },
+                        BorderLayout.EAST,
+                    )
+                }
+            }
+        add(identity?.let { StudioProfileHeader(it, profile) } ?: profile, BorderLayout.NORTH)
+        add(
+            JPanel(FlowLayout(FlowLayout.LEADING, 0, 0)).apply {
+                isOpaque = false
+                add(heading("Preview", current, previewBadge))
+                add(modes)
+            },
+            BorderLayout.SOUTH,
+        )
         picker.renderer = ProfileRenderer()
         picker.addItemListener { event ->
             if (!isRendering && event.stateChange == ItemEvent.SELECTED) selected()
@@ -143,6 +166,69 @@ internal class StudioProfileControls(
         picker.toolTipText = description
     }
 }
+
+/** Reflows the entire profile group together, without moving focusable children between containers. */
+private class StudioProfileHeader(
+    private val identity: JComponent,
+    private val profile: JComponent,
+) : JPanel(null) {
+    private val spacing = StudioUiTokens.spacing()
+    private var lastStacked: Boolean? = null
+
+    init {
+        isOpaque = false
+        add(identity)
+        add(profile)
+    }
+
+    override fun getPreferredSize(): Dimension {
+        val identitySize = identity.preferredSize
+        val profileSize = profile.preferredSize
+        val preferredWidth = identitySize.width + spacing.pairedGap + maxOf(profileSize.width, minProfileWidth())
+        val height =
+            if (width > 0 && !fitsInline(identitySize.width)) {
+                identitySize.height + spacing.fieldGap + profileSize.height
+            } else {
+                maxOf(identitySize.height, profileSize.height)
+            }
+        return Dimension(preferredWidth, height)
+    }
+
+    override fun doLayout() {
+        val identitySize = identity.preferredSize
+        val profileSize = profile.preferredSize
+        val stacked = !fitsInline(identitySize.width)
+        if (stacked) {
+            identity.setBounds(0, 0, identitySize.width, identitySize.height)
+            profile.setBounds(0, identitySize.height + spacing.fieldGap, width, profileSize.height)
+        } else {
+            val profileWidth =
+                minOf(width - identitySize.width - spacing.pairedGap, maxOf(minProfileWidth(), profileSize.width))
+            val rowHeight = maxOf(identitySize.height, profileSize.height)
+            identity.setBounds(0, (rowHeight - identitySize.height) / 2, identitySize.width, identitySize.height)
+            profile.setBounds(
+                width - profileWidth,
+                (rowHeight - profileSize.height) / 2,
+                profileWidth,
+                profileSize.height,
+            )
+        }
+        if (lastStacked != stacked) {
+            lastStacked = stacked
+            revalidate()
+        }
+    }
+
+    private fun fitsInline(identityWidth: Int): Boolean = width >= identityWidth + spacing.pairedGap + minProfileWidth()
+
+    private fun minProfileWidth(): Int = maxOf(JBUI.scale(MIN_PROFILE_WIDTH), profile.minimumSize.width)
+
+    private companion object {
+        const val MIN_PROFILE_WIDTH = 245
+    }
+}
+
+private const val PROFILE_ACTION_SIZE = 29
 
 /** Bound the visible name in native font columns; full names remain in the model and accessibility text. */
 private class ProfilePicker : JComboBox<ProfileItem>() {
