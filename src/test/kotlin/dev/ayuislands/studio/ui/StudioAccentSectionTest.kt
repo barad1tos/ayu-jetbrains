@@ -167,10 +167,53 @@ class StudioAccentSectionTest {
                 assertTrue(swatches.all { it.width > 0 && it.x + it.width <= it.parent.width })
                 assertTrue(swatches.all { it.isFocusable && it.accessibleContext.accessibleName.isNotBlank() })
                 assertTrue(editor.sample.width in 1..width)
-                val preview = editor.sample.components.last()
-                val swatchX = SwingUtilities.convertPoint(swatches.first(), Point(), content).x
-                val previewX = SwingUtilities.convertPoint(preview, Point(), content).x
-                assertTrue(abs(swatchX - previewX) <= 2, "Palette and sample should share a left edge")
+            }
+        }
+    }
+
+    @Test
+    fun `the Accent palette moves alongside the preview and below it without losing the draft`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            val content = editor.section.content.component
+            val preset = AYU_ACCENT_PRESETS.first()
+            val swatch = editor.swatch(preset.hex)
+            swatch.doClick()
+            val draft = editor.view.draft
+            val sample = editor.sample
+
+            val wideWidth = 614
+            for (width in listOf(wideWidth, 454, 337, wideWidth)) {
+                content.setSize(width, content.preferredSize.height)
+                layout(content)
+                content.setSize(width, content.preferredSize.height)
+                layout(content)
+                val preview = SwingUtilities.convertRectangle(sample.parent, sample.bounds, content)
+                val swatchOrigin = SwingUtilities.convertPoint(swatch, Point(), content)
+                if (width == wideWidth) {
+                    assertTrue(
+                        swatchOrigin.x >= preview.x + preview.width,
+                        "Palette must sit right of the preview at $width px",
+                    )
+                    assertTrue(
+                        swatchOrigin.y < preview.y + preview.height,
+                        "Palette and preview should share a row at $width px",
+                    )
+                } else {
+                    assertTrue(
+                        abs(swatchOrigin.x - preview.x) <= 2,
+                        "Palette and preview should share a left edge at $width px",
+                    )
+                    assertTrue(
+                        swatchOrigin.y >= preview.y + preview.height,
+                        "Palette must fit below the preview at $width px",
+                    )
+                }
+                assertSame(sample, editor.sample)
+                assertSame(swatch, editor.swatch(preset.hex))
+                assertSame(draft, editor.view.draft)
+                assertTrue(swatch.isSelected)
+                assertEquals(1, editor.edits.size)
             }
         }
     }

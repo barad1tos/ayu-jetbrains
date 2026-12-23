@@ -60,8 +60,8 @@ internal class StudioAccentSection(
         StudioAccentPalette(
             onSelect = { color -> edit { color } },
             onCustom = {
-                edit { view ->
-                    val current = StudioAccentEditing.sample(view.draft.appearance, view.variant)
+                edit { (variant, draft) ->
+                    val current = StudioAccentEditing.sample(draft.appearance, variant)
                     val pickAccent = chooseCustom ?: ::chooseProfileAccent
                     pickAccent(current)
                 }
@@ -118,14 +118,16 @@ internal class StudioAccentSection(
             minimumSize = Dimension(0, 0)
             add(TitledSeparator("Accent Color"), BorderLayout.NORTH)
             add(
-                JPanel(BorderLayout(0, spacing.fieldGap)).apply {
-                    add(previewColor, BorderLayout.NORTH)
-                    add(sampleView, BorderLayout.CENTER)
-                    add(systemNotice, BorderLayout.SOUTH)
-                },
+                StudioPreviewInspector(
+                    JPanel(BorderLayout(0, spacing.fieldGap)).apply {
+                        add(previewColor, BorderLayout.NORTH)
+                        add(sampleView, BorderLayout.CENTER)
+                        add(systemNotice, BorderLayout.SOUTH)
+                    },
+                    paletteControls(),
+                ),
                 BorderLayout.CENTER,
             )
-            add(paletteControls(), BorderLayout.SOUTH)
         }
 
     private fun paletteControls(): JPanel =
@@ -161,10 +163,11 @@ internal class StudioAccentSection(
     }
 
     private fun editSystemFollow(selected: Boolean) {
-        val view = rendered ?: return
-        if (!view.isEditable) return
-        val draft = StudioAccentPolicy.editProfileFollow(view.draft, selected)
-        if (draft != view.draft) onDraftChanged(draft)
+        rendered?.run {
+            if (!isEditable) return
+            val updated = StudioAccentPolicy.editProfileFollow(draft, selected)
+            if (updated != draft) onDraftChanged(updated)
+        }
     }
 
     private fun edit(pick: (StudioAccentView) -> AccentHex?) {
@@ -177,7 +180,9 @@ internal class StudioAccentSection(
     }
 
     private fun editableView(): StudioAccentView? =
-        rendered?.takeIf { it.isEditable && !StudioAccentPolicy.followsSystem(it.draft.appearance, it.systemPolicy) }
+        rendered?.run {
+            takeIf { isEditable && !StudioAccentPolicy.followsSystem(draft.appearance, systemPolicy) }
+        }
 
     private fun sameColorTarget(
         before: StudioAccentView,
@@ -195,25 +200,25 @@ internal class StudioAccentSection(
 internal fun previewAccent(
     view: StudioAccentView,
     selected: PreviewMode,
-): AccentHex {
-    if (selected == PreviewMode.CURRENT) {
-        return view.retainedAccent ?: StudioAccentEditing.sample(view.accepted, view.variant)
+): AccentHex =
+    with(view) {
+        if (selected == PreviewMode.CURRENT) {
+            return@with retainedAccent ?: StudioAccentEditing.sample(accepted, variant)
+        }
+        val retained = retainedAccent?.takeIf { acceptedSystemPolicy == systemPolicy }
+        if (retained != null && draft.tracking.intent != DraftIntent.FULL_PROFILE) {
+            val changesSource =
+                StudioAccentContinuationPolicy.replacesAccent(
+                    accepted,
+                    draft.appearance,
+                    draft.tracking.reapply,
+                    variant,
+                    systemPolicy,
+                )
+            if (!changesSource) return@with retained
+        }
+        StudioAccentEditing.sample(draft.appearance, variant)
     }
-    val draft = view.draft
-    val retained = view.retainedAccent?.takeIf { view.acceptedSystemPolicy == view.systemPolicy }
-    if (retained != null && draft.tracking.intent != DraftIntent.FULL_PROFILE) {
-        val changesSource =
-            StudioAccentContinuationPolicy.replacesAccent(
-                view.accepted,
-                draft.appearance,
-                draft.tracking.reapply,
-                view.variant,
-                view.systemPolicy,
-            )
-        if (!changesSource) return retained
-    }
-    return StudioAccentEditing.sample(draft.appearance, view.variant)
-}
 
 internal fun globalAccent(
     appearance: AppearanceSnapshot,
