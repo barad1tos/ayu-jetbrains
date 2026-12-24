@@ -44,9 +44,7 @@ internal class StudioSyntaxControls(
     private val locked = AtomicBooleanProperty(false)
     private val customSelected = AtomicBooleanProperty(false)
     private val presets =
-        StudioChoiceButtons(SyntaxPreset.entries, SyntaxPreset::displayName, ::selectPreset).apply {
-            layout = WrapLayout(FlowLayout.LEADING, 0, 0)
-        }
+        StudioChoiceButtons(SyntaxPreset.entries, SyntaxPreset::displayName, wrap = true, onSelect = ::selectPreset)
     private val readability = ReadabilityControl.entries.associateWith { JBCheckBox(it.title) }
     private val languageCombo =
         ComboBox(SyntaxLanguageRegistry.supportedLanguages().map { it.displayName }.toTypedArray())

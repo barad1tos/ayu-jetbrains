@@ -8,6 +8,7 @@ import java.awt.LayoutManager2
 /** Lay out consecutive label/control pairs on the EDT without changing their models or child order. */
 internal class StudioResponsiveLayout(
     private val spacing: StudioSpacing? = null,
+    private val inlineRowGap: Int? = null,
 ) : LayoutManager2 {
     private val currentSpacing: StudioSpacing get() = spacing ?: StudioUiTokens.spacing()
 
@@ -39,26 +40,28 @@ internal class StudioResponsiveLayout(
     override fun minimumLayoutSize(parent: Container): Dimension {
         val metrics = measureFields(parent).map { it.metrics }
         val insets = parent.insets
-        val plan = StudioLayoutPolicy.arrange(metrics, 0, currentSpacing)
-        return Dimension(plan.minimumWidth + insets.left + insets.right, plan.height + insets.top + insets.bottom)
+        return StudioLayoutPolicy.arrange(metrics, 0, currentSpacing, inlineRowGap).run {
+            Dimension(minimumWidth + insets.left + insets.right, height + insets.top + insets.bottom)
+        }
     }
 
     override fun preferredLayoutSize(parent: Container): Dimension {
-        val fields = measureFields(parent)
+        val metrics = measureFields(parent).map { it.metrics }
         val insets = parent.insets
         val width = if (parent.width > 0) (parent.width - insets.left - insets.right).coerceAtLeast(0) else null
-        val plan = StudioLayoutPolicy.arrange(fields.map { it.metrics }, width, currentSpacing)
-        return Dimension(plan.preferredWidth + insets.left + insets.right, plan.height + insets.top + insets.bottom)
+        return StudioLayoutPolicy.arrange(metrics, width, currentSpacing, inlineRowGap).run {
+            Dimension(preferredWidth + insets.left + insets.right, height + insets.top + insets.bottom)
+        }
     }
 
     override fun layoutContainer(parent: Container) {
         val fields = measureFields(parent)
         val insets = parent.insets
         val width = (parent.width - insets.left - insets.right).coerceAtLeast(0)
-        val plan = StudioLayoutPolicy.arrange(fields.map { it.metrics }, width, currentSpacing)
-        for ((field, placement) in fields.zip(plan.fields)) {
-            place(field.label, placement.label, insets.left, insets.top)
-            place(field.control, placement.control, insets.left, insets.top)
+        val plan = StudioLayoutPolicy.arrange(fields.map { it.metrics }, width, currentSpacing, inlineRowGap)
+        for (index in fields.indices) {
+            place(fields[index].label, plan.fields[index].label, insets.left, insets.top)
+            place(fields[index].control, plan.fields[index].control, insets.left, insets.top)
         }
     }
 
@@ -115,7 +118,9 @@ private data class FieldMetrics(
     val label: LayoutSize,
     val control: LayoutSize,
     val minimumControlWidth: Int,
-)
+) {
+    val stackedWidth: Int get() = maxOf(label.width, minimumControlWidth)
+}
 
 private data class LayoutBounds(
     val x: Int,
@@ -140,7 +145,9 @@ private data class LayoutColumn(
     val labelWidth: Int,
     val minimumWidth: Int,
     val preferredWidth: Int,
-)
+) {
+    val preferredGrowth: Int get() = preferredWidth - minimumWidth
+}
 
 /** Calculate geometry only; native measurement and component mutation remain in the layout adapter. */
 private object StudioLayoutPolicy {
@@ -148,9 +155,10 @@ private object StudioLayoutPolicy {
         fields: List<FieldMetrics>,
         availableWidth: Int?,
         spacing: StudioSpacing,
+        inlineRowGap: Int?,
     ): LayoutPlan {
         if (fields.isEmpty()) return LayoutPlan(0, 0, 0, emptyList())
-        val minimumWidth = fields.maxOf { maxOf(it.label.width, it.minimumControlWidth) }
+        val minimumWidth = fields.maxOf { it.stackedWidth }
         val left = measureColumn(fields.filterIndexed { index, _ -> index % 2 == 0 }, spacing.fieldGap)
         val right = measureColumn(fields.filterIndexed { index, _ -> index % 2 != 0 }, spacing.fieldGap)
         val preferredWidth =
@@ -159,24 +167,21 @@ private object StudioLayoutPolicy {
         val isPaired = fields.size > 1 && left.minimumWidth + spacing.pairedGap + right.minimumWidth <= width
         val columns = if (isPaired) listOf(left, right) else listOf(measureColumn(fields, spacing.fieldGap))
         val widths = columnWidths(columns, width, spacing.pairedGap)
+        val isInline = isPaired || width >= columns.single().minimumWidth
+        val rowGap = if (isInline && inlineRowGap != null) inlineRowGap else spacing.groupGap
         val placements = mutableListOf<FieldPlacement>()
         var top = 0
         for (row in fields.chunked(columns.size)) {
-            val height =
-                row
-                    .mapIndexed { columnIndex, field ->
-                        fieldHeight(field, widths[columnIndex] >= columns[columnIndex].minimumWidth, spacing.fieldGap)
-                    }.max()
+            val height = row.maxOf { field -> fieldHeight(field, isInline, spacing.fieldGap) }
             var x = 0
-            for ((columnIndex, field) in row.withIndex()) {
-                val column = columns[columnIndex]
-                val columnWidth = widths[columnIndex]
-                placements += placeField(field, column, LayoutBounds(x, top, columnWidth, height), spacing.fieldGap)
-                x += columnWidth + spacing.pairedGap
+            for (index in row.indices) {
+                val area = LayoutBounds(x, top, widths[index], height)
+                placements += placeField(row[index], columns[index], area, spacing.fieldGap)
+                x += area.width + spacing.pairedGap
             }
-            top += height + spacing.groupGap
+            top += height + rowGap
         }
-        return LayoutPlan(minimumWidth, preferredWidth, top - spacing.groupGap, placements)
+        return LayoutPlan(minimumWidth, preferredWidth, top - rowGap, placements)
     }
 
     private fun measureColumn(
@@ -199,7 +204,7 @@ private object StudioLayoutPolicy {
     ): List<Int> {
         if (columns.size == 1) return listOf(width)
         val extra = width - gap - columns.sumOf { it.minimumWidth }
-        val preferredGrowth = columns.map { it.preferredWidth - it.minimumWidth }
+        val preferredGrowth = columns.map { it.preferredGrowth }
         val totalGrowth = preferredGrowth.sum()
         val leftExtra =
             if (extra >= totalGrowth) {

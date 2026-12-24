@@ -3,13 +3,16 @@ package dev.ayuislands.studio.ui
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.ActionLink
+import com.intellij.util.ui.JBUI
 import dev.ayuislands.glow.GlowAnimation
 import dev.ayuislands.glow.GlowGlassPane
 import dev.ayuislands.glow.GlowOverlayManager
+import dev.ayuislands.glow.GlowPaneAppearance
 import dev.ayuislands.glow.GlowPlacement
 import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.glow.GlowShape
 import dev.ayuislands.glow.GlowStyle
+import dev.ayuislands.glow.waveform.WaveformBaseline
 import dev.ayuislands.glow.waveform.WaveformConfig
 import dev.ayuislands.glow.waveform.WaveformMovement
 import dev.ayuislands.licensing.LicenseChecker
@@ -80,6 +83,7 @@ import org.junit.rules.TemporaryFolder
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.Rectangle
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import java.time.Instant
@@ -90,6 +94,7 @@ import javax.swing.AbstractButton
 import javax.swing.JComboBox
 import javax.swing.JLabel
 import javax.swing.JSlider
+import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -207,11 +212,144 @@ class StudioGlowSectionTest {
     }
 
     @Test
+    fun `resizing keeps all Glow choices reachable and preserves their order and draft`() {
+        SwingUtilities.invokeAndWait {
+            val editor = GlowFixture()
+            editor.section.content.preview(PreviewMode.DRAFT)
+            val presets = GlowPreset.entries.map(GlowPreset::displayName)
+            val placements = GlowPlacement.entries.map(GlowPlacement::displayName)
+            val choices = editor.choices()
+            val expected =
+                buildList {
+                    addAll(presets)
+                    addAll(placements)
+                    addAll(placements)
+                }
+            assertEquals(expected, choices.map { it.text })
+            val selected = choices.filter { it.isSelected }
+            val missing = mutableListOf<String>()
+            for (pending in listOf(false, true)) {
+                val badges = if (pending) listOf("glow-placement") else emptyList()
+                editor.render(editor.view.copy(pendingBadges = StudioList(badges)))
+                val badge =
+                    editor.children().filterIsInstance<JLabel>().singleOrNull { it.text == "New" && it.isVisible }
+                assertEquals(pending, badge != null)
+                for (width in resizeWidths) {
+                    val root = editor.layoutAt(width)
+                    assertEquals(choices, editor.choices())
+                    assertEquals(selected, choices.filter { it.isSelected })
+                    for (choice in choices) {
+                        if (!fullyVisible(choice, root)) missing += "${choice.text} at $width (New=$pending)"
+                    }
+                    if (badge != null && !fullyVisible(badge, root)) missing += "New at $width"
+                }
+            }
+            assertTrue(missing.isEmpty(), "Clipped Glow controls: $missing")
+            assertTrue(editor.edits.isEmpty())
+            assertTrue(editor.badgesSeen.isEmpty())
+            assertSame(editor.original, editor.view.draft)
+        }
+    }
+
+    @Test
+    fun `placement pairs stay together after resizing and edit only their own target`() {
+        SwingUtilities.invokeAndWait {
+            val editor = GlowFixture()
+            editor.section.content.preview(PreviewMode.DRAFT)
+            val placements = editor.choices().drop(GlowPreset.entries.size)
+            val titles = listOf("Editor placement", "Tool window placement")
+            val allLabels = editor.children().filterIsInstance<JLabel>()
+            val labels = titles.map { title -> allLabels.single { it.text == title } }
+            for (width in resizeWidths) {
+                val root = editor.layoutAt(width)
+                assertPlacementSpacing(labels, placements, width)
+                for (index in titles.indices) {
+                    val title = titles[index]
+                    val pair = placements.filter { it.accessibleContext.accessibleDescription == title }
+                    assertEquals(GlowPlacement.entries.map(GlowPlacement::displayName), pair.map { it.text })
+                    val label = labels[index]
+                    assertSame(pair.first().parent, label.labelFor)
+                    assertTrue(fullyVisible(label, root))
+                    assertEquals(pair.first().y, pair.last().y)
+                    assertTrue(pair.first().x + pair.first().width <= pair.last().x)
+                    assertSame(placements[index * pair.size], pair.first())
+                }
+            }
+            placements.last().doClick()
+            assertEquals(setOf("glowToolWindowPlacement"), editor.touchedFields())
+            editor.layoutAt(635)
+            assertTrue(placements.last().isSelected)
+            assertTrue(placements.first().isSelected)
+            assertEquals(1, editor.edits.size)
+            editor.render(editor.view.copy(isEditable = false))
+            val readOnly = editor.layoutAt(358)
+            assertTrue(editor.choices().all { !it.isEnabled && fullyVisible(it, readOnly) })
+            assertEquals(1, editor.edits.size)
+        }
+    }
+
+    @Test
+    fun `Preset stays aligned with its first row when the buttons wrap`() {
+        SwingUtilities.invokeAndWait {
+            val editor = GlowFixture()
+            val preset = editor.children().filterIsInstance<JLabel>().single { it.text == "Preset" }
+            val first = editor.choices().first()
+            for (width in resizeWidths) {
+                val root = editor.layoutAt(width)
+                val label = SwingUtilities.convertRectangle(preset.parent, preset.bounds, root)
+                val button = SwingUtilities.convertRectangle(first.parent, first.bounds, root)
+                assertTrue(label.y >= button.y && label.maxY <= button.maxY, "Preset $label vs $button at $width")
+            }
+        }
+    }
+
+    @Test
+    fun `switching from narrow solid controls to ECG keeps all waveform inputs linked to the contour`() {
+        SwingUtilities.invokeAndWait {
+            val editor = GlowFixture()
+            val contour = editor.contour
+            editor.section.content.preview(PreviewMode.DRAFT)
+            editor.layoutAt(358)
+            editor.combo(GlowShape.SOLID.displayName).selectedItem = GlowShape.WAVEFORM.displayName
+            val root = editor.layoutAt(358)
+            assertTrue(editor.choices().none { fullyVisible(it, root) })
+            editor.combo(WaveformBaseline.OUTSIDE.displayName).selectedItem = WaveformBaseline.OUTSIDE.displayName
+            val sliders = editor.children().filterIsInstance<JSlider>()
+            sliders.single { it.maximum == 400 }.value = 86
+            sliders.single { it.maximum == 4 }.value = 3
+            sliders.single { it.maximum == 800 }.value = 360
+            sliders.single { it.maximum == 40 }.value = 15
+            sliders.single { it.maximum == 200 }.value = 147
+            val requested =
+                WaveformConfig(
+                    baseline = WaveformBaseline.OUTSIDE,
+                    loopSeconds = 8.6f,
+                    traceDensity = 3,
+                    traceLength = 360,
+                    amplitude = 15,
+                    intensity = 147,
+                )
+            assertEquals(requested, contour.waveformConfig)
+            editor.layoutAt(635)
+            editor.combo(GlowShape.SOLID.displayName).selectedItem = GlowShape.SOLID.displayName
+            editor.layoutAt(358)
+            assertTrue(editor.choices().all { fullyVisible(it, root) })
+            editor.combo(GlowShape.SOLID.displayName).selectedItem = GlowShape.WAVEFORM.displayName
+            assertSame(contour, editor.contour)
+            assertEquals(requested, contour.waveformConfig)
+        }
+    }
+
+    @Test
     fun `solid controls update only the draft style slot and available targets`() {
         SwingUtilities.invokeAndWait {
             val editor = GlowFixture()
             editor.section.content.preview(PreviewMode.DRAFT)
+            editor.layoutAt(358)
             editor.button(GlowPreset.CUSTOM.displayName).doClick()
+            val root = editor.layoutAt(358)
+            assertTrue(editor.choices().all { fullyVisible(it, root) })
+            assertTrue(editor.button(GlowPreset.CUSTOM.displayName).isSelected)
             val sample = editor.contour
             sample.setSize(540, 360)
             val before = pixels(sample)
@@ -302,7 +440,7 @@ class StudioGlowSectionTest {
                                 val before = pane.captureAppearance()
                                 fixture.combo(GlowShape.SOLID.displayName).selectedItem = GlowShape.WAVEFORM.displayName
                                 assertEquals(before, pane.captureAppearance())
-                                fixture.edits.single() to before
+                                WaveformGesture(fixture.edits.single(), before)
                             }
                         val installed = before.copy(shape = GlowShape.WAVEFORM)
                         val coordinator =
@@ -312,30 +450,34 @@ class StudioGlowSectionTest {
 
                                     override suspend fun qualifies(): Boolean = true
 
-                                    override suspend fun capture(owner: EffectOwner): StudioGlowOperation? {
-                                        assertEquals(EffectOwner.GLOW, owner)
-                                        val selection = plan.route.glow
-                                        assertEquals(listOf(FieldAddress(StudioGlowField.SHAPE.key)), selection.fields)
-                                        val appearance = plan.document.currents.global.appearance
-                                        val settings = StudioGlowProjection.settings(appearance)
-                                        val request =
-                                            StudioGlowTarget(manager) { isEditor, current ->
-                                                StudioGlowPanePlanning.edit(
-                                                    selection,
-                                                    settings,
-                                                    color,
-                                                    isEditor,
-                                                    current,
-                                                )
-                                            }
-                                        return StudioGlowOperation.capture(
-                                            listOf(request),
-                                            holds,
-                                            StudioProcess(17, Instant.EPOCH),
-                                            plan.document.header.transactionId,
-                                            edt,
-                                        )
-                                    }
+                                    override suspend fun capture(owner: EffectOwner): StudioGlowOperation? =
+                                        plan.run {
+                                            assertEquals(EffectOwner.GLOW, owner)
+                                            val selection = route.glow
+                                            assertEquals(
+                                                listOf(FieldAddress(StudioGlowField.SHAPE.key)),
+                                                selection.fields,
+                                            )
+                                            val appearance = document.currents.global.appearance
+                                            val settings = StudioGlowProjection.settings(appearance)
+                                            val request =
+                                                StudioGlowTarget(manager) { isEditor, current ->
+                                                    StudioGlowPanePlanning.edit(
+                                                        selection,
+                                                        settings,
+                                                        color,
+                                                        isEditor,
+                                                        current,
+                                                    )
+                                                }
+                                            StudioGlowOperation.capture(
+                                                listOf(request),
+                                                holds,
+                                                StudioProcess(17, Instant.EPOCH),
+                                                document.header.transactionId,
+                                                edt,
+                                            )
+                                        }
 
                                     override suspend fun settledRuntime(candidate: StudioDocument) =
                                         withContext(edt) {
@@ -435,6 +577,11 @@ class StudioGlowSectionTest {
         return base.copy(currents = base.currents.copy(global = base.currents.global.copy(appearance = appearance)))
     }
 
+    private data class WaveformGesture(
+        val draft: DraftRecord,
+        val before: GlowPaneAppearance,
+    )
+
     private class GlowFixture(
         val original: DraftRecord =
             catalogTestWork(catalogTestDocument()).drafts.single().let { empty ->
@@ -484,6 +631,19 @@ class StudioGlowSectionTest {
 
         fun children(): List<Component> = descendants(section.content.component)
 
+        fun choices(): List<JToggleButton> =
+            children().filterIsInstance<JToggleButton>().filter { it.parent is StudioChoiceButtons<*> }
+
+        fun layoutAt(width: Int): Container {
+            val root = section.content.component
+            root.setSize(JBUI.scale(width), JBUI.scale(875))
+            repeat(4) {
+                root.doLayout()
+                children().filterIsInstance<Container>().forEach(Container::doLayout)
+            }
+            return root
+        }
+
         fun touchedFields(): Set<String> =
             view.draft.tracking.touched
                 .map { it.field.name }
@@ -508,6 +668,51 @@ class StudioGlowSectionTest {
     }
 
     private companion object {
+        // Content widths after Settings insets, including two placement columns and the return to the initial width.
+        val resizeWidths = listOf(635, 475, 358, 1080, 635)
+
+        fun assertPlacementSpacing(
+            labels: List<JLabel>,
+            placements: List<JToggleButton>,
+            width: Int,
+        ) {
+            val editorButtons = placements.first().parent
+            val toolButtons = placements.last().parent
+            // The editor title includes the badge and can be taller than the centered buttons.
+            val editorTitle = labels.first().parent
+            val toolTitle = labels.last()
+            val fields = editorButtons.parent
+            assertSame(fields, editorTitle.parent)
+            assertSame(fields, toolTitle.parent)
+            val editor = editorTitle.bounds.union(editorButtons.bounds)
+            val tool = toolTitle.bounds.union(toolButtons.bounds)
+            val context = "Placement at $width: editor=$editor, tool=$tool"
+            assertEquals(0, editor.y, context)
+            assertEquals(maxOf(editor.y + editor.height, tool.y + tool.height), fields.height, context)
+            if (editor.x == tool.x) {
+                val gap = if (toolButtons.x == toolTitle.x) StudioUiTokens.spacing().groupGap else 0
+                assertEquals(editor.y + editor.height + gap, tool.y, context)
+            } else {
+                assertEquals(editorButtons.y, toolButtons.y, context)
+                assertTrue(editor.x + editor.width + StudioUiTokens.spacing().pairedGap <= tool.x, context)
+            }
+        }
+
+        fun fullyVisible(
+            component: Component,
+            root: Container,
+        ): Boolean {
+            var child = component
+            while (child !== root) {
+                val parent = child.parent ?: return false
+                val area = Rectangle(0, 0, parent.width, parent.height)
+                if (!child.isVisible || !area.contains(child.bounds)) return false
+                child = parent
+            }
+            val preferred = component.preferredSize
+            return component.width >= preferred.width && component.height >= preferred.height
+        }
+
         fun descendants(root: Container): List<Component> =
             buildList {
                 for (child in root.components) {
