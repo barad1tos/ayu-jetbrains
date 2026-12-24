@@ -9,18 +9,23 @@ import javax.swing.JToggleButton
 /** Render a single choice with stable Swing buttons and explicit per-choice availability. */
 internal class StudioChoiceButtons<T>(
     choices: List<T>,
-    label: (T) -> String,
-    wrap: Boolean = false,
-    onSelect: (T) -> Unit,
+    wrap: Boolean,
+    createButton: (T) -> JToggleButton,
 ) : JPanel(if (wrap) WrapLayout(FlowLayout.LEADING, 0, 0) else FlowLayout(FlowLayout.LEADING, 0, 0)) {
-    private val buttons =
-        choices.associateWith { choice ->
-            JToggleButton(label(choice)).apply { addActionListener { onSelect(choice) } }
-        }
+    constructor(
+        choices: List<T>,
+        label: (T) -> String,
+        wrap: Boolean = false,
+        onSelect: (T) -> Unit,
+    ) : this(choices, wrap, { choice ->
+        JToggleButton(label(choice)).apply { addActionListener { onSelect(choice) } }
+    })
+
+    private val group = ButtonGroup()
+    private val buttons = choices.associateWith(createButton)
 
     init {
         isOpaque = false
-        val group = ButtonGroup()
         for (button in buttons.values) {
             group.add(button)
             add(button)
@@ -41,17 +46,22 @@ internal class StudioChoiceButtons<T>(
         buttons.values.forEach { it.accessibleContext.accessibleDescription = title }
     }
 
+    fun focusChoice() {
+        val target = buttons.values.firstOrNull { it.isSelected } ?: buttons.values.firstOrNull { it.isEnabled }
+        target?.requestFocusInWindow()
+    }
+
     fun render(
-        selected: T,
+        selected: T?,
         editable: Boolean,
     ) = render(selected, available = { editable })
 
     fun render(
-        selected: T,
+        selected: T?,
         available: (T) -> Boolean,
         tooltip: (T) -> String? = { null },
     ) {
-        buttons.getValue(selected).isSelected = true
+        if (selected == null) group.clearSelection() else buttons.getValue(selected).isSelected = true
         for (choice in buttons.keys) {
             val button = buttons.getValue(choice)
             button.isEnabled = available(choice)
