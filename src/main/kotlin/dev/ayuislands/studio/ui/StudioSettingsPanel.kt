@@ -1,7 +1,6 @@
 package dev.ayuislands.studio.ui
 
 import com.intellij.ui.components.ActionLink
-import com.intellij.ui.components.JBTabbedPane
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.toolbar.popup.AccentStripe
@@ -16,7 +15,6 @@ import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioSettingsView
 import java.awt.BorderLayout
 import java.awt.Component
-import java.awt.Dimension
 import java.awt.FlowLayout
 import javax.swing.BorderFactory
 import javax.swing.JComponent
@@ -47,7 +45,7 @@ internal class StudioSettingsPanel(
     private val content = orderedContent(sections)
     private val profiles =
         StudioProfileControls(selectProfile, selectPreview, profileActions, StudioSettingsIdentity(version, variant))
-    private val tabs = JBTabbedPane().apply { minimumSize = Dimension(0, 0) }
+    private val tabs = StudioSettingsTabs { acceptedAccent?.toColor() }
     private val defaultTabs = mutableListOf<Component?>()
     private var reviewTarget: String? = null
     private val badgeReview =
@@ -91,8 +89,7 @@ internal class StudioSettingsPanel(
                 page.add(caption, BorderLayout.NORTH)
             }
             page.add(entry.component, BorderLayout.CENTER)
-            tabs.addTab(entry.section.title, createScrollableTabContent(page))
-            defaultTabs.add(tabs.getTabComponentAt(tabs.tabCount - 1))
+            defaultTabs.add(tabs.addSection(entry.section.title, createScrollableTabContent(page)))
         }
         tabs.addChangeListener {
             val section = content[tabs.selectedIndex].section
@@ -121,6 +118,7 @@ internal class StudioSettingsPanel(
             showSharedCaption(view.section)
             status.text = statusText(view)
             acceptedAccent = view.acceptedAccent
+            tabs.repaint()
             stripe.isVisible = true
             stripe.repaint()
         } finally {

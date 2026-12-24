@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.ui.JBColor
 import com.intellij.ui.components.ActionLink
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentHex
@@ -34,6 +35,10 @@ import java.awt.Color
 import java.awt.Component
 import java.awt.Container
 import java.awt.Point
+import java.awt.event.ActionEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
+import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import javax.swing.JButton
 import javax.swing.JCheckBox
@@ -44,7 +49,9 @@ import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
+import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
+import javax.swing.UIManager
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -167,9 +174,12 @@ class StudioSettingsPanelTest {
     fun `render updates existing native previews without issuing selection or navigation commands`(): Unit =
         onEdt {
             val fixture = fixture()
+
+            fun captureSamples() = fixture.samples.mapValues { previewPixels(it.value) }
+
             val current = view()
             fixture.panel.render(current)
-            val acceptedSamples = fixture.samples.mapValues { (_, component) -> previewPixels(component) }
+            val acceptedSamples = captureSamples()
             fixture.panel.render(current)
             fixture.panel.render(current.copy(section = StudioSettingsSection.GLOW))
             val different =
@@ -179,12 +189,16 @@ class StudioSettingsPanelTest {
             fixture.panel.render(
                 current.copy(profiles = current.profiles.copy(selected = different, preview = PreviewMode.DRAFT)),
             )
-            val draftSamples = fixture.samples.mapValues { (_, component) -> previewPixels(component) }
+            val draftSamples = captureSamples()
             fixture.panel.render(current)
-            for ((section, component) in fixture.samples) {
+            val restoredSamples = captureSamples()
+            for (section in acceptedSamples.keys) {
                 val accepted = acceptedSamples.getValue(section)
                 assertFalse(accepted.contentEquals(draftSamples.getValue(section)), "$section did not show its draft")
-                assertTrue(accepted.contentEquals(previewPixels(component)), "$section did not return to Current")
+                assertTrue(
+                    accepted.contentEquals(restoredSamples.getValue(section)),
+                    "$section did not return to Current",
+                )
             }
 
             assertTrue(fixture.events.selections.isEmpty())
@@ -279,6 +293,125 @@ class StudioSettingsPanelTest {
             assertEquals(StudioSettingsSection.FONT.ordinal, tabs(fixture.panel).selectedIndex)
             assertFalse(labels(fixture.panel).any { it.text == "Shared across profiles" && it.isVisible })
             assertTrue(fixture.events.navigation.isEmpty())
+        }
+
+    @Test
+    fun `tabs wrap in reading order and keep every section reachable on resize`() =
+        onEdt {
+            val fixture = fixture()
+            fixture.panel.render(view().copy(section = StudioSettingsSection.PLUGINS))
+            val tabs = tabs(fixture.panel)
+            val rowWidths = measureRowWidths(tabs)
+            val pages = (0 until tabs.tabCount).map(tabs::getComponentAt)
+
+            fun checkLayout(width: Int): List<Int> {
+                tabs.setSize(width, JBUI.scale(400))
+                layoutTree(tabs)
+                val bounds = (0 until tabs.tabCount).map(tabs::getBoundsAt)
+                val rows =
+                    bounds
+                        .groupBy { it.y }
+                        .toSortedMap()
+                        .values
+                        .toList()
+                assertEquals(bounds, rows.flatten(), "Tabs must keep reading order at $width px")
+                assertTrue(rows.all { it.first().x == tabs.insets.left }, "Tabs must align to the leading edge")
+                rows.zipWithNext { row, next ->
+                    val remaining = width - tabs.insets.right - row.last().maxX
+                    assertTrue(remaining < next.first().width, "Tab wrapped with room to spare at $width px")
+                }
+                bounds.forEachIndexed { index, rect ->
+                    assertTrue(rect.width >= tabs.getTabComponentAt(index).preferredSize.width)
+                    assertTrue(rect.maxX <= width - tabs.insets.right)
+                    assertEquals(index, tabs.indexAtLocation(rect.x + rect.width / 2, rect.y + rect.height / 2))
+                }
+                assertSame(pages.last(), tabs.selectedComponent)
+                assertEquals(pages, (0 until tabs.tabCount).map(tabs::getComponentAt))
+                assertTrue(fixture.events.navigation.isEmpty())
+                return rows.map { it.size }
+            }
+
+            for (width in listOf(639, 491, 378)) checkLayout(JBUI.scale(width))
+            assertEquals(listOf(7), checkLayout(rowWidths.last()))
+            assertEquals(listOf(6, 1), checkLayout(rowWidths.last() - 1))
+            assertEquals(listOf(5, 2), checkLayout(rowWidths[StudioSettingsSection.WORKSPACE.ordinal] - 1))
+            assertEquals(listOf(7), checkLayout(rowWidths.last()))
+        }
+
+    @Test
+    fun `a wrapped tab keeps its badge and responds to pointer and arrow navigation`() =
+        onEdt {
+            val fixture = fixture()
+            val initial = view()
+            fixture.panel.render(initial.copy(pendingBadgeIds = StudioList(listOf("chrome-tint-external-themes"))))
+            val tabs = tabs(fixture.panel)
+            val widthThroughVcs = measureRowWidths(tabs)[StudioSettingsSection.VCS.ordinal]
+            tabs.setSize(widthThroughVcs, JBUI.scale(400))
+            layoutTree(tabs)
+            assertEquals(tabs.insets.left, tabs.getBoundsAt(StudioSettingsSection.WORKSPACE.ordinal).x)
+            val plugins = StudioSettingsSection.PLUGINS.ordinal
+            val badge = tabs.getTabComponentAt(plugins) as JComponent
+            assertEquals("Plugins, contains new settings", badge.accessibleContext.accessibleName)
+            val accentLabel = tabs.getTabComponentAt(StudioSettingsSection.ACCENT.ordinal)
+            val pluginsLabel = labels(badge).single { it.text == "Plugins" }
+            val selectedText = accentLabel.foreground.rgb
+            val idleText = pluginsLabel.foreground.rgb
+            assertTrue(selectedText != idleText, "The active tab label should stand out")
+            val bounds = tabs.getBoundsAt(plugins)
+            tabs.dispatchEvent(
+                MouseEvent(
+                    tabs,
+                    MouseEvent.MOUSE_PRESSED,
+                    0,
+                    0,
+                    bounds.x + bounds.width / 2,
+                    bounds.y + bounds.height / 2,
+                    1,
+                    false,
+                    MouseEvent.BUTTON1,
+                ),
+            )
+            assertEquals(plugins, tabs.selectedIndex)
+            assertEquals(selectedText, pluginsLabel.foreground.rgb)
+            assertEquals(idleText, accentLabel.foreground.rgb)
+
+            val image = BufferedImage(tabs.width, tabs.height, BufferedImage.TYPE_INT_ARGB)
+            val canvas = image.createGraphics()
+            try {
+                tabs.paint(canvas)
+            } finally {
+                canvas.dispose()
+            }
+            assertEquals(
+                initial.acceptedAccent.toColor().rgb,
+                image.getRGB(bounds.x + bounds.width / 2, bounds.y + bounds.height - 1),
+            )
+            assertEquals(
+                (UIManager.getColor("Separator.separatorColor") ?: JBColor.border()).rgb,
+                image.getRGB(bounds.x, bounds.y + bounds.height),
+            )
+
+            pressTabKey(tabs, KeyEvent.VK_LEFT)
+            pressTabKey(tabs, KeyEvent.VK_UP)
+            pressTabKey(
+                tabs,
+                KeyEvent.VK_PAGE_DOWN,
+                InputEvent.CTRL_DOWN_MASK,
+                JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT,
+            )
+            pressTabKey(tabs, KeyEvent.VK_KP_LEFT)
+            assertEquals(
+                listOf(
+                    StudioSettingsSection.PLUGINS,
+                    StudioSettingsSection.WORKSPACE,
+                    StudioSettingsSection.ACCENT,
+                    StudioSettingsSection.FONT,
+                    StudioSettingsSection.ACCENT,
+                ),
+                fixture.events.navigation,
+                "Look and feel ${UIManager.getLookAndFeel().name}, " +
+                    "selection follows focus=${UIManager.get("TabbedPane.selectionFollowsFocus")}",
+            )
         }
 
     @Test
@@ -473,7 +606,7 @@ class StudioSettingsPanelTest {
         }
     }
 
-    private data class Fixture(
+    private class Fixture(
         val panel: StudioSettingsPanel,
         val sections: List<StudioSectionContent>,
         val events: Events,
@@ -496,6 +629,28 @@ class StudioSettingsPanelTest {
 
     private fun tabs(panel: StudioSettingsPanel): JTabbedPane =
         descendants(panel).filterIsInstance<JTabbedPane>().single()
+
+    // Each native label has its own platform font. Measure how much space the row needs through each tab.
+    private fun measureRowWidths(tabs: JTabbedPane): List<Int> {
+        tabs.setSize(JBUI.scale(1200), JBUI.scale(400))
+        layoutTree(tabs)
+        return (0 until tabs.tabCount).map { index ->
+            val bounds = tabs.getBoundsAt(index)
+            assertEquals(tabs.getBoundsAt(0).y, bounds.y)
+            bounds.x + bounds.width + tabs.insets.right
+        }
+    }
+
+    private fun pressTabKey(
+        tabs: JTabbedPane,
+        key: Int,
+        modifiers: Int = 0,
+        condition: Int = JComponent.WHEN_FOCUSED,
+    ) {
+        val binding = tabs.getInputMap(condition).get(KeyStroke.getKeyStroke(key, modifiers))
+        val action = requireNotNull(tabs.actionMap.get(binding))
+        action.actionPerformed(ActionEvent(tabs, ActionEvent.ACTION_PERFORMED, ""))
+    }
 
     private fun previewPixels(component: JComponent): IntArray {
         val size = component.preferredSize
