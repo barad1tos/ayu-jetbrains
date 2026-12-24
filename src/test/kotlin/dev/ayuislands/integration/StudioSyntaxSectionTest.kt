@@ -1,5 +1,6 @@
 package dev.ayuislands.integration
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.EditorColorsScheme
@@ -155,6 +156,37 @@ class StudioSyntaxSectionTest {
         }
 
     @Test
+    fun `syntax opens each language at the first line and only resets the caret for a new document`() {
+        val palette = syntaxPalette("Mirage")
+        inSection { fixture ->
+            val scheme = EditorColorsManager.getInstance().globalScheme
+            val current = fixture.prepareSample(scheme, palette)
+            fixture.edit(StudioSyntaxEdit.Preset(SyntaxPreset.NEON))
+            fixture.comparison = StudioSyntaxComparison(current, fixture.prepareSample(scheme, palette))
+            fixture.render(language = "Kotlin")
+            val field = fixture.components.filterIsInstance<EditorTextField>().single()
+            val initial = requireNotNull(field.getEditor(true))
+            assertTrue(initial.settings.isUseSoftWraps)
+            assertFalse(initial.isOneLineMode)
+            assertEquals(0, initial.caretModel.offset)
+
+            initial.caretModel.moveToOffset(8)
+            fixture.section.content.preview(PreviewMode.DRAFT)
+            assertSame(initial, field.getEditor(true))
+            assertEquals(8, initial.caretModel.offset)
+
+            fixture.render(language = "Java")
+            val replacement = requireNotNull(field.getEditor(true))
+            assertNotSame(initial, replacement)
+            assertTrue(replacement.document.text.contains("public final class"))
+            assertTrue(replacement.settings.isUseSoftWraps)
+            assertFalse(replacement.isOneLineMode)
+            assertEquals(0, replacement.caretModel.offset)
+            assertEquals(0, fixture.edits)
+        }
+    }
+
+    @Test
     fun `current and draft style the same native Java editor without changing its source scheme`() {
         val palette = syntaxPalette("Mirage")
         lateinit var editor: EditorEx
@@ -270,7 +302,7 @@ class StudioSyntaxSectionTest {
     }
 
     private fun inSection(test: (Fixture) -> Unit) {
-        SwingUtilities.invokeAndWait {
+        ApplicationManager.getApplication().invokeAndWait {
             val fixture = Fixture()
             try {
                 test(fixture)

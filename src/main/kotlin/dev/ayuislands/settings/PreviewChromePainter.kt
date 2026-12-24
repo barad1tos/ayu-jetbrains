@@ -5,6 +5,8 @@ import com.intellij.util.ui.JBUI
 import java.awt.Color
 import java.awt.Graphics2D
 import java.awt.Rectangle
+import javax.swing.JComponent
+import javax.swing.plaf.basic.BasicGraphicsUtils
 
 internal data class PreviewChromeLayout(
     val padding: Int,
@@ -17,6 +19,7 @@ internal data class PreviewChromeLayout(
 internal data class PreviewChromeProjectRow(
     val markerColor: Color,
     val text: String,
+    val compactText: String = text,
 )
 
 internal data class PreviewChromeProjectPanel(
@@ -38,9 +41,15 @@ internal object PreviewChromePainter {
         height: Int,
     ): PreviewChromeLayout {
         val padding = JBUI.scale(PADDING)
-        val projectWidth = JBUI.scale(PROJECT_WIDTH)
         val columnGap = JBUI.scale(COLUMN_GAP)
-        val editorX = padding + projectWidth + columnGap
+        val projectBudget = width - padding * 2 - columnGap - JBUI.scale(MIN_EDITOR_WIDTH)
+        val projectWidth =
+            when {
+                projectBudget >= JBUI.scale(PROJECT_WIDTH) -> JBUI.scale(PROJECT_WIDTH)
+                projectBudget >= JBUI.scale(COMPACT_PROJECT_WIDTH) -> JBUI.scale(COMPACT_PROJECT_WIDTH)
+                else -> 0
+            }
+        val editorX = if (projectWidth == 0) padding else padding + projectWidth + columnGap
         return PreviewChromeLayout(
             padding = padding,
             contentHeight = (height - padding * 2).coerceAtLeast(1),
@@ -68,20 +77,28 @@ internal object PreviewChromePainter {
     }
 
     fun paintProjectPanel(
+        owner: JComponent,
         g2: Graphics2D,
         panel: PreviewChromeProjectPanel,
     ) {
         paintPanelFrame(g2, panel.bounds, panel.surface)
 
         g2.font = JBUI.Fonts.smallFont()
+        val textX = panel.bounds.x + JBUI.scale(FILE_TEXT_X)
+        val available = panel.bounds.width - JBUI.scale(FILE_TEXT_X + TEXT_RIGHT_PADDING)
+        val compact = panel.bounds.width < JBUI.scale(PROJECT_WIDTH)
+        val metrics = g2.fontMetrics
         val rowHeight = JBUI.scale(PROJECT_ROW_HEIGHT)
         var rowY = panel.bounds.y + JBUI.scale(PROJECT_TOP_PADDING)
-        for (row in panel.rows) {
-            val baseline = rowY + (rowHeight - g2.fontMetrics.height) / 2 + g2.fontMetrics.ascent
-            g2.color = row.markerColor
+        for (index in panel.rows.indices) {
+            g2.color = panel.rows[index].markerColor
             paintMarker(g2, panel.bounds.x + JBUI.scale(FILE_DOT_X), rowY + JBUI.scale(FILE_DOT_Y), panel.markerShape)
-            g2.color = panel.textColor ?: row.markerColor
-            g2.drawString(row.text, panel.bounds.x + JBUI.scale(FILE_TEXT_X), baseline)
+            if (available > 0) {
+                val baseline = rowY + (rowHeight - metrics.height) / 2 + metrics.ascent
+                val label = if (compact) panel.rows[index].compactText else panel.rows[index].text
+                g2.color = panel.textColor ?: panel.rows[index].markerColor
+                g2.drawString(BasicGraphicsUtils.getClippedString(owner, metrics, label, available), textX, baseline)
+            }
             rowY += rowHeight
         }
     }
@@ -98,7 +115,7 @@ internal object PreviewChromePainter {
         g2.drawRoundRect(bounds.x, bounds.y, bounds.width - 1, bounds.height - 1, arc, arc)
     }
 
-    private fun paintMarker(
+    fun paintMarker(
         g2: Graphics2D,
         x: Int,
         y: Int,
@@ -113,13 +130,16 @@ internal object PreviewChromePainter {
 
     private const val PADDING = 10
     private const val COLUMN_GAP = 10
+    private const val MIN_EDITOR_WIDTH = 336
     private const val PROJECT_WIDTH = 154
+    private const val COMPACT_PROJECT_WIDTH = 106
     private const val PROJECT_TOP_PADDING = 12
     private const val PROJECT_ROW_HEIGHT = 22
     private const val FILE_DOT_X = 11
     private const val FILE_DOT_Y = 8
     private const val FILE_DOT = 7
     private const val FILE_TEXT_X = 26
+    private const val TEXT_RIGHT_PADDING = 6
     private const val ARC = 8
     private const val INNER_ARC = 6
 }
