@@ -234,8 +234,7 @@ class StudioGlowSectionTest {
                 val badge =
                     editor.children().filterIsInstance<JLabel>().singleOrNull { it.text == "New" && it.isVisible }
                 assertEquals(pending, badge != null)
-                // Widths inside the native Settings host after the tab and content insets.
-                for (width in listOf(635, 475, 358, 635)) {
+                for (width in resizeWidths) {
                     val root = editor.layoutAt(width)
                     assertEquals(choices, editor.choices())
                     assertEquals(selected, choices.filter { it.isSelected })
@@ -259,23 +258,16 @@ class StudioGlowSectionTest {
             editor.section.content.preview(PreviewMode.DRAFT)
             val placements = editor.choices().drop(GlowPreset.entries.size)
             val titles = listOf("Editor placement", "Tool window placement")
-            for (width in listOf(635, 475, 358, 635)) {
+            val allLabels = editor.children().filterIsInstance<JLabel>()
+            val labels = titles.map { title -> allLabels.single { it.text == title } }
+            for (width in resizeWidths) {
                 val root = editor.layoutAt(width)
-                val lastPair = placements.last().parent
-                assertEquals(lastPair.y + lastPair.height, lastPair.parent.height, "Unused placement height at $width")
-                val firstPair = placements.first().parent
-                val toolTitle = editor.children().filterIsInstance<JLabel>().single { it.text == titles.last() }
-                val gap = toolTitle.y - firstPair.y - firstPair.height
-                if (lastPair.x == toolTitle.x) {
-                    assertTrue(gap >= StudioUiTokens.spacing().groupGap, "Stacked placement gap at $width was $gap")
-                } else {
-                    assertEquals(firstPair.y + firstPair.height, lastPair.y, "Unexpected inline gap at $width")
-                }
+                assertPlacementSpacing(labels, placements, width)
                 for (index in titles.indices) {
                     val title = titles[index]
                     val pair = placements.filter { it.accessibleContext.accessibleDescription == title }
                     assertEquals(GlowPlacement.entries.map(GlowPlacement::displayName), pair.map { it.text })
-                    val label = editor.children().filterIsInstance<JLabel>().single { it.text == title }
+                    val label = labels[index]
                     assertSame(pair.first().parent, label.labelFor)
                     assertTrue(fullyVisible(label, root))
                     assertEquals(pair.first().y, pair.last().y)
@@ -302,7 +294,7 @@ class StudioGlowSectionTest {
             val editor = GlowFixture()
             val preset = editor.children().filterIsInstance<JLabel>().single { it.text == "Preset" }
             val first = editor.choices().first()
-            for (width in listOf(635, 475, 358, 635)) {
+            for (width in resizeWidths) {
                 val root = editor.layoutAt(width)
                 val label = SwingUtilities.convertRectangle(preset.parent, preset.bounds, root)
                 val button = SwingUtilities.convertRectangle(first.parent, first.bounds, root)
@@ -676,6 +668,36 @@ class StudioGlowSectionTest {
     }
 
     private companion object {
+        // Content widths after Settings insets, including two placement columns and the return to the initial width.
+        val resizeWidths = listOf(635, 475, 358, 1080, 635)
+
+        fun assertPlacementSpacing(
+            labels: List<JLabel>,
+            placements: List<JToggleButton>,
+            width: Int,
+        ) {
+            val editorButtons = placements.first().parent
+            val toolButtons = placements.last().parent
+            // The editor title includes the badge and can be taller than the centered buttons.
+            val editorTitle = labels.first().parent
+            val toolTitle = labels.last()
+            val fields = editorButtons.parent
+            assertSame(fields, editorTitle.parent)
+            assertSame(fields, toolTitle.parent)
+            val editor = editorTitle.bounds.union(editorButtons.bounds)
+            val tool = toolTitle.bounds.union(toolButtons.bounds)
+            val context = "Placement at $width: editor=$editor, tool=$tool"
+            assertEquals(0, editor.y, context)
+            assertEquals(maxOf(editor.y + editor.height, tool.y + tool.height), fields.height, context)
+            if (editor.x == tool.x) {
+                val gap = if (toolButtons.x == toolTitle.x) StudioUiTokens.spacing().groupGap else 0
+                assertEquals(editor.y + editor.height + gap, tool.y, context)
+            } else {
+                assertEquals(editorButtons.y, toolButtons.y, context)
+                assertTrue(editor.x + editor.width + StudioUiTokens.spacing().pairedGap <= tool.x, context)
+            }
+        }
+
         fun fullyVisible(
             component: Component,
             root: Container,
