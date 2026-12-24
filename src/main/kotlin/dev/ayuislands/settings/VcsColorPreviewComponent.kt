@@ -361,6 +361,7 @@ internal class VcsColorPreviewComponent(
         private const val GUTTER_MARKER_INSET = 6
         private const val STRIPE_WIDTH = 4
         private const val STRIPE_GAP = 8
+        private const val GIT_MARKER_LENGTH = 7
         private const val CHANNEL_MAX = 255
 
         private fun fixedColor(rgb: Int): JBColor = JBColor(rgb, rgb)
@@ -380,13 +381,14 @@ internal class VcsColorPreviewComponent(
                 ProjectRow("FILESTATUS_IDEA_FILESTATUS_IGNORED", "build/"),
             )
 
+        private val CONFLICT_HEADER = "<".repeat(GIT_MARKER_LENGTH) + " HEAD"
         private val CODE_ROWS =
             listOf(
                 PreviewRow("12", VcsColorCategory.DIFF_VIEWER, "DIFF_MODIFIED", "fun renderPreset() {", true),
                 PreviewRow("13", VcsColorCategory.DIFF_VIEWER, "DIFF_DELETED", "- val tone = previous"),
                 PreviewRow("14", VcsColorCategory.DIFF_VIEWER, "DIFF_INSERTED", "+ val tone = selected"),
                 PreviewRow("15", VcsColorCategory.DIFF_VIEWER, null, "  val color = tone.rgb"),
-                PreviewRow("16", VcsColorCategory.CONFLICT_MARKERS, "DIFF_CONFLICT", "<<<<<<< HEAD", true),
+                PreviewRow("16", VcsColorCategory.CONFLICT_MARKERS, "DIFF_CONFLICT", CONFLICT_HEADER, true),
                 PreviewRow("17", VcsColorCategory.DIFF_VIEWER, null, "  return color"),
             )
 

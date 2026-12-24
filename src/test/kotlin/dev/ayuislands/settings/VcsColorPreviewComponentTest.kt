@@ -105,7 +105,7 @@ class VcsColorPreviewComponentTest {
             graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
             graphics.font = JBUI.Fonts.smallFont()
             val metrics = graphics.fontMetrics
-            val marker = "<<<<<<< HEAD"
+            val marker = "<".repeat(7) + " HEAD"
             val x = CODE_X + 12
             val y = CODE_TOP + 4 * 20
             val width = metrics.stringWidth(marker)
