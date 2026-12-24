@@ -71,6 +71,14 @@ internal class StudioSharedSections(
         )
         val loader = ApplicationManager.getApplication()?.getServiceIfCreated(SyntaxOverlayLoader::class.java)
         val ignore = prepareIgnoreSamples(variantTag, loader?.cachedBaselineForVariant(variantTag).orEmpty())
+        // Standalone previews supply the variant. In the IDE, Mirage can stand in for an external theme.
+        val currentFacts =
+            StudioPluginsPreviewFacts(
+                previewAccent(view, PreviewMode.CURRENT),
+                view.variant.takeIf { ApplicationManager.getApplication() == null || AyuVariant.isAyuActive() },
+                ignore.native,
+                ignore.ayu,
+            )
         plugins.render(
             StudioSharedDraft.project(current.plugins, pending),
             StudioPluginsAvailability(
@@ -83,8 +91,8 @@ internal class StudioSharedSections(
             comparison =
                 StudioPluginsComparison(
                     current.plugins,
-                    pluginFacts(view, PreviewMode.CURRENT, ignore),
-                    pluginFacts(view, PreviewMode.DRAFT, ignore),
+                    currentFacts,
+                    currentFacts.copy(accent = previewAccent(view, PreviewMode.DRAFT)),
                 ),
         )
     }
@@ -97,13 +105,6 @@ internal class StudioSharedSections(
         val updated = StudioSharedDraft.edit(fields, current.shared, edit)
         if (updated != current.shared) update(current.copy(shared = updated))
     }
-
-    private fun pluginFacts(
-        view: StudioAccentView,
-        mode: PreviewMode,
-        ignore: StudioIgnoreSamples,
-    ): StudioPluginsPreviewFacts =
-        StudioPluginsPreviewFacts(previewAccent(view, mode), view.variant, ignore.native, ignore.ayu)
 
     private fun chooseExternalAccent(before: AccentHex?): AccentHex? =
         chooseStudioAccent(plugins.content.component, "Choose External Accent", before)

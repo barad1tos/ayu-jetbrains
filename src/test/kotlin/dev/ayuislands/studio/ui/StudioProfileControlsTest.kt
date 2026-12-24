@@ -67,10 +67,35 @@ class StudioProfileControlsTest {
                 invokeKey(picker, KeyEvent.VK_ENTER)
                 assertEquals(listOf(initial.rows.last().choice), selections)
                 assertTrue(previews.isEmpty())
-                draftButton(controls).doClick()
+                val draft = draftButton(controls)
+                for (release in listOf(false, true)) {
+                    val key = KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0, release)
+                    val action = assertNotNull(draft.actionMap.get(draft.inputMap.get(key)))
+                    val eventType = if (release) KeyEvent.KEY_RELEASED else KeyEvent.KEY_PRESSED
+                    val event = KeyEvent(draft, eventType, 0, 0, KeyEvent.VK_SPACE, ' ')
+                    assertTrue(SwingUtilities.notifyAction(action, key, event, draft, 0))
+                }
                 assertEquals(listOf(PreviewMode.DRAFT), previews)
                 assertEquals(listOf(initial.rows.last().choice), selections)
             }
+        }
+
+    @Test
+    fun `native arrows update the preview once in either direction`() =
+        onEdt {
+            val previews = mutableListOf<PreviewMode>()
+            val controls = StudioProfileControls({ error("Unexpected profile change") }, previews::add)
+            val initial = view()
+            controls.render(initial)
+            val buttons = descendants(controls.comparison).filterIsInstance<AbstractButton>()
+            val current = buttons.single { it.text == "Current" }
+            invokeKey(current, KeyEvent.VK_RIGHT)
+            assertTrue(draftButton(controls).isSelected)
+            assertEquals(listOf(PreviewMode.DRAFT), previews)
+            controls.render(initial.copy(preview = PreviewMode.DRAFT))
+            invokeKey(draftButton(controls), KeyEvent.VK_LEFT)
+            assertTrue(current.isSelected)
+            assertEquals(listOf(PreviewMode.DRAFT, PreviewMode.CURRENT), previews)
         }
 
     @Test
@@ -198,13 +223,48 @@ class StudioProfileControlsTest {
         }
 
     @Test
+    fun `closed picker shows just the name while the popup retains identity and edits`(): Unit =
+        onEdt {
+            val controls = StudioProfileControls({}, {})
+            val initial = view()
+            val picker = picker(controls)
+
+            fun renderedText(index: Int): String {
+                val renderer = picker.renderer
+                val rendered = renderer.getListCellRendererComponent(JList(), picker.selectedItem, index, false, false)
+                return assertIs<SimpleColoredComponent>(rendered).iterator().asSequence().joinToString("")
+            }
+
+            controls.render(initial)
+            assertEquals("Whisper", renderedText(-1))
+            assertEquals("Whisper · Current", renderedText(0))
+            val originalSize = picker.preferredSize
+            val renamed =
+                initial.rows.first().copy(
+                    label = StudioProfileLabel("Whisper", pendingName = "Harbor", qualifier = "User · A1"),
+                    pending = StudioList(listOf(StudioProfileChange.RENAME)),
+                )
+            controls.render(initial.copy(rows = StudioList(listOf(renamed, initial.rows.last()))))
+            assertEquals("Harbor", renderedText(-1))
+            assertEquals("Harbor · User · A1 · Current · Rename pending", renderedText(0))
+            assertEquals("Profile: Harbor · User · A1", picker.toolTipText)
+            assertEquals(originalSize, picker.preferredSize)
+        }
+
+    @Test
     fun `HTML shaped and long names remain literal with full accessible and tooltip text`(): Unit =
         onEdt {
             val controls = StudioProfileControls({}, {})
             val name = "<html><b>My & profile</b></html>" + " long name".repeat(40)
             val initial = view()
             val named = initial.rows.first().copy(label = StudioProfileLabel(name))
-            controls.render(initial.copy(rows = StudioList(listOf(named, initial.rows.last()))))
+            controls.renderBadges(setOf("settings-draft-preview"))
+            val rows = StudioList(listOf(named, initial.rows.last()))
+            controls.render(initial.copy(rows = rows, preview = PreviewMode.DRAFT))
+            val caption = descendants(controls.comparison).filterIsInstance<SimpleColoredComponent>().single()
+            assertEquals("$name · Draft", caption.accessibleContext.accessibleName)
+            assertEquals("Draft: $name", caption.toolTipText)
+            assertTrue(controls.comparison.badge.isVisible)
             val picker = picker(controls)
             assertTrue(picker.accessibleContext.accessibleName.contains(name))
             assertTrue(picker.toolTipText.contains(name))
@@ -212,7 +272,7 @@ class StudioProfileControlsTest {
             val renderer = picker.renderer.getListCellRendererComponent(JList(), picker.getItemAt(0), 0, true, false)
             assertTrue(renderer is SimpleColoredComponent)
             assertTrue(renderer.accessibleContext.accessibleName.contains(name))
-            assertEquals(name, picker.selectedItem.toString())
+            assertEquals(name, assertNotNull(picker.selectedItem).toString())
             assertTrue(controls.minimumSize.width < picker.getFontMetrics(picker.font).stringWidth(name))
         }
 
@@ -342,13 +402,13 @@ class StudioProfileControlsTest {
             controls.renderBadges(setOf("work-profiles", "settings-draft-preview"))
             controls.render(view())
             controls.renderBadges(emptySet())
-            val retained = descendants(controls).filterIsInstance<JLabel>().filter { it.text == "New" }
+            val retained = badges(controls)
             assertEquals(2, retained.size)
             assertTrue(retained.all { it.isVisible })
 
             val reopened = StudioProfileControls({}, {})
             reopened.renderBadges(emptySet())
-            val current = descendants(reopened).filterIsInstance<JLabel>().filter { it.text == "New" }
+            val current = badges(reopened)
             assertTrue(current.none { it.isVisible })
         }
 
@@ -431,22 +491,27 @@ class StudioProfileControlsTest {
     }
 
     private fun invokeKey(
-        comboBox: JComboBox<Any?>,
+        component: JComponent,
         keyCode: Int,
     ) {
         val key = KeyStroke.getKeyStroke(keyCode, 0)
         val actionKey =
             assertNotNull(
-                comboBox.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(key),
+                component.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).get(key),
                 "Missing native keyboard mapping: $key",
             )
-        val action = assertNotNull(comboBox.actionMap.get(actionKey))
-        val event = KeyEvent(comboBox, KeyEvent.KEY_PRESSED, 0, 0, keyCode, KeyEvent.CHAR_UNDEFINED)
-        assertTrue(SwingUtilities.notifyAction(action, key, event, comboBox, 0), "Native action rejected $key")
+        val action = assertNotNull(component.actionMap.get(actionKey))
+        val event = KeyEvent(component, KeyEvent.KEY_PRESSED, 0, 0, keyCode, KeyEvent.CHAR_UNDEFINED)
+        assertTrue(SwingUtilities.notifyAction(action, key, event, component, 0), "Native action rejected $key")
     }
 
     private fun draftButton(controls: StudioProfileControls): AbstractButton =
-        descendants(controls).filterIsInstance<AbstractButton>().single { it.text == "Draft" }
+        descendants(controls.comparison).filterIsInstance<AbstractButton>().single { it.text == "Draft" }
+
+    private fun badges(controls: StudioProfileControls): List<JLabel> {
+        val components = descendants(controls) + descendants(controls.comparison)
+        return components.filterIsInstance<JLabel>().filter { it.text == "New" }
+    }
 
     private fun descendants(container: Container): List<Component> =
         container.components.flatMap { child ->

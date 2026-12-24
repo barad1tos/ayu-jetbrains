@@ -324,7 +324,9 @@ class StudioAccentSettingsFlowTest {
                 Submission.StoreUnavailable(StoreIssue.CLOSED) to
                     "Ayu Islands settings storage is unavailable. Retry Apply.",
             )
-        cases.forEach { (submission, message) -> assertEquals(message, studioSettingsApplyNotice(submission)) }
+        for (submission in cases.keys) {
+            assertEquals(cases.getValue(submission), studioSettingsApplyNotice(submission))
+        }
     }
 
     @Test
@@ -1262,6 +1264,33 @@ internal object StudioAccentSettingsScenarios {
             }
         }
 
+    fun renameWorkingCopy() =
+        exercise { fixture, host ->
+            host.use {
+                val before = fixture.stored()
+                val picker = host.profilePicker()
+                val original = assertNotNull(picker.selectedItem).toString()
+                val selected = picker.selectedIndex
+                val workingCopy = picker.accessibleContext.accessibleName
+                fixture.enteredProfileName = "Next workspace"
+                host.profileAction("Rename profile…").doClick()
+                assertEquals("Next workspace", picker.selectedItem?.toString())
+                assertEquals(selected, picker.selectedIndex)
+                host.assertDraftCaption("Next workspace")
+                host.button("Current").doClick()
+                assertEquals("Current appearance: $original", picker.accessibleContext.accessibleDescription)
+                assertEquals(before, fixture.stored())
+                host.cancel()
+                assertEquals(original, picker.selectedItem?.toString())
+                picker.selectedIndex =
+                    (0 until picker.itemCount).single { index ->
+                        index != selected && picker.getItemAt(index)?.toString() == original
+                    }
+                assertNotEquals(workingCopy, picker.accessibleContext.accessibleName)
+                assertEquals(before, fixture.stored())
+            }
+        }
+
     fun editSavedProfile() =
         exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, host ->
             host.use {
@@ -1677,6 +1706,8 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals(stored, fixture.stored())
                 host.cancel()
                 assertTrue(menu.isEnabled)
+                val picker = host.profilePicker()
+                val original = assertNotNull(picker.selectedItem).toString()
                 host.restoreAndPreview(menu.getItem(0), editedColor)
                 assertTrue(host.isModified)
 
@@ -1688,9 +1719,15 @@ internal object StudioAccentSettingsScenarios {
                 val active = afterRestore.sessions.single { record -> record.availability == SessionAvailability.LIVE }
                 assertEquals(orphan.work, active.work)
                 assertNotEquals(orphan.id, active.id)
-                val current = components(host.panel).filterIsInstance<JToggleButton>().single { it.text == "Current" }
-                current.doClick()
+                fixture.enteredProfileName = "Restored workspace"
+                host.profileAction("Rename profile…").doClick()
+                assertEquals("Restored workspace", picker.selectedItem?.toString())
+                host.assertDraftCaption("Restored workspace")
+                assertEquals(afterRestore, fixture.stored())
+                host.button("Current").doClick()
+                assertEquals("Current appearance: $original", picker.accessibleContext.accessibleDescription)
                 assertEquals(MIGRATED_ACCENT, previewHex(host))
+                assertEquals(afterRestore, fixture.stored())
 
                 val applied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
                 assertEquals(editedColor, currentAccent(applied))
@@ -2026,6 +2063,10 @@ internal object StudioAccentSettingsScenarios {
                 auxiliary = after.auxiliary.copy(ui = visitedUi.copy(records = StudioList(restoredRecords))),
             ),
         )
+    }
+
+    private fun StudioSettingsHost.assertDraftCaption(name: String) {
+        assertTrue(components(panel).any { it.accessibleContext?.accessibleName == "$name · Draft" })
     }
 
     private fun StudioSettingsHost.profilePicker(): JComboBox<*> {

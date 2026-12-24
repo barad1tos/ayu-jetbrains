@@ -27,6 +27,7 @@ internal class StudioSectionContent(
     val section: StudioSettingsSection,
     val component: JComponent,
     val preview: (PreviewMode) -> Unit,
+    val comparisonHost: JPanel? = null,
 )
 
 internal enum class StudioCommunityLink { SHARE_SETUP, REQUEST_FEATURE }
@@ -60,7 +61,14 @@ internal class StudioSettingsPanel(
             }
         }.apply { isVisible = false }
     private val status = JLabel()
-    private val sharedCaptions = mutableMapOf<StudioSettingsSection, JLabel>()
+    private val sharedCaption = JLabel("Shared across profiles")
+    private val comparison =
+        JPanel(BorderLayout(0, StudioUiTokens.spacing().fieldGap)).apply {
+            isOpaque = false
+            add(sharedCaption, BorderLayout.NORTH)
+            add(profiles.comparison, BorderLayout.CENTER)
+        }
+    private val comparisonHosts = mutableListOf<JPanel>()
     private var acceptedAccent: AccentHex? = null
     private var appliedPreview: PreviewMode? = null
     private var isRendering = false
@@ -82,19 +90,15 @@ internal class StudioSettingsPanel(
                 )
             }
         for (entry in content) {
-            val page = JPanel(BorderLayout(0, spacing.groupGap))
-            if (entry.section.isShared) {
-                val caption = JLabel("Shared across profiles").apply { isVisible = false }
-                sharedCaptions[entry.section] = caption
-                page.add(caption, BorderLayout.NORTH)
-            }
-            page.add(entry.component, BorderLayout.CENTER)
+            val page = studioPreviewColumn(entry.component)
+            comparisonHosts.add(entry.comparisonHost ?: page)
             defaultTabs.add(tabs.addSection(entry.section.title, createScrollableTabContent(page)))
         }
+        showComparison(tabs.selectedIndex)
         tabs.addChangeListener {
-            val section = content[tabs.selectedIndex].section
-            showSharedCaption(section)
-            if (!isRendering && acceptedAccent != null) selectSection(section)
+            val index = tabs.selectedIndex
+            showComparison(index)
+            if (!isRendering && acceptedAccent != null) selectSection(content[index].section)
         }
         add(header, BorderLayout.NORTH)
         add(tabs, BorderLayout.CENTER)
@@ -115,7 +119,6 @@ internal class StudioSettingsPanel(
             profiles.renderBadges(view.pendingBadgeIds.toSet())
             renderTabBadges(view)
             tabs.selectedIndex = view.section.ordinal
-            showSharedCaption(view.section)
             status.text = statusText(view)
             acceptedAccent = view.acceptedAccent
             tabs.repaint()
@@ -126,8 +129,13 @@ internal class StudioSettingsPanel(
         }
     }
 
-    private fun showSharedCaption(section: StudioSettingsSection) {
-        sharedCaptions.forEach { entry -> entry.value.isVisible = entry.key == section }
+    private fun showComparison(index: Int) {
+        sharedCaption.isVisible = content[index].section.isShared
+        val host = comparisonHosts[index]
+        if (comparison.parent !== host) {
+            host.add(comparison, BorderLayout.NORTH)
+            host.revalidate()
+        }
     }
 
     private fun renderTabBadges(view: StudioSettingsView) {

@@ -14,18 +14,16 @@ import dev.ayuislands.studio.model.StudioRuntimeState
 internal fun StudioRuntimeState.codeGlanceLicenseAllowsSync(): Boolean =
     confirmedEntitlement() != LicenseEntitlement.UNLICENSED
 
+internal fun StudioPluginsSettings.allowsCodeGlance(external: Boolean): Boolean {
+    if (!isEnabled(StudioPluginsToggle.CODE_GLANCE_INTEGRATION)) return false
+    return !external ||
+        (isEnabled(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS) && isEnabled(StudioPluginsToggle.EXTERNAL_CODE_GLANCE))
+}
+
 internal fun StudioPluginsSettings.codeGlanceViewport(
     accent: String,
     external: Boolean,
-): CgpViewport? {
-    if (!isEnabled(StudioPluginsToggle.CODE_GLANCE_INTEGRATION)) return null
-    if (external &&
-        (!isEnabled(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS) || !isEnabled(StudioPluginsToggle.EXTERNAL_CODE_GLANCE))
-    ) {
-        return null
-    }
-    return CgpViewport.fromAccent(accent)
-}
+): CgpViewport? = if (allowsCodeGlance(external)) CgpViewport.fromAccent(accent) else null
 
 internal fun StudioIntegrationClaim<CgpViewport>.planCodeGlance(
     current: CgpViewport,

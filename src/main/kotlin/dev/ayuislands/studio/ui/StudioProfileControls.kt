@@ -12,13 +12,11 @@ import dev.ayuislands.studio.model.StudioProfileView
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
-import java.awt.FlowLayout
 import java.awt.GridBagLayout
 import java.awt.event.ActionEvent
 import java.awt.event.ItemEvent
 import java.awt.event.KeyEvent
 import javax.swing.AbstractAction
-import javax.swing.ButtonGroup
 import javax.swing.DefaultComboBoxModel
 import javax.swing.JButton
 import javax.swing.JComboBox
@@ -27,7 +25,6 @@ import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
-import javax.swing.JToggleButton
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
@@ -41,10 +38,8 @@ internal class StudioProfileControls(
     identity: JComponent? = null,
 ) : JPanel() {
     private val picker = ProfilePicker()
-    private val current = JToggleButton("Current")
-    private val draft = JToggleButton("Draft")
     private val profileBadge = newFeatureBadgeLabel(true).apply { isVisible = false }
-    private val previewBadge = newFeatureBadgeLabel(true).apply { isVisible = false }
+    val comparison: StudioPreviewComparison = StudioPreviewComparison(::selectPreview)
     private val menuButton =
         actions?.let { menu ->
             JButton("…").apply {
@@ -64,17 +59,17 @@ internal class StudioProfileControls(
 
     init {
         val spacing = StudioUiTokens.spacing()
-        layout = BorderLayout(0, spacing.fieldGap)
-        val modes = JPanel(FlowLayout(FlowLayout.LEADING, 0, 0))
-        val selection = ButtonGroup()
-        for (button in listOf(current, draft)) {
-            selection.add(button)
-            modes.add(button)
-        }
+        layout = BorderLayout()
+        val heading =
+            JPanel(BorderLayout(spacing.fieldGap, 0)).apply {
+                isOpaque = false
+                add(JLabel("Profile").apply { labelFor = picker }, BorderLayout.CENTER)
+                add(profileBadge, BorderLayout.EAST)
+            }
         val profile =
             JPanel(BorderLayout(spacing.fieldGap, 0)).apply {
                 isOpaque = false
-                add(heading("Profile", picker, profileBadge), BorderLayout.WEST)
+                add(heading, BorderLayout.WEST)
                 add(picker, BorderLayout.CENTER)
                 menuButton?.let { button ->
                     add(
@@ -86,21 +81,11 @@ internal class StudioProfileControls(
                     )
                 }
             }
-        add(identity?.let { StudioProfileHeader(it, profile) } ?: profile, BorderLayout.NORTH)
-        add(
-            JPanel(FlowLayout(FlowLayout.LEADING, 0, 0)).apply {
-                isOpaque = false
-                add(heading("Preview", current, previewBadge))
-                add(modes)
-            },
-            BorderLayout.SOUTH,
-        )
+        add(identity?.let { StudioProfileHeader(it, profile) } ?: profile, BorderLayout.CENTER)
         picker.renderer = ProfileRenderer()
         picker.addItemListener { event ->
             if (!isRendering && event.stateChange == ItemEvent.SELECTED) selected()
         }
-        current.addActionListener { selectPreview(PreviewMode.CURRENT) }
-        draft.addActionListener { selectPreview(PreviewMode.DRAFT) }
     }
 
     fun render(view: StudioProfileView) {
@@ -108,14 +93,13 @@ internal class StudioProfileControls(
         try {
             rendered = view
             val items = view.rows.map(::ProfileItem)
+            val selected = items.singleOrNull { it.row.choice == view.selected }
+            picker.prototypeDisplayValue = items.firstOrNull()
             picker.model = DefaultComboBoxModel(items.toTypedArray())
-            picker.selectedItem = items.singleOrNull { it.row.choice == view.selected }
+            picker.selectedItem = selected
             picker.isEnabled = view.rows.any { it.isEnabled }
             menuButton?.isEnabled = picker.isEnabled
-            current.isSelected = view.preview == PreviewMode.CURRENT
-            draft.isSelected = view.preview == PreviewMode.DRAFT
-            current.isEnabled = view.isPreviewEnabled
-            draft.isEnabled = view.isPreviewEnabled
+            comparison.render(view, selected?.row?.let(::displayName))
             describeSelection()
             picker.accessibleContext.accessibleDescription = "Current appearance: ${view.currentName}"
         } finally {
@@ -127,35 +111,25 @@ internal class StudioProfileControls(
     fun renderBadges(pending: Set<String>) {
         if (badgesInitialized) return
         profileBadge.isVisible = "work-profiles" in pending
-        previewBadge.isVisible = "settings-draft-preview" in pending
+        comparison.badge.isVisible = "settings-draft-preview" in pending
         badgesInitialized = true
     }
 
-    private fun heading(
-        title: String,
-        control: JComponent,
-        badge: JLabel,
-    ): JPanel =
-        JPanel(FlowLayout(FlowLayout.LEADING, StudioUiTokens.spacing().fieldGap, 0)).apply {
-            isOpaque = false
-            add(JLabel(title).apply { labelFor = control })
-            add(badge)
-        }
-
     private fun selected() {
-        val row = (picker.selectedItem as? ProfileItem)?.row ?: return
+        val item = picker.selectedItem as? ProfileItem ?: return
         val view = rendered ?: return
-        if (!picker.isEnabled || !row.isEnabled) {
+        if (!picker.isEnabled || !item.row.isEnabled) {
             render(view)
             return
         }
         describeSelection()
-        if (row.choice != view.selected) select(row.choice)
+        val choice = item.row.choice
+        if (choice != view.selected) select(choice)
     }
 
     private fun selectPreview(mode: PreviewMode) {
-        val view = rendered ?: return
-        if (!isRendering && view.isPreviewEnabled && mode != view.preview) preview.invoke(mode)
+        val shownMode = rendered?.takeIf { it.isPreviewEnabled }?.preview ?: return
+        if (!isRendering && mode != shownMode) preview(mode)
     }
 
     private fun describeSelection() {
@@ -281,14 +255,17 @@ private class ProfilePicker : JComboBox<ProfileItem>() {
         native: Dimension,
         columns: Int,
     ): Dimension {
-        val chrome = native.height + insets.left + insets.right
+        // A native popup renderer can add vertical padding after its first use.
+        val height = maxOf(native.height, JBUI.scale(MINIMUM_HEIGHT))
+        val chrome = height + insets.left + insets.right
         val name = getFontMetrics(font).charWidth('m') * columns
-        return Dimension(minOf(native.width, name + chrome), native.height)
+        return Dimension(name + chrome, height)
     }
 
     private companion object {
         const val MINIMUM_NAME_COLUMNS = 8
-        const val PREFERRED_NAME_COLUMNS = 20
+        const val PREFERRED_NAME_COLUMNS = 12
+        const val MINIMUM_HEIGHT = 32
     }
 }
 
@@ -319,11 +296,15 @@ private class ProfileRenderer : ColoredListCellRenderer<ProfileItem>() {
         hasFocus: Boolean,
     ) {
         val row = value?.row ?: return
+        toolTipText = profileDescription(row)
+        if (index < 0) {
+            appendWithClipping(displayName(row), DefaultFragmentTextClipper.INSTANCE)
+            return
+        }
         append(displayName(row))
         row.label.qualifier?.let { append(" · $it", SimpleTextAttributes.GRAYED_ATTRIBUTES) }
         if (row.isCurrent) append(" · Current", SimpleTextAttributes.GRAYED_ATTRIBUTES)
         for (change in row.pending) append(" · ${pendingName(change)}", SimpleTextAttributes.GRAYED_ATTRIBUTES)
-        toolTipText = profileDescription(row)
     }
 }
 

@@ -11,16 +11,20 @@ import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioRuntimeState
 
+internal fun StudioPluginsSettings.allowsIndentRainbow(external: Boolean): Boolean {
+    if (!isEnabled(StudioPluginsToggle.INDENT_RAINBOW_INTEGRATION)) return false
+    return !external ||
+        (isEnabled(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS) && isEnabled(StudioPluginsToggle.EXTERNAL_INDENT_RAINBOW))
+}
+
 /** Computes the native palette from the selected settings without reading IDE state. */
 internal fun StudioPluginsSettings.indentRainbowPalette(
     accentHex: String,
     variant: AyuVariant?,
 ): IrPalette? {
-    if (!isEnabled(StudioPluginsToggle.INDENT_RAINBOW_INTEGRATION)) return null
+    if (!allowsIndentRainbow(external = variant == null)) return null
     val palette =
         if (variant == null) {
-            if (!isEnabled(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS)) return null
-            if (!isEnabled(StudioPluginsToggle.EXTERNAL_INDENT_RAINBOW)) return null
             IndentPalette.forExternalAccent(accentHex)
         } else {
             IndentPalette.forAccent(accentHex, variant)

@@ -45,13 +45,13 @@ internal class StudioVcsControls(
         sample.accessibleContext?.accessibleName = "VCS color preview"
         add(
             panel {
+                row { cell(sample).resizableColumn().align(Align.FILL) }
                 row { comment(vcsGate(false).lockedDescription) }.visibleIf(locked)
                 row { link("Unlock") { if (locked.get()) unlock() } }.visibleIf(locked)
                 row { cell(enabledToggle) }
-                row { cell(sample).resizableColumn().align(Align.FILL) }
                 row { label("Stock VCS colors") }.visibleIf(stockColors)
-                for ((section, controls) in groups) {
-                    addGroup(section, controls, disclosures.getValue(section))
+                for (section in groups.keys) {
+                    addGroup(section, groups.getValue(section), disclosures.getValue(section))
                 }
             },
             BorderLayout.CENTER,
@@ -140,8 +140,10 @@ private class VcsPresetControls(
     private val unavailable = AtomicBooleanProperty(false)
     private val unavailablePreset = JLabel("Preset unavailable")
     private val intensities =
-        section.sliders.associate { (category, title) ->
-            category to VcsIntensityControl(title) { value -> onEdit(StudioVcsEdit.Intensity(category, value)) }
+        section.sliders.associate { slider ->
+            with(slider) {
+                first to VcsIntensityControl(second) { value -> onEdit(StudioVcsEdit.Intensity(first, value)) }
+            }
         }
 
     fun addRows(
@@ -174,8 +176,9 @@ private class VcsPresetControls(
         unavailablePreset.toolTipText = if (preset == null) name?.let { "Saved preset: $it" } else null
         unavailablePreset.accessibleContext.accessibleDescription = unavailablePreset.toolTipText
         customVisible.set(preset == VcsColorPreset.CUSTOM || !gate.isUnlocked)
-        for ((category, intensity) in intensities) {
-            intensity.render(settings.intensities.getValue(category), gate, isEditable && settings.enabled)
+        for (category in intensities.keys) {
+            val control = intensities.getValue(category)
+            control.render(settings.intensities.getValue(category), gate, isEditable && settings.enabled)
         }
     }
 }
