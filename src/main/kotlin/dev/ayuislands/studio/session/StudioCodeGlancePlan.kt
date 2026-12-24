@@ -43,7 +43,7 @@ internal fun StudioIntegrationClaim<CgpViewport>.planCodeGlance(
 /** Maps the retained v2 ownership facts without editing any Plugins preferences. */
 internal object StudioCodeGlanceOwnership {
     fun read(runtime: StudioRuntimeState): StudioIntegrationClaim<CgpViewport> {
-        val values = runtime.legacy.records.associate { it.key to it.value }
+        val values = runtime.legacy.records.associate { (key, value) -> key to value }
         return StudioIntegrationClaim(
             migrated = (values.getValue(fieldKey("isCgpOwnershipMigrated")) as RawValue.BooleanValue).value,
             ownership = IntegrationOwnership.fromName(values.readText("cgpOwnership")),
