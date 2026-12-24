@@ -78,6 +78,36 @@ class SyntaxPreviewComponentTest {
     }
 
     @Test
+    fun `project labels yield space to the native syntax editor without replacing its document`() {
+        val component = SyntaxPreviewComponent(AyuVariant.MIRAGE)
+        component.updatePreview(AyuVariant.MIRAGE, "Java")
+        val field = assertNotNull(findEditorTextField(component))
+        val document = field.document
+        val code = component.sampleCodeForTest()
+
+        fun resize(width: Int): Int {
+            component.size = Dimension(width, component.preferredSize.height)
+            component.doLayout()
+            assertSame(field, findEditorTextField(component))
+            assertSame(document, field.document)
+            assertEquals(editorFixture.javaFileType, field.fileType)
+            assertEquals(code, component.sampleCodeForTest())
+            assertEquals(18, width - field.x - field.width)
+            assertEquals(18, field.y)
+            assertEquals(field.y, component.height - field.y - field.height)
+            return field.x
+        }
+
+        val original = resize(635)
+        assertEquals(182, original)
+        val compact = resize(475)
+        assertTrue(compact in 100 until original)
+        assertEquals(18, resize(358), "A hidden tree must leave the same inset on both sides of the code")
+        assertEquals(compact, resize(475))
+        assertEquals(original, resize(635))
+    }
+
+    @Test
     fun `variant is stored after updatePreview`() {
         val component = SyntaxPreviewComponent(AyuVariant.DARK)
 
@@ -512,7 +542,7 @@ class SyntaxPreviewComponentTest {
             SyntaxPreviewComponent.catalogLanguagesForTest().map { language ->
                 {
                     val declared = SyntaxPreviewComponent.categoriesForTest(language)
-                    val variantCategories = categoriesByVariant.mapValues { (_, values) -> values[language].orEmpty() }
+                    val variantCategories = categoriesByVariant.mapValues { it.value[language].orEmpty() }
                     assertEquals(
                         1,
                         variantCategories.values.distinct().size,

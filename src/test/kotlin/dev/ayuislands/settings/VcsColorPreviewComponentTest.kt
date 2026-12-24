@@ -1,5 +1,7 @@
 package dev.ayuislands.settings
 
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.vcs.VcsColorBlender
 import dev.ayuislands.vcs.VcsColorCategory
@@ -9,9 +11,11 @@ import dev.ayuislands.vcs.VcsIntensity
 import dev.ayuislands.vcs.VcsWriteMode
 import java.awt.Color
 import java.awt.Dimension
+import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import kotlin.math.roundToInt
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -35,14 +39,88 @@ class VcsColorPreviewComponentTest {
         val image = render(component, minimumSize)
         assertColorEquals(
             component.colorForTest(VcsColorCategory.CONFLICT_MARKERS, "DIFF_CONFLICT", VcsWriteMode.COLOR_KEY),
-            image.colorAt(DIFF_STRIPE_X, CONFLICT_ROW_Y),
+            image.colorAt(NARROW_DIFF_STRIPE_X, NARROW_CONFLICT_Y),
             "narrow conflict marker stripe",
         )
         assertColorEquals(
-            component.colorForTest(VcsColorCategory.BLAME_GUTTER, "VCS_ANNOTATIONS_COLOR_3", VcsWriteMode.COLOR_KEY),
-            image.colorAt(NARROW_BLAME_BACKGROUND_X, CONFLICT_ROW_Y),
+            component.colorForTest(VcsColorCategory.BLAME_GUTTER, "VCS_ANNOTATIONS_COLOR_5", VcsWriteMode.COLOR_KEY),
+            image.colorAt(NARROW_BLAME_BACKGROUND_X, NARROW_CONFLICT_Y),
             "narrow blame gutter stays separated from code text",
         )
+    }
+
+    @Test
+    fun `narrow and medium previews retain full diff rows blame colors and ordered status markers`() {
+        val component = VcsColorPreviewComponent(AyuVariant.DARK)
+        val original = render(component)
+        val originalBlame = original.width - PANEL_PADDING - BLAME_WIDTH
+        // The last pixel belongs to the rounded frame, outside the annotation clip.
+        val annotationWidth = BLAME_WIDTH - 1
+        for (width in listOf(472, 355, 320, 471, 472, original.width)) {
+            val image = render(component, Dimension(width, original.height))
+            val stacked = width < 472
+            val editorX = if (stacked) PANEL_PADDING else PreviewChromePainter.layout(width, original.height).editorX
+            val stripeX = editorX + GUTTER_WIDTH
+            val blameX = width - PANEL_PADDING - BLAME_WIDTH
+            val codeWidth = minOf(blameX - stripeX, originalBlame - CODE_X)
+            assertTrue(codeWidth >= 160, "Insufficient diff width at $width px")
+            if (stacked) {
+                assertStatusHeader(original, image)
+            } else {
+                assertContentEquals(original.band(21, 7), image.band(21, 7), "File status markers at $width px")
+            }
+            for (row in 0..5) {
+                val height = if (stacked) 18 else 20
+                val sourceY = CODE_TOP + row * 20 + (20 - height) / 2
+                val targetY = if (stacked) 34 + row * height else sourceY
+                assertContentEquals(
+                    original.band(originalBlame, annotationWidth, sourceY, height),
+                    image.band(blameX, annotationWidth, targetY, height),
+                    "Blame row $row at $width px",
+                )
+                assertContentEquals(
+                    original.band(CODE_X, codeWidth, sourceY, height),
+                    image.band(stripeX, codeWidth, targetY, height),
+                    "Diff row $row at $width px",
+                )
+            }
+            // Only trailing background pixels may disappear when the code column shrinks.
+            for (y in CODE_TOP until CODE_TOP + CODE_HEIGHT) {
+                val background = original.getRGB(originalBlame - 1, y)
+                assertTrue((CODE_X + codeWidth until originalBlame).all { original.getRGB(it, y) == background })
+            }
+        }
+    }
+
+    @Test
+    fun `a conflict highlights just the Git marker while a deletion fills the row`() {
+        val component = VcsColorPreviewComponent(AyuVariant.DARK)
+        val image = render(component)
+        val surface = image.colorAt(DIFF_BODY_X, UNCHANGED_ROW_Y)
+        val conflict =
+            component.colorForTest(VcsColorCategory.CONFLICT_MARKERS, "DIFF_CONFLICT", VcsWriteMode.TEXT_ATTR_BG)
+        val fill = compositeOverSurface(conflict, surface)
+        val graphics = image.createGraphics()
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            graphics.font = JBUI.Fonts.smallFont()
+            val metrics = graphics.fontMetrics
+            val marker = "<<<<<<< HEAD"
+            val x = CODE_X + 12
+            val y = CODE_TOP + 4 * 20
+            val width = metrics.stringWidth(marker)
+            val actual = image.band(x, width, y, 20)
+            assertColorEquals(fill, image.colorAt(x - 1, CONFLICT_ROW_Y), "conflict backdrop")
+            assertColorEquals(surface, image.colorAt(x + width + 9, CONFLICT_ROW_Y), "end of conflict highlight")
+            assertNotEquals(surface, image.colorAt(DIFF_BODY_X, DELETED_ROW_Y))
+            graphics.color = fill
+            graphics.fillRect(x, y, width, 20)
+            graphics.color = UIUtil.getLabelForeground()
+            graphics.drawString(marker, x, y + (20 - metrics.height) / 2 + metrics.ascent)
+            assertContentEquals(image.band(x, width, y, 20), actual, "Git conflict marker")
+        } finally {
+            graphics.dispose()
+        }
     }
 
     @Test
@@ -75,15 +153,17 @@ class VcsColorPreviewComponentTest {
             image.colorAt(DIFF_STRIPE_X, CONFLICT_ROW_Y),
             "conflict marker stripe",
         )
-        for (rowBodyCase in ROW_BODY_CASES) {
-            assertColorEquals(
-                compositeOverSurface(
-                    component.colorForTest(rowBodyCase.category, rowBodyCase.keyName, VcsWriteMode.TEXT_ATTR_BG),
-                    editorSurface,
-                ),
-                image.colorAt(DIFF_BODY_X, rowBodyCase.y),
-                "${rowBodyCase.keyName} row body",
-            )
+        for (row in ROW_BODY_CASES) {
+            with(row) {
+                assertColorEquals(
+                    compositeOverSurface(
+                        component.colorForTest(category, keyName, VcsWriteMode.TEXT_ATTR_BG),
+                        editorSurface,
+                    ),
+                    image.colorAt(DIFF_BODY_X, y),
+                    "$keyName row body",
+                )
+            }
         }
         assertColorEquals(
             component.colorForTest(VcsColorCategory.BLAME_GUTTER, "VCS_ANNOTATIONS_COLOR_1", VcsWriteMode.COLOR_KEY),
@@ -221,8 +301,9 @@ class VcsColorPreviewComponentTest {
             VcsColorPalette.entriesFor(previewCase.category).first {
                 it.keyName == previewCase.keyName && it.mode == previewCase.mode
             }
-        val (base, target) = VcsColorPalette.endpoints(entry, AyuVariant.DARK)
-        return VcsColorBlender.blend(base, target, VcsIntensity.of(intensity))
+        return with(VcsColorPalette.endpoints(entry, AyuVariant.DARK)) {
+            VcsColorBlender.blend(first, second, VcsIntensity.of(intensity))
+        }
     }
 
     private fun compositeOverSurface(
@@ -259,7 +340,7 @@ class VcsColorPreviewComponentTest {
         component: VcsColorPreviewComponent,
         size: Dimension = component.preferredSize,
     ): BufferedImage {
-        component.setSize(size)
+        component.size = size
         val image = BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
         try {
@@ -269,6 +350,45 @@ class VcsColorPreviewComponentTest {
         }
         return image
     }
+
+    private fun assertStatusHeader(
+        original: BufferedImage,
+        image: BufferedImage,
+    ) {
+        val files = listOf("Preview.kt", "Colors.xml", "old.icls", "build/")
+        val graphics = image.createGraphics()
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            graphics.font = JBUI.Fonts.smallFont()
+            val metrics = graphics.fontMetrics
+            var nextMarker = PANEL_PADDING
+            for (index in files.indices) {
+                val marker = original.colorAt(PROJECT_DOT_X, PROJECT_DOT_Y + 22 * index)
+                val left = (nextMarker until image.width - PANEL_PADDING).first { image.getRGB(it, 16) == marker.rgb }
+                assertColorEquals(marker, image.colorAt(left + 3, 16), files[index])
+                val x = left + 12
+                val span = metrics.stringWidth(files[index])
+                assertTrue(x + span <= image.width - PANEL_PADDING, files[index])
+                nextMarker = x + span + 1
+                val actual = image.band(x, span, PANEL_PADDING, 20)
+                graphics.color = image.colorAt(3, PANEL_PADDING)
+                graphics.fillRect(x, PANEL_PADDING, span, 20)
+                graphics.color = marker
+                graphics.drawString(files[index], x, PANEL_PADDING + metrics.ascent)
+                val expected = image.band(x, span, PANEL_PADDING, 20)
+                assertContentEquals(expected, actual, "Single-line file name at ${image.width} px")
+            }
+        } finally {
+            graphics.dispose()
+        }
+    }
+
+    private fun BufferedImage.band(
+        x: Int,
+        span: Int,
+        top: Int = CODE_TOP,
+        height: Int = CODE_HEIGHT,
+    ): IntArray = getRGB(x, top, span, height, null, 0, span)
 
     private fun BufferedImage.colorAt(
         x: Int,
@@ -293,15 +413,23 @@ class VcsColorPreviewComponentTest {
         private const val MAX_MINIMUM_WIDTH_RATIO_NUMERATOR = 2
         private const val MAX_MINIMUM_WIDTH_RATIO_DENOMINATOR = 3
         private const val PROJECT_DOT_Y = 33
-        private const val DIFF_STRIPE_X = 210
+        private const val PANEL_PADDING = 10
+        private const val BLAME_WIDTH = 94
+        private const val GUTTER_WIDTH = 34
+        private const val CODE_X = 208
+        private const val CODE_TOP = 22
+        private const val CODE_HEIGHT = 120
+        private const val DIFF_STRIPE_X = CODE_X + 2
         private const val DIFF_BODY_X = 430
         private const val GUTTER_MARKER_X = 202
         private const val FIRST_CODE_ROW_Y = 30
-        private const val INSERTED_ROW_Y = 50
-        private const val CONFLICT_ROW_Y = 70
-        private const val DELETED_ROW_Y = 90
-        private const val UNCHANGED_ROW_Y = 110
-        private const val NARROW_BLAME_BACKGROUND_X = 268
+        private const val DELETED_ROW_Y = 50
+        private const val INSERTED_ROW_Y = 70
+        private const val UNCHANGED_ROW_Y = 90
+        private const val CONFLICT_ROW_Y = 110
+        private const val NARROW_DIFF_STRIPE_X = 46
+        private const val NARROW_BLAME_BACKGROUND_X = 218
+        private const val NARROW_CONFLICT_Y = 115
         private const val BLAME_BACKGROUND_X = 458
         private const val FIRST_BLAME_ROW_Y = 30
         private const val LAST_BLAME_ROW_Y = 128
@@ -312,7 +440,6 @@ class VcsColorPreviewComponentTest {
             listOf(
                 RowBodyCase(VcsColorCategory.DIFF_VIEWER, "DIFF_MODIFIED", FIRST_CODE_ROW_Y),
                 RowBodyCase(VcsColorCategory.DIFF_VIEWER, "DIFF_INSERTED", INSERTED_ROW_Y),
-                RowBodyCase(VcsColorCategory.CONFLICT_MARKERS, "DIFF_CONFLICT", CONFLICT_ROW_Y),
                 RowBodyCase(VcsColorCategory.DIFF_VIEWER, "DIFF_DELETED", DELETED_ROW_Y),
             )
         private val PREVIEW_CASES =

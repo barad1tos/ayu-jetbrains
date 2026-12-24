@@ -1,5 +1,6 @@
 package dev.ayuislands.settings
 
+import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -18,7 +19,7 @@ import java.awt.Graphics2D
 import java.awt.Rectangle
 import java.awt.RenderingHints
 import javax.swing.JComponent
-import kotlin.math.roundToInt
+import javax.swing.plaf.basic.BasicGraphicsUtils
 
 internal data class VcsPreviewIntensities(
     val diffViewer: Int = VcsColorPreset.AMBIENT_SLIDER,
@@ -72,11 +73,49 @@ internal class VcsColorPreviewComponent(
 
             PreviewChromePainter.paintOuterPanel(g2, width, height, editorSurface())
 
-            val layout = PreviewChromePainter.layout(width, height)
-            paintProjectPanel(g2, layout.padding, layout.padding, layout.projectWidth, layout.contentHeight)
-            paintEditorPanel(g2, layout.editorX, layout.padding, layout.editorWidth, layout.contentHeight)
+            with(PreviewChromePainter.layout(width, height)) {
+                if (projectWidth == 0) {
+                    val header = JBUI.scale(STATUS_HEADER_HEIGHT)
+                    paintStatusHeader(g2, padding, editorWidth)
+                    paintEditorPanel(g2, editorX, padding + header, editorWidth, contentHeight - header)
+                } else {
+                    paintProjectPanel(g2, padding, padding, projectWidth, contentHeight)
+                    paintEditorPanel(g2, editorX, padding, editorWidth, contentHeight)
+                }
+            }
         } finally {
             g2.dispose()
+        }
+    }
+
+    private fun paintStatusHeader(
+        g2: Graphics2D,
+        padding: Int,
+        span: Int,
+    ) {
+        g2.font = JBUI.Fonts.smallFont()
+        val metrics = g2.fontMetrics
+        val baseline = padding + metrics.ascent
+        val textInset = JBUI.scale(STATUS_TEXT_INSET)
+        val markerY = padding + JBUI.scale(STATUS_MARKER_Y)
+        val widths = PROJECT_ROWS.map { metrics.stringWidth(it.compactText) }
+        val remaining = span - textInset * PROJECT_ROWS.size - widths.sum()
+        val gap = maxOf(JBUI.scale(STATUS_GAP), remaining / PROJECT_ROWS.lastIndex)
+        val fits = remaining >= gap * PROJECT_ROWS.lastIndex
+        val fallbackWidth = ((span - gap * PROJECT_ROWS.lastIndex) / PROJECT_ROWS.size - textInset).coerceAtLeast(0)
+        var left = padding
+
+        fun fit(label: String): String =
+            if (fits) label else BasicGraphicsUtils.getClippedString(this, metrics, label, fallbackWidth)
+
+        for (index in PROJECT_ROWS.indices) {
+            val labelX = left + textInset
+            with(PROJECT_ROWS[index]) {
+                g2.color = projectColor(keyName)
+                PreviewChromePainter.paintMarker(g2, left, markerY, PreviewChromeMarkerShape.SQUARE)
+                g2.drawString(fit(compactText), labelX, baseline)
+            }
+            left = labelX + (if (fits) widths[index] else fallbackWidth) + gap
         }
     }
 
@@ -88,6 +127,7 @@ internal class VcsColorPreviewComponent(
         height: Int,
     ) {
         PreviewChromePainter.paintProjectPanel(
+            owner = this,
             g2 = g2,
             panel =
                 PreviewChromeProjectPanel(
@@ -121,10 +161,10 @@ internal class VcsColorPreviewComponent(
         g2.color = panelSurface()
         g2.fillRect(x + 1, y + 1, gutterWidth - 1, height - 2)
         g2.font = JBUI.Fonts.smallFont()
-        paintBlameGutter(g2, geometry.blameX, y + 1, blameWidth - 1, height - 2)
-
-        val rowHeight = JBUI.scale(CODE_ROW_HEIGHT)
-        var rowY = y + JBUI.scale(CODE_TOP_PADDING)
+        val available = height - JBUI.scale(CODE_BOTTOM_PADDING)
+        val rowHeight = (available / CODE_ROWS.size).coerceIn(1, JBUI.scale(CODE_ROW_HEIGHT))
+        var rowY = y + (available - CODE_ROWS.size * rowHeight).coerceIn(1, JBUI.scale(CODE_TOP_PADDING))
+        paintBlameGutter(g2, Rectangle(geometry.blameX, y + 1, blameWidth - 1, height - 2), rowY, rowHeight)
         for (row in CODE_ROWS) {
             paintCodeRow(g2, row, geometry, rowY, rowHeight)
             rowY += rowHeight
@@ -132,40 +172,37 @@ internal class VcsColorPreviewComponent(
     }
 
     private fun projectRows(): List<PreviewChromeProjectRow> =
-        PROJECT_ROWS.map { row ->
-            PreviewChromeProjectRow(
-                previewColor(VcsColorCategory.PROJECT_VIEW_FILE_STATUS, row.keyName, VcsWriteMode.COLOR_KEY),
-                row.text,
-            )
-        }
+        PROJECT_ROWS.map { with(it) { PreviewChromeProjectRow(projectColor(keyName), text, compactText) } }
+
+    private fun projectColor(key: String): Color =
+        previewColor(VcsColorCategory.PROJECT_VIEW_FILE_STATUS, key, VcsWriteMode.COLOR_KEY)
 
     private fun paintBlameGutter(
         g2: Graphics2D,
-        x: Int,
-        y: Int,
-        width: Int,
-        height: Int,
+        bounds: Rectangle,
+        firstRowY: Int,
+        rowHeight: Int,
     ) {
         val previousClip = g2.clip
-        g2.clipRect(x, y, width, height)
+        g2.clip(bounds)
         try {
-            val rowHeight = JBUI.scale(CODE_ROW_HEIGHT)
-            var rowY = y + JBUI.scale(CODE_TOP_PADDING) - 1
-            for (row in BLAME_ROWS) {
+            var rowY = firstRowY
+            for (index in BLAME_ROWS.indices) {
                 g2.color =
-                    row.backgroundKey?.let { key ->
+                    BLAME_ROWS[index].backgroundKey?.let { key ->
                         previewColor(VcsColorCategory.BLAME_GUTTER, key, VcsWriteMode.COLOR_KEY)
                     } ?: panelSurface()
-                g2.fillRect(x, rowY, width, rowHeight)
-                g2.color = previewColor(VcsColorCategory.BLAME_GUTTER, row.textKey, VcsWriteMode.COLOR_KEY)
+                g2.fillRect(bounds.x, rowY, bounds.width, rowHeight)
+                val textKey = BLAME_ROWS[index].textKey
+                g2.color = previewColor(VcsColorCategory.BLAME_GUTTER, textKey, VcsWriteMode.COLOR_KEY)
                 val baseline = rowY + (rowHeight - g2.fontMetrics.height) / 2 + g2.fontMetrics.ascent
-                g2.drawString(row.text, x + JBUI.scale(BLAME_TEXT_X), baseline)
+                g2.drawString(BLAME_ROWS[index].text, bounds.x + JBUI.scale(BLAME_TEXT_X), baseline)
                 rowY += rowHeight
             }
-            val bottomY = y + height
+            val bottomY = bounds.y + bounds.height
             if (rowY < bottomY) {
                 g2.color = panelSurface()
-                g2.fillRect(x, rowY, width, bottomY - rowY)
+                g2.fillRect(bounds.x, rowY, bounds.width, bottomY - rowY)
             }
         } finally {
             g2.clip = previousClip
@@ -187,8 +224,14 @@ internal class VcsColorPreviewComponent(
             }
                 ?: editorSurface()
 
+        val highlightWidth =
+            if (row.category == VcsColorCategory.CONFLICT_MARKERS) {
+                minOf(geometry.codeWidth, stripeWidth + 2 * stripeGap + g2.fontMetrics.stringWidth(row.text))
+            } else {
+                geometry.codeWidth
+            }
         g2.color = rowBackground
-        g2.fillRect(geometry.codeX, y, geometry.codeWidth, height)
+        g2.fillRect(geometry.codeX, y, highlightWidth, height)
         if (row.keyName != null) {
             g2.color = previewColor(row.category, row.keyName, VcsWriteMode.COLOR_KEY)
             g2.fillRect(geometry.codeX, y, stripeWidth, height)
@@ -228,8 +271,9 @@ internal class VcsColorPreviewComponent(
                 it.keyName == keyName && it.mode == mode
             }
         val intensity = intensities?.valueFor(category) ?: return entry.stockFor(variant)
-        val (base, target) = VcsColorPalette.endpoints(entry, variant)
-        return VcsColorBlender.blend(base, target, VcsIntensity.of(intensity))
+        return with(VcsColorPalette.endpoints(entry, variant)) {
+            VcsColorBlender.blend(first, second, VcsIntensity.of(intensity))
+        }
     }
 
     private fun editorSurface(): Color =
@@ -251,20 +295,8 @@ internal class VcsColorPreviewComponent(
         surface: Color,
     ): Color {
         val alpha = foreground.alpha / CHANNEL_MAX.toDouble()
-        val inverseAlpha = 1.0 - alpha
-        return Color(
-            blendChannel(foreground.red, surface.red, alpha, inverseAlpha),
-            blendChannel(foreground.green, surface.green, alpha, inverseAlpha),
-            blendChannel(foreground.blue, surface.blue, alpha, inverseAlpha),
-        )
+        return ColorUtil.toAlpha(ColorUtil.mix(surface, foreground, alpha), CHANNEL_MAX)
     }
-
-    private fun blendChannel(
-        foreground: Int,
-        surface: Int,
-        alpha: Double,
-        inverseAlpha: Double,
-    ): Int = (foreground * alpha + surface * inverseAlpha).roundToInt().coerceIn(0, CHANNEL_MAX)
 
     @TestOnly
     internal fun colorForTest(
@@ -278,9 +310,7 @@ internal class VcsColorPreviewComponent(
 
     @TestOnly
     internal fun blameRowKeysForTest(): List<Pair<String?, String>> =
-        BLAME_ROWS.map { row ->
-            row.backgroundKey to row.textKey
-        }
+        BLAME_ROWS.map { with(it) { backgroundKey to textKey } }
 
     private data class PreviewRow(
         val lineNumber: String,
@@ -300,6 +330,7 @@ internal class VcsColorPreviewComponent(
     private data class ProjectRow(
         val keyName: String,
         val text: String,
+        val compactText: String = text,
     )
 
     private data class BlameRow(
@@ -315,7 +346,12 @@ internal class VcsColorPreviewComponent(
         private const val GUTTER_WIDTH = 34
         private const val BLAME_WIDTH = 94
         private const val BLAME_MAX_WIDTH_DIVISOR = 3
+        private const val STATUS_HEADER_HEIGHT = 20
+        private const val STATUS_TEXT_INSET = 12
+        private const val STATUS_MARKER_Y = 3
+        private const val STATUS_GAP = 3
         private const val CODE_TOP_PADDING = 12
+        private const val CODE_BOTTOM_PADDING = 2
         private const val CODE_ROW_HEIGHT = 20
         private const val LINE_NUMBER_X = 9
         private const val BLAME_TEXT_X = 8
@@ -327,29 +363,31 @@ internal class VcsColorPreviewComponent(
         private const val STRIPE_GAP = 8
         private const val CHANNEL_MAX = 255
 
-        private val DARK_SURFACE = Color(0x0D1017)
-        private val MIRAGE_SURFACE = Color(0x1F2430)
-        private val LIGHT_SURFACE = Color(0xFAFAFA)
-        private val DARK_PANEL_SURFACE = Color(0x141923)
-        private val MIRAGE_PANEL_SURFACE = Color(0x252B38)
-        private val LIGHT_PANEL_SURFACE = Color(0xEFF2F5)
+        private fun fixedColor(rgb: Int): JBColor = JBColor(rgb, rgb)
+
+        private val DARK_SURFACE = fixedColor(0x0D1017)
+        private val MIRAGE_SURFACE = fixedColor(0x1F2430)
+        private val LIGHT_SURFACE = fixedColor(0xFAFAFA)
+        private val DARK_PANEL_SURFACE = fixedColor(0x141923)
+        private val MIRAGE_PANEL_SURFACE = fixedColor(0x252B38)
+        private val LIGHT_PANEL_SURFACE = fixedColor(0xEFF2F5)
 
         private val PROJECT_ROWS =
             listOf(
-                ProjectRow("FILESTATUS_MODIFIED", "PresetPreview.kt"),
-                ProjectRow("FILESTATUS_ADDED", "VcsColors.xml"),
-                ProjectRow("FILESTATUS_DELETED", "old-palette.icls"),
+                ProjectRow("FILESTATUS_MODIFIED", "PresetPreview.kt", "Preview.kt"),
+                ProjectRow("FILESTATUS_ADDED", "VcsColors.xml", "Colors.xml"),
+                ProjectRow("FILESTATUS_DELETED", "old-palette.icls", "old.icls"),
                 ProjectRow("FILESTATUS_IDEA_FILESTATUS_IGNORED", "build/"),
             )
 
         private val CODE_ROWS =
             listOf(
                 PreviewRow("12", VcsColorCategory.DIFF_VIEWER, "DIFF_MODIFIED", "fun renderPreset() {", true),
-                PreviewRow("13", VcsColorCategory.DIFF_VIEWER, "DIFF_INSERTED", "+ val selected = preset"),
-                PreviewRow("14", VcsColorCategory.CONFLICT_MARKERS, "DIFF_CONFLICT", "current change", true),
-                PreviewRow("15", VcsColorCategory.DIFF_VIEWER, "DIFF_DELETED", "- val stale = swatch"),
-                PreviewRow("16", VcsColorCategory.DIFF_VIEWER, null, "  return selected"),
-                PreviewRow("17", VcsColorCategory.DIFF_VIEWER, null, "}"),
+                PreviewRow("13", VcsColorCategory.DIFF_VIEWER, "DIFF_DELETED", "- val tone = previous"),
+                PreviewRow("14", VcsColorCategory.DIFF_VIEWER, "DIFF_INSERTED", "+ val tone = selected"),
+                PreviewRow("15", VcsColorCategory.DIFF_VIEWER, null, "  val color = tone.rgb"),
+                PreviewRow("16", VcsColorCategory.CONFLICT_MARKERS, "DIFF_CONFLICT", "<<<<<<< HEAD", true),
+                PreviewRow("17", VcsColorCategory.DIFF_VIEWER, null, "  return color"),
             )
 
         private val BLAME_ROWS =

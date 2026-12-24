@@ -1,5 +1,6 @@
 package dev.ayuislands.settings
 
+import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.font.FontDetector
@@ -85,7 +86,7 @@ class FontPreviewComponent : JComponent() {
         currentPreset = settings.preset
         resolvedFontFamily = family
         fontInstalled = installed
-        baselineAccent = Color(accent.red, accent.green, accent.blue, BASELINE_ALPHA)
+        baselineAccent = ColorUtil.toAlpha(accent, BASELINE_ALPHA)
         updateSettings(settings.fontSize, settings.lineSpacing, settings.enableLigatures, settings.weight)
     }
 
@@ -166,16 +167,16 @@ class FontPreviewComponent : JComponent() {
         g2.font = JBUI.Fonts.smallFont()
         val rowHeight = JBUI.scale(PROJECT_ROW_HEIGHT)
         var rowY = y + JBUI.scale(PROJECT_TOP_PADDING)
-        for (row in PROJECT_ROWS) {
+        for (index in PROJECT_ROWS.indices) {
             val baseline = rowY + (rowHeight - g2.fontMetrics.height) / 2 + g2.fontMetrics.ascent
-            g2.color = row.color
+            g2.color = PROJECT_ROWS[index].color
             g2.fillRect(
                 x + JBUI.scale(FILE_DOT_X),
                 rowY + JBUI.scale(FILE_DOT_Y),
                 JBUI.scale(FILE_DOT),
                 JBUI.scale(FILE_DOT),
             )
-            g2.drawString(row.text, x + JBUI.scale(FILE_TEXT_X), baseline)
+            g2.drawString(PROJECT_ROWS[index].text, x + JBUI.scale(FILE_TEXT_X), baseline)
             rowY += rowHeight
         }
     }
@@ -247,14 +248,17 @@ class FontPreviewComponent : JComponent() {
         g2.font = codePreviewFont()
         val metrics = g2.fontMetrics
         val lineHeight = codeLineHeight(metrics)
+        val textX = x + JBUI.scale(CODE_LEFT_PADDING)
+        val textWidth = codeWidth - JBUI.scale(CODE_LEFT_PADDING + PADDING)
+        val lines = if (SAMPLE_LINES.all { metrics.stringWidth(it) <= textWidth }) SAMPLE_LINES else COMPACT_LINES
         var rowY = y + JBUI.scale(CODE_TOP_PADDING)
-        for ((index, line) in SAMPLE_LINES.withIndex()) {
+        for (index in lines.indices) {
+            val line = lines[index]
             if (index in HIGHLIGHT_ROWS) {
                 g2.color = highlightColor(index)
                 g2.fillRect(x, rowY, codeWidth, lineHeight)
             }
             val baseline = rowY + (lineHeight - metrics.height) / 2 + metrics.ascent
-            val textX = x + JBUI.scale(CODE_LEFT_PADDING)
             if (index == 0) {
                 baselineAccent?.let { accent ->
                     g2.color = accent
@@ -345,7 +349,6 @@ class FontPreviewComponent : JComponent() {
         const val GUTTER_WIDTH = 42
         const val LINE_NUMBER_X = 12
         const val CODE_FIRST_LINE = 12
-        const val CODE_ROW_HEIGHT = 22
         const val CODE_TOP_PADDING = 8
         const val CODE_LEFT_PADDING = 14
         const val SHADOW_OFFSET = 2
@@ -370,6 +373,14 @@ class FontPreviewComponent : JComponent() {
                 ProjectRow("FontTokens.xml", JBColor(0xBAE67E, 0xBAE67E)),
                 ProjectRow("editor.icls", JBColor(0xFFAD66, 0xFFAD66)),
                 ProjectRow("build/", JBColor(0xFFCC66, 0xFFCC66)),
+            )
+        val COMPACT_LINES =
+            listOf(
+                "fun fits(text: String) =",
+                "  text.lines().all { row ->",
+                "    val n = row.length",
+                "    n > 0 && n <= 80",
+                "  }",
             )
         val SAMPLE_LINES =
             listOf(

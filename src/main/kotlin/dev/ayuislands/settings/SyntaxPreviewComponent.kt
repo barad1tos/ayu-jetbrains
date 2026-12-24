@@ -107,7 +107,7 @@ internal class SyntaxPreviewComponent(
 
     fun showPrimitive(category: PrimitiveCategory) {
         val specification = SyntaxLanguageRegistry.findByStorageId(language) ?: return
-        val previewFileAndCode =
+        val selected =
             specification.preview.files
                 .asSequence()
                 .filter { category in it.demonstratedCategories }
@@ -116,15 +116,12 @@ internal class SyntaxPreviewComponent(
                         previewCodeCache.getOrPut(previewFile.resourceName) {
                             previewCodeLoader(previewFile.resourceName)
                         }
-                }.minByOrNull { (_, code) -> code.length }
+                }.minByOrNull { it.second.length }
                 ?: return
-        val (previewFile, previewCode) = previewFileAndCode
         val nextSample =
-            PreviewSample(
-                fileName = previewFile.fileName,
-                profile = specification.profile(previewFile),
-                code = previewCode,
-            )
+            with(selected) {
+                PreviewSample(fileName = first.fileName, profile = specification.profile(first), code = second)
+            }
         if (nextSample == previewSample) return
         selectSample(language, nextSample)
         refreshEditor()
@@ -210,13 +207,14 @@ internal class SyntaxPreviewComponent(
     override fun getMinimumSize(): Dimension = Dimension(JBUI.scale(MIN_PREVIEW_WIDTH), JBUI.scale(PREVIEW_HEIGHT))
 
     override fun doLayout() {
-        val layout = PreviewChromePainter.layout(width, height)
-        editorField.setBounds(
-            layout.editorX + JBUI.scale(EDITOR_INSET),
-            layout.padding + JBUI.scale(EDITOR_INSET),
-            (layout.editorWidth - JBUI.scale(EDITOR_INSET * 2)).coerceAtLeast(1),
-            (layout.contentHeight - JBUI.scale(EDITOR_INSET * 2)).coerceAtLeast(1),
-        )
+        with(PreviewChromePainter.layout(width, height)) {
+            editorField.setBounds(
+                editorX + JBUI.scale(EDITOR_INSET),
+                padding + JBUI.scale(EDITOR_INSET),
+                (editorWidth - JBUI.scale(EDITOR_INSET * 2)).coerceAtLeast(1),
+                (contentHeight - JBUI.scale(EDITOR_INSET * 2)).coerceAtLeast(1),
+            )
+        }
         recoveryLabel.bounds = editorField.bounds
     }
 
@@ -229,9 +227,10 @@ internal class SyntaxPreviewComponent(
 
             PreviewChromePainter.paintOuterPanel(g2, width, height, surfacePalette().editor)
 
-            val layout = PreviewChromePainter.layout(width, height)
-            paintProjectPanel(g2, layout.padding, layout.padding, layout.projectWidth, layout.contentHeight)
-            paintEditorPanelFrame(g2, layout.editorX, layout.padding, layout.editorWidth, layout.contentHeight)
+            with(PreviewChromePainter.layout(width, height)) {
+                if (projectWidth > 0) paintProjectPanel(g2, padding, padding, projectWidth, contentHeight)
+                paintEditorPanelFrame(g2, editorX, padding, editorWidth, contentHeight)
+            }
         } finally {
             g2.dispose()
         }
@@ -254,15 +253,22 @@ internal class SyntaxPreviewComponent(
             ProjectManager.getInstance().defaultProject,
             fileTypeResolution.fileType,
         ) {
+            init {
+                isViewer = true
+                isOneLineMode = false
+                addSettingsProvider { editor ->
+                    editor.caretModel.moveToOffset(0)
+                    editor.settings.isUseSoftWraps = true
+                }
+                setDisposedWith(this@SyntaxPreviewComponent)
+                background = surfacePalette().editor
+                isOpaque = false
+            }
+
             override fun onEditorAdded(editor: Editor) {
                 super.onEditorAdded(editor)
                 if (editor is EditorEx) refreshEditor(editor)
             }
-        }.apply {
-            isViewer = true
-            setDisposedWith(this@SyntaxPreviewComponent)
-            background = surfacePalette().editor
-            isOpaque = false
         }
 
     private fun paintProjectPanel(
@@ -273,6 +279,7 @@ internal class SyntaxPreviewComponent(
         height: Int,
     ) {
         PreviewChromePainter.paintProjectPanel(
+            owner = this,
             g2 = g2,
             panel =
                 PreviewChromeProjectPanel(
@@ -301,8 +308,10 @@ internal class SyntaxPreviewComponent(
             ?.preview
             ?.files
             .orEmpty()
-            .map { previewFile -> PreviewChromeProjectRow(LANGUAGE_FILE_DOT, previewFile.fileName) }
-            .ifEmpty { listOf(PreviewChromeProjectRow(LANGUAGE_FILE_DOT, previewSample.fileName)) } + PROJECT_ROW_TAIL
+            .map { previewFile ->
+                val name = previewFile.fileName
+                PreviewChromeProjectRow(LANGUAGE_FILE_DOT, name, name.removePrefix("Preset"))
+            }.ifEmpty { listOf(PreviewChromeProjectRow(LANGUAGE_FILE_DOT, previewSample.fileName)) } + PROJECT_ROW_TAIL
 
     private fun refreshFallbackTooltip(
         language: String,
@@ -358,7 +367,7 @@ internal class SyntaxPreviewComponent(
         private const val PREVIEW_WIDTH = 560
         private const val MIN_PREVIEW_WIDTH = 320
         private const val PREVIEW_HEIGHT = 220
-        private const val EDITOR_INSET = 1
+        private const val EDITOR_INSET = 8
         private const val DEFAULT_LANGUAGE = "Kotlin"
 
         private val DARK_PALETTE = SurfacePalette(fixedColor(0x0D1017), fixedColor(0x141923))

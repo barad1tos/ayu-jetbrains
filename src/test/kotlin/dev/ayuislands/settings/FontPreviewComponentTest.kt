@@ -145,7 +145,8 @@ class FontPreviewComponentTest {
 
             val narrow = record(preview, Dimension(360, preview.preferredSize.height))
             assertTrue(narrow.projectTexts.isEmpty())
-            assertEquals(SAMPLE_CODE, narrow.codeTexts)
+            assertEquals(SAMPLE_CODE.size, narrow.codeTexts.size)
+            assertNotEquals(SAMPLE_CODE, narrow.codeTexts)
 
             val wide = record(preview, preview.preferredSize)
             assertEquals(PROJECT_LABELS, wide.projectTexts)
@@ -154,6 +155,34 @@ class FontPreviewComponentTest {
                 wide.projectDraws.maxOf { it.x } < wide.codeDraws.minOf { it.x },
                 "Project and code text must occupy separate columns",
             )
+        }
+
+    @Test
+    fun `sample text fits the measured editor without shrinking the selected font on resize`() =
+        onEdt {
+            val preview = FontPreviewComponent()
+            preview.updateFontFamily(Font.MONOSPACED)
+            preview.updateSettings(13f, 1.3f, true, FontWeight.REGULAR)
+            val wide = record(preview)
+            assertEquals(SAMPLE_CODE, wide.codeTexts)
+            for (width in listOf(472, 430, 429, 355, 472)) {
+                val sample = record(preview, Dimension(width, preview.preferredSize.height))
+                assertEquals(if (width >= 430) PROJECT_LABELS else emptyList(), sample.projectTexts)
+                assertEquals(SAMPLE_CODE.size, sample.codeDraws.size)
+                assertTrue(sample.codeTexts.any { "->" in it })
+                assertTrue(sample.codeTexts.any { "&&" in it })
+                assertEquals(wide.codeDraws.map { it.y }, sample.codeDraws.map { it.y })
+                for (draw in sample.codeDraws) {
+                    with(draw) {
+                        val bounds = requireNotNull(clip)
+                        assertEquals(wide.codeDraws.first().font, font)
+                        val end = x + realMetrics(font).stringWidth(text)
+                        val rightInset = bounds.x + bounds.width - JBUI.scale(PREVIEW_PADDING)
+                        assertTrue(end <= rightInset, "Text clipped at $width px: $text")
+                    }
+                }
+            }
+            assertEquals(wide.codeDraws, record(preview).codeDraws)
         }
 
     @Test
@@ -339,7 +368,7 @@ class FontPreviewComponentTest {
     private data class Recording(
         val draws: List<TextDraw>,
     ) {
-        val codeDraws: List<TextDraw> get() = draws.filter { it.text in SAMPLE_CODE }
+        val codeDraws: List<TextDraw> get() = draws.filter { (it.clip?.x ?: 0) > 0 }
         val projectDraws: List<TextDraw> get() = draws.filter { it.text in PROJECT_LABELS }
         val codeTexts: List<String> get() = codeDraws.map(TextDraw::text)
         val projectTexts: List<String> get() = projectDraws.map(TextDraw::text)
