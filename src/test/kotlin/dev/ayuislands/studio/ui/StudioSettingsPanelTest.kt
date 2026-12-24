@@ -34,7 +34,6 @@ import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
-import java.awt.Font
 import java.awt.Point
 import java.awt.event.ActionEvent
 import java.awt.event.InputEvent
@@ -302,14 +301,11 @@ class StudioSettingsPanelTest {
             val fixture = fixture()
             fixture.panel.render(view().copy(section = StudioSettingsSection.PLUGINS))
             val tabs = tabs(fixture.panel)
-            tabs.font = Font(Font.DIALOG, Font.PLAIN, JBUI.scale(13))
+            val rowWidths = measureRowWidths(tabs)
             val pages = (0 until tabs.tabCount).map(tabs::getComponentAt)
 
-            fun assertRows(
-                width: Int,
-                expectedRows: List<Int>,
-            ) {
-                tabs.setSize(JBUI.scale(width), JBUI.scale(400))
+            fun checkLayout(width: Int): List<Int> {
+                tabs.setSize(width, JBUI.scale(400))
                 layoutTree(tabs)
                 val bounds = (0 until tabs.tabCount).map(tabs::getBoundsAt)
                 val rows =
@@ -318,21 +314,28 @@ class StudioSettingsPanelTest {
                         .toSortedMap()
                         .values
                         .toList()
-                assertEquals(expectedRows, rows.map { it.size }, "Tab rows at $width px")
                 assertEquals(bounds, rows.flatten(), "Tabs must keep reading order at $width px")
                 assertTrue(rows.all { it.first().x == tabs.insets.left }, "Tabs must align to the leading edge")
+                rows.zipWithNext { row, next ->
+                    val remaining = width - tabs.insets.right - row.last().maxX
+                    assertTrue(remaining < next.first().width, "Tab wrapped with room to spare at $width px")
+                }
                 bounds.forEachIndexed { index, rect ->
-                    assertTrue(rect.width > 0 && rect.x + rect.width <= tabs.width)
+                    assertTrue(rect.width >= tabs.getTabComponentAt(index).preferredSize.width)
+                    assertTrue(rect.maxX <= width - tabs.insets.right)
                     assertEquals(index, tabs.indexAtLocation(rect.x + rect.width / 2, rect.y + rect.height / 2))
                 }
                 assertSame(pages.last(), tabs.selectedComponent)
                 assertEquals(pages, (0 until tabs.tabCount).map(tabs::getComponentAt))
                 assertTrue(fixture.events.navigation.isEmpty())
+                return rows.map { it.size }
             }
 
-            assertRows(639, listOf(7))
-            assertRows(491, listOf(6, 1))
-            assertRows(378, listOf(5, 2))
+            for (width in listOf(639, 491, 378)) checkLayout(JBUI.scale(width))
+            assertEquals(listOf(7), checkLayout(rowWidths.last()))
+            assertEquals(listOf(6, 1), checkLayout(rowWidths.last() - 1))
+            assertEquals(listOf(5, 2), checkLayout(rowWidths[StudioSettingsSection.WORKSPACE.ordinal] - 1))
+            assertEquals(listOf(7), checkLayout(rowWidths.last()))
         }
 
     @Test
@@ -342,8 +345,10 @@ class StudioSettingsPanelTest {
             val initial = view()
             fixture.panel.render(initial.copy(pendingBadgeIds = StudioList(listOf("chrome-tint-external-themes"))))
             val tabs = tabs(fixture.panel)
-            tabs.setSize(JBUI.scale(378), JBUI.scale(400))
+            val widthThroughVcs = measureRowWidths(tabs)[StudioSettingsSection.VCS.ordinal]
+            tabs.setSize(widthThroughVcs, JBUI.scale(400))
             layoutTree(tabs)
+            assertEquals(tabs.insets.left, tabs.getBoundsAt(StudioSettingsSection.WORKSPACE.ordinal).x)
             val plugins = StudioSettingsSection.PLUGINS.ordinal
             val badge = tabs.getTabComponentAt(plugins) as JComponent
             assertEquals("Plugins, contains new settings", badge.accessibleContext.accessibleName)
@@ -624,6 +629,17 @@ class StudioSettingsPanelTest {
 
     private fun tabs(panel: StudioSettingsPanel): JTabbedPane =
         descendants(panel).filterIsInstance<JTabbedPane>().single()
+
+    // Each native label has its own platform font. Measure how much space the row needs through each tab.
+    private fun measureRowWidths(tabs: JTabbedPane): List<Int> {
+        tabs.setSize(JBUI.scale(1200), JBUI.scale(400))
+        layoutTree(tabs)
+        return (0 until tabs.tabCount).map { index ->
+            val bounds = tabs.getBoundsAt(index)
+            assertEquals(tabs.getBoundsAt(0).y, bounds.y)
+            bounds.x + bounds.width + tabs.insets.right
+        }
+    }
 
     private fun pressTabKey(
         tabs: JTabbedPane,
