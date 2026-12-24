@@ -26,12 +26,12 @@ internal class StudioSharedSections(
     private val update: (SessionWork) -> Unit,
 ) {
     private val variantTag = variant.name.lowercase().replaceFirstChar(Char::uppercaseChar)
-    private val workspace =
+    private val workspaceSection =
         StudioWorkspaceSection(
             stage = { edit -> stage(accepted().workspace, edit) },
             unlock = { LicenseChecker.requestLicense("Unlock workspace customization") },
         )
-    private val plugins =
+    private val pluginsSection =
         StudioPluginsSection(
             stage = { edit -> stage(accepted().plugins, edit) },
             chooseCustom = ::chooseExternalAccent,
@@ -39,7 +39,7 @@ internal class StudioSharedSections(
             unlock = { LicenseChecker.requestLicense("Unlock plugin integrations") },
         )
 
-    val content = listOf(workspace.content, plugins.content)
+    val content = listOf(workspaceSection.content, pluginsSection.content)
 
     fun system(): StudioFields = StudioSharedDraft.project(accepted().system, work().shared)
 
@@ -60,27 +60,27 @@ internal class StudioSharedSections(
         isLicensed: Boolean,
         pendingBadges: List<String>,
     ) {
-        val current = accepted()
+        val (plugins, workspace) = accepted()
         val pending = work().shared
-        val workspaceFields = StudioSharedDraft.project(current.workspace, pending)
+        val workspaceFields = StudioSharedDraft.project(workspace, pending)
         val workspaceDraft = StudioWorkspaceEditing.settings(workspaceFields)
-        workspace.render(
+        workspaceSection.render(
             workspaceFields,
             WorkspacePanelView(workspaceDraft, workspaceDraft, view.isEditable, isLicensed),
-            StudioWorkspaceEditing.settings(current.workspace),
+            StudioWorkspaceEditing.settings(workspace),
         )
         val loader = ApplicationManager.getApplication()?.getServiceIfCreated(SyntaxOverlayLoader::class.java)
-        val ignore = prepareIgnoreSamples(variantTag, loader?.cachedBaselineForVariant(variantTag).orEmpty())
+        val (native, ayu) = prepareIgnoreSamples(variantTag, loader?.cachedBaselineForVariant(variantTag).orEmpty())
         // Standalone previews supply the variant. In the IDE, Mirage can stand in for an external theme.
         val currentFacts =
             StudioPluginsPreviewFacts(
                 previewAccent(view, PreviewMode.CURRENT),
                 view.variant.takeIf { ApplicationManager.getApplication() == null || AyuVariant.isAyuActive() },
-                ignore.native,
-                ignore.ayu,
+                native,
+                ayu,
             )
-        plugins.render(
-            StudioSharedDraft.project(current.plugins, pending),
+        pluginsSection.render(
+            StudioSharedDraft.project(plugins, pending),
             StudioPluginsAvailability(
                 isLicensed,
                 ConflictRegistry.isCodeGlanceProDetected(),
@@ -90,7 +90,7 @@ internal class StudioSharedSections(
             chromeBadgePending = "chrome-tint-external-themes" in pendingBadges,
             comparison =
                 StudioPluginsComparison(
-                    current.plugins,
+                    plugins,
                     currentFacts,
                     currentFacts.copy(accent = previewAccent(view, PreviewMode.DRAFT)),
                 ),
@@ -107,5 +107,5 @@ internal class StudioSharedSections(
     }
 
     private fun chooseExternalAccent(before: AccentHex?): AccentHex? =
-        chooseStudioAccent(plugins.content.component, "Choose External Accent", before)
+        chooseStudioAccent(pluginsSection.content.component, "Choose External Accent", before)
 }

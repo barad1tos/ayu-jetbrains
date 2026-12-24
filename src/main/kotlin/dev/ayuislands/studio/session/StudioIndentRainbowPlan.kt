@@ -47,13 +47,10 @@ internal data class StudioIndentRainbowOwnership(
         check(ownership != IntegrationOwnership.RECOVERY_PENDING) {
             "The existing Indent Rainbow palette needs recovery"
         }
-        val claim = StudioIntegrationClaim(migrated, ownership, base, applied)
-        val plan = claim.plan(current, requested, explicitEnable) ?: return null
-        val next = plan.claim
-        return StudioIndentRainbowPlan(
-            plan.target,
-            StudioIndentRainbowOwnership(next.migrated, next.ownership, next.base, next.applied),
-        )
+        val previous = StudioIntegrationClaim(migrated, ownership, base, applied)
+        val (target, claim) = previous.plan(current, requested, explicitEnable) ?: return null
+        val updated = with(claim) { StudioIndentRainbowOwnership(migrated, ownership, base, applied) }
+        return StudioIndentRainbowPlan(target, updated)
     }
 
     fun publish(runtime: StudioRuntimeState): StudioRuntimeState {
@@ -78,7 +75,7 @@ internal data class StudioIndentRainbowOwnership(
 
     companion object {
         fun read(runtime: StudioRuntimeState): StudioIndentRainbowOwnership {
-            val values = runtime.legacy.records.associate { it.key to it.value }
+            val values = runtime.legacy.records.associate { (key, value) -> key to value }
             return StudioIndentRainbowOwnership(
                 migrated = (values.getValue(fieldKey("isIrOwnershipMigrated")) as RawValue.BooleanValue).value,
                 ownership = IntegrationOwnership.fromName(values.readText("irOwnership")),

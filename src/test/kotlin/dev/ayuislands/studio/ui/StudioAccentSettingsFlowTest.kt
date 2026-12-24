@@ -110,6 +110,7 @@ import dev.ayuislands.studio.model.StudioPluginsEdit
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioProjectKey
 import dev.ayuislands.studio.model.StudioProjectRecord
+import dev.ayuislands.studio.model.StudioSessionRecord
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
@@ -515,10 +516,7 @@ internal object StudioAccentSettingsScenarios {
 
                 tabs.selectedIndex = StudioSettingsSection.PLUGINS.ordinal
                 assertFalse(host.isModified)
-                val visited = fixture.stored()
-                assertEquals(initial.currents, visited.currents)
-                assertEquals(initial.sessions, visited.sessions)
-                assertEquals(initial.runtime, visited.runtime)
+                assertNavigationState(initial, fixture.stored())
                 host.cancel()
             }
 
@@ -557,9 +555,7 @@ internal object StudioAccentSettingsScenarios {
                 val accepted = fixture.stored()
                 assertEquals(StudioSettingsSection.PLUGINS, accepted.auxiliary.ui.selectedSettingsSection())
                 assertFalse(tabBadge().orEmpty().contains("new settings"))
-                assertEquals(before.currents, accepted.currents)
-                assertEquals(before.sessions, accepted.sessions)
-                assertEquals(before.runtime, accepted.runtime)
+                assertNavigationState(before, accepted)
                 assertFalse(host.isModified)
             }
         }
@@ -598,9 +594,10 @@ internal object StudioAccentSettingsScenarios {
 
                 assertTrue(host.shows(iconControl))
                 assertNull(separator.label.accessibleContext.accessibleDescription)
-                val accepted = fixture.stored()
-                assertEquals(before.sessions, accepted.sessions)
-                assertEquals(before.currents, accepted.currents)
+                with(fixture.stored()) {
+                    assertEquals(before.sessions, sessions)
+                    assertEquals(before.currents, currents)
+                }
                 assertFalse(host.isModified)
             }
         }
@@ -645,12 +642,14 @@ internal object StudioAccentSettingsScenarios {
             val menu = assertIs<JMenu>(host.profileAction("Restore saved draft"))
             host.restoreAndPreview(menu.getItem(0), color)
             assertTrue(host.isModified)
-            val live = assertNotNull(ready.document).sessions.single { it.availability == SessionAvailability.LIVE }
-            assertEquals(saved.work, live.work)
-            assertIs<DraftWriteResult.Saved>(host.cancel())
-            val records = assertNotNull(ready.document).sessions.associateBy { it.id }
-            assertEquals(SessionAvailability.RETIRED, records.getValue(source.id).availability)
-            assertEquals(SessionAvailability.RETIRED, records.getValue(live.id).availability)
+            val sessions = assertNotNull(ready.document).sessions
+            with(sessions.single { it.availability == SessionAvailability.LIVE }) {
+                assertEquals(saved.work, work)
+                assertIs<DraftWriteResult.Saved>(host.cancel())
+                val records = assertNotNull(ready.document).sessions.associateBy { it.id }
+                assertEquals(SessionAvailability.RETIRED, records.getValue(source.id).availability)
+                assertEquals(SessionAvailability.RETIRED, records.getValue(id).availability)
+            }
         }
 
         applicationHost(ready, bindings, target).use { reopened ->
@@ -703,15 +702,12 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(before, fixture.stored())
 
             sync.doClick()
-            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-            val oldFields = before.shared.system.records
-            val newFields = accepted.shared.system.records
-            assertEquals(
-                listOf("syncEditorScheme"),
-                oldFields.zip(newFields).filter { it.first != it.second }.map { it.first.key.name },
-            )
-            assertEquals(RawValue.BooleanValue(false), newFields.single { it.key.name == "syncEditorScheme" }.value)
-            assertEquals(before.currents, accepted.currents)
+            with(assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document) {
+                assertEquals(listOf("syncEditorScheme"), changedFieldNames(before.shared.system, shared.system))
+                val syncField = shared.system.records.single { it.key.name == "syncEditorScheme" }
+                assertEquals(RawValue.BooleanValue(false), syncField.value)
+                assertEquals(before.currents, currents)
+            }
             assertFalse(fixture.host(fixture.reopen()).schemeSyncButton().isSelected)
         }
 
@@ -872,24 +868,26 @@ internal object StudioAccentSettingsScenarios {
             assertFalse(vcs.isSelected)
 
             host.stageGlowAndVcs(tabs, glow, vcs)
-            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-            val current = accepted.currents.global.appearance
-            assertEquals(
-                StudioGlowProjection.settings(baseline).copy(enabled = false),
-                StudioGlowProjection.settings(current),
-            )
-            assertEquals(
-                StudioVcsProjection.settings(baseline).copy(enabled = true),
-                StudioVcsProjection.settings(current),
-            )
-            assertEquals(before.shared, accepted.shared)
+            val appliedCurrents =
+                with(assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document) {
+                    val current = currents.global.appearance
+                    assertEquals(
+                        StudioGlowProjection.settings(baseline).copy(enabled = false),
+                        StudioGlowProjection.settings(current),
+                    )
+                    assertEquals(
+                        StudioVcsProjection.settings(baseline).copy(enabled = true),
+                        StudioVcsProjection.settings(current),
+                    )
+                    assertEquals(before.shared, shared)
+                    currents
+                }
             host.toggleDisclosure("Merge and Conflict")
-            val saved = fixture.stored()
-            val mergeExpanded =
-                saved.auxiliary.ui.records
-                    .single { it.key.name == "vcsMergeSectionExpanded" }
-            assertEquals(RawValue.BooleanValue(true), mergeExpanded.value)
-            assertEquals(accepted.currents, saved.currents)
+            with(fixture.stored()) {
+                val mergeExpanded = auxiliary.ui.records.single { it.key.name == "vcsMergeSectionExpanded" }
+                assertEquals(RawValue.BooleanValue(true), mergeExpanded.value)
+                assertEquals(appliedCurrents, currents)
+            }
             fixture.host(fixture.reopen()).use { reopened ->
                 assertFalse(reopened.button("Enable glow").isSelected)
                 assertTrue(reopened.button("Enable VCS color customization").isSelected)
@@ -919,13 +917,12 @@ internal object StudioAccentSettingsScenarios {
         exercise(legacyEffects = LegacyEffects(glowWidth = 10)) { fixture, host ->
             val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
             val controls =
-                listOf(
+                mapOf(
                     StudioSettingsSection.GLOW to "Enable glow",
                     StudioSettingsSection.VCS to "Enable VCS color customization",
                 )
-            for (item in controls) {
-                val section = item.first
-                val name = item.second
+            for (section in controls.keys) {
+                val name = controls.getValue(section)
                 val before = fixture.stored()
                 tabs.selectedIndex = section.ordinal
                 val button = host.button(name)
@@ -976,17 +973,18 @@ internal object StudioAccentSettingsScenarios {
             scrollbar.doClick()
             tabs.selectedIndex = StudioSettingsSection.PLUGINS.ordinal
             ignore.doClick()
-            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-            assertEquals(
-                listOf("hideEditorVScrollbar"),
-                changedFieldNames(before.shared.workspace, accepted.shared.workspace),
-            )
-            assertEquals(
-                listOf("ignorePluginSyntaxColorsEnabled"),
-                changedFieldNames(before.shared.plugins, accepted.shared.plugins),
-            )
-            assertEquals(before.currents, accepted.currents)
-            assertEquals(before.catalog, accepted.catalog)
+            with(assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document) {
+                assertEquals(
+                    listOf("hideEditorVScrollbar"),
+                    changedFieldNames(before.shared.workspace, shared.workspace),
+                )
+                assertEquals(
+                    listOf("ignorePluginSyntaxColorsEnabled"),
+                    changedFieldNames(before.shared.plugins, shared.plugins),
+                )
+                assertEquals(before.currents, currents)
+                assertEquals(before.catalog, catalog)
+            }
             fixture.host(fixture.reopen()).use { reopened ->
                 assertTrue(reopened.button("Hide vertical scrollbar").isSelected)
                 assertFalse(reopened.button(".ignore syntax colors").isSelected)
@@ -997,13 +995,12 @@ internal object StudioAccentSettingsScenarios {
         exercise { fixture, host ->
             val tabs = components(host.panel).filterIsInstance<JTabbedPane>().single()
             val controls =
-                listOf(
+                mapOf(
                     StudioSettingsSection.WORKSPACE to "Hide vertical scrollbar",
                     StudioSettingsSection.PLUGINS to "Chrome tint",
                 )
-            for (item in controls) {
-                val section = item.first
-                val name = item.second
+            for (section in controls.keys) {
+                val name = controls.getValue(section)
                 val before = fixture.stored()
                 tabs.selectedIndex = section.ordinal
                 val control = host.button(name)
@@ -1232,14 +1229,14 @@ internal object StudioAccentSettingsScenarios {
                 val before = fixture.stored()
                 val picker = host.profilePicker()
                 val selected = picker.selectedIndex
-                val name = before.catalog.first().name
+                val profileName = before.catalog.first().name
                 val create = host.profileAction("Create profile…")
                 assertTrue(host.profileAction("Update profile").isEnabled)
                 assertTrue(host.profileAction("Rename profile…").isEnabled)
                 create.doClick()
                 assertFalse(host.isModified)
 
-                fixture.enteredProfileName = "  $name  "
+                fixture.enteredProfileName = "  $profileName  "
                 create.doClick()
                 assertTrue(host.isModified)
                 assertEquals(selected, picker.selectedIndex)
@@ -1251,12 +1248,13 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals(before.catalog.size + 1, picker.itemCount)
                 assertFalse(host.isModified)
 
-                fixture.enteredProfileName = name
+                fixture.enteredProfileName = profileName
                 create.doClick()
                 val applied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-                val profile = assertIs<ProfileDefinition.User>(applied.catalog.last())
-                assertEquals(name, profile.name)
-                assertEquals(before.currents.global.appearance, profile.appearance)
+                with(assertIs<ProfileDefinition.User>(applied.catalog.last())) {
+                    assertEquals(profileName, name)
+                    assertEquals(before.currents.global.appearance, appearance)
+                }
                 assertEquals(before.catalog, applied.catalog.dropLast(1))
                 assertEquals(before.currents, applied.currents)
                 assertEquals(applied, fixture.reopen())
@@ -1312,8 +1310,7 @@ internal object StudioAccentSettingsScenarios {
 
                 val applied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
                 val profile = assertIs<ProfileDefinition.User>(applied.catalog.last())
-                assertEquals(saved.id, profile.id)
-                assertEquals(saved.revision + 1, profile.revision)
+                assertProfileUpdated(saved, profile)
                 assertEquals("Renamed workspace", profile.name)
                 assertEquals(applied.currents.global.appearance, profile.appearance)
                 assertEquals(before.catalog.dropLast(1), applied.catalog.dropLast(1))
@@ -1413,8 +1410,11 @@ internal object StudioAccentSettingsScenarios {
         exercise { fixture, host ->
             host.use {
                 val before = fixture.stored()
-                val capturedId = requireNotNull(before.currents.global.source).id
-                val name = before.catalog.single { profile -> profile.id == capturedId }.name
+                val name =
+                    with(before) {
+                        val capturedId = requireNotNull(currents.global.source).id
+                        catalog.single { profile -> profile.id == capturedId }.name
+                    }
                 host.profileAction("Update profile").doClick()
                 host.clickSwatch("#5CCFE6")
                 host.profilePicker().selectedIndex = 1
@@ -1431,9 +1431,10 @@ internal object StudioAccentSettingsScenarios {
                     TestDialogManager.setTestDialog(previous)
                 }
                 assertTrue(opened)
-                val stored = fixture.stored()
-                assertEquals(before.catalog, stored.catalog)
-                assertEquals(before.currents, stored.currents)
+                with(fixture.stored()) {
+                    assertEquals(before.catalog, catalog)
+                    assertEquals(before.currents, currents)
+                }
                 assertTrue(host.isModified)
             }
         }
@@ -1485,8 +1486,7 @@ internal object StudioAccentSettingsScenarios {
                     TestDialogManager.setTestDialog(previous)
                 }
                 val result = fixture.stored()
-                assertEquals(before.currents, result.currents)
-                assertEquals(before.catalog, result.catalog)
+                assertCurrentsAndCatalog(before, result)
                 val drafts =
                     result.sessions
                         .single()
@@ -1571,19 +1571,22 @@ internal object StudioAccentSettingsScenarios {
                     }
                 }
                 assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
-                val pending = fixture.stored()
-                assertEquals(before.catalog, pending.catalog)
-                val work = pending.sessions.single().work
-                assertTrue(work.catalog.isEmpty())
-                assertTrue(work.drafts.any { draft -> draft.tracking.reapply.isNotEmpty() })
+                val pendingWork =
+                    with(fixture.stored()) {
+                        assertEquals(before.catalog, catalog)
+                        sessions.single().work
+                    }
+                with(pendingWork) {
+                    assertTrue(catalog.isEmpty())
+                    assertTrue(drafts.any { draft -> draft.tracking.reapply.isNotEmpty() })
+                }
                 action = HiddenDraftAction.EDIT
                 assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                 assertEquals(0, picker.selectedIndex)
                 assertTrue(host.isModified)
 
                 val applied = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-                assertEquals(before.currents, applied.currents)
-                assertEquals(before.catalog, applied.catalog)
+                assertCurrentsAndCatalog(before, applied)
                 assertFalse(host.isModified)
             }
         }
@@ -1630,9 +1633,10 @@ internal object StudioAccentSettingsScenarios {
                 val applied =
                     try {
                         assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
-                        val pending = fixture.stored()
-                        assertEquals(before.catalog, pending.catalog)
-                        assertEquals(before.currents, pending.currents)
+                        with(fixture.stored()) {
+                            assertEquals(before.catalog, catalog)
+                            assertEquals(before.currents, currents)
+                        }
                         decision = Messages.YES
                         assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
                     } finally {
@@ -1683,8 +1687,10 @@ internal object StudioAccentSettingsScenarios {
                     } finally {
                         TestDialogManager.setTestDialog(previous)
                     }
-                assertEquals(before.currents, applied.currents)
-                assertEquals(before.catalog.filterNot { profile -> profile.name == name }, applied.catalog)
+                with(applied) {
+                    assertEquals(before.currents, currents)
+                    assertEquals(before.catalog.filterNot { profile -> profile.name == name }, catalog)
+                }
                 assertTrue((0 until picker.itemCount).any { index -> picker.getItemAt(index).toString() == name })
             }
         }
@@ -1714,11 +1720,7 @@ internal object StudioAccentSettingsScenarios {
                 val afterRestore = fixture.stored()
                 assertEquals(stored.currents, afterRestore.currents)
                 assertEquals(stored.catalog, afterRestore.catalog)
-                val retired = afterRestore.sessions.single { record -> record.id == orphan.id }
-                assertEquals(SessionAvailability.RETIRED, retired.availability)
-                val active = afterRestore.sessions.single { record -> record.availability == SessionAvailability.LIVE }
-                assertEquals(orphan.work, active.work)
-                assertNotEquals(orphan.id, active.id)
+                assertDraftRestored(orphan, afterRestore)
                 fixture.enteredProfileName = "Restored workspace"
                 host.profileAction("Rename profile…").doClick()
                 assertEquals("Restored workspace", picker.selectedItem?.toString())
@@ -1756,9 +1758,10 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals(1, restore.itemCount)
                 host.restoreAndPreview(restore.getItem(0), draftAccent)
                 assertTrue(host.isModified)
-                val restored = fixture.stored()
-                assertEquals(saved.currents, restored.currents)
-                assertEquals(target, restored.sessions.single { it.availability == SessionAvailability.LIVE }.target)
+                with(fixture.stored()) {
+                    assertEquals(saved.currents, currents)
+                    assertEquals(target, sessions.single { it.availability == SessionAvailability.LIVE }.target)
+                }
             }
         }
 
@@ -1854,15 +1857,12 @@ internal object StudioAccentSettingsScenarios {
                 assertFalse(host.isModified)
 
                 host.restoreAndPreview(menu.getItem(0), editedColor)
-                val restored = fixture.stored()
-                assertEquals(stored.header.revision + 1, restored.header.revision)
-                assertEquals(stored.currents, restored.currents)
-                assertEquals(stored.catalog, restored.catalog)
-                val source = stored.sessions.single()
-                val retired = restored.sessions.single { record -> record.id == source.id }
-                val destination = restored.sessions.single { record -> record.availability == SessionAvailability.LIVE }
-                assertEquals(SessionAvailability.RETIRED, retired.availability)
-                assertEquals(source.work, destination.work)
+                with(fixture.stored()) {
+                    assertEquals(stored.header.revision + 1, header.revision)
+                    assertEquals(stored.currents, currents)
+                    assertEquals(stored.catalog, catalog)
+                    assertDraftRestored(stored.sessions.single(), this)
+                }
                 assertTrue(host.isModified)
                 assertFalse(menu.isVisible)
             }
@@ -1873,7 +1873,8 @@ internal object StudioAccentSettingsScenarios {
             initialHost.close()
             fixture.saveRecoverableDraft("#5CCFE6", "first-saved-draft")
             val stored = fixture.saveRecoverableDraft("#FF8F40", "second-saved-draft")
-            val (first, second) = stored.sessions
+            val first = stored.sessions[0]
+            val second = stored.sessions[1]
             fixture.host(stored).use { host ->
                 val discard = assertIs<JMenu>(host.profileAction("Discard saved draft…"))
                 val restore = assertIs<JMenu>(host.profileAction("Restore saved draft"))
@@ -1891,8 +1892,7 @@ internal object StudioAccentSettingsScenarios {
                 withTimeout(5.seconds) { while (discard.itemCount != 1 || !discard.isEnabled) yield() }
                 assertEquals(1, restore.itemCount)
                 val durable = fixture.reopen()
-                assertEquals(stored.currents, durable.currents)
-                assertEquals(stored.catalog, durable.catalog)
+                assertCurrentsAndCatalog(stored, durable)
                 assertEquals(stored.runtime, durable.runtime)
                 val retired = first.copy(generation = first.generation + 1, availability = SessionAvailability.RETIRED)
                 assertEquals(listOf(retired, second), durable.sessions)
@@ -1943,8 +1943,7 @@ internal object StudioAccentSettingsScenarios {
                     savedDraftDialog(discard.getItem(0), Messages.YES)
                     withTimeout(5.seconds) { while (discard.isVisible) yield() }
                     val durable = fixture.stored()
-                    assertEquals(accepted.currents, durable.currents)
-                    assertEquals(accepted.catalog, durable.catalog)
+                    assertCurrentsAndCatalog(accepted, durable)
                     val orphan = stored.sessions.single()
                     val retired =
                         orphan.copy(generation = orphan.generation + 1, availability = SessionAvailability.RETIRED)
@@ -2030,14 +2029,53 @@ internal object StudioAccentSettingsScenarios {
             .single { it.text == label }
     }
 
+    private fun assertNavigationState(
+        before: StudioDocument,
+        after: StudioDocument,
+    ) {
+        assertEquals(before.currents, after.currents)
+        assertEquals(before.sessions, after.sessions)
+        assertEquals(before.runtime, after.runtime)
+    }
+
+    private fun assertCurrentsAndCatalog(
+        before: StudioDocument,
+        after: StudioDocument,
+    ) {
+        assertEquals(before.currents, after.currents)
+        assertEquals(before.catalog, after.catalog)
+    }
+
+    private fun assertProfileUpdated(
+        before: ProfileDefinition.User,
+        after: ProfileDefinition.User,
+    ) {
+        assertEquals(before.id, after.id)
+        assertEquals(before.revision + 1, after.revision)
+    }
+
+    private fun assertDraftRestored(
+        original: StudioSessionRecord,
+        restored: StudioDocument,
+    ) {
+        val retired = restored.sessions.single { record -> record.id == original.id }
+        assertEquals(SessionAvailability.RETIRED, retired.availability)
+        with(restored.sessions.single { record -> record.availability == SessionAvailability.LIVE }) {
+            assertEquals(original.work, work)
+            assertNotEquals(original.id, id)
+        }
+    }
+
     private fun changedFieldNames(
         before: StudioFields,
         after: StudioFields,
     ): List<String> =
-        before.records.zip(after.records).mapNotNull { entry ->
-            entry.first.key.name
-                .takeIf { entry.first != entry.second }
-        }
+        before.records
+            .zip(after.records) { old, new -> old.key.name.takeIf { old != new } }
+            .filterNotNull()
+
+    private fun StudioFields.orderedValues(): List<Pair<LegacyFieldKey, RawValue>> =
+        records.map { (key, value) -> key to value }
 
     private fun assertOnlyTabVisitChanged(
         before: StudioDocument,
@@ -2202,11 +2240,12 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals(PINNED_ACCENT, previewHex(host))
 
                 reset.answerReset(Messages.YES)
-                val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-                assertNull(accepted.runtime.effectiveContinuation?.accent)
-                assertEquals(before.currents.global.appearance, accepted.currents.global.appearance)
-                assertEquals(before.currents.projects, accepted.currents.projects)
-                assertEquals(before.shared, accepted.shared)
+                with(assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document) {
+                    assertNull(runtime.effectiveContinuation?.accent)
+                    assertEquals(before.currents.global.appearance, currents.global.appearance)
+                    assertEquals(before.currents.projects, currents.projects)
+                    assertEquals(before.shared, shared)
+                }
                 assertEquals(Color.decode(defaultAccent).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             }
             fixture.host(fixture.reopen()).use { assertEquals(defaultAccent, previewHex(it)) }
@@ -2317,10 +2356,7 @@ internal object StudioAccentSettingsScenarios {
         before: StudioDocument,
         after: StudioDocument,
     ): List<String> =
-        before.currents.global.appearance.accent.records
-            .zip(after.currents.global.appearance.accent.records)
-            .filter { it.first != it.second }
-            .map { it.first.key.name }
+        changedFieldNames(before.currents.global.appearance.accent, after.currents.global.appearance.accent)
 
     fun editSystemAppearance() =
         exercise(systemExpanded = true) { fixture, portableHost ->
@@ -2353,25 +2389,26 @@ internal object StudioAccentSettingsScenarios {
 
                 if (!originallyFollowing) follow.doClick()
                 night.selectedItem = "Dark"
-                val saved = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-                val after =
-                    saved.shared.system.records
-                        .associateBy { it.key.name }
-                assertEquals(
-                    RawValue.Text(remembered.replace("Mirage", "Dark")),
-                    after.getValue("lastDarkAppearanceTheme").value,
-                )
-                assertEquals(RawValue.BooleanValue(true), after.getValue("followSystemAppearance").value)
-                val changed = setOf("lastDarkAppearanceTheme", "followSystemAppearance")
-                assertEquals(
-                    baseline.shared.system.records
-                        .filterNot { it.key.name in changed },
-                    after
-                        .filterKeys { it !in changed }
-                        .values
-                        .toList(),
-                )
-                assertEquals(baseline.currents, saved.currents)
+                with(assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document) {
+                    val after =
+                        shared.system.records
+                            .associateBy { it.key.name }
+                    assertEquals(
+                        RawValue.Text(remembered.replace("Mirage", "Dark")),
+                        after.getValue("lastDarkAppearanceTheme").value,
+                    )
+                    assertEquals(RawValue.BooleanValue(true), after.getValue("followSystemAppearance").value)
+                    val changed = setOf("lastDarkAppearanceTheme", "followSystemAppearance")
+                    assertEquals(
+                        baseline.shared.system.records
+                            .filterNot { it.key.name in changed },
+                        after
+                            .filterKeys { it !in changed }
+                            .values
+                            .toList(),
+                    )
+                    assertEquals(baseline.currents, currents)
+                }
                 val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
                 assertTrue(reopened.button(label).isSelected)
                 assertEquals("Dark", reopened.nightThemeCombo().selectedItem)
@@ -2419,15 +2456,16 @@ internal object StudioAccentSettingsScenarios {
             follow.doClick()
             rule.selectedItem = "By profile"
             assertTrue(notice.isVisible)
-            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-            assertEquals(before.shared.copy(systemAccentPolicy = SystemAccentPolicy.BY_PROFILE), accepted.shared)
-            val accent = accepted.currents.global.appearance.accent.records
-            assertEquals(RawValue.BooleanValue(true), accent.single { it.key.name == "followSystemAccent" }.value)
-            assertEquals(
-                before.currents.global.appearance.accent.records
-                    .filterNot { it.key.name == "followSystemAccent" },
-                accent.filterNot { it.key.name == "followSystemAccent" },
-            )
+            with(assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document) {
+                assertEquals(before.shared.copy(systemAccentPolicy = SystemAccentPolicy.BY_PROFILE), shared)
+                val accent = currents.global.appearance.accent.records
+                assertEquals(RawValue.BooleanValue(true), accent.single { it.key.name == "followSystemAccent" }.value)
+                assertEquals(
+                    before.currents.global.appearance.accent.records
+                        .filterNot { it.key.name == "followSystemAccent" },
+                    accent.filterNot { it.key.name == "followSystemAccent" },
+                )
+            }
             val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
             assertEquals("By profile", reopened.systemAccentRule().selectedItem)
             assertTrue(reopened.button(label).isSelected)
@@ -2456,10 +2494,10 @@ internal object StudioAccentSettingsScenarios {
     fun restoreSystemDisclosure() =
         exercise { fixture, _ ->
             val before = fixture.stored()
-            val expansion =
+            val (key, value) =
                 before.auxiliary.ui.records
                     .single { it.key.name == "systemGroupExpanded" }
-            assertEquals(RawValue.BooleanValue(false), expansion.value)
+            assertEquals(RawValue.BooleanValue(false), value)
             val host = fixture.host(before, systemAppearanceAvailable = true)
             val follow = host.button("Follow system appearance (Light / Dark)")
             assertFalse(host.shows(follow))
@@ -2475,11 +2513,11 @@ internal object StudioAccentSettingsScenarios {
             assertTrue(host.isModified)
             val saved = fixture.stored()
             val ui = saved.auxiliary.ui.records
-            assertEquals(RawValue.BooleanValue(true), ui.single { it.key == expansion.key }.value)
+            assertEquals(RawValue.BooleanValue(true), ui.single { it.key == key }.value)
             val otherUi =
                 before.auxiliary.ui.records
-                    .filterNot { it.key == expansion.key }
-            assertEquals(otherUi, ui.filterNot { it.key == expansion.key })
+                    .filterNot { it.key == key }
+            assertEquals(otherUi, ui.filterNot { it.key == key })
             val expected =
                 before.copy(
                     header = saved.header,
@@ -2498,8 +2536,8 @@ internal object StudioAccentSettingsScenarios {
             assertFalse(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
             val collapsed = fixture.reopen()
             val collapsedRecords = collapsed.auxiliary.ui.records
-            assertEquals(RawValue.BooleanValue(false), collapsedRecords.single { it.key == expansion.key }.value)
-            assertEquals(otherUi, collapsedRecords.filterNot { it.key == expansion.key })
+            assertEquals(RawValue.BooleanValue(false), collapsedRecords.single { it.key == key }.value)
+            assertEquals(otherUi, collapsedRecords.filterNot { it.key == key })
             assertEquals(before.copy(header = collapsed.header, auxiliary = collapsed.auxiliary), collapsed)
             val restored = fixture.host(collapsed, systemAppearanceAvailable = true)
             assertFalse(restored.shows(restored.button("Follow system appearance (Light / Dark)")))
@@ -2660,9 +2698,10 @@ internal object StudioAccentSettingsScenarios {
             )
             assertEquals(disclosed, fixture.stored())
             licensed = true
-            val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
-            assertEquals(disclosed.shared.mappings, accepted.shared.mappings)
-            assertEquals(disclosed.currents, accepted.currents)
+            with(assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document) {
+                assertEquals(disclosed.shared.mappings, shared.mappings)
+                assertEquals(disclosed.currents, currents)
+            }
             host.close()
 
             val saved = fixture.reopen()
@@ -2897,15 +2936,14 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals("Active · Glow requires Pro · other effects unavailable", activateAndReadStatus(section))
 
                 val accepted = fixture.stored()
-                val current = accepted.currents.global
-                val profileGlow = profile.appearance.glow
-                val savedGlow = current.appearance.glow
-                val expectedGlowValues = profileGlow.records.map { it.key to it.value }
-                val savedGlowValues = savedGlow.records.map { it.key to it.value }
-                assertEquals(profile.id, current.source?.id)
-                assertEquals(profile.appearance.font, current.appearance.font)
-                assertEquals(expectedGlowValues, savedGlowValues)
-                assertEquals(profileGlow.extensions, savedGlow.extensions)
+                with(accepted.currents.global) {
+                    val expectedGlowValues = profile.appearance.glow.orderedValues()
+                    val savedGlowValues = appearance.glow.orderedValues()
+                    assertEquals(profile.id, source?.id)
+                    assertEquals(profile.appearance.font, appearance.font)
+                    assertEquals(expectedGlowValues, savedGlowValues)
+                    assertEquals(profile.appearance.glow.extensions, appearance.glow.extensions)
+                }
                 assertEquals(initial.catalog, accepted.catalog)
                 assertEquals(initial.shared, accepted.shared)
                 val hex = currentAccent(accepted)
@@ -2916,13 +2954,10 @@ internal object StudioAccentSettingsScenarios {
                     "Active · Glow requires Pro · other effects unavailable",
                     activateAndReadStatus(section, 1),
                 )
-                val second = fixture.reopen()
-                assertEquals(
-                    popup.profiles[1].id,
-                    second.currents.global.source
-                        ?.id,
-                )
-                assertEquals(initial.sessions, second.sessions)
+                with(fixture.reopen()) {
+                    assertEquals(popup.profiles[1].id, currents.global.source?.id)
+                    assertEquals(initial.sessions, sessions)
+                }
                 assertContentEquals(fixture.legacy, fixture.readLegacy())
             }
         }
@@ -2971,16 +3006,16 @@ internal object StudioAccentSettingsScenarios {
             coroutineScope {
                 val section = QuickSwitcherProfilesSection(fixture.openProfilePopup(), this) {}
                 val statuses =
-                    listOf(
+                    mapOf(
                         FontAvailability.MISSING_CURATED to "Install the profile font in Settings",
                         FontAvailability.MISSING_CUSTOM to "Choose an available font in Settings",
                         FontAvailability.CORRUPTED to "Reinstall the profile font in Settings",
                         FontAvailability.RESTART_REQUIRED to "Restart to use the profile font",
                         FontAvailability.UNCONFIRMED to "Profile could not be activated",
                     )
-                for (entry in statuses) {
-                    fixture.fontAvailability = entry.first
-                    assertEquals(entry.second, activateAndReadStatus(section))
+                for (availability in statuses.keys) {
+                    fixture.fontAvailability = availability
+                    assertEquals(statuses.getValue(availability), activateAndReadStatus(section))
                     assertEquals(fixture.document.currents, fixture.stored().currents)
                     assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
                 }
@@ -3053,15 +3088,20 @@ internal object StudioAccentSettingsScenarios {
                 assertIs<ApplySettlement.Accepted>(
                     popup.chooseAccent(AccentContext.External, chosen).settlement(),
                 ).document
-            val expected = StudioPluginsEditing.settings(before.shared.plugins)
-            val actual = StudioPluginsEditing.settings(accepted.shared.plugins)
-            assertEquals(
-                expected.copy(externalAccentSource = ExternalAccentSource.MANUAL.name, externalAccent = chosen.value),
-                actual,
-            )
-            assertEquals(before.currents, accepted.currents)
-            assertEquals(before.shared.copy(plugins = accepted.shared.plugins), accepted.shared)
-            assertEquals(before.sessions, accepted.sessions)
+            with(before) {
+                val expected = StudioPluginsEditing.settings(shared.plugins)
+                val actual = StudioPluginsEditing.settings(accepted.shared.plugins)
+                assertEquals(
+                    expected.copy(
+                        externalAccentSource = ExternalAccentSource.MANUAL.name,
+                        externalAccent = chosen.value,
+                    ),
+                    actual,
+                )
+                assertEquals(currents, accepted.currents)
+                assertEquals(shared.copy(plugins = accepted.shared.plugins), accepted.shared)
+                assertEquals(sessions, accepted.sessions)
+            }
             assertEquals(accepted, fixture.reopen())
         }
 
@@ -3079,31 +3119,32 @@ internal object StudioAccentSettingsScenarios {
                 assertIs<ApplySettlement.Accepted>(
                     popup.chooseTheme(fixture.themeChoice(lightTheme)).settlement(),
                 ).document
-            val original =
-                initial.shared.system.records
-                    .toSet()
-            val changed = light.shared.system.records - original
-            assertEquals(
-                mapOf(
-                    "lastDarkAppearanceTheme" to RawValue.Text(darkTheme),
-                    "lastLightAppearanceTheme" to RawValue.Text(lightTheme),
-                ),
-                changed.associate { it.key.name to it.value },
-            )
-            assertEquals(initial.currents, light.currents)
-            assertEquals(initial.catalog, light.catalog)
-            assertEquals(initial.shared.copy(system = light.shared.system), light.shared)
-            assertEquals(initial.sessions, light.sessions)
+            with(initial) {
+                val original = shared.system.records.toSet()
+                val changed = light.shared.system.records - original
+                assertEquals(
+                    mapOf(
+                        "lastDarkAppearanceTheme" to RawValue.Text(darkTheme),
+                        "lastLightAppearanceTheme" to RawValue.Text(lightTheme),
+                    ),
+                    changed.associate { (key, value) -> key.name to value },
+                )
+                assertEquals(currents, light.currents)
+                assertEquals(catalog, light.catalog)
+                assertEquals(shared.copy(system = light.shared.system), light.shared)
+                assertEquals(sessions, light.sessions)
+            }
             assertEquals(dark.runtime, light.runtime)
 
             val newer = fixture.openProfilePopup(captured = light).chooseTheme(fixture.themeChoice("Ayu Mirage"))
-            val latest = assertIs<ApplySettlement.Accepted>(newer.settlement()).document
+            val latestDocument = assertIs<ApplySettlement.Accepted>(newer.settlement()).document
             val retry = assertIs<Submission.Review>(popup.chooseTheme(fixture.themeChoice(darkTheme)))
-            val conflict = assertIs<AcceptanceReview.Field>(retry.items.single()).conflict
-            assertEquals("lastDarkAppearanceTheme", conflict.address.field.name)
-            assertEquals(FieldValue.Present(RawValue.Text("Ayu Mirage")), conflict.latest)
-            assertEquals(FieldValue.Present(RawValue.Text(darkTheme)), conflict.mine)
-            assertEquals(latest, fixture.reopen())
+            with(assertIs<AcceptanceReview.Field>(retry.items.single()).conflict) {
+                assertEquals("lastDarkAppearanceTheme", address.field.name)
+                assertEquals(FieldValue.Present(RawValue.Text("Ayu Mirage")), latest)
+                assertEquals(FieldValue.Present(RawValue.Text(darkTheme)), mine)
+            }
+            assertEquals(latestDocument, fixture.reopen())
             assertContentEquals(fixture.legacy, fixture.readLegacy())
         }
 
@@ -3216,9 +3257,7 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(pinned, fixture.stored())
             fixture.afterEffects = {}
             val unpinned = assertIs<ApplySettlement.Accepted>(popup.toggleProjectPin(context).settlement()).document
-            val originalFields = before.shared.mappings.records
-            val restoredFields = unpinned.shared.mappings.records
-            assertEquals(originalFields.map { it.key to it.value }, restoredFields.map { it.key to it.value })
+            assertEquals(before.shared.mappings.orderedValues(), unpinned.shared.mappings.orderedValues())
             assertEquals(before.shared.copy(mappings = unpinned.shared.mappings), unpinned.shared)
             assertEquals(before.currents, unpinned.currents)
             assertEquals(before.catalog, unpinned.catalog)
@@ -3349,16 +3388,17 @@ internal object StudioAccentSettingsScenarios {
             val concurrent = fixture.host(before)
             val coral = AYU_ACCENT_PRESETS.first().hex
             concurrent.clickSwatch(coral)
-            val latest = assertIs<ApplySettlement.Accepted>(concurrent.applyDraft().settlement).document
-            assertEquals(coral, currentAccent(latest))
+            val latestDocument = assertIs<ApplySettlement.Accepted>(concurrent.applyDraft().settlement).document
+            assertEquals(coral, currentAccent(latestDocument))
 
             original.clickSwatch(MIGRATED_ACCENT)
             assertEquals(MIGRATED_ACCENT, previewHex(original))
             val reviewed = assertIs<Submission.Review>(original.apply(UUID.randomUUID()))
-            val conflict = assertIs<AcceptanceReview.Field>(reviewed.items.single()).conflict
-            assertEquals(FieldAddress(LegacyFieldKey(LegacyStore.SETTINGS, "mirageAccent")), conflict.address)
-            assertEquals(FieldValue.Present(RawValue.Text(coral)), conflict.latest)
-            assertEquals(FieldValue.Present(RawValue.Text(MIGRATED_ACCENT)), conflict.mine)
+            with(assertIs<AcceptanceReview.Field>(reviewed.items.single()).conflict) {
+                assertEquals(FieldAddress(LegacyFieldKey(LegacyStore.SETTINGS, "mirageAccent")), address)
+                assertEquals(FieldValue.Present(RawValue.Text(coral)), latest)
+                assertEquals(FieldValue.Present(RawValue.Text(MIGRATED_ACCENT)), mine)
+            }
             assertEquals(coral, currentAccent(fixture.stored()))
             assertEquals(Color.decode(coral).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             assertTrue(original.isModified)
@@ -3399,8 +3439,10 @@ internal object StudioAccentSettingsScenarios {
                     assertIs<Submission.Review>(original.apply(UUID.randomUUID()))
                     assertTrue(opened)
                     assertTrue(original.isModified)
-                    assertEquals(latest.currents, fixture.stored().currents)
-                    assertEquals(latest.runtime, fixture.stored().runtime)
+                    with(latest) {
+                        assertEquals(currents, fixture.stored().currents)
+                        assertEquals(runtime, fixture.stored().runtime)
+                    }
 
                     confirm = true
                     val applied = assertIs<ApplySettlement.Accepted>(original.applyDraft().settlement).document
@@ -3456,8 +3498,10 @@ internal object StudioAccentSettingsScenarios {
                     }
                     val accepted = assertIs<ApplySettlement.Accepted>(original.applyDraft().settlement).document
                     assertEquals(myColor, currentAccent(accepted))
-                    assertEquals(latest.shared, accepted.shared)
-                    assertEquals(latest.catalog, accepted.catalog)
+                    with(latest) {
+                        assertEquals(shared, accepted.shared)
+                        assertEquals(catalog, accepted.catalog)
+                    }
                     assertFalse(original.isModified)
                     assertEquals(accepted, fixture.reopen())
                 }
@@ -3560,16 +3604,19 @@ internal object StudioAccentSettingsScenarios {
             }
             val accepted = fixture.applyRotationInterval()
             val checkpoint = requireNotNull(accepted.runtime.rotation)
-            val output = requireNotNull(checkpoint.output)
-            assertEquals(Color.decode(output.hex).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
-            assertEquals(currentAccent(initial), currentAccent(accepted))
-            assertEquals(accepted, fixture.stored())
-
-            val nextColor = nextPresetHex(checkpoint.sequenceCursorRaw).second
+            val nextColor =
+                with(checkpoint) {
+                    val color = requireNotNull(output)
+                    assertEquals(Color.decode(color.hex).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+                    assertEquals(currentAccent(initial), currentAccent(accepted))
+                    assertEquals(accepted, fixture.stored())
+                    nextPresetHex(sequenceCursorRaw).second
+                }
             val stepped = fixture.runScheduledRotation(accepted)
-            val settled = requireNotNull(stepped.runtime.rotation)
-            assertEquals(checkpoint.successfulStepSerial + 1, settled.successfulStepSerial)
-            assertEquals(nextColor, settled.output?.hex)
+            with(requireNotNull(stepped.runtime.rotation)) {
+                assertEquals(checkpoint.successfulStepSerial + 1, successfulStepSerial)
+                assertEquals(nextColor, output?.hex)
+            }
             assertEquals(Color.decode(nextColor).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             assertEquals(currentAccent(initial), currentAccent(stepped))
         }
@@ -3600,18 +3647,14 @@ internal object StudioAccentSettingsScenarios {
     fun applyFocusedAccentToSwing() =
         exercise { fixture, _ ->
             val chosen = AYU_ACCENT_PRESETS.first().hex
-            val before = fixture.saveProjectAppearance(chosen)
-            val accepted =
-                fixture.focus(
-                    before.currents.projects
-                        .single()
-                        .key,
-                )
+            with(fixture.saveProjectAppearance(chosen)) {
+                val accepted = fixture.focus(currents.projects.single().key)
 
-            assertEquals(Color.decode(chosen).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
-            assertEquals(before.currents, accepted.currents)
-            assertEquals(before.runtime, accepted.runtime)
-            assertEquals(accepted, fixture.stored())
+                assertEquals(Color.decode(chosen).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
+                assertEquals(currents, accepted.currents)
+                assertEquals(runtime, accepted.runtime)
+                assertEquals(accepted, fixture.stored())
+            }
         }
 
     fun previewApplyAndReopen() =
@@ -3732,9 +3775,10 @@ internal object StudioAccentSettingsScenarios {
                     Submission.Blocked(AcceptanceBlock.ACTIVATE_TARGET),
                     settings.apply(UUID.randomUUID()),
                 )
-                val whileInactive = fixture.stored()
-                assertEquals(document.currents, whileInactive.currents)
-                assertEquals(document.shared, whileInactive.shared)
+                with(fixture.stored()) {
+                    assertEquals(document.currents, currents)
+                    assertEquals(document.shared, shared)
+                }
                 assertEquals(chosen, previewHex(settings))
 
                 fixture.observedTargetPresence = TargetPresence.ACTIVE
@@ -3758,9 +3802,10 @@ internal object StudioAccentSettingsScenarios {
                     Submission.Blocked(AcceptanceBlock.TARGET_REPLACED),
                     settings.apply(UUID.randomUUID()),
                 )
-                val whileReplaced = fixture.stored()
-                assertEquals(projectOnly.currents, whileReplaced.currents)
-                assertEquals(projectOnly.shared, whileReplaced.shared)
+                with(fixture.stored()) {
+                    assertEquals(projectOnly.currents, currents)
+                    assertEquals(projectOnly.shared, shared)
+                }
                 assertEquals(chosen, previewHex(settings))
                 assertTrue(settings.isModified)
             }
@@ -4092,7 +4137,7 @@ internal object StudioAccentSettingsScenarios {
                             try {
                                 action(fixture, fixture.host(fixture.document))
                             } finally {
-                                snapshots.forEach { (key, raw) -> UIManager.put(key, raw) }
+                                for (key in snapshots.keys) UIManager.put(key, snapshots.getValue(key))
                             }
                         }
                     }
@@ -4192,7 +4237,7 @@ internal object StudioAccentSettingsScenarios {
         init {
             Files.createDirectories(options)
             Files.write(settings, legacy)
-            Files.writeString(options.resolve("ayuIslandsAccentMappings.xml"), mappings)
+            Files.writeString(options.resolve("ayuIslandsAccentMappings.xml"), MAPPINGS_XML.trimIndent())
             document = assertIs<StudioBootstrapResult.Ready>(bootstrap(store).load("migration")).document
         }
 
@@ -4215,9 +4260,9 @@ internal object StudioAccentSettingsScenarios {
                     beforeObservation()
                     val font =
                         fontAvailability?.let { availability ->
-                            val work = request.session.work
-                            val selected = work.drafts.single { it.id == work.selected }
-                            FontObservation(selected.appearance.font, availability)
+                            val (drafts, selected) = request.session.work
+                            val draft = drafts.single { it.id == selected }
+                            FontObservation(draft.appearance.font, availability)
                         }
                     ApplyInputs(
                         ApplyContext(
@@ -4241,14 +4286,14 @@ internal object StudioAccentSettingsScenarios {
         private fun settingsLeases(): StudioApplyLeases {
             val bound =
                 StudioApplyLeases(
-                    acquire = { plan -> lease(plan.document, target = plan.target) },
+                    acquire = { (target, document) -> lease(document, target = target) },
                     recover = { _, _ -> error("The open fixture owns its native handles") },
                 ).withAccent(
                     nativeDispatcher = edt,
-                    observeInput = { plan ->
+                    observeInput = { (target, document) ->
                         val activeTheme = checkNotNull(themeHost.observe().theme)
                         val variant = checkNotNull(AyuVariant.fromThemeName(activeTheme.name))
-                        val input = accentInput(plan.document, plan.target, variant)
+                        val input = accentInput(document, target, variant)
                         val policy = uiPolicy
                         StudioAccentObservation(if (policy == null) input else input.copy(policy = policy))
                     },
@@ -4661,7 +4706,7 @@ internal object StudioAccentSettingsScenarios {
     private const val GENERATION = 1L
     private const val MIGRATED_ACCENT = "#FFCD66"
     private const val PINNED_ACCENT = "#F07178"
-    private val mappings =
+    private const val MAPPINGS_XML =
         """
         <application><component name="AyuIslandsAccentMappings">
             <option name="projectAccents"><map>
@@ -4669,7 +4714,7 @@ internal object StudioAccentSettingsScenarios {
                 <entry key="/work/a" value="#F07178" />
             </map></option>
         </component></application>
-        """.trimIndent()
+        """
 
     private fun currentAccent(
         document: StudioDocument,

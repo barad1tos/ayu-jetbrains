@@ -150,8 +150,12 @@ internal class StudioFontControls(
         console.addActionListener { emit(StudioFontEdit.Console(console.isSelected)) }
         size.addChangeListener { emit(StudioFontEdit.Size((size.value as Number).toFloat())) }
         spacing.addChangeListener { emit(StudioFontEdit.Spacing((spacing.value as Number).toFloat())) }
-        weight.addActionListener { (weight.selectedItem as? FontWeight)?.let { emit(StudioFontEdit.Weight(it)) } }
-        family.addActionListener { (family.selectedItem as? String)?.let { emit(StudioFontEdit.Family(it)) } }
+        weight.addActionListener {
+            (weight.selectedItem as? FontWeight)?.let { selectedWeight -> emit(StudioFontEdit.Weight(selectedWeight)) }
+        }
+        family.addActionListener {
+            (family.selectedItem as? String)?.let { selectedFamily -> emit(StudioFontEdit.Family(selectedFamily)) }
+        }
     }
 
     private fun renderSettings(
@@ -244,10 +248,13 @@ private class FontManualInstallControls(
 ) : JPanel(BorderLayout()) {
     private val command = JBLabel()
     private val terminal = ComboBox(StudioFontTerminal.entries.map { it.displayName }.toTypedArray())
-    private val copy = ActionLink("Copy") { offeredPreset?.let { onAction(StudioFontAction.CopyInstallCommand(it)) } }
+    private val copy =
+        ActionLink("Copy") {
+            offeredPreset?.let { preset -> onAction(StudioFontAction.CopyInstallCommand(preset)) }
+        }
     private val open =
         ActionLink("Open Terminal") {
-            offeredPreset?.let { onAction(StudioFontAction.OpenInstallTerminal(it, selectedTerminal())) }
+            offeredPreset?.let { preset -> onAction(StudioFontAction.OpenInstallTerminal(preset, selectedTerminal())) }
         }
     private var offeredPreset: FontPreset? = null
 

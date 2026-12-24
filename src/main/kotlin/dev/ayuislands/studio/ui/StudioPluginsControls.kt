@@ -83,7 +83,9 @@ internal class StudioPluginsControls(
         isOpaque = false
         source.addActionListener {
             if (source.isEnabled) {
-                (source.selectedItem as? ExternalAccentSource)?.let { emit(StudioPluginsEdit.AccentSource(it)) }
+                (source.selectedItem as? ExternalAccentSource)?.let { accentSource ->
+                    emit(StudioPluginsEdit.AccentSource(accentSource))
+                }
             }
         }
         preset.afterChange { selected ->
