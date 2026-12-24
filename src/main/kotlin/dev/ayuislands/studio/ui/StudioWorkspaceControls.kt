@@ -20,8 +20,10 @@ import dev.ayuislands.settings.WorkspaceWidth
 import dev.ayuislands.toolwindow.AutoFitCalculator
 import java.awt.BorderLayout
 import java.awt.Dimension
+import java.awt.FontMetrics
 import java.awt.Graphics
 import java.awt.Rectangle
+import java.awt.event.MouseEvent
 import javax.swing.DefaultComboBoxModel
 import javax.swing.JCheckBox
 import javax.swing.JLabel
@@ -30,6 +32,7 @@ import javax.swing.JPanel
 import javax.swing.JSpinner
 import javax.swing.SpinnerNumberModel
 import javax.swing.UIManager
+import javax.swing.plaf.basic.BasicGraphicsUtils
 
 private const val UNSET_MODE = "not set"
 
@@ -48,7 +51,8 @@ internal class StudioWorkspaceControls(
     private val pathMaximum = WorkspaceSpinner("Commit path maximum hidden levels", PATH_LEVEL_RANGE, 1)
 
     init {
-        for ((target, checkbox) in toggles) {
+        for (target in toggles.keys) {
+            val checkbox = toggles.getValue(target)
             checkbox.accessibleContext.accessibleName = target.description
             checkbox.addActionListener {
                 if (checkbox.isEnabled) {
@@ -74,11 +78,13 @@ internal class StudioWorkspaceControls(
             rendered = view
             locked.set(!view.isLicensed)
             val editable = view.isEditable && view.isLicensed
-            for ((target, checkbox) in toggles) {
+            for (target in toggles.keys) {
+                val checkbox = toggles.getValue(target)
                 checkbox.isSelected = view.settings.isHidden(target)
                 checkbox.isEnabled = editable
             }
-            for ((surface, controls) in widths) {
+            for (surface in widths.keys) {
+                val controls = widths.getValue(surface)
                 controls.render(
                     view.settings.width(surface),
                     editable,
@@ -109,7 +115,8 @@ internal class StudioWorkspaceControls(
             buildToggle(WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR)
         }
         group("Tool Window Width") {
-            for ((surface, controls) in widths) {
+            for (surface in widths.keys) {
+                val controls = widths.getValue(surface)
                 row(surface.title) {
                     cell(controls.mode)
                     cell(controls.dimensions).resizableColumn().align(Align.FILL)
@@ -152,9 +159,10 @@ internal class StudioWorkspaceControls(
     }
 
     private fun emit(event: WorkspacePanelEvent) {
-        val view = rendered ?: return
         if (isRendering) return
-        if (event == WorkspacePanelEvent.Unlock || (view.isLicensed && view.isEditable)) onEvent(event)
+        with(rendered ?: return) {
+            if (event == WorkspacePanelEvent.Unlock || (isLicensed && isEditable)) onEvent(event)
+        }
     }
 
     private companion object {
@@ -305,22 +313,47 @@ private class WorkspaceSample : JPanel() {
         repaint()
     }
 
+    private val projectPane: Rectangle
+        get() = Rectangle(0, 0, (width - spacing.fieldGap) / 2, (height - spacing.fieldGap) / 2)
+
+    private fun commitPane(project: Rectangle): Rectangle {
+        val top = project.height + spacing.fieldGap
+        return Rectangle(0, top, project.width, height - top)
+    }
+
+    override fun getToolTipText(event: MouseEvent): String? {
+        val value = settings ?: return toolTipText
+        val project = projectPane
+        return when {
+            project.contains(event.point) && !value.hideProjectRootPath -> PROJECT_PATH
+            commitPane(project).contains(event.point) -> SAMPLE_PATH
+            else -> toolTipText
+        }
+    }
+
     override fun paintComponent(graphics: Graphics) {
         super.paintComponent(graphics)
         val value = settings ?: return
         val gap = spacing.fieldGap
-        val halfWidth = (width - gap) / 2
-        val halfHeight = (height - gap) / 2
-        val project = Rectangle(0, 0, halfWidth, halfHeight)
-        val editor = Rectangle(halfWidth + gap, 0, width - halfWidth - gap, halfHeight)
-        val commit = Rectangle(0, halfHeight + gap, halfWidth, height - halfHeight - gap)
-        val git = Rectangle(halfWidth + gap, halfHeight + gap, width - halfWidth - gap, height - halfHeight - gap)
-        val projectPath = if (value.hideProjectRootPath) "project" else "project ~/workspace/project"
-        val commitPath = pathSample(value, graphics, commit.width - gap * 2)
-        drawPane(graphics, project, "Project View", widthSummary(value.project), projectPath)
+        val project = projectPane
+        val commit = commitPane(project)
+        val right = project.width + gap
+        val editor = Rectangle(right, 0, width - right, project.height)
+        val git = Rectangle(right, commit.y, width - right, commit.height)
+        val metrics = graphics.fontMetrics
+        val commitWidth = commit.width - gap * 2
+        val projectWidth = commitWidth - gap // Leave space for the Project View scrollbar.
+        val projectPath =
+            if (value.hideProjectRootPath) {
+                "project"
+            } else {
+                metrics.fit(projectWidth, "project $PROJECT_PATH", "project ~/…/project", "~/…/project")
+            }
+        val commitPath = metrics.pathSample(value, commitWidth)
+        drawPane(graphics, project, "Project View", metrics.widthSummary(value.project, projectWidth), projectPath)
         drawPane(graphics, editor, "Editor", "Main.kt")
-        drawPane(graphics, commit, "Commit Panel", widthSummary(value.commit), commitPath)
-        drawPane(graphics, git, "Git Panel", widthSummary(value.git))
+        drawPane(graphics, commit, "Commit Panel", metrics.widthSummary(value.commit, commitWidth), commitPath)
+        drawPane(graphics, git, "Git Panel", metrics.widthSummary(value.git, git.width - gap * 2))
         drawScrollbars(graphics, project, vertical = true, horizontal = !value.hideProjectHorizontal)
         drawScrollbars(graphics, editor, vertical = !value.hideEditorVertical, horizontal = !value.hideEditorHorizontal)
     }
@@ -358,43 +391,58 @@ private class WorkspaceSample : JPanel() {
         if (horizontal) graphics.fillRect(bounds.x + gap, bounds.y + bounds.height - gap, bounds.width / 2, gap / 2)
     }
 
-    private fun widthSummary(value: WorkspaceWidth): String =
+    private fun FontMetrics.fit(
+        available: Int,
+        text: String,
+        vararg alternatives: String,
+    ): String {
+        if (stringWidth(text) <= available) return text
+        alternatives.firstOrNull { stringWidth(it) <= available }?.let { return it }
+        val shortest = alternatives.lastOrNull() ?: text
+        return BasicGraphicsUtils.getClippedString(this@WorkspaceSample, this, shortest, available.coerceAtLeast(0))
+    }
+
+    private fun FontMetrics.widthSummary(
+        value: WorkspaceWidth,
+        available: Int,
+    ): String =
         when (value.mode) {
             PanelWidthMode.DEFAULT.name -> "Default"
-            PanelWidthMode.AUTO_FIT.name -> "Auto-fit · ${value.minimum}–${value.maximum}px"
-            PanelWidthMode.FIXED.name -> "Fixed · ${value.fixed}px"
-            else -> "Unavailable: ${value.mode ?: UNSET_MODE}"
+            PanelWidthMode.AUTO_FIT.name -> {
+                val limits = "${value.minimum}–${value.maximum}px"
+                fit(available, "Auto-fit · $limits", "Auto · $limits", limits)
+            }
+
+            PanelWidthMode.FIXED.name -> fit(available, "Fixed · ${value.fixed}px", "${value.fixed}px")
+            else -> fit(available, "Unavailable: ${value.mode ?: UNSET_MODE}")
         }
 
-    private fun pathSample(
+    private fun FontMetrics.pathSample(
         settings: WorkspaceSettings,
-        graphics: Graphics,
         available: Int,
     ): String {
-        if (settings.commit.mode != PanelWidthMode.AUTO_FIT.name && settings.commit.mode != PanelWidthMode.FIXED.name) {
-            return SAMPLE_PATH
-        }
-        val paths = settings.paths
-        return when (paths.mode) {
-            CommitPathDisplayMode.TOOLTIP.name -> {
-                "Main.kt · path on hover"
-            }
+        val widthMode = settings.commit.mode
+        val customWidth = widthMode == PanelWidthMode.AUTO_FIT.name || widthMode == PanelWidthMode.FIXED.name
+        val path =
+            with(settings.paths) {
+                when {
+                    !customWidth -> SAMPLE_PATH
+                    mode == CommitPathDisplayMode.TOOLTIP.name ->
+                        return fit(available, "Main.kt · path on hover", "Main.kt · hover", "Main.kt")
+                    mode == CommitPathDisplayMode.INLINE.name -> {
+                        val fullWidth = stringWidth(SAMPLE_PATH)
+                        CommitPathShortener.shorten(
+                            CommitPathShorteningRequest(SAMPLE_PATH, fullWidth, available, minimum, maximum),
+                        )
+                    }
 
-            CommitPathDisplayMode.INLINE.name -> {
-                CommitPathShortener.shorten(
-                    CommitPathShorteningRequest(
-                        SAMPLE_PATH,
-                        graphics.fontMetrics.stringWidth(SAMPLE_PATH),
-                        available,
-                        paths.minimum,
-                        paths.maximum,
-                    ),
-                )
+                    else -> return fit(available, "Unavailable: ${mode ?: UNSET_MODE}")
+                }
             }
-
-            else -> {
-                "Unavailable: ${paths.mode ?: UNSET_MODE}"
-            }
+        return when {
+            path == SAMPLE_PATH -> fit(available, path, "project/…/Main.kt", "…/Main.kt")
+            path.endsWith("/kotlin/Main.kt") -> fit(available, path, ".../kotlin/Main.kt", ".../Main.kt")
+            else -> fit(available, path)
         }
     }
 
@@ -403,6 +451,7 @@ private class WorkspaceSample : JPanel() {
         const val SAMPLE_WIDTH = 480
         const val SAMPLE_HEIGHT = 200
         const val MINIMUM_SAMPLE_WIDTH = 300
+        const val PROJECT_PATH = "~/workspace/project"
         const val SAMPLE_PATH = "project/src/main/kotlin/Main.kt"
     }
 }

@@ -32,6 +32,8 @@ import org.junit.Before
 import org.junit.Test
 import java.awt.Component
 import java.awt.Container
+import java.awt.Font
+import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import javax.swing.AbstractButton
 import javax.swing.JCheckBox
@@ -124,19 +126,22 @@ class StudioWorkspaceSectionTest {
 
             section.content.preview(PreviewMode.DRAFT)
             assertFalse(acceptedPixels.contentEquals(pixels(component)))
-            spinners.zip(originalModels).forEach { (spinner, model) -> assertSame(model, spinner.model) }
+            for (index in spinners.indices) assertSame(originalModels[index], spinners[index].model)
             section.content.preview(PreviewMode.CURRENT)
             assertTrue(acceptedPixels.contentEquals(pixels(component)))
             assertTrue(staged.isEmpty())
             assertEquals(0, unlocks)
 
             button(component, "Hide vertical scrollbar").doClick()
-            val change = staged.single().single()
-            assertEquals("hideEditorVScrollbar", change.before.key.name)
-            assertEquals(fields.records.single { it.key == change.before.key }, change.before)
+            val firstEdit =
+                staged.single().single().run {
+                    assertEquals("hideEditorVScrollbar", before.key.name)
+                    assertEquals(fields.records.single { it.key == before.key }, before)
+                    after
+                }
             button(component, "Hide vertical scrollbar").doClick()
             assertEquals(working, StudioWorkspaceEditing.settings(latest))
-            assertEquals(change.after, staged.last().single().before)
+            assertEquals(firstEdit, staged.last().single().before)
             section.render(fields, WorkspacePanelView(working, working, isEditable = true, isLicensed = false), current)
             button(component, "Unlock").doClick()
             assertEquals(1, unlocks)
@@ -233,6 +238,151 @@ class StudioWorkspaceSectionTest {
         }
     }
 
+    @Test
+    fun `sample preserves both path ends and restores complete names after resizing`() {
+        SwingUtilities.invokeAndWait {
+            val controls = StudioWorkspaceControls { error("Painting must not dispatch") }
+            val initial = view()
+            val defaults = initial.settings.commit.copy(mode = PanelWidthMode.DEFAULT.name)
+            val settings = initial.settings.copy(commit = defaults)
+            controls.render(initial.copy(settings = settings, preview = settings))
+            val sample = workspaceSample(controls)
+            controls.showPreview(settings.copy(hideProjectRootPath = true))
+            assertSampleRows(sample, 358, "project", "project/…/Main.kt")
+            controls.showPreview(settings)
+            val wide = pixels(sample)
+            assertSampleRows(sample, 358, "project ~/…/project", "project/…/Main.kt")
+            assertSampleRows(sample, 635, "project ~/workspace/project", sample.assertFullCommitPath())
+            assertTrue(wide.contentEquals(pixels(sample)))
+        }
+    }
+
+    @Test
+    fun `fitting the sample respects inline levels and tooltip mode`() {
+        SwingUtilities.invokeAndWait {
+            val controls = StudioWorkspaceControls { error("The sample must not stage edits") }
+            val initial = view()
+            controls.render(initial)
+            val sample = workspaceSample(controls)
+            assertSampleRows(sample, 635, "project ~/workspace/project", ".../kotlin/Main.kt")
+            assertSampleRows(sample, 358, "project ~/…/project", "...")
+            controls.showPreview(initial.settings.copy(paths = WorkspacePaths("INLINE", 1, 1)))
+            assertSampleRows(sample, 358, "project ~/…/project", ".../kotlin/Main.kt")
+            controls.showPreview(initial.settings.copy(paths = WorkspacePaths("TOOLTIP", 3, 5)))
+            assertSampleRows(sample, 635, "project ~/workspace/project", "Main.kt · path on hover")
+            assertEquals(3, spinner(controls, "Commit path minimum hidden levels").value)
+        }
+    }
+
+    @Test
+    fun `a narrow sample keeps the width range and offers full paths only in their own panes`() {
+        SwingUtilities.invokeAndWait {
+            val controls = StudioWorkspaceControls { error("Hover must not dispatch") }
+            val initial = view()
+            controls.render(initial)
+            val sample = workspaceSample(controls)
+
+            val tooltip = initial.settings.copy(paths = WorkspacePaths("TOOLTIP", 0, 0))
+            controls.showPreview(tooltip)
+            sample.setSize(300, sample.preferredSize.height)
+            assertEquals("~/workspace/project", sample.hover(20, 30))
+            sample.assertFullCommitPath()
+            assertEquals(sample.toolTipText, sample.hover(220, 130))
+            assertEquals(sample.toolTipText, sample.hover(20, 100))
+            controls.showPreview(tooltip.copy(hideProjectRootPath = true))
+            assertEquals(sample.toolTipText, sample.hover(20, 30))
+            assertSampleRows(sample, 300, "project", "Main.kt · hover", "Auto · 300–500px")
+        }
+    }
+
+    @Test
+    fun `unavailable modes survive a narrow preview and show their original names after widening`() {
+        SwingUtilities.invokeAndWait {
+            val controls = StudioWorkspaceControls { error("A preview must not replace unavailable modes") }
+            val initial = view()
+            val settings =
+                initial.settings.copy(
+                    project = initial.settings.project.copy(mode = "MATCH_EDITOR_WIDTH"),
+                    paths = WorkspacePaths("PACKAGE_FROM_ROOT", 2, 4),
+                )
+            controls.render(initial.copy(settings = settings, preview = settings))
+            val sample = workspaceSample(controls)
+            val narrow = pixels(sample, 358)
+            val unavailableWidth = "Unavailable: MATCH_EDITOR_WIDTH"
+            val unavailablePath = "Unavailable: PACKAGE_FROM_ROOT"
+            assertSampleRows(sample, 635, "project ~/workspace/project", unavailablePath, unavailableWidth)
+            assertTrue(narrow.contentEquals(pixels(sample, 358)))
+            val modes =
+                descendants(controls)
+                    .filterIsInstance<JComboBox<*>>()
+                    .associateBy { it.accessibleContext.accessibleName }
+            assertEquals(unavailableWidth, modes.getValue("Project View width mode").selectedItem)
+            assertEquals(unavailablePath, modes.getValue("Commit path display").selectedItem)
+        }
+    }
+
+    private fun JComponent.assertFullCommitPath(): String {
+        val path = checkNotNull(hover(20, 130))
+        assertEquals(listOf("project", "src", "main", "kotlin", "Main.kt"), path.split('/'))
+        return path
+    }
+
+    private fun JComponent.hover(
+        x: Int,
+        y: Int,
+    ): String? = getToolTipText(MouseEvent(this, MouseEvent.MOUSE_MOVED, 1, 0, x, y, 0, false))
+
+    private fun workspaceSample(controls: StudioWorkspaceControls): JComponent =
+        descendants(controls)
+            .filterIsInstance<JComponent>()
+            .single { it.toolTipText == "Workspace layout sample" }
+            .apply { font = Font(Font.MONOSPACED, Font.PLAIN, 12) }
+
+    private fun assertSampleRows(
+        sample: JComponent,
+        width: Int,
+        project: String,
+        commit: String,
+        projectWidth: String? = null,
+    ) {
+        sample.setSize(width, sample.preferredSize.height)
+        val image = BufferedImage(sample.width, sample.height, BufferedImage.TYPE_INT_ARGB)
+        val graphics = image.createGraphics()
+        try {
+            sample.paint(graphics)
+            graphics.font = sample.font
+            val metrics = graphics.fontMetrics
+            val gap = StudioUiTokens.spacing().fieldGap
+            val paneWidth = (width - gap) / 2
+            val paneHeight = (sample.height - gap) / 2
+
+            fun checkText(
+                offset: Int,
+                expected: String,
+                line: Int = 3,
+            ) {
+                val baseline = offset + gap + metrics.height * line
+                val top = baseline - metrics.ascent
+                val span = paneWidth - gap * 2
+                val available = if (offset == 0) span - gap else span
+                assertTrue(metrics.stringWidth(expected) <= available, "Expected label must fit the pane: $expected")
+                val actual = image.getRGB(gap, top, span, metrics.height, null, 0, span)
+                graphics.color = sample.background
+                graphics.fillRect(gap, top, span, metrics.height)
+                graphics.color = sample.foreground
+                graphics.drawString(expected, gap, baseline)
+                val reference = image.getRGB(gap, top, span, metrics.height, null, 0, span)
+                assertTrue(actual.contentEquals(reference), "Expected '$expected' inside the sample at $width px")
+            }
+
+            projectWidth?.let { checkText(0, it, line = 2) }
+            checkText(0, project)
+            checkText(paneHeight + gap, commit)
+        } finally {
+            graphics.dispose()
+        }
+    }
+
     private fun view(): WorkspacePanelView {
         val settings =
             WorkspaceSettings(
@@ -259,8 +409,11 @@ class StudioWorkspaceSectionTest {
         title: String,
     ): AbstractButton = descendants(container).filterIsInstance<AbstractButton>().single { it.text == title }
 
-    private fun pixels(component: JComponent): IntArray {
-        component.setSize(720, component.preferredSize.height)
+    private fun pixels(
+        component: JComponent,
+        width: Int = 720,
+    ): IntArray {
+        component.setSize(width, component.preferredSize.height)
         layout(component)
         val image = BufferedImage(component.width, component.height, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
