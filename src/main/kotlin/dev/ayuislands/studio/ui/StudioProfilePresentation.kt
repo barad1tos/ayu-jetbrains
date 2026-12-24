@@ -3,6 +3,7 @@ package dev.ayuislands.studio.ui
 import dev.ayuislands.studio.model.CatalogIntent
 import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftIntent
+import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.ProfileId
@@ -39,25 +40,23 @@ internal class StudioProfilePresentation(
         isEditable: Boolean,
         isBusy: Boolean,
     ): StudioProfileView {
-        val currentName = document.catalog.singleOrNull { it.id == activeProfile }?.name ?: "Current appearance"
         val intents = work.catalog.groupBy(CatalogIntent::profileId)
         val profiles =
             availableProfiles(document, work).map { definition ->
                 ProfileRowData(definition, intents[definition.id].orEmpty())
             }
+        val active = profiles.singleOrNull { it.definition.id == activeProfile }
+        val currentName = active?.definition?.name ?: "Current appearance"
         val names = profiles.groupingBy { it.displayName }.eachCount()
-        val detached =
-            work.drafts.filter { draft ->
-                val restoredEdits = draft.id in restoredDrafts && draft.tracking.intent != DraftIntent.FULL_PROFILE
-                draft.id != currentDraft && (draft.source == null || restoredEdits)
-            }
-        val detachedNames = detached.groupingBy { it.sourceName }.eachCount()
+        val detached = work.drafts.filter { it.isDetached() }
+        val pendingNames = profiles.associate { it.definition.id to it.pendingName }
+        val detachedNames = detached.groupingBy { with(it) { pendingNames[source?.id] ?: sourceName } }.eachCount()
         val rows =
             buildList {
                 add(
                     StudioProfileRow(
                         StudioProfileChoice.Draft(currentDraft),
-                        StudioProfileLabel(currentName),
+                        StudioProfileLabel(currentName, active?.pendingName, active?.let { "Working copy" }),
                         StudioProfileKind.DETACHED,
                         StudioList(emptyList()),
                         isCurrent = true,
@@ -68,12 +67,11 @@ internal class StudioProfilePresentation(
                     it.row(names.getValue(it.displayName) > 1, it.definition.id == activeProfile, isEditable)
                 }
                 detached.mapTo(this) { draft ->
-                    val name = draft.sourceName ?: "Draft without a saved profile"
-                    val duplicateName = detachedNames.getValue(draft.sourceName) > 1
-                    val qualifier = if (duplicateName) draft.id.value.take(SHORT_ID_LENGTH) else null
+                    val pendingName = pendingNames[draft.source?.id]
+                    val duplicateName = detachedNames.getValue(pendingName ?: draft.sourceName) > 1
                     StudioProfileRow(
                         StudioProfileChoice.Draft(draft.id),
-                        StudioProfileLabel(name, qualifier = qualifier),
+                        draft.detachedLabel(pendingName, duplicateName),
                         StudioProfileKind.DETACHED,
                         StudioList(emptyList()),
                         isCurrent = false,
@@ -81,13 +79,12 @@ internal class StudioProfilePresentation(
                     )
                 }
             }
-        val selected = work.drafts.single { it.id == work.selected }
-        val source = selected.source?.id
+        val (id, source) = work.drafts.single { it.id == work.selected }
         val choice =
-            if (selected.id == currentDraft || source == null || detached.any { it.id == selected.id }) {
-                StudioProfileChoice.Draft(selected.id)
+            if (id == currentDraft || source == null || detached.any { it.id == id }) {
+                StudioProfileChoice.Draft(id)
             } else {
-                StudioProfileChoice.Profile(source)
+                StudioProfileChoice.Profile(source.id)
             }
         return StudioProfileView(
             StudioList(rows),
@@ -98,13 +95,28 @@ internal class StudioProfilePresentation(
             StudioApplyCandidate.hasPending(work),
         )
     }
+
+    private fun DraftRecord.isDetached(): Boolean {
+        val restoredEdits = id in restoredDrafts && tracking.intent != DraftIntent.FULL_PROFILE
+        return id != currentDraft && (source == null || restoredEdits)
+    }
+
+    private fun DraftRecord.detachedLabel(
+        pendingName: String?,
+        duplicate: Boolean,
+    ): StudioProfileLabel =
+        StudioProfileLabel(
+            sourceName ?: "Draft without a saved profile",
+            pendingName,
+            qualifier = if (duplicate) id.value.take(SHORT_ID_LENGTH) else null,
+        )
 }
 
 private class ProfileRowData(
     val definition: ProfileDefinition,
     private val intents: List<CatalogIntent>,
 ) {
-    private val pendingName = intents.filterIsInstance<CatalogIntent.Rename>().singleOrNull()?.name
+    val pendingName = intents.filterIsInstance<CatalogIntent.Rename>().singleOrNull()?.name
     val displayName = pendingName ?: definition.name
 
     fun row(

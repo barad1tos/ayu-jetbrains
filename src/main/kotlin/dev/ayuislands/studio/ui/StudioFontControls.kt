@@ -70,6 +70,7 @@ internal class StudioFontControls(
         val customFamily = fields("Font" to family)
         add(
             panel {
+                row { cell(sample).resizableColumn().align(Align.FILL) }
                 row {
                     cell(enabledToggle).enabledIf(editable)
                     link("Reset defaults") { emit(StudioFontEdit.Reset) }.enabledIf(editable)
@@ -81,7 +82,6 @@ internal class StudioFontControls(
                 row { cell(unavailableLabel) }.visibleIf(unavailable)
                 row { cell(customFamily).resizableColumn().align(Align.FILL) }.visibleIf(custom).enabledIf(editable)
                 row { cell(summary) }.visibleIf(available)
-                row { cell(sample).resizableColumn().align(Align.FILL) }
                 row { cell(resources).resizableColumn().align(Align.FILL) }
                 row { cell(manual).resizableColumn().align(Align.FILL) }
                 val customize =
@@ -289,9 +289,11 @@ private class FontManualInstallControls(
 private fun fields(vararg entries: Pair<String, JComponent>): JPanel =
     JPanel(StudioResponsiveLayout()).apply {
         isOpaque = false
-        for ((label, control) in entries) {
-            add(JBLabel(label).apply { labelFor = control })
-            add(control)
+        for (field in entries) {
+            with(field) {
+                add(JBLabel(first).apply { labelFor = second })
+                add(second)
+            }
         }
     }
 

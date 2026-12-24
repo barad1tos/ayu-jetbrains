@@ -50,6 +50,7 @@ internal class StudioAccentSection(
             accessibleContext.accessibleName = "Global accent sample"
         }
     private val previewColor = JLabel()
+    private val sampleColumn = studioPreviewColumn(sampleView)
     private val systemNotice = JLabel("Following system accent").apply { isVisible = false }
     private val followSystem =
         JBCheckBox("Follow system accent color").apply {
@@ -70,7 +71,7 @@ internal class StudioAccentSection(
         )
     private var rendered: StudioAccentView? = null
     private var mode = PreviewMode.CURRENT
-    val content = StudioSectionContent(StudioSettingsSection.ACCENT, component(), ::preview)
+    val content = StudioSectionContent(StudioSettingsSection.ACCENT, component(), ::preview, sampleColumn)
 
     private fun chooseProfileAccent(current: AccentHex): AccentHex? =
         chooseStudioAccent(content.component, "Choose Accent Color", current)
@@ -121,7 +122,7 @@ internal class StudioAccentSection(
                 StudioPreviewInspector(
                     JPanel(BorderLayout(0, spacing.fieldGap)).apply {
                         add(previewColor, BorderLayout.NORTH)
-                        add(sampleView, BorderLayout.CENTER)
+                        add(sampleColumn, BorderLayout.CENTER)
                         add(systemNotice, BorderLayout.SOUTH)
                     },
                     paletteControls(),

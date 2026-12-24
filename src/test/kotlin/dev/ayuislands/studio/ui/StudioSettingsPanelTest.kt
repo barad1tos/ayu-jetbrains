@@ -34,6 +34,7 @@ import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.Dimension
 import java.awt.Point
 import java.awt.event.ActionEvent
 import java.awt.event.InputEvent
@@ -87,6 +88,85 @@ class StudioSettingsPanelTest {
 
             fixture.panel.render(current.copy(profiles = current.profiles.copy(preview = PreviewMode.DRAFT)))
             assertTrue(labels(fixture.panel).any { it.text == "Global accent sample · #5CCFE6" })
+            assertTrue(fixture.events.previews.isEmpty())
+
+            val panel = fixture.panel
+            val sample = descendants(panel).single { it.accessibleContext?.accessibleName == "Global accent sample" }
+            val comparison = descendants(panel).single { it.accessibleContext?.accessibleName == "Compare preview" }
+            for (width in listOf(679, 519, 402, 679)) {
+                panel.setSize(width, 875)
+                repeat(4) { layoutTree(panel) }
+                val row = SwingUtilities.convertRectangle(comparison.parent, comparison.bounds, panel)
+                val image = SwingUtilities.convertRectangle(sample.parent, sample.bounds, panel)
+                assertEquals(image.x, row.x)
+                assertEquals(image.width, row.width)
+                assertTrue(row.height > 0)
+                assertEquals(JBUI.scale(10), image.y - row.y - row.height)
+            }
+        }
+
+    @Test
+    fun `one comparison follows the selected sample and keeps the browsed profile while showing Current`() =
+        onEdt {
+            val fixture = fixture()
+            val panel = fixture.panel
+            val original = view()
+            val profiles = original.profiles
+            val browsing = profiles.copy(selected = profiles.rows.last().choice, hasPendingChanges = true)
+            panel.render(original.copy(profiles = browsing))
+            val pages = tabs(panel)
+            val buttons = descendants(panel).filterIsInstance<JToggleButton>()
+            val current = buttons.single { it.text == "Current" }
+            val draft = buttons.single { it.text == "Draft" }
+            val picker = descendants(panel).filterIsInstance<JComboBox<*>>().single()
+            val before = previewPixels(current)
+
+            for (section in StudioSettingsSection.entries) {
+                pages.selectedIndex = section.ordinal
+                assertTrue(SwingUtilities.isDescendingFrom(current, pages.selectedComponent), section.title)
+                assertTrue(SwingUtilities.isDescendingFrom(draft, pages.selectedComponent), section.title)
+                for (mode in listOf(PreviewMode.CURRENT, PreviewMode.DRAFT, PreviewMode.CURRENT)) {
+                    panel.render(original.copy(section = section, profiles = browsing.copy(preview = mode)))
+                    val expected = if (mode == PreviewMode.CURRENT) "Current appearance" else "Ambient · Draft"
+                    assertTrue(descendants(panel).any { it.accessibleContext?.accessibleName == expected }, expected)
+                    assertEquals("Ambient", requireNotNull(picker.selectedItem).toString())
+                    assertEquals(mode == PreviewMode.CURRENT, current.isSelected)
+                    assertEquals(mode == PreviewMode.DRAFT, draft.isSelected)
+                    assertEquals(mode == PreviewMode.CURRENT, before.contentEquals(previewPixels(current)))
+                    assertEquals(1, labels(panel).count { it.text == "Pending changes" })
+                    val shared = labels(panel).any { it.text == "Shared across profiles" && it.isVisible }
+                    assertEquals(section.isShared, shared)
+                }
+            }
+            assertTrue(fixture.events.selections.isEmpty())
+            assertTrue(fixture.events.previews.isEmpty())
+        }
+
+    @Test
+    fun `a compact comparison paints hover and selection without shifting the profile or editing the draft`() =
+        onEdt {
+            val fixture = fixture()
+            val panel = fixture.panel
+            val original = view()
+            panel.render(original)
+            val picker = descendants(panel).filterIsInstance<JComboBox<*>>().single()
+            val comparison = descendants(panel).filterIsInstance<StudioPreviewComparison>().single()
+            val draft = descendants(comparison).filterIsInstance<JToggleButton>().single { it.text == "Draft" }
+            val originalSize = picker.preferredSize
+            val size = Dimension(JBUI.scale(258), comparison.preferredSize.height)
+            val initial = previewPixels(comparison, size)
+            draft.model.isRollover = true
+            val hovering = previewPixels(comparison, size)
+            assertFalse(initial.contentEquals(hovering))
+            draft.model.isRollover = false
+            assertTrue(initial.contentEquals(previewPixels(comparison, size)))
+
+            val profiles = original.profiles
+            val browsing = profiles.copy(selected = profiles.rows.last().choice, preview = PreviewMode.DRAFT)
+            panel.render(original.copy(profiles = browsing))
+            assertEquals(originalSize, picker.preferredSize)
+            assertFalse(initial.contentEquals(previewPixels(comparison, size)))
+            assertTrue(fixture.events.selections.isEmpty())
             assertTrue(fixture.events.previews.isEmpty())
         }
 
@@ -538,11 +618,11 @@ class StudioSettingsPanelTest {
                         add(disclosure, BorderLayout.CENTER)
                         add(detail, BorderLayout.SOUTH)
                     }
-                StudioSectionContent(section, body) { mode ->
+                StudioSectionContent(section, body, preview = { mode ->
                     beforePreview(section, mode)
                     rendered.getOrPut(section) { mutableListOf() }.add(mode)
                     updatePreview(sample, mode)
-                }
+                })
             }
         val panel =
             StudioSettingsPanel(
@@ -652,9 +732,12 @@ class StudioSettingsPanelTest {
         action.actionPerformed(ActionEvent(tabs, ActionEvent.ACTION_PERFORMED, ""))
     }
 
-    private fun previewPixels(component: JComponent): IntArray {
-        val size = component.preferredSize
+    private fun previewPixels(
+        component: JComponent,
+        size: Dimension = component.preferredSize,
+    ): IntArray {
         component.size = size
+        layoutTree(component)
         val image = BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
         try {

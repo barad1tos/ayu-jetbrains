@@ -8,8 +8,10 @@ import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.dsl.builder.Align
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.panel
+import com.intellij.util.ui.WrapLayout
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.ExternalAccentSource
+import dev.ayuislands.accent.statusbar.AccentDotIcon
 import dev.ayuislands.indent.IndentPreset
 import dev.ayuislands.settings.PremiumFeatureGate
 import dev.ayuislands.settings.applyPremiumLock
@@ -29,6 +31,7 @@ import dev.ayuislands.studio.model.StudioPluginsToggle.INDENT_RAINBOW_INTEGRATIO
 import dev.ayuislands.studio.model.StudioPluginsToggle.OVERRIDE_NATIVE_ACCENT
 import dev.ayuislands.studio.session.StudioPluginsSettings
 import java.awt.BorderLayout
+import java.awt.FlowLayout
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
@@ -59,8 +62,8 @@ internal class StudioPluginsControls(
     private val alphaReadout = JLabel()
     private val chromeBadge = newFeatureBadgeLabel(pending = false)
     private val toggles =
-        TOGGLE_TITLES.mapValues { (target, title) ->
-            JBCheckBox(title).apply {
+        TOGGLE_TITLES.keys.associateWith { target ->
+            JBCheckBox(TOGGLE_TITLES.getValue(target)).apply {
                 isEnabled = false
                 addActionListener { if (isEnabled) emit(StudioPluginsEdit.Toggle(target, isSelected)) }
             }
@@ -69,6 +72,9 @@ internal class StudioPluginsControls(
     private val ignoreSample = StudioPluginSample(StudioPluginSampleKind.IGNORE)
     private val minimapSample = StudioPluginSample(StudioPluginSampleKind.MINIMAP)
     private val indentSample = StudioPluginSample(StudioPluginSampleKind.INDENT)
+    private val ignoreStatus = JLabel(".ignore")
+    private val minimapStatus = JLabel("CodeGlance")
+    private val indentStatus = JLabel("Indent Rainbow")
     private var renderedAccent: AccentHex? = null
     private var isRendering = false
     private var isEditable = false
@@ -93,6 +99,13 @@ internal class StudioPluginsControls(
         }
         add(
             panel {
+                val summary =
+                    JPanel(WrapLayout(FlowLayout.LEADING, StudioUiTokens.spacing().groupGap, 0)).apply {
+                        add(ignoreStatus)
+                        add(minimapStatus)
+                        add(indentStatus)
+                    }
+                row { cell(summary).align(Align.FILL).resizableColumn() }.visibleIf(ignoreSampleVisible)
                 buildExternalThemeGroup()
                 buildIntegrationGroup()
             },
@@ -155,9 +168,29 @@ internal class StudioPluginsControls(
         ignoreSampleVisible.set(view != null)
         minimapSampleVisible.set(view != null && codeGlanceVisible.get())
         indentSampleVisible.set(view != null && indentVisible.get())
+        if (view != null) {
+            ignoreStatus.showStatus(view.ignoreEnabled, available = true)
+            minimapStatus.showStatus(view.minimapEnabled, codeGlanceVisible.get() && !locked.get())
+            indentStatus.showStatus(view.indentEnabled, indentVisible.get() && !locked.get())
+        }
         ignoreSample.render(view)
         minimapSample.render(view)
         indentSample.render(view)
+    }
+
+    private fun JLabel.showStatus(
+        enabled: Boolean,
+        available: Boolean,
+    ) {
+        val state =
+            when {
+                !available -> "Unavailable"
+                enabled -> "On"
+                else -> "Off"
+            }
+        icon = if (available && enabled) ACTIVE_DOT else MUTED_DOT
+        toolTipText = "$text preview: $state"
+        accessibleContext.accessibleName = toolTipText
     }
 
     private fun renderToggles(
@@ -165,7 +198,8 @@ internal class StudioPluginsControls(
         gate: PremiumFeatureGate,
         editable: Boolean,
     ) {
-        for ((target, control) in toggles) {
+        for (target in toggles.keys) {
+            val control = toggles.getValue(target)
             control.isSelected = settings.isEnabled(target)
             val available =
                 when (target) {
@@ -276,6 +310,8 @@ internal class StudioPluginsControls(
         const val MAX_ALPHA = 153
         const val ALPHA_STEP = 26
         const val ALLOWED_FEATURES = "allowed-plugin-features"
+        val ACTIVE_DOT = AccentDotIcon("#95E6CB", 7)
+        val MUTED_DOT = AccentDotIcon("#8A9199", 7)
 
         val TOGGLE_TITLES =
             mapOf(

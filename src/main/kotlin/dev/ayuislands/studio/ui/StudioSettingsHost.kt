@@ -176,7 +176,9 @@ internal class StudioSettingsHost(
                                 val stillOffered =
                                     StudioDraftRecovery
                                         .offers(document, coordinator.liveSettings.attachedIds())
-                                        .any { it.id == request.source && it.generation == request.generation }
+                                        .any { (id, generation) ->
+                                            id == request.source && generation == request.generation
+                                        }
                                 val message =
                                     if (stillOffered) {
                                         "Could not discard the saved draft. Try again."
@@ -328,6 +330,7 @@ internal class StudioSettingsHost(
                 )
             },
             accent.content.preview,
+            accent.content.comparisonHost,
         )
 
     val panel =
@@ -412,12 +415,13 @@ internal class StudioSettingsHost(
                         },
                     ) { reviewed -> submitDraft(reviewed, operation) }
                 when (result) {
-                    is Submission.Admitted -> result.also { settle(operation, it.result, onSettlement) }
-                    is Submission.Retained -> result.also { settle(it.operation, it.execution, onSettlement) }
-                    is Submission.StoreUnavailable -> result.also { authority = AuthorityStatus.READ_ONLY }
-                    is Submission.Recovery -> result.also { authority = AuthorityStatus.RECOVERY }
-                    else -> result
+                    is Submission.Admitted -> settle(operation, result.result, onSettlement)
+                    is Submission.Retained -> settle(result.operation, result.execution, onSettlement)
+                    is Submission.StoreUnavailable -> authority = AuthorityStatus.READ_ONLY
+                    is Submission.Recovery -> authority = AuthorityStatus.RECOVERY
+                    else -> Unit
                 }
+                result
             }
         }
 
@@ -540,8 +544,8 @@ internal class StudioSettingsHost(
         if (accepted.header == document.header) return
         document = accepted
         accepted.sessions
-            .singleOrNull {
-                it.id == session.id && it.generation > session.generation
+            .singleOrNull { (id, generation) ->
+                id == session.id && generation > session.generation
             }?.let {
                 session = it
                 currentDraft = it.work.selected
@@ -561,10 +565,10 @@ internal class StudioSettingsHost(
     }
 
     private fun stageDraft(edit: (DraftRecord) -> DraftRecord) {
-        val work = session.work
-        val selected = work.drafts.single { it.id == work.selected }
-        val next = edit(selected)
-        if (next != selected) replaceDraft(next)
+        val (drafts, selected) = session.work
+        val draft = drafts.single { it.id == selected }
+        val next = edit(draft)
+        if (next != draft) replaceDraft(next)
     }
 
     private fun editTheme(edit: StudioThemeEdit) {
@@ -699,7 +703,9 @@ internal class StudioSettingsHost(
             "accent-from-project-icon" in badges.opening,
         )
         val profilePresentation =
-            StudioProfilePresentation(document, work, currentDraft, restoredDrafts, accepted.source?.id)
+            with(accepted) {
+                StudioProfilePresentation(document, work, currentDraft, restoredDrafts, source?.id)
+            }
         val profiles = profilePresentation.view(preview, isEditable, isBusy)
         val destination =
             selected.source?.let { source ->

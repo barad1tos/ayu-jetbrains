@@ -13,6 +13,8 @@ import dev.ayuislands.settings.PreviewChromePainter
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.session.StudioPluginsSettings
+import dev.ayuislands.studio.session.allowsCodeGlance
+import dev.ayuislands.studio.session.allowsIndentRainbow
 import dev.ayuislands.syntax.IgnoreSyntaxColors
 import java.awt.BasicStroke
 import java.awt.Color
@@ -58,13 +60,16 @@ private fun ignoreSampleLines(attributes: Map<TextAttributesKey, TextAttributes>
             IgnoreSyntaxColors.IGNORE_COMMENT_KEY to "# Generated output",
             IgnoreSyntaxColors.IGNORE_VALUE_KEY to "build/",
             IgnoreSyntaxColors.IGNORE_NEGATION_KEY to "!gradlew",
-        ).mapNotNull { (name, text) ->
-            val style = attributes[TextAttributesKey.find(name)] ?: return@mapNotNull null
-            style.foregroundColor?.let { StudioPluginCodeLine(text, it, style.fontType) }
+        ).mapNotNull { line ->
+            with(line) {
+                val style = attributes[TextAttributesKey.find(first)] ?: return@mapNotNull null
+                style.foregroundColor?.let { StudioPluginCodeLine(second, it, style.fontType) }
+            }
         },
     )
 
 internal data class StudioPluginsPreviewView(
+    val ignoreEnabled: Boolean,
     val ignore: StudioList<StudioPluginCodeLine>?,
     val minimapEnabled: Boolean,
     val minimapAccent: Color?,
@@ -79,14 +84,15 @@ internal object StudioPluginsPreview {
         settings: StudioPluginsSettings,
         facts: StudioPluginsPreviewFacts,
     ): StudioPluginsPreviewView {
-        val indentEnabled = settings.isEnabled(StudioPluginsToggle.INDENT_RAINBOW_INTEGRATION)
-        val minimapEnabled = settings.isEnabled(StudioPluginsToggle.CODE_GLANCE_INTEGRATION)
+        val external = facts.variant == null
+        val indentEnabled = settings.allowsIndentRainbow(external)
+        val minimapEnabled = settings.allowsCodeGlance(external)
         val highlightErrors = settings.isEnabled(StudioPluginsToggle.INDENT_ERRORS)
         val indentPalette = if (indentEnabled) indentColors(settings, facts, highlightErrors) else emptyList()
-        val ignore =
-            if (settings.isEnabled(StudioPluginsToggle.IGNORE_SYNTAX_COLORS)) facts.ayuIgnore else facts.nativeIgnore
+        val ignoreEnabled = settings.isEnabled(StudioPluginsToggle.IGNORE_SYNTAX_COLORS)
         return StudioPluginsPreviewView(
-            ignore = ignore,
+            ignoreEnabled = ignoreEnabled,
+            ignore = if (ignoreEnabled) facts.ayuIgnore else facts.nativeIgnore,
             minimapEnabled = minimapEnabled,
             minimapAccent = facts.accent?.takeIf { minimapEnabled }?.toColor(),
             indentEnabled = indentEnabled,
@@ -173,11 +179,11 @@ internal class StudioPluginSample(
             message(canvas, "Color observations unavailable")
             return
         }
-        lines.take(MAX_CODE_LINES).forEachIndexed { index, line ->
-            canvas.color = line.color
-            canvas.font = JBUI.Fonts.smallFont().deriveFont(line.fontStyle)
+        lines.take(MAX_CODE_LINES).forEachIndexed { index, (text, color, fontStyle) ->
+            canvas.color = color
+            canvas.font = JBUI.Fonts.smallFont().deriveFont(fontStyle)
             val baseline = CONTENT_BASELINE + index * LINE_GAP
-            canvas.drawString(line.text, JBUI.scale(PADDING), JBUI.scale(baseline))
+            canvas.drawString(text, JBUI.scale(PADDING), JBUI.scale(baseline))
         }
     }
 

@@ -116,7 +116,8 @@ internal class StudioSyntaxControls(
         if (preset == SyntaxPreset.CUSTOM && locked.get()) PRO_TOOLTIP else null
 
     private fun bindGestures() {
-        for ((control, checkBox) in readability) {
+        for (control in readability.keys) {
+            val checkBox = readability.getValue(control)
             checkBox.addActionListener {
                 if (!isRendering && checkBox.isEnabled) {
                     onEdit(StudioSyntaxEdit.Readability(control.option, checkBox.isSelected))
@@ -137,6 +138,7 @@ internal class StudioSyntaxControls(
     }
 
     private fun Panel.buildContent() {
+        row { cell(sample).resizableColumn().align(Align.FILL) }
         row("Preset:") { cell(presets).resizableColumn().align(Align.FILL) }
         row("Readability:") {
             val spacing = StudioUiTokens.spacing()
@@ -148,7 +150,6 @@ internal class StudioSyntaxControls(
             ).resizableColumn().align(Align.FILL)
         }
         row { link("Unlock") { if (locked.get()) onAction(StudioSyntaxAction.Unlock) } }.visibleIf(locked)
-        row { cell(sample).resizableColumn().align(Align.FILL) }
         row { link("Per-key tuning in Color Scheme editor") { onAction(StudioSyntaxAction.OpenColorScheme) } }
         val languageGroup =
             collapsibleGroup("Language Customization") {
@@ -169,7 +170,8 @@ internal class StudioSyntaxControls(
     }
 
     private fun renderReadability(options: SyntaxReadabilityOptions) {
-        for ((control, checkBox) in readability) {
+        for (control in readability.keys) {
+            val checkBox = readability.getValue(control)
             checkBox.isSelected = control.selected(options)
             checkBox.isEnabled = editable.get() && !locked.get()
             checkBox.toolTipText = if (locked.get()) PRO_TOOLTIP else null
@@ -182,7 +184,8 @@ internal class StudioSyntaxControls(
     ) {
         val available = availability.availableFor(selectedLanguage)
         var hasCustomizations = false
-        for ((category, slider) in grid.sliders) {
+        for (category in grid.sliders.keys) {
+            val slider = grid.sliders.getValue(category)
             val key = cellKey(category)
             val value = requested.customOverrides[key]?.toIntOrNull() ?: SYNTAX_SLIDER_MIDPOINT
             slider.value = value.coerceIn(slider.minimum, slider.maximum)

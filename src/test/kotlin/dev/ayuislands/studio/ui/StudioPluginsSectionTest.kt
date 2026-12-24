@@ -41,6 +41,7 @@ import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -106,9 +107,12 @@ class StudioPluginsSectionTest {
             val swatch = swatches.first { !it.isSelected }
             swatch.doClick()
             assertEquals(setOf("externalThemeAccent", "externalThemeAccentSource"), draft.lastChanged.toSet())
-            val settings = StudioPluginsEditing.settings(draft.working)
-            assertEquals("MANUAL", settings.externalAccentSource)
-            assertTrue(swatch.accessibleContext.accessibleName.contains(checkNotNull(settings.externalAccent)))
+            val selectedAccent =
+                with(StudioPluginsEditing.settings(draft.working)) {
+                    assertEquals("MANUAL", externalAccentSource)
+                    checkNotNull(externalAccent)
+                }
+            assertTrue(swatch.accessibleContext.accessibleName.contains(selectedAccent))
 
             section.render(draft.working, installed, isEditable = true)
             assertEquals(ExternalAccentSource.MANUAL, source(root).selectedItem)
@@ -117,7 +121,7 @@ class StudioPluginsSectionTest {
             assertTrue(visibleWithin(source(root), root))
             source(root).selectedItem = ExternalAccentSource.AUTOMATIC
             assertEquals(listOf("externalThemeAccentSource"), draft.lastChanged)
-            assertEquals(settings.externalAccent, StudioPluginsEditing.settings(draft.working).externalAccent)
+            assertEquals(selectedAccent, StudioPluginsEditing.settings(draft.working).externalAccent)
         }
     }
 
@@ -233,12 +237,19 @@ class StudioPluginsSectionTest {
             section.render(draft, installed, isEditable = true, comparison = observations)
             val root = section.content.component
             val samples = descendants(root).filterIsInstance<StudioPluginSample>()
+
+            fun hasReadableStatus(name: String) =
+                descendants(root).any { it.isEnabled && it.accessibleContext?.accessibleName == name }
+
+            assertTrue(hasReadableStatus(".ignore preview: Off"))
+            assertTrue(hasReadableStatus("CodeGlance preview: On"))
             assertEquals(3, samples.size)
             assertTrue(samples.all { visibleWithin(it, root) })
             assertTrue(checkbox(root, ".ignore syntax colors").isSelected)
             val currentPixels = samples.map(::pixels)
 
             section.content.preview(PreviewMode.DRAFT)
+            assertTrue(hasReadableStatus(".ignore preview: On"))
             val draftAccent = Color(0xF28779).rgb
             val errorColor = Color(0xF27983).rgb
             assertPreviewColor(samples, ".ignore color sample", Color.GREEN.rgb)
@@ -248,11 +259,59 @@ class StudioPluginsSectionTest {
             assertTrue(checkbox(root, ".ignore syntax colors").isSelected)
 
             section.content.preview(PreviewMode.CURRENT)
-            for ((sample, baseline) in samples.zip(currentPixels)) assertTrue(baseline.contentEquals(pixels(sample)))
+            samples.forEachIndexed { index, sample -> assertTrue(currentPixels[index].contentEquals(pixels(sample))) }
             val missing = installed.copy(hasCodeGlance = false, hasIndentRainbow = false)
             section.render(draft, missing, isEditable = true, comparison = observations)
+            assertTrue(hasReadableStatus("CodeGlance preview: Unavailable"))
+            assertTrue(hasReadableStatus("Indent Rainbow preview: Unavailable"))
+            assertTrue(hasReadableStatus(".ignore preview: Off"))
             val visible = samples.filter { visibleWithin(it, root) }
             assertEquals(listOf(".ignore color sample"), visible.map { it.accessibleContext.accessibleName })
+        }
+    }
+
+    @Test
+    fun `external themes compare each permission without rewriting the integration switches`() {
+        fun preferences(
+            enabled: Boolean,
+            minimap: Boolean,
+            indent: Boolean,
+        ) = fields(
+            "cgpIntegrationEnabled" to RawValue.BooleanValue(true),
+            "irIntegrationEnabled" to RawValue.BooleanValue(true),
+            "externalThemeEnhancementsEnabled" to RawValue.BooleanValue(enabled),
+            "externalThemeCodeGlanceProEnabled" to RawValue.BooleanValue(minimap),
+            "externalThemeIndentRainbowEnabled" to RawValue.BooleanValue(indent),
+        )
+
+        val blocked = preferences(enabled = false, minimap = true, indent = true)
+        val external = previewFacts("#59C2FF").copy(variant = null)
+        val comparison = StudioPluginsComparison(blocked, external, external)
+        SwingUtilities.invokeAndWait {
+            val section = section(stage = { error("Preview must not stage edits") })
+            val root = section.content.component
+
+            fun verifyStatus(
+                minimap: String,
+                indent: String,
+            ) {
+                val labels = descendants(root).mapNotNull { it.accessibleContext?.accessibleName }
+                assertTrue("CodeGlance preview: $minimap" in labels)
+                assertTrue("Indent Rainbow preview: $indent" in labels)
+                assertTrue(checkbox(root, "CodeGlance Pro viewport").isSelected)
+                assertTrue(checkbox(root, "Indent Rainbow guides").isSelected)
+            }
+
+            val first = preferences(enabled = true, minimap = false, indent = true)
+            section.render(first, installed, isEditable = true, comparison = comparison)
+            verifyStatus("Off", "Off")
+            section.content.preview(PreviewMode.DRAFT)
+            verifyStatus("Off", "On")
+            val second = preferences(enabled = true, minimap = true, indent = false)
+            section.render(second, installed, isEditable = true, comparison = comparison)
+            verifyStatus("On", "Off")
+            section.content.preview(PreviewMode.CURRENT)
+            verifyStatus("Off", "Off")
         }
     }
 
@@ -266,10 +325,11 @@ class StudioPluginsSectionTest {
         val unspecifiedPreset = previewFields(ayuIgnore = false, alpha = 310, preset = RawValue.Null)
         val fallback = StudioPluginsPreview.prepare(StudioPluginsEditing.settings(unspecifiedPreset), available)
         assertEquals(46, fallback.indentColors.maxOf { it.alpha })
-        val unavailable =
-            StudioPluginsPreview.prepare(StudioPluginsEditing.settings(custom), available.copy(accent = null))
-        assertTrue(unavailable.indentColors.isEmpty())
-        assertEquals(null, unavailable.minimapAccent)
+        val unavailable = available.copy(accent = null)
+        with(StudioPluginsPreview.prepare(StudioPluginsEditing.settings(custom), unavailable)) {
+            assertTrue(indentColors.isEmpty())
+            assertNull(minimapAccent)
+        }
     }
 
     @Test
@@ -277,13 +337,16 @@ class StudioPluginsSectionTest {
         val available = previewFacts("#59C2FF")
         val normal = previewFields(ayuIgnore = false, alpha = 113)
         val highlighted = previewFields(ayuIgnore = false, alpha = 113, highlightIndentErrors = true)
-        val normalPreview = StudioPluginsPreview.prepare(StudioPluginsEditing.settings(normal), available)
-        val highlightedPreview = StudioPluginsPreview.prepare(StudioPluginsEditing.settings(highlighted), available)
-
-        assertEquals(Color(0x59, 0xC2, 0xFF, 113 / 6), highlightedPreview.indentColors.first())
-        assertEquals(normalPreview.indentColors, highlightedPreview.indentColors)
-        assertEquals(Color(0xF2, 0x79, 0x83, 113), highlightedPreview.indentErrorColor)
-        assertEquals(null, normalPreview.indentErrorColor)
+        val normalColors =
+            with(StudioPluginsPreview.prepare(StudioPluginsEditing.settings(normal), available)) {
+                assertNull(indentErrorColor)
+                indentColors
+            }
+        with(StudioPluginsPreview.prepare(StudioPluginsEditing.settings(highlighted), available)) {
+            assertEquals(Color(0x59, 0xC2, 0xFF, 113 / 6), indentColors.first())
+            assertEquals(normalColors, indentColors)
+            assertEquals(Color(0xF2, 0x79, 0x83, 113), indentErrorColor)
+        }
     }
 
     private fun previewFields(
@@ -335,7 +398,7 @@ class StudioPluginsSectionTest {
         val shell =
             StudioSettingsPanel(
                 StudioSettingsSection.entries.map { id ->
-                    if (id == StudioSettingsSection.PLUGINS) section.content else StudioSectionContent(id, JPanel()) {}
+                    if (id == StudioSettingsSection.PLUGINS) section.content else StudioSectionContent(id, JPanel(), {})
                 },
                 version = "3.0.0",
                 selectProfile = {},

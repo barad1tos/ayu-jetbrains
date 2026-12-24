@@ -64,6 +64,8 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
 
     fun testCreateProfileStagesTheExactDraftWithoutActivatingIt() = StudioAccentSettingsScenarios.createProfile()
 
+    fun testRenameFromWorkingCopyPreservesCurrentUntilApply() = StudioAccentSettingsScenarios.renameWorkingCopy()
+
     fun testRenameAndUpdateProfilePreserveItsIdentityAndOrder() = StudioAccentSettingsScenarios.editSavedProfile()
 
     fun testProfileNameDialogRetainsInvalidTextForCorrection() = StudioAccentSettingsScenarios.validateProfileName()
