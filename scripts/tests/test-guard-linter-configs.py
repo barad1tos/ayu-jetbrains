@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the coverage-config guard against real staged Git snapshots."""
+"""Exercise the linter configuration guard against real staged Git snapshots."""
 
 from __future__ import annotations
 
@@ -31,6 +31,17 @@ comment:
   require_changes: true
 """
 REMOVAL = CONFIG.replace('  - "licensing/**"\n', "")
+KOTLIN = """[*.{kt,kts}]
+ij_kotlin_code_style_defaults = KOTLIN_OFFICIAL
+ij_kotlin_continuation_indent_size = 4
+"""
+IMPORTS = """ij_kotlin_imports_layout = *,java.**,javax.**,kotlin.**,^
+ij_kotlin_name_count_to_use_star_import = 2147483647
+ij_kotlin_name_count_to_use_star_import_for_members = 2147483647
+ij_kotlin_packages_to_use_import_on_demand = unset
+"""
+EDITOR = f"root = true\n\n{KOTLIN}\n[*.yml]\nindent_size = 2\n"
+WITH_IMPORTS = EDITOR.replace(KOTLIN, KOTLIN + IMPORTS)
 
 
 class ConfigGuardTest(unittest.TestCase):
@@ -41,7 +52,7 @@ class ConfigGuardTest(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.stage("codecov.yml", CONFIG)
         self.stage("detekt.yml", "complexity: {}\n")
-        self.stage(".editorconfig", "root = true\n")
+        self.stage(".editorconfig", EDITOR)
         self.git("commit", "-qm", "Fixture")
 
     def git(self, *arguments: str) -> str:
@@ -144,8 +155,69 @@ class ConfigGuardTest(unittest.TestCase):
         self.stage("detekt.yml", "complexity: {active: false}\n")
         self.assert_blocked()
 
+    def test_identifies_blocked_detekt_changes(self) -> None:
+        self.stage("detekt.yml", "complexity: {active: false}\n")
+        result = self.guard()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("detekt.yml", result.stderr)
+
     def test_rejects_editorconfig_change(self) -> None:
-        self.stage(".editorconfig", "root = false\n")
+        self.stage(".editorconfig", EDITOR.replace("true", "false"))
+        self.assert_blocked()
+
+    def test_hook_allows_kotlin_imports(self) -> None:
+        self.stage(".editorconfig", WITH_IMPORTS)
+        result = self.run_hook()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("Passed", result.stdout)
+
+    def test_import_guard_uses_the_index(self) -> None:
+        altered = WITH_IMPORTS.replace("unset", "java.util.*")
+        path = self.root / ".editorconfig"
+        self.stage(".editorconfig", WITH_IMPORTS)
+        path.write_text(altered)
+        self.assert_allowed()
+        self.stage(".editorconfig", altered)
+        path.write_text(WITH_IMPORTS)
+        self.assert_blocked()
+
+    def test_rejects_altered_import_patches(self) -> None:
+        for content in (
+            WITH_IMPORTS.replace("root = true", "root = false"),
+            WITH_IMPORTS.replace("indent_size = 2", "indent_size = 3"),
+            WITH_IMPORTS.replace("*,java.**", "*,kotlinx.**,java.**"),
+            WITH_IMPORTS.replace("2147483647", "5", 1),
+            WITH_IMPORTS.replace("for_members = 2147483647", "for_members = 3"),
+            WITH_IMPORTS.replace("unset", "java.util.*"),
+            WITH_IMPORTS.replace("ij_kotlin_packages_to_use_import_on_demand = unset\n", ""),
+            WITH_IMPORTS.replace(IMPORTS, IMPORTS * 2),
+            WITH_IMPORTS + "ktlint_standard_no-wildcard-imports = disabled\n",
+            EDITOR + IMPORTS,
+            IMPORTS + EDITOR,
+        ):
+            with self.subTest(content=content):
+                self.stage(".editorconfig", content)
+                self.assert_blocked()
+
+    def test_rejects_line_ending_changes_outside_imports(self) -> None:
+        self.git("config", "--local", "core.autocrlf", "false")
+        self.stage(".editorconfig", WITH_IMPORTS.replace("root = true\n", "root = true\r\n"))
+        self.assert_blocked()
+
+    def test_rejects_adding_imports_twice(self) -> None:
+        self.stage(".editorconfig", WITH_IMPORTS)
+        self.git("commit", "-qm", "Configure imports")
+        self.stage(".editorconfig", WITH_IMPORTS.replace(IMPORTS, IMPORTS * 2))
+        self.assert_blocked()
+
+    def test_rejects_mode_change_with_imports(self) -> None:
+        self.stage(".editorconfig", WITH_IMPORTS)
+        self.git("update-index", "--chmod=+x", ".editorconfig")
+        self.assert_blocked()
+
+    def test_rejects_imports_with_coverage_changes(self) -> None:
+        self.stage(".editorconfig", WITH_IMPORTS)
+        self.stage("codecov.yml", REMOVAL)
         self.assert_blocked()
 
     def test_rejects_config_deletion(self) -> None:

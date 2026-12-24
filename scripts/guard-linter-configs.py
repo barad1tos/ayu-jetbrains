@@ -1,5 +1,5 @@
 #!/usr/bin/env -S uv run --script --project scripts
-"""Allow only staged Codecov ignore removals; keep other config changes blocked."""
+"""Protect lint settings while admitting stricter Kotlin imports or fewer Codecov ignores."""
 
 from __future__ import annotations
 
@@ -13,7 +13,18 @@ import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 CODECOV = "codecov.yml"
-PROTECTED = (CODECOV, "detekt.yml", ".editorconfig")
+EDITORCONFIG = ".editorconfig"
+PROTECTED = (CODECOV, "detekt.yml", EDITORCONFIG)
+KOTLIN_STYLE = """
+[*.{kt,kts}]
+ij_kotlin_code_style_defaults = KOTLIN_OFFICIAL
+ij_kotlin_continuation_indent_size = 4
+"""
+KOTLIN_IMPORTS = """ij_kotlin_imports_layout = *,java.**,javax.**,kotlin.**,^
+ij_kotlin_name_count_to_use_star_import = 2147483647
+ij_kotlin_name_count_to_use_star_import_for_members = 2147483647
+ij_kotlin_packages_to_use_import_on_demand = unset
+"""
 YAML_PREFIX = "tag:yaml.org,2002:"
 SCALAR_TAGS = {YAML_PREFIX + kind for kind in ("str", "bool", "int", "float", "null")}
 
@@ -96,24 +107,45 @@ def is_ignore_removal(before: str, after: str) -> bool:
     )
 
 
+def is_kotlin_import_addition(before: str, after: str) -> bool:
+    """Require a single insertion in the existing Kotlin section, with no overrides."""
+    if before.count(KOTLIN_STYLE) != 1:
+        return False
+    existing = before.lower()
+    if any(line.partition(" = ")[0] in existing for line in KOTLIN_IMPORTS.splitlines()):
+        return False
+    return after == before.replace(KOTLIN_STYLE, KOTLIN_STYLE + KOTLIN_IMPORTS, 1)
+
+
 def git(root: Path, *arguments: str) -> str:
+    # Text mode would hide line-ending changes outside the permitted insertion.
     return subprocess.run(
         ["git", *arguments],
         cwd=root,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=True,
         timeout=10,
-    ).stdout
+    ).stdout.decode("utf-8")
 
 
-def read_snapshots(root: Path) -> tuple[str, str]:
-    base = git(root, "ls-tree", "HEAD", "--", CODECOV).split()
-    staged = git(root, "ls-files", "--stage", "--", CODECOV).split()
+def read_snapshots(root: Path, path: str) -> tuple[str, str]:
+    base = git(root, "ls-tree", "HEAD", "--", path).split()
+    staged = git(root, "ls-files", "--stage", "--", path).split()
     if len(base) != 4 or len(staged) != 4 or base[0] != staged[0] or base[0] != "100644" or staged[2] != "0":
-        raise ValueError("Codecov must remain an existing regular file with unchanged mode and no conflicts")
-    return git(root, "show", f"HEAD:{CODECOV}"), git(root, "show", f":{CODECOV}")
+        raise ValueError(f"{path} must remain an existing regular file with unchanged mode and no conflicts")
+    return git(root, "show", f"HEAD:{path}"), git(root, "show", f":{path}")
+
+
+def validate_change(path: str, before: str, after: str) -> str:
+    if path == EDITORCONFIG:
+        if not is_kotlin_import_addition(before, after):
+            raise ValueError("Only adding the complete Kotlin import rules to .editorconfig is allowed")
+        return "Allowed staged Kotlin import rules with all other settings unchanged"
+    if path == CODECOV:
+        if not is_ignore_removal(before, after):
+            raise ValueError("Only remove Codecov ignore entries and preserve other settings and ignore order")
+        return "Allowed staged Codecov ignore removal with all other settings unchanged"
+    raise ValueError(f"Changes to {path} are blocked")
 
 
 def main() -> int:
@@ -122,14 +154,14 @@ def main() -> int:
         changed = git(root, "diff", "--cached", "--name-only", "--no-renames", "HEAD", "--", *PROTECTED).splitlines()
         if not changed:
             return 0
-        if changed != [CODECOV]:
-            raise ValueError("Changes to detekt.yml and .editorconfig remain blocked")
-        if not is_ignore_removal(*read_snapshots(root)):
-            raise ValueError("Only removal of Codecov ignore entries is allowed; preserve all other settings and ignore order")
+        if len(changed) != 1:
+            raise ValueError("Changes to multiple protected configurations are blocked")
+        path = changed[0]
+        message = validate_change(path, *read_snapshots(root, path))
     except (OSError, subprocess.SubprocessError, TypeError, ValueError, yaml.YAMLError) as error:
         print(f"Linter config modification blocked: {error}", file=sys.stderr)
         return 1
-    print("Allowed staged Codecov ignore removal; all other configuration values are unchanged")
+    print(message)
     return 0
 
 
