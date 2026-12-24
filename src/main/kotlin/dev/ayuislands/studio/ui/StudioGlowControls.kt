@@ -4,6 +4,7 @@ import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.dsl.builder.Align
+import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.Cell
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.Row
@@ -27,6 +28,7 @@ import dev.ayuislands.studio.model.StudioGlowEdit
 import dev.ayuislands.studio.model.StudioGlowTarget
 import dev.ayuislands.studio.model.StudioList
 import java.awt.BorderLayout
+import java.awt.Dimension
 import javax.swing.JCheckBox
 import javax.swing.JLabel
 import javax.swing.JPanel
@@ -44,7 +46,9 @@ internal class StudioGlowControls(
     private val editingEffects = AtomicBooleanProperty(false)
     private val locked = AtomicBooleanProperty(false)
     private val preset =
-        StudioChoiceButtons(GlowPreset.entries, GlowPreset::displayName) { emit(StudioGlowEdit.Preset(it)) }
+        StudioChoiceButtons(GlowPreset.entries, GlowPreset::displayName, wrap = true) { selected ->
+            emit(StudioGlowEdit.Preset(selected))
+        }
     private val editorPlacement =
         StudioChoiceButtons(GlowPlacement.entries, GlowPlacement::displayName) {
             emit(StudioGlowEdit.EditorPlacement(it))
@@ -80,17 +84,12 @@ internal class StudioGlowControls(
     init {
         enable.addActionListener { emit(StudioGlowEdit.Enable(enable.isSelected)) }
         style.addActionListener {
-            GlowStyle.entries.firstOrNull { it.displayName == style.selectedItem }?.let {
-                emit(
-                    StudioGlowEdit.Style(it),
-                )
-            }
+            val selected = GlowStyle.entries.firstOrNull { option -> option.displayName == style.selectedItem }
+            if (selected != null) emit(StudioGlowEdit.Style(selected))
         }
         animation.addActionListener {
-            GlowAnimation.entries
-                .firstOrNull {
-                    it.displayName == animation.selectedItem
-                }?.let { emit(StudioGlowEdit.Animation(it)) }
+            val selected = GlowAnimation.entries.firstOrNull { option -> option.displayName == animation.selectedItem }
+            if (selected != null) emit(StudioGlowEdit.Animation(selected))
         }
         intensity.addChangeListener { emit(StudioGlowEdit.Intensity(intensity.value)) }
         width.addChangeListener { emit(StudioGlowEdit.Width(width.value)) }
@@ -122,10 +121,12 @@ internal class StudioGlowControls(
             width.applyPremiumLock(activeGate, editingEffects.get())
             intensity.display(draft.intensity.getValue(draft.style), 0, MAX_INTENSITY, intensityReadout)
             width.display(draft.width.getValue(draft.style), MIN_WIDTH, MAX_WIDTH, widthReadout)
-            targets.forEach { (target, control) -> control.isSelected = draft.islandToggles.getValue(target.islandId) }
+            for (target in targets.keys) {
+                targets.getValue(target).isSelected = draft.islandToggles.getValue(target.islandId)
+            }
             waveform.refresh(draft.waveformValue())
             waveform.setEnabled(editingEffects.get())
-            badges.forEach { (id, badge) -> badge.cell.visible(id in pendingBadges) }
+            for (id in badges.keys) badges.getValue(id).cell.visible(id in pendingBadges)
         } finally {
             rendering = false
         }
@@ -146,8 +147,9 @@ internal class StudioGlowControls(
         }
         group("Style") {
             waveform.build(this)
+            preset.describeGroup("Preset")
             row("Preset") {
-                cell(preset)
+                cell(preset).resizableColumn().align(AlignX.FILL)
             }.visibleIf(visibility.solidShape)
             row("Style") { cell(style) }.visibleIf(visibility.solidControls).enabledIf(editingEffects)
             buildSlider("Intensity", intensity, intensityReadout, INTENSITY_TICK)
@@ -174,13 +176,35 @@ internal class StudioGlowControls(
 
     private fun Panel.buildPlacement() {
         group("Placement") {
-            row("Editor placement") {
-                cell(editorPlacement)
-                badge("glow-placement", visibility.solidShape::get)
-            }
-            row("Tool window placement") { cell(toolPlacement) }
+            row { cell(placementFields()).resizableColumn().align(Align.FILL) }
             row { comment("Island glows the full frame; Side edges glows only the left and right strips.") }
         }.visibleIf(visibility.solidShape)
+    }
+
+    private fun placementFields(): JPanel {
+        val editorLabel = JLabel("Editor placement").apply { labelFor = editorPlacement }
+        val toolLabel = JLabel("Tool window placement").apply { labelFor = toolPlacement }
+        editorPlacement.describeGroup(editorLabel.text)
+        toolPlacement.describeGroup(toolLabel.text)
+        val editorTitle =
+            panel {
+                row {
+                    cell(editorLabel)
+                    badge("glow-placement", visibility.solidShape::get)
+                }
+            }.apply { isOpaque = false }
+        return PlacementFields().apply {
+            isOpaque = false
+            add(editorTitle)
+            add(editorPlacement)
+            add(toolLabel)
+            add(toolPlacement)
+        }
+    }
+
+    private class PlacementFields : JPanel(StudioResponsiveLayout(inlineRowGap = 0)) {
+        // The DSL takes the larger of the minimum and preferred heights, even when the labels fit inline.
+        override fun getMinimumSize(): Dimension = Dimension(super.getMinimumSize().width, preferredSize.height)
     }
 
     private fun Panel.buildTargets() {
@@ -227,21 +251,20 @@ internal class StudioGlowControls(
     )
 
     private fun editWaveform(value: WaveformSettingsValue) {
-        val previous = settings.waveformValue()
         val edit =
-            when {
-                value.shape != previous.shape -> StudioGlowEdit.Shape(value.shape)
-                value.movement != previous.movement -> StudioGlowEdit.Movement(value.movement)
-                value.baseline != previous.baseline -> StudioGlowEdit.Baseline(value.baseline)
-                value.traceDensity != previous.traceDensity -> StudioGlowEdit.TraceDensity(value.traceDensity)
-                value.traceLength != previous.traceLength -> StudioGlowEdit.TraceLength(value.traceLength)
-                value.amplitude != previous.amplitude -> StudioGlowEdit.Amplitude(value.amplitude)
-                value.intensity != previous.intensity -> StudioGlowEdit.WaveformIntensity(value.intensity)
-                value.loopSeconds.toRawBits() != previous.loopSeconds.toRawBits() ->
-                    StudioGlowEdit.LoopSeconds(
-                        value.loopSeconds,
-                    )
-                else -> return
+            with(settings.waveformValue()) {
+                when {
+                    value.shape != shape -> StudioGlowEdit.Shape(value.shape)
+                    value.movement != movement -> StudioGlowEdit.Movement(value.movement)
+                    value.baseline != baseline -> StudioGlowEdit.Baseline(value.baseline)
+                    value.traceDensity != traceDensity -> StudioGlowEdit.TraceDensity(value.traceDensity)
+                    value.traceLength != traceLength -> StudioGlowEdit.TraceLength(value.traceLength)
+                    value.amplitude != amplitude -> StudioGlowEdit.Amplitude(value.amplitude)
+                    value.intensity != intensity -> StudioGlowEdit.WaveformIntensity(value.intensity)
+                    value.loopSeconds.toRawBits() != loopSeconds.toRawBits() ->
+                        StudioGlowEdit.LoopSeconds(value.loopSeconds)
+                    else -> return
+                }
             }
         emit(edit)
     }

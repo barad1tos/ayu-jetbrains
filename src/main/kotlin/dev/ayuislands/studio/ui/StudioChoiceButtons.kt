@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.util.ui.WrapLayout
 import java.awt.FlowLayout
 import javax.swing.ButtonGroup
 import javax.swing.JPanel
@@ -9,8 +10,9 @@ import javax.swing.JToggleButton
 internal class StudioChoiceButtons<T>(
     choices: List<T>,
     label: (T) -> String,
+    wrap: Boolean = false,
     onSelect: (T) -> Unit,
-) : JPanel(FlowLayout(FlowLayout.LEADING, 0, 0)) {
+) : JPanel(if (wrap) WrapLayout(FlowLayout.LEADING, 0, 0) else FlowLayout(FlowLayout.LEADING, 0, 0)) {
     private val buttons =
         choices.associateWith { choice ->
             JToggleButton(label(choice)).apply { addActionListener { onSelect(choice) } }
@@ -25,6 +27,20 @@ internal class StudioChoiceButtons<T>(
         }
     }
 
+    override fun getBaseline(
+        width: Int,
+        height: Int,
+    ): Int {
+        val first = buttons.values.firstOrNull() ?: return super.getBaseline(width, height)
+        val size = first.preferredSize
+        return first.getBaseline(size.width, size.height)
+    }
+
+    fun describeGroup(title: String) {
+        getAccessibleContext().accessibleName = title
+        buttons.values.forEach { it.accessibleContext.accessibleDescription = title }
+    }
+
     fun render(
         selected: T,
         editable: Boolean,
@@ -36,7 +52,8 @@ internal class StudioChoiceButtons<T>(
         tooltip: (T) -> String? = { null },
     ) {
         buttons.getValue(selected).isSelected = true
-        for ((choice, button) in buttons) {
+        for (choice in buttons.keys) {
+            val button = buttons.getValue(choice)
             button.isEnabled = available(choice)
             button.toolTipText = tooltip(choice)
         }
