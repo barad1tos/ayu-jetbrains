@@ -10,7 +10,6 @@ import dev.ayuislands.editor.EditorScrollbarManager
 import dev.ayuislands.gitpanel.GitPanelAutoFitManager
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceSurface
@@ -42,6 +41,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.awt.Dimension
+import java.nio.file.Files
+import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
@@ -64,44 +65,30 @@ class StudioWorkspacePlatformTest : BasePlatformTestCase() {
     fun testApplyKeepsTheEditorUnchangedWhileEntitlementIsUnknown() =
         verifyWorkspaceApply({ LicenseEntitlement.UNKNOWN }, shouldCommit = false)
 
-    fun testApplyPreservesUnselectedLegacyScrollbarAfterRefresh(): Unit =
+    fun testApplyPreservesTheAcceptedHorizontalScrollbarAfterRefresh(): Unit =
         runBlocking {
             mockkObject(LicenseChecker)
             try {
                 every { LicenseChecker.isLicensedOrGrace() } returns true
-                withWorkspace({ LicenseEntitlement.LICENSED }) { ready ->
-                    val (manager, pane, previousHorizontal) =
+                withWorkspace({ LicenseEntitlement.LICENSED }, seedConfig = ::writeLegacyHorizontalScrollbar) { ready ->
+                    val workspace = StudioWorkspaceEditing.settings(checkNotNull(ready.document).shared.workspace)
+                    assertTrue(workspace.hideEditorHorizontal)
+                    val pane =
                         withContext(Dispatchers.EDT) {
                             myFixture.configureByText("workspace.txt", "Workspace preview")
-                            val scrollbarManager = EditorScrollbarManager.getInstance(project)
-                            val scrollPane = (myFixture.editor as EditorEx).scrollPane
-                            val legacy = AyuIslandsSettings.getInstance().state
-                            val previous = legacy.hideEditorHScrollbar
-                            legacy.hideEditorHScrollbar = true
-                            scrollbarManager.applyLegacySettings()
-                            Triple(scrollbarManager, scrollPane, previous)
+                            val manager = EditorScrollbarManager.getInstance(project)
+                            manager.acceptVisibility(null, workspace.hideEditorHorizontal, true)
+                            manager.apply()
+                            (myFixture.editor as EditorEx).scrollPane
                         }
-                    try {
-                        val workspace = StudioWorkspaceEditing.settings(checkNotNull(ready.document).shared.workspace)
-                        assertFalse(workspace.hideEditorHorizontal)
-                        val execution =
-                            applyEdits(
-                                ready,
-                                WorkspacePanelEvent.Toggle(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, true),
-                            )
-                        assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
-                        withContext(Dispatchers.EDT) {
-                            assertEquals(Dimension(), pane.horizontalScrollBar.preferredSize)
-                            project.messageBus.syncPublisher(ComponentTreeRefreshedTopic.TOPIC).afterRefresh(project)
-                            assertEquals(Dimension(), pane.verticalScrollBar.preferredSize)
-                            assertEquals(Dimension(), pane.horizontalScrollBar.preferredSize)
-                            verifyNewEditor(hidden = true, horizontalHidden = true)
-                        }
-                    } finally {
-                        withContext(Dispatchers.EDT) {
-                            AyuIslandsSettings.getInstance().state.hideEditorHScrollbar = previousHorizontal
-                            manager.applyLegacySettings()
-                        }
+                    val (settlement, failure) =
+                        applyEdits(ready, WorkspacePanelEvent.Toggle(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, true))
+                    assertIs<ApplySettlement.Accepted>(settlement, failure.toString())
+                    withContext(Dispatchers.EDT) {
+                        project.messageBus.syncPublisher(ComponentTreeRefreshedTopic.TOPIC).afterRefresh(project)
+                        assertEquals(Dimension(), pane.verticalScrollBar.preferredSize)
+                        assertEquals(Dimension(), pane.horizontalScrollBar.preferredSize)
+                        verifyNewEditor(hidden = true, horizontalHidden = true)
                     }
                 }
             } finally {
@@ -187,13 +174,29 @@ class StudioWorkspacePlatformTest : BasePlatformTestCase() {
             }
         }
 
+    private fun writeLegacyHorizontalScrollbar(config: Path) {
+        val options = Files.createDirectories(config.resolve("options"))
+        Files.writeString(
+            options.resolve("ayuIslands.xml"),
+            """
+            <application>
+              <component name="AyuIslandsSettings">
+                <option name="hideEditorHScrollbar" value="true" />
+              </component>
+            </application>
+            """.trimIndent(),
+        )
+    }
+
     private suspend fun withWorkspace(
         observeEntitlement: () -> LicenseEntitlement,
         acquireBase: () -> Unit = {},
+        seedConfig: (Path) -> Unit = {},
         verify: suspend (StudioApplicationState.Ready) -> Unit,
     ) {
         val config = createTempDirectory("ayu-studio-workspace")
         try {
+            seedConfig(config)
             withContext(Dispatchers.EDT) {
                 assertTrue(ProjectManager.getInstance().openProjects.any { it === project })
             }
@@ -226,11 +229,14 @@ class StudioWorkspacePlatformTest : BasePlatformTestCase() {
     ): ApplyExecution {
         val document = checkNotNull(ready.document)
         val session =
-            checkNotNull(StudioSessionRecords.current(document, StudioTarget.Global, "workspace", DraftId("edit")))
+            document.sessions.singleOrNull { it.target == StudioTarget.Global }
+                ?: checkNotNull(
+                    StudioSessionRecords.current(document, StudioTarget.Global, "workspace", DraftId("edit")),
+                )
         val edits = StudioList(events.flatMap { StudioWorkspaceEditing.edits(document.shared.workspace, it) })
         val request = ApplyRequest(session.copy(work = session.work.copy(shared = edits)), targetGeneration = 0)
         val submitted = ready.coordinator.submit(request, UUID.randomUUID())
-        return assertIs<Submission.Admitted<ApplyExecution>>(submitted).result
+        return assertIs<Submission.Admitted<ApplyExecution>>(submitted, submitted.toString()).result
     }
 
     private fun verifyNewEditor(

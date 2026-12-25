@@ -16,7 +16,6 @@ import com.intellij.util.messages.MessageBus
 import com.intellij.util.messages.MessageBusConnection
 import dev.ayuislands.accent.AccentChangeListener
 import dev.ayuislands.accent.AccentChangedTopic
-import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
@@ -36,8 +35,8 @@ import dev.ayuislands.glow.waveform.WaveformMovement
 import dev.ayuislands.glow.waveform.WaveformPainter
 import dev.ayuislands.glow.waveform.WaveformRouteLayer
 import dev.ayuislands.licensing.LicenseChecker
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import io.mockk.Runs
 import io.mockk.clearAllMocks
 import io.mockk.every
@@ -83,7 +82,7 @@ import kotlin.test.assertTrue
  *
  * Historically `updateGlow()` painted overlays even when no Ayu variant was
  * active, relying on three `else DEFAULT_ACCENT_HEX` fallbacks. The current
- * shape pulls that into a single [AccentContext.detect] guard at the head of
+ * shape pulls that into a single [dev.ayuislands.accent.AccentContext.detect] guard at the head of
  * `updateGlow()` — overlays get disposed when no accent context is active, and
  * the three fallbacks are gone (regression-locked by [GlowFallbackBannedApiGuardTest]).
  */
@@ -91,8 +90,8 @@ import kotlin.test.assertTrue
 @MockKExtension.KeepMocks
 class GlowOverlayManagerLifecycleTest {
     private val mockApplication = mockk<com.intellij.openapi.application.Application>(relaxed = true)
-    private val mockSettings = mockk<AyuIslandsSettings>(relaxed = true)
     private val state = AyuIslandsState()
+    private var accent = AccentHex.require("#5CCFE6")
     private val mockProjectManager = mockk<ProjectManager>(relaxed = true)
 
     @BeforeTest
@@ -102,8 +101,6 @@ class GlowOverlayManagerLifecycleTest {
         every { ApplicationManager.getApplication() } returns mockApplication
         every { mockApplication.isActive } returns true
 
-        every { AyuIslandsSettings.getInstance() } returns mockSettings
-        every { mockSettings.state } returns state
         state.glowEnabled = true
         state.externalThemeEnhancementsEnabled = false
         state.lastAppliedAccentHex = null
@@ -115,10 +112,20 @@ class GlowOverlayManagerLifecycleTest {
 
         every { ProjectManager.getInstance() } returns mockProjectManager
         every { mockProjectManager.openProjects } returns emptyArray()
-
-        every { AccentResolver.resolve(any(), any<AccentContext>()) } returns "#5CCFE6"
-        every { AccentResolver.resolve(any(), any<AyuVariant>()) } returns "#5CCFE6"
     }
+
+    private fun createManager(project: Project): GlowOverlayManager =
+        GlowOverlayManager(project).also { manager ->
+            manager.acceptedGlowSource = {
+                val view = state.acceptedTestView()
+                GlowRuntimeInput(
+                    view.glowSettings(),
+                    view.allowsExternalGlow(),
+                    { accent },
+                    LicenseChecker::isLicensedOrGrace,
+                )
+            }
+        }
 
     @AfterTest
     fun tearDown() {
@@ -144,7 +151,7 @@ class GlowOverlayManagerLifecycleTest {
         every { AyuVariant.detect() } returns null
 
         val project = stubProject("test-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
 
         val glassPane = mockk<GlowGlassPane>(relaxed = true)
         val host = mockk<javax.swing.JComponent>(relaxed = true)
@@ -170,21 +177,20 @@ class GlowOverlayManagerLifecycleTest {
     fun `updateGlow removes overlays before accent resolution when license is unavailable`() {
         every { LicenseChecker.isLicensedOrGrace() } returns false
         val project = stubProject("unlicensed-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val glassPane = mockk<GlowGlassPane>(relaxed = true)
         seedOverlaysMapWithMocks(manager, glassPane, mockk(relaxed = true), mockk(relaxed = true))
 
         manager.updateGlow()
 
         assertTrue(readOverlaysMap(manager).isEmpty())
-        verify(exactly = 0) { AccentResolver.resolve(any(), any<AccentContext>()) }
         verify(exactly = 0) { glassPane.glowColor = any() }
     }
 
     @Test
     fun `removing overlays disposes the manager animator`() {
         every { LicenseChecker.isLicensedOrGrace() } returns false
-        val manager = GlowOverlayManager(stubProject("animator-disposal-project"))
+        val manager = createManager(stubProject("animator-disposal-project"))
         val animator = mockk<GlowAnimator>(relaxed = true)
         setAnimator(manager, animator)
 
@@ -204,7 +210,7 @@ class GlowOverlayManagerLifecycleTest {
         every { messageBus.connect(any<Disposable>()) } returns connection
         every { mockApplication.getService(KeystrokeHub::class.java) } returns hub
         every { SwingUtilities.invokeLater(any()) } just Runs
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
 
         every { LicenseChecker.isLicensedOrGrace() } returns false
         manager.initialize()
@@ -240,7 +246,7 @@ class GlowOverlayManagerLifecycleTest {
         val focusManager = mockk<KeyboardFocusManager>(relaxed = true)
         mockkStatic(KeyboardFocusManager::class)
         every { KeyboardFocusManager.getCurrentKeyboardFocusManager() } returns focusManager
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val commitHost = seedRouteOverlays(manager, project)
         every { focusManager.permanentFocusOwner } returns commitHost
 
@@ -261,7 +267,7 @@ class GlowOverlayManagerLifecycleTest {
     @Test
     fun `license downgrade blocks editor and tool window reattach without changing surface preferences`() {
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
-        val manager = GlowOverlayManager(stubProject("downgraded-overlay-project"))
+        val manager = createManager(stubProject("downgraded-overlay-project"))
         seedOverlaysMapWithMocks(
             manager,
             mockk(relaxed = true),
@@ -284,7 +290,7 @@ class GlowOverlayManagerLifecycleTest {
     @Test
     fun `disabled glow blocks editor and tool window reattach without changing surface preferences`() {
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
-        val manager = GlowOverlayManager(stubProject("disabled-overlay-project"))
+        val manager = createManager(stubProject("disabled-overlay-project"))
         seedOverlaysMapWithMocks(
             manager,
             mockk(relaxed = true),
@@ -308,7 +314,7 @@ class GlowOverlayManagerLifecycleTest {
     @Test
     fun `failed waveform keeps expanded bounds for aligned solid fallback`() {
         val project = stubProject("waveform-fallback-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val host = mockk<javax.swing.JComponent>(relaxed = true)
         val layeredPane = mockk<JLayeredPane>(relaxed = true)
         val pane =
@@ -348,7 +354,7 @@ class GlowOverlayManagerLifecycleTest {
         state.waveformIntensity = -1
         state.waveformLoopSeconds = 99f
         val project = stubProject("waveform-config-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         markManagerWarm(manager)
         val glassPane = mockk<GlowGlassPane>(relaxed = true)
         seedOverlaysMapWithMocks(manager, glassPane, mockk(relaxed = true), mockk(relaxed = true))
@@ -375,7 +381,7 @@ class GlowOverlayManagerLifecycleTest {
     fun `keystroke reaches only the active waveform overlay`() {
         state.glowShape = GlowShape.WAVEFORM.name
         val project = stubProject("typing-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val active = mockk<GlowGlassPane>(relaxed = true)
         val inactive = mockk<GlowGlassPane>(relaxed = true)
         every { active.isWaveform } returns true
@@ -393,7 +399,7 @@ class GlowOverlayManagerLifecycleTest {
     fun `failed waveform routes keystrokes to the reactive fallback animator`() {
         state.glowShape = GlowShape.WAVEFORM.name
         state.glowAnimation = GlowAnimation.REACTIVE.name
-        val manager = GlowOverlayManager(stubProject("waveform-fallback-input-project"))
+        val manager = createManager(stubProject("waveform-fallback-input-project"))
         val active = mockk<GlowGlassPane>(relaxed = true)
         every { active.isWaveform } returns false
         seedOverlaysMapWithMocks(manager, active, mockk(relaxed = true), mockk(relaxed = true), key = "active")
@@ -413,8 +419,8 @@ class GlowOverlayManagerLifecycleTest {
     fun `Power Save fanout reaches every open project`() {
         val project1 = stubProject("power-save-1")
         val project2 = stubProject("power-save-2")
-        val manager1 = GlowOverlayManager(project1)
-        val manager2 = GlowOverlayManager(project2)
+        val manager1 = createManager(project1)
+        val manager2 = createManager(project2)
         val pane1 = seedPowerSaveTarget(manager1)
         val pane2 = seedPowerSaveTarget(manager2)
         every { mockProjectManager.openProjects } returns arrayOf(project1, project2)
@@ -429,7 +435,7 @@ class GlowOverlayManagerLifecycleTest {
 
     @Test
     fun `Power Save reaches the active waveform through the real input sink`() {
-        val manager = GlowOverlayManager(stubProject("power-save-input-project"))
+        val manager = createManager(stubProject("power-save-input-project"))
         val active = seedPowerSaveTarget(manager)
 
         manager.input.onPowerSaveChanged(enabled = true)
@@ -441,8 +447,8 @@ class GlowOverlayManagerLifecycleTest {
     fun `Power Save fanout isolates a project failure without hiding it from the direct sink`() {
         val firstProject = stubProject("failing-power-save")
         val secondProject = stubProject("following-power-save")
-        val firstManager = GlowOverlayManager(firstProject)
-        val secondManager = GlowOverlayManager(secondProject)
+        val firstManager = createManager(firstProject)
+        val secondManager = createManager(secondProject)
         val firstPane = seedPowerSaveTarget(firstManager)
         val secondPane = seedPowerSaveTarget(secondManager)
         every { mockProjectManager.openProjects } returns arrayOf(firstProject, secondProject)
@@ -460,7 +466,7 @@ class GlowOverlayManagerLifecycleTest {
     @Test
     fun `held changes cannot rewrite an active overlay and release reports refresh`() {
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
-        val manager = GlowOverlayManager(stubProject("held-overlay"))
+        val manager = createManager(stubProject("held-overlay"))
         val pane = mockk<GlowGlassPane>(relaxed = true)
         every { pane.isWaveform } returns true
         seedOverlaysMapWithMocks(manager, pane, mockk(relaxed = true), mockk(relaxed = true), key = "active")
@@ -489,7 +495,7 @@ class GlowOverlayManagerLifecycleTest {
 
     @Test
     fun `activation already queued before a hold cannot replay after release`() {
-        val manager = GlowOverlayManager(stubProject("queued-overlay"))
+        val manager = createManager(stubProject("queued-overlay"))
         val pane = mockk<GlowGlassPane>(relaxed = true)
         every { pane.isWaveform } returns true
         seedOverlaysMapWithMocks(manager, pane, mockk(relaxed = true), mockk(relaxed = true), key = "active")
@@ -512,7 +518,7 @@ class GlowOverlayManagerLifecycleTest {
 
     @Test
     fun `transient changes are dropped without requesting a persistent refresh`() {
-        val manager = GlowOverlayManager(stubProject("held-preview"))
+        val manager = createManager(stubProject("held-preview"))
         val pane = mockk<GlowGlassPane>(relaxed = true)
         seedOverlaysMapWithMocks(manager, pane, mockk(relaxed = true), mockk(relaxed = true), key = "active")
         setActiveGlow(manager)
@@ -529,7 +535,7 @@ class GlowOverlayManagerLifecycleTest {
 
     @Test
     fun `playback resumes the same pane and animator timers without resetting visible progress`() {
-        val manager = GlowOverlayManager(stubProject("paused-playback"))
+        val manager = createManager(stubProject("paused-playback"))
         val pane = configuredPane(WaveformMovement.CLOCKWISE)
         var playbackNowMs = 1_000L
         pane.timeSource = { playbackNowMs }
@@ -594,7 +600,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("paused-route")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -640,7 +646,7 @@ class GlowOverlayManagerLifecycleTest {
     fun `focus handoff deactivates old waveform and activates only the new overlay`() {
         state.glowShape = GlowShape.WAVEFORM.name
         val project = stubProject("focus-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val old = mockk<GlowGlassPane>(relaxed = true)
         val new = mockk<GlowGlassPane>(relaxed = true)
         every { old.isWaveform } returns true
@@ -665,7 +671,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-route-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -692,7 +698,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-animation-alpha-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -720,7 +726,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-graph-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -764,7 +770,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-base-visibility-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -795,7 +801,7 @@ class GlowOverlayManagerLifecycleTest {
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         state.waveformLoopSeconds = 1.5f
         val project = stubProject("chaotic-handoff-opacity-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -841,7 +847,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-power-save-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -872,7 +878,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-application-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -903,7 +909,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("inactive-chaotic-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -928,7 +934,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("late-chaotic-overlay-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -954,7 +960,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-exit-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         setActiveGlow(manager, "Editor")
         markManagerWarm(manager)
@@ -993,7 +999,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-failure-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         setActiveGlow(manager, "Editor")
         markManagerWarm(manager)
@@ -1030,7 +1036,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-entry-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         setActiveGlow(manager, "Commit")
         markManagerWarm(manager)
@@ -1060,7 +1066,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-bridge-failure-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -1108,7 +1114,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-disposal-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -1142,7 +1148,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("held-layout")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -1181,7 +1187,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformDirection = WaveformMovement.CHAOTIC.name
         val project = stubProject("chaotic-focus-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         seedRouteOverlays(manager, project)
         markManagerWarm(manager)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
@@ -1211,7 +1217,7 @@ class GlowOverlayManagerLifecycleTest {
     @Test
     fun `fixed movement retains active pane focus handoff`() {
         state.waveformDirection = WaveformMovement.CLOCKWISE.name
-        val manager = GlowOverlayManager(stubProject("fixed-focus-project"))
+        val manager = createManager(stubProject("fixed-focus-project"))
         val editor = configuredPane(WaveformMovement.CLOCKWISE)
         val commit = configuredPane(WaveformMovement.CLOCKWISE)
         seedOverlaysMapWithMocks(manager, editor, mockk(relaxed = true), mockk(relaxed = true), "Editor")
@@ -1235,7 +1241,7 @@ class GlowOverlayManagerLifecycleTest {
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
         every { SwingUtilities.invokeLater(any()) } just Runs
         val project = stubProject("application-focus-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val projectBus = mockk<MessageBus>()
         val projectConnection = mockk<MessageBusConnection>(relaxed = true)
         every { project.messageBus } returns projectBus
@@ -1299,13 +1305,13 @@ class GlowOverlayManagerLifecycleTest {
         every { SwingUtilities.getRootPane(host) } returns rootPane
         every { SwingUtilities.convertPoint(host, 0, 0, layeredPane) } returns Point(50, 40)
 
-        val solidManager = GlowOverlayManager(project)
+        val solidManager = createManager(project)
         invokeAttachOverlay(solidManager, "solid", host)
         assertEquals(Rectangle(50, 40, 120, 80), readGlassPane(solidManager, "solid").bounds)
 
         state.glowShape = GlowShape.WAVEFORM.name
         state.waveformAmplitude = 10
-        val waveformManager = GlowOverlayManager(project)
+        val waveformManager = createManager(project)
         invokeAttachOverlay(waveformManager, "waveform", host)
         val margin = WaveformPainter.marginFor(10, state.getWidthForStyle(GlowStyle.SOFT)).toInt()
         assertEquals(
@@ -1337,7 +1343,7 @@ class GlowOverlayManagerLifecycleTest {
         root.contentPane.add(host)
         host.setBounds(7, 9, 180, 90)
         state.glowAnimation = GlowAnimation.NONE.name
-        val manager = GlowOverlayManager(stubProject("accepted-attachment"))
+        val manager = createManager(stubProject("accepted-attachment"))
         val oldPane = mockk<GlowGlassPane>(relaxed = true)
         var focusDepartures = 0
         every { oldPane.startFadeOut() } answers { focusDepartures++ }
@@ -1401,7 +1407,7 @@ class GlowOverlayManagerLifecycleTest {
             }
 
         LoggedErrorProcessor.executeWith<RuntimeException>(processor) {
-            invokeAttachOverlay(GlowOverlayManager(project), "settling-editor", host, isEditorOverlay = true)
+            invokeAttachOverlay(createManager(project), "settling-editor", host, isEditorOverlay = true)
             assertTrue(warnings.isEmpty(), "initial fallback must remain silent: $warnings")
             assertEquals(1, scheduled.size)
 
@@ -1430,7 +1436,7 @@ class GlowOverlayManagerLifecycleTest {
         every { rootPane.layeredPane } returns layeredPane
         every { SwingUtilities.getRootPane(host) } returns rootPane
         every { SwingUtilities.convertPoint(host, 0, 0, layeredPane) } returns Point(0, 0)
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
 
         invokeAttachOverlay(manager, "disposed-settling-editor", host, isEditorOverlay = true)
         assertEquals(1, scheduled.size)
@@ -1447,7 +1453,7 @@ class GlowOverlayManagerLifecycleTest {
     @Test
     fun `waveform directs clipped edges inward and clears them when space returns`() {
         val project = stubProject("clipped-waveform-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val host = mockk<javax.swing.JComponent>(relaxed = true)
         val layeredPane = mockk<JLayeredPane>(relaxed = true)
         val pane =
@@ -1470,14 +1476,14 @@ class GlowOverlayManagerLifecycleTest {
 
         every { layeredPane.visibleRect } returns Rectangle(0, 0, 240, 200)
         val singletonCases =
-            listOf(
+            mapOf(
                 WaveformEdge.TOP to Point(60, 0),
                 WaveformEdge.RIGHT to Point(120, 60),
                 WaveformEdge.BOTTOM to Point(60, 120),
                 WaveformEdge.LEFT to Point(0, 60),
             )
-        for ((edge, point) in singletonCases) {
-            every { SwingUtilities.convertPoint(host, 0, 0, layeredPane) } returns point
+        for (edge in singletonCases.keys) {
+            every { SwingUtilities.convertPoint(host, 0, 0, layeredPane) } returns singletonCases.getValue(edge)
             invokeUpdateOverlayBounds(manager, pane, host, layeredPane)
             assertEquals(setOf(edge), pane.waveformInwardEdges)
         }
@@ -1491,7 +1497,7 @@ class GlowOverlayManagerLifecycleTest {
     @Test
     fun `existing editor overlay refreshes top spans when editor selection changes`() {
         val project = stubProject("editor-tab-geometry-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val editorManager = mockk<FileEditorManager>()
         val host = mockk<javax.swing.JComponent>(relaxed = true)
         val layeredPane = mockk<JLayeredPane>(relaxed = true)
@@ -1526,7 +1532,7 @@ class GlowOverlayManagerLifecycleTest {
         every { SwingUtilities.invokeLater(any()) } answers { firstArg<Runnable>().run() }
 
         val project = stubProject("empty-editor-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val extendedManager = mockk<FileEditorManagerEx>()
         val editorRoot = mockk<javax.swing.JComponent>()
         val host = mockk<javax.swing.JComponent>(relaxed = true)
@@ -1576,7 +1582,7 @@ class GlowOverlayManagerLifecycleTest {
         every { SwingUtilities.invokeLater(any()) } answers { firstArg<Runnable>().run() }
 
         val project = stubProject("selected-editor-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val extendedManager = mockk<FileEditorManagerEx>()
         val selectedEditor = mockk<FileEditor>()
         val selectedRoot = mockk<javax.swing.JComponent>()
@@ -1619,7 +1625,7 @@ class GlowOverlayManagerLifecycleTest {
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
 
         val project = stubProject("test-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         markManagerWarm(manager)
 
         // Seed the overlays map with a sentinel so we can prove the guard did
@@ -1645,7 +1651,7 @@ class GlowOverlayManagerLifecycleTest {
         every { AyuVariant.detect() } returns null
 
         val project = stubProject("external-theme-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         markManagerWarm(manager)
         val glassPane = mockk<GlowGlassPane>(relaxed = true)
         seedOverlaysMapWithMocks(
@@ -1655,15 +1661,13 @@ class GlowOverlayManagerLifecycleTest {
             layeredPane = mockk(relaxed = true),
         )
 
-        every { AccentResolver.resolve(project, AccentContext.External) } returns "#AABBCC"
-
+        accent = AccentHex.require("#AABBCC")
         manager.updateGlow()
 
         assertFalse(
             readOverlaysMap(manager).isEmpty(),
             "updateGlow with external accent context MUST NOT dispose pre-existing overlays",
         )
-        verify(exactly = 1) { AccentResolver.resolve(project, AccentContext.External) }
         verify(exactly = 1) { glassPane.glowColor = Color.decode("#AABBCC") }
     }
 
@@ -1675,7 +1679,7 @@ class GlowOverlayManagerLifecycleTest {
         every { AyuVariant.detect() } returns null
 
         val project = stubProject("external-theme-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val glassPane = mockk<GlowGlassPane>(relaxed = true)
         seedOverlaysMapWithMocks(
             manager,
@@ -1690,7 +1694,6 @@ class GlowOverlayManagerLifecycleTest {
             readOverlaysMap(manager).isEmpty(),
             "External Glow permission OFF must dispose overlays instead of painting inherited glow",
         )
-        verify(exactly = 0) { AccentResolver.resolve(project, AccentContext.External) }
         verify(exactly = 0) { glassPane.glowColor = any() }
     }
 
@@ -1705,7 +1708,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowToolWindowPlacement = GlowPlacement.ISLAND.name
 
         val project = stubProject("placement-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         markManagerWarm(manager)
         val editorPane = mockk<GlowGlassPane>(relaxed = true)
         val toolWindowPane = mockk<GlowGlassPane>(relaxed = true)
@@ -1741,7 +1744,7 @@ class GlowOverlayManagerLifecycleTest {
         state.glowToolWindowPlacement = GlowPlacement.SIDE_EDGES.name
 
         val project = stubProject("preview-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val editorPane = mockk<GlowGlassPane>(relaxed = true)
         val toolWindowPane = mockk<GlowGlassPane>(relaxed = true)
         every { editorPane.isEditorOverlay } returns true
@@ -1781,7 +1784,7 @@ class GlowOverlayManagerLifecycleTest {
         state.lastApplyOk = true
 
         val project = stubProject("background-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         markManagerWarm(manager)
         val glassPane = mockk<GlowGlassPane>(relaxed = true)
         seedOverlaysMapWithMocks(
@@ -1791,13 +1794,10 @@ class GlowOverlayManagerLifecycleTest {
             layeredPane = mockk(relaxed = true),
         )
 
-        every { AccentResolver.resolve(project, AccentContext.Ayu(AyuVariant.MIRAGE)) } returns "#FFCC66"
-
         manager.updateGlow()
 
         verify(exactly = 1) { glassPane.glowColor = Color.decode("#5CCFE6") }
         verify(exactly = 0) { glassPane.glowColor = Color.decode("#FFCC66") }
-        verify(exactly = 0) { AccentResolver.resolve(project, AccentContext.Ayu(AyuVariant.MIRAGE)) }
     }
 
     @Test
@@ -1812,7 +1812,7 @@ class GlowOverlayManagerLifecycleTest {
         state.lastApplyOk = true
 
         val project = stubProject("late-overlay-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val host = mockk<javax.swing.JComponent>(relaxed = true)
         val rootPane = mockk<javax.swing.JRootPane>(relaxed = true)
         val layeredPane = mockk<JLayeredPane>(relaxed = true)
@@ -1822,7 +1822,6 @@ class GlowOverlayManagerLifecycleTest {
         every { rootPane.layeredPane } returns layeredPane
         every { SwingUtilities.getRootPane(host) } returns rootPane
         every { SwingUtilities.convertPoint(host, 0, 0, layeredPane) } returns Point(0, 0)
-        every { AccentResolver.resolve(project, AccentContext.Ayu(AyuVariant.MIRAGE)) } returns "#FFCC66"
 
         invokeAttachOverlay(manager, LATE_OVERLAY_KEY, host)
 
@@ -1831,7 +1830,6 @@ class GlowOverlayManagerLifecycleTest {
             lateOverlayPane(manager).glowColor,
             "new overlays must seed from the clean app-global applied accent, not the project resolver",
         )
-        verify(exactly = 0) { AccentResolver.resolve(project, AccentContext.Ayu(AyuVariant.MIRAGE)) }
     }
 
     @Test
@@ -1842,7 +1840,7 @@ class GlowOverlayManagerLifecycleTest {
         every { SwingUtilities.invokeLater(any()) } answers { firstArg<Runnable>().run() }
 
         val project = stubProject("external-late-overlay-project")
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val host = mockk<javax.swing.JComponent>(relaxed = true)
         val rootPane = mockk<javax.swing.JRootPane>(relaxed = true)
         val layeredPane = mockk<JLayeredPane>(relaxed = true)
@@ -1857,7 +1855,6 @@ class GlowOverlayManagerLifecycleTest {
             readOverlaysMap(manager).isEmpty(),
             "External Glow permission OFF must prevent late attach events from recreating overlays",
         )
-        verify(exactly = 0) { AccentResolver.resolve(project, AccentContext.External) }
     }
 
     @Test
@@ -1876,7 +1873,7 @@ class GlowOverlayManagerLifecycleTest {
             connection.subscribe(eq(AccentChangedTopic.TOPIC), capture(accentListenerSlot))
         } just Runs
 
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val glassPane = mockk<GlowGlassPane>(relaxed = true)
         seedOverlaysMapWithMocks(
             manager,
@@ -1884,8 +1881,6 @@ class GlowOverlayManagerLifecycleTest {
             host = mockk(relaxed = true),
             layeredPane = mockk(relaxed = true),
         )
-
-        every { AccentResolver.resolve(project, AyuVariant.MIRAGE) } returns "#FFCC66"
 
         manager.initialize()
 
@@ -1921,7 +1916,7 @@ class GlowOverlayManagerLifecycleTest {
             connection.subscribe(eq(AccentChangedTopic.TOPIC), capture(accentListenerSlot))
         } just Runs
 
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val glassPane = mockk<GlowGlassPane>(relaxed = true)
         seedOverlaysMapWithMocks(
             manager,
@@ -1962,7 +1957,7 @@ class GlowOverlayManagerLifecycleTest {
             connection.subscribe(eq(AccentChangedTopic.TOPIC), capture(accentListenerSlot))
         } just Runs
 
-        val manager = GlowOverlayManager(project)
+        val manager = createManager(project)
         val glassPane = mockk<GlowGlassPane>(relaxed = true)
         seedOverlaysMapWithMocks(
             manager,
@@ -1970,8 +1965,6 @@ class GlowOverlayManagerLifecycleTest {
             host = mockk(relaxed = true),
             layeredPane = mockk(relaxed = true),
         )
-
-        every { AccentResolver.resolve(project, AyuVariant.MIRAGE) } returns "#FFCC66"
 
         manager.initialize()
 
@@ -2015,7 +2008,7 @@ class GlowOverlayManagerLifecycleTest {
         every { mockProjectManager.openProjects } returns arrayOf(project1, project2)
 
         val manager1 = mockk<GlowOverlayManager>(relaxed = true)
-        val manager2 = GlowOverlayManager(project2)
+        val manager2 = createManager(project2)
         seedOverlaysMap(manager2, "p2-sentinel")
 
         // Project 1's updateGlow throws — must not bubble out of the loop.
@@ -2061,8 +2054,8 @@ class GlowOverlayManagerLifecycleTest {
         val project2 = stubProject("project-2")
         every { mockProjectManager.openProjects } returns arrayOf(project1, project2)
 
-        val manager1 = GlowOverlayManager(project1)
-        val manager2 = GlowOverlayManager(project2)
+        val manager1 = createManager(project1)
+        val manager2 = createManager(project2)
         seedOverlaysMap(manager1, "p1-sentinel")
         seedOverlaysMap(manager2, "p2-sentinel")
 
@@ -2352,16 +2345,17 @@ class GlowOverlayManagerLifecycleTest {
     }
 
     private fun rebuildRouteGraph(manager: GlowOverlayManager) {
-        val rebuild = {
-            val controller = readRouteController(manager)
-            val method = controller.javaClass.getDeclaredMethod("rebuildGraph")
-            method.isAccessible = true
-            method.invoke(controller)
-        }
+        val rebuild =
+            Runnable {
+                val controller = readRouteController(manager)
+                val method = controller.javaClass.getDeclaredMethod("rebuildGraph")
+                method.isAccessible = true
+                method.invoke(controller)
+            }
         if (EventQueue.isDispatchThread()) {
-            rebuild()
+            rebuild.run()
         } else {
-            EventQueue.invokeAndWait { rebuild() }
+            EventQueue.invokeAndWait(rebuild)
         }
     }
 
@@ -2606,7 +2600,7 @@ class GlowOverlayManagerLifecycleTest {
         @JvmStatic
         fun installSharedMocks() {
             mockkStatic(SwingUtilities::class, ApplicationManager::class, PowerSaveMode::class, ProjectManager::class)
-            mockkObject(AyuIslandsSettings.Companion, LicenseChecker, AccentResolver, AyuVariant.Companion)
+            mockkObject(LicenseChecker, AyuVariant.Companion)
         }
 
         @AfterAll

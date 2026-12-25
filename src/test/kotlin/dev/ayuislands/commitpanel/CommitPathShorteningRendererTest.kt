@@ -7,6 +7,8 @@ import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.CommitPathDisplayMode
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.acceptedTestView
+import dev.ayuislands.studio.persistence.AyuSettingsView
 import io.mockk.every
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
@@ -78,6 +80,7 @@ class CommitPathShorteningRendererTest {
                     commitPanelPathMinHiddenLevels = 2
                     commitPanelPathMaxHiddenLevels = 2
                 }
+            val settings = state.acceptedTestView()
             val renderer =
                 CommitPathShorteningRenderer(
                     delegate =
@@ -85,7 +88,7 @@ class CommitPathShorteningRendererTest {
                             fileName = "AddProjectMappingDialog.kt",
                             path = "alpha/beta/gamma/delta",
                         ),
-                    presentation = { state.commitPathPresentation() },
+                    presentation = { settings.commitPathPresentation() },
                 )
 
             val component = render(renderer, treeWithVisibleWidth(260))
@@ -94,6 +97,21 @@ class CommitPathShorteningRendererTest {
             assertEquals("AddProjectMappingDialog.kt", fragments.first())
             assertEquals("  .../gamma/delta", fragments.last())
         }
+    }
+
+    @Test
+    fun `missing accepted settings keep the default inline Commit paths`() {
+        val settings: AyuSettingsView? = null
+
+        assertEquals(
+            CommitPathPresentation(
+                PanelWidthMode.DEFAULT,
+                CommitPathDisplayMode.INLINE,
+                AyuIslandsState.DEFAULT_COMMIT_PATH_MIN_HIDDEN_LEVELS,
+                AyuIslandsState.DEFAULT_COMMIT_PATH_MAX_HIDDEN_LEVELS,
+            ),
+            settings.commitPathPresentation(),
+        )
     }
 
     @Test

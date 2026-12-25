@@ -1,22 +1,5 @@
 package dev.ayuislands.indent
 
-import com.intellij.openapi.application.Application
-import dev.ayuislands.accent.resetIntegrationReceipts
-import io.mockk.every
-
-internal fun installIrHarness(
-    application: Application,
-    type: FakePaletteType,
-    palette: String,
-    colorCount: Int,
-): IrHarness {
-    val harness = IrHarness(type, palette, colorCount)
-    every { application.getService(IrPaletteProvider::class.java) } returns IrPaletteProvider { harness }
-    return harness
-}
-
-internal fun resetIrBindings() = resetIntegrationReceipts(IndentRainbowSync)
-
 internal class IrHarness(
     var type: FakePaletteType,
     var palette: String,

@@ -1,11 +1,9 @@
 package dev.ayuislands.studio
 
-import com.intellij.ide.impl.ProjectUtil
 import com.intellij.ide.ui.LafManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import dev.ayuislands.AyuLaf
-import dev.ayuislands.accent.AccentApplicator
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
@@ -20,11 +18,18 @@ import dev.ayuislands.rotation.RotationOutput
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
 import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.studio.fields.observeEntitlement
+import dev.ayuislands.studio.migration.MigrationResult
+import dev.ayuislands.studio.migration.StudioLegacyMigration
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.EffectOwner
+import dev.ayuislands.studio.model.LegacyArchive
+import dev.ayuislands.studio.model.LegacyFile
+import dev.ayuislands.studio.model.LegacyStore
+import dev.ayuislands.studio.model.MigrationSource
+import dev.ayuislands.studio.model.StudioBytes
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectRoute
 import dev.ayuislands.studio.model.StudioList
@@ -37,6 +42,9 @@ import dev.ayuislands.studio.model.StudioProjectRecord
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.persistence.LegacyCapture
+import dev.ayuislands.studio.persistence.StudioLegacyCapture
+import dev.ayuislands.studio.persistence.StudioStateCodec
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
 import dev.ayuislands.studio.session.StudioOverrideEdits
 import dev.ayuislands.studio.session.StudioPluginsEditing
@@ -57,8 +65,11 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -74,6 +85,7 @@ class StudioPlatformAccentTest {
             nativeContext = EmptyCoroutineContext,
             ioDispatcher = io,
             openProjects = { listOfNotNull(active) },
+            focusedProject = { active },
         )
     private val accent =
         StudioPlatformAccent(targets, io, publishBracketScope = { publishedBracketScope = it }) { entitlement }
@@ -84,10 +96,6 @@ class StudioPlatformAccentTest {
         every { LafManager.getInstance() } returns mockk()
         mockkObject(AyuLaf)
         every { AyuLaf.currentThemeName(any()) } answers { theme }
-        mockkStatic(ProjectUtil::class)
-        every { ProjectUtil.getActiveProject() } answers { active }
-        mockkObject(AccentApplicator)
-        every { AccentApplicator.osActiveProjectFrame() } returns null
     }
 
     @AfterTest
@@ -100,15 +108,7 @@ class StudioPlatformAccentTest {
     fun `focused project must still be open to restore its appearance`() =
         runBlocking {
             val path = File(System.getProperty("java.io.tmpdir"), "studio-focused-project").canonicalPath
-            var generation: Long? = null
-            val project =
-                mockk<Project> {
-                    every { basePath } returns path
-                    every { isDefault } returns false
-                    every { isDisposed } returns false
-                    every { getUserData(any<Key<Long>>()) } answers { generation }
-                    every { putUserData(any<Key<Long>>(), any()) } answers { generation = secondArg() }
-                }
+            val project = openProject(path)
             var open = listOf(project)
             val projects =
                 StudioPlatformTargets(
@@ -124,18 +124,60 @@ class StudioPlatformAccentTest {
         }
 
     @Test
+    fun `every Ayu variant uses its own global color without an override`() =
+        runBlocking {
+            val document = catalogTestDocument()
+            for (licensed in listOf(true, false)) {
+                val chains = accent.chains(document, project = null, licensed = licensed)
+                for (variant in AyuVariant.entries) {
+                    val chain = assertNotNull(chains(AccentContext.Ayu(variant)))
+                    with(chain) {
+                        assertEquals(AccentResolver.Source.GLOBAL, winner.source)
+                        assertEquals(variant.defaultAccent, winner.hex)
+                        assertEquals(listOf(winner), steps.filter { it.outcome == StepOutcome.WON })
+                    }
+                }
+            }
+            theme = "Ayu Dark"
+            assertEquals(Color(0xE6B450), accent.observe(plan(document)).palette?.accent)
+        }
+
+    @Test
+    fun `invalid migrated project colors block native application without replacing the stored choice`() =
+        runBlocking {
+            val path = File("/work/invalid-accent").canonicalPath
+            val focused = openProject(path)
+            active = focused
+            val target = StudioTarget.Project(StudioProjectKey(path))
+            val opened = StudioPlatformTargets.OpenProject(focused, target)
+            val observation = targets.observe(target)
+            val verdict = ProjectLanguageVerdict.NoWinner(mapOf("Kotlin" to 1L, "Java" to 1L))
+            mockkObject(ProjectLanguageDetector)
+            every { ProjectLanguageDetector.verdict(focused, warmCache = true) } returns verdict
+            every { ProjectLanguageDetector.cachedVerdict(path) } returns verdict
+
+            for (field in listOf("projectAccents", "projectFallbackAccents")) {
+                val candidate = migratedProject(target.key, field)
+                val before = StudioStateCodec.encode(candidate)
+                val chains = accent.chains(candidate, opened, licensed = true)
+                assertNull(chains(AccentContext.Ayu(AyuVariant.MIRAGE)), field)
+                val rejection =
+                    assertFailsWith<IllegalStateException>(field) {
+                        accent.observe(plan(candidate, target, observation.generation))
+                    }
+                assertEquals("Invalid configured Accent color", rejection.message)
+                assertContentEquals(before, StudioStateCodec.encode(candidate))
+                assertNull(accent.acceptedAccentChain(focused, AccentContext.Ayu(AyuVariant.MIRAGE)))
+                assertNull(publishedBracketScope)
+            }
+        }
+
+    @Test
     fun `project pin wins over system color only while entitled`() =
         runBlocking {
             val path = File(System.getProperty("java.io.tmpdir"), "studio-accent-project").canonicalPath
-            var generation: Long? = null
-            active =
-                mockk<Project> {
-                    every { basePath } returns path
-                    every { isDefault } returns false
-                    every { isDisposed } returns false
-                    every { getUserData(any<Key<Long>>()) } answers { generation }
-                    every { putUserData(any<Key<Long>>(), any()) } answers { generation = secondArg() }
-                }
+            val focused = openProject(path)
+            active = focused
             val key = StudioProjectKey(path)
             val target = StudioTarget.Project(key)
             val observation = targets.observe(target)
@@ -161,7 +203,6 @@ class StudioPlatformAccentTest {
             every { SystemAccentProvider.resolve() } returns "#73D0FF"
 
             val projectPlan = plan(candidate, target, observation.generation)
-            val focused = checkNotNull(active)
             val observed = accent.observe(projectPlan)
             assertEquals(pin.toColor(), observed.palette?.accent)
             val opened = StudioPlatformTargets.OpenProject(focused, target)
@@ -173,16 +214,17 @@ class StudioPlatformAccentTest {
             assertNull(accent.chains(document, opened, licensed = true)(context))
             assertNull(accent.closingAccent(focused))
             accent.continuePublishedAccent(focused)
-            assertNull(accent.toolbarAccent(focused, context))
+            assertNull(accent.acceptedAccentChain(focused, context)?.resolvedAccent)
             assertNull(publishedBracketScope)
             observed.publish()
             assertEquals(pin.toColor(), publishedBracketScope)
             assertEquals(pin.value, accent.closingAccent(focused)?.resolved?.hex)
             assertNull(accent.closingAccent(mockk<Project>()))
-            assertEquals(accent.closingAccent(focused)?.resolved, accent.toolbarAccent(focused, context))
-            assertNull(accent.toolbarAccent(null, context))
-            assertNull(accent.toolbarAccent(mockk<Project>(), context))
-            assertNull(accent.toolbarAccent(focused, AccentContext.Ayu(AyuVariant.DARK)))
+            val published = accent.acceptedAccentChain(focused, context)?.resolvedAccent
+            assertEquals(accent.closingAccent(focused)?.resolved, published)
+            assertNull(accent.acceptedAccentChain(null, context)?.resolvedAccent)
+            assertNull(accent.acceptedAccentChain(mockk<Project>(), context)?.resolvedAccent)
+            assertNull(accent.acceptedAccentChain(focused, AccentContext.Ayu(AyuVariant.DARK))?.resolvedAccent)
             assertEquals(Color(0x73D0FF), accent.observe(plan(candidate)).palette?.accent)
             entitlement = LicenseEntitlement.UNLICENSED
             val unlicensed = accent.observe(projectPlan)
@@ -195,20 +237,20 @@ class StudioPlatformAccentTest {
                     it.source == AccentResolver.Source.PROJECT_OVERRIDE && it.outcome == StepOutcome.LICENSE_BLOCKED
                 },
             )
-            assertEquals(pin.value, accent.toolbarAccent(focused, context)?.hex)
+            assertEquals(pin.value, accent.acceptedAccentChain(focused, context)?.resolvedAccent?.hex)
             unlicensed.publish()
             assertNull(accent.closingAccent(focused))
-            assertEquals(system.winner.hex, accent.toolbarAccent(focused, context)?.hex)
+            assertEquals(system.winner.hex, accent.acceptedAccentChain(focused, context)?.resolvedAccent?.hex)
 
             accent.continuePublishedAccent(mockk<Project>())
-            assertEquals(system.winner.hex, accent.toolbarAccent(focused, context)?.hex)
-            assertNull(accent.toolbarAccent(null, context))
+            assertEquals(system.winner.hex, accent.acceptedAccentChain(focused, context)?.resolvedAccent?.hex)
+            assertNull(accent.acceptedAccentChain(null, context)?.resolvedAccent)
 
             accent.continuePublishedAccent(focused)
-            assertEquals(system.winner.hex, accent.toolbarAccent(null, context)?.hex)
-            assertNull(accent.toolbarAccent(focused, context))
+            assertEquals(system.winner.hex, accent.acceptedAccentChain(null, context)?.resolvedAccent?.hex)
+            assertNull(accent.acceptedAccentChain(focused, context)?.resolvedAccent)
             accent.continuePublishedAccent(focused)
-            assertEquals(system.winner.hex, accent.toolbarAccent(null, context)?.hex)
+            assertEquals(system.winner.hex, accent.acceptedAccentChain(null, context)?.resolvedAccent?.hex)
         }
 
     @Test
@@ -366,6 +408,37 @@ class StudioPlatformAccentTest {
             val observed = accent.observe(plan(document))
             assertFalse(observed.isCurrent())
         }
+
+    private fun openProject(path: String): Project {
+        var generation: Long? = null
+        return mockk<Project> {
+            every { basePath } returns path
+            every { isDefault } returns false
+            every { isDisposed } returns false
+            every { getUserData(any<Key<Long>>()) } answers { generation }
+            every { putUserData(any<Key<Long>>(), any()) } answers { generation = secondArg() }
+        }
+    }
+
+    private fun migratedProject(
+        key: StudioProjectKey,
+        field: String,
+    ): StudioDocument {
+        val xml =
+            "<application><component name='AyuIslandsAccentMappings'>" +
+                "<option name='$field'><map><entry key='${key.value}' value='bad-color'/></map></option>" +
+                "</component></application>"
+        val mappings = LegacyFile.Present(StudioBytes(xml.encodeToByteArray()))
+        val archives =
+            LegacyStore.entries.map { store ->
+                LegacyArchive(store, if (store == LegacyStore.MAPPINGS) mappings else LegacyFile.Absent)
+            }
+        val source = MigrationSource("accent", StudioList(archives))
+        val snapshot = assertIs<LegacyCapture.Ready>(StudioLegacyCapture.read(source, "initial", "/work")).snapshot
+        val document = assertIs<MigrationResult.Ready>(StudioLegacyMigration.plan(snapshot)).document
+        val project = StudioProjectRecord(key, "Accent project", document.currents.global)
+        return document.copy(currents = document.currents.copy(projects = StudioList(listOf(project))))
+    }
 
     private fun plugins(
         document: StudioDocument,

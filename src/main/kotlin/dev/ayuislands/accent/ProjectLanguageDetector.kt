@@ -38,8 +38,8 @@ import javax.swing.SwingUtilities
  * that, an EDT invocation with an empty cache kicks off a deduplicated background scan
  * via [ProjectLanguageScanAsync] and returns null immediately; the caller falls through
  * to the global accent. When the BG scan completes, the detector only publishes
- * [ProjectLanguageDetectionListener.scanCompleted]; [ScanCompletionAccentRefresher] —
- * the sole accent-owning subscriber — re-applies the resolver result on EDT for
+ * [ProjectLanguageDetectionListener.scanCompleted].
+ * [dev.ayuislands.studio.StudioLanguageScanListener] re-applies the resolver result for
  * cacheable outcomes so the UI picks up either the new winner or the fallback
  * without waiting for the next focus swap. Detection stays a one-way event: this
  * detector never re-enters the resolve+apply pipeline itself.
@@ -66,10 +66,8 @@ object ProjectLanguageDetector {
      */
     fun dominant(project: Project): String? {
         val key = AccentResolver.projectKey(project) ?: return null
-        AccentMappingsSettings
-            .getInstance()
-            .state
-            .forcedProjectLanguages[key]
+        val mappings = AccentMappingsSettings.getInstance().state ?: return null
+        mappings.forcedProjectLanguages[key]
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.lowercase(Locale.ROOT)
@@ -96,9 +94,8 @@ object ProjectLanguageDetector {
      *
      * Never triggers a scan or schedules background work. The caller is responsible
      * for rendering a fallback (polyglot copy) on null. The single [verdictCache]
-     * entry is warmed via [dominant] (called from
-     * [dev.ayuislands.AyuIslandsStartupActivity] and the focus-swap path in
-     * [AccentResolver]) and invalidated via [invalidate].
+     * entry is warmed by project startup and Accent resolution, and invalidated
+     * via [invalidate].
      *
      * Phase 26 contract: this is a read-only projection of existing detector state.
      * Phase 29 supplies a manual rescan trigger; Phase 31 may extend this API with
@@ -136,9 +133,8 @@ object ProjectLanguageDetector {
     /**
      * Clear the cached detection for [project]. Called from the project-close
      * listener ([ProjectLanguageCacheInvalidator]) so a re-opened project can
-     * be re-analyzed, and from the `ModuleRootListener` subscription registered
-     * in [dev.ayuislands.AyuIslandsStartupActivity] so mid-session content-root
-     * changes (gradle sync, module add/remove) trigger a fresh scan.
+     * be re-analyzed, and by [ProjectLanguageRootChangeListener] when mid-session
+     * content-root changes (gradle sync, module add/remove) trigger a fresh scan.
      *
      * Evicts the single cached verdict under that key so `dominant()`,
      * `verdict()`, and `proportions()` all re-read a consistent cold state on
@@ -167,7 +163,7 @@ object ProjectLanguageDetector {
      *  - On scan completion, [ProjectLanguageDetectionListener.scanCompleted]
      *    fires on EDT via [publishScanCompleted], so subscribers (the
      *    Settings proportions row, the action's balloon, the
-     *    [ScanCompletionAccentRefresher] accent re-apply) receive the new
+     *    [dev.ayuislands.studio.StudioLanguageScanListener]) receive the new
      *    state without polling.
      *  - When [project] has no canonical path (disposal race, default
      *    project), publishes [ScanOutcome.Unavailable] immediately so one-shot
@@ -401,6 +397,9 @@ object ProjectLanguageDetector {
     }
 
     private fun detectInternal(project: Project): DetectionResult {
+        val mappings =
+            AccentMappingsSettings.getInstance().state
+                ?: return DetectionResult(ProjectLanguageVerdict.Unavailable, cacheable = false)
         // Scan can't give an authoritative answer right now (dumb mode, disposal
         // race, ReadAction failure). Don't cache — the next call retries so
         // detection catches up once the IDE stabilizes.
@@ -410,7 +409,6 @@ object ProjectLanguageDetector {
         if (project.isDisposed) {
             return DetectionResult(ProjectLanguageVerdict.Unavailable, cacheable = false)
         }
-        val mappings = AccentMappingsSettings.getInstance().state
         val policy = mappings.languageResolutionPolicy()
         if (weights.isNotEmpty()) {
             val scanWinner = LanguageDetectionRules.pickDominantFromAllWeights(weights, policy)
@@ -471,10 +469,8 @@ object ProjectLanguageDetector {
 
     private fun legacySdkModuleDetection(project: Project): DetectionResult {
         // Both platform lookups wrap via runCatchingPreservingCancellation — `dominant`
-        // is reachable from AyuIslandsStartupActivity.execute's coroutine body via
-        // the resolution engine in [AccentResolutionChainBuilder], and plain
-        // `runCatching` would swallow CancellationException and keep a cancelled
-        // coroutine alive.
+        // is reachable from the Studio startup coroutine via Accent resolution.
+        // Plain runCatching would swallow cancellation and keep the coroutine alive.
         val sdkResult =
             runCatchingPreservingCancellation {
                 ProjectRootManager

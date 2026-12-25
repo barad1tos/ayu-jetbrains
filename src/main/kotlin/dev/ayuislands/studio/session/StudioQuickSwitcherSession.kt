@@ -132,8 +132,9 @@ internal class StudioQuickSwitcherSession private constructor(
     suspend fun chooseAccent(
         context: AccentContext,
         color: AccentHex,
+        qualifyCommand: (() -> Boolean)? = null,
     ): Submission<ApplyExecution> =
-        submit { work, baseline ->
+        submit(qualifyCommand = qualifyCommand) { work, baseline ->
             when (context) {
                 is AccentContext.Ayu -> {
                     val variant = context.ayuVariant

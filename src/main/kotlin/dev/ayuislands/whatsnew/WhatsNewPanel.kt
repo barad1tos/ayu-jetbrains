@@ -1,5 +1,6 @@
 package dev.ayuislands.whatsnew
 
+import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
@@ -9,9 +10,10 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.AyuPlugin
-import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.onboarding.ContentScaler
-import dev.ayuislands.settings.AyuIslandsSettings
+import dev.ayuislands.studio.StudioService
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.FlowLayout
@@ -303,11 +305,10 @@ internal class WhatsNewPanel(
     }
 
     private fun resolveAccentColor(): Color {
-        val variant = AyuVariant.detect() ?: AyuVariant.MIRAGE
-        val hex = AyuIslandsSettings.getInstance().getAccentForVariant(variant)
-        return runCatching { Color.decode(hex) }
-            .onFailure { LOG.warn("What's New: invalid accent hex '$hex' for variant $variant", it) }
-            .getOrDefault(FALLBACK_ACCENT)
+        val context = AccentContext.detect() ?: return FALLBACK_ACCENT
+        val platform = service<StudioService>().application.platform
+        val accent = platform.acceptedAccentChain(project, context)?.resolvedAccent
+        return AccentHex.of(accent?.hex)?.toColor() ?: FALLBACK_ACCENT
     }
 
     private fun pluginDescriptor() = AyuPlugin.findLoadedPlugin(AyuPlugin.ID)

@@ -12,6 +12,7 @@ import dev.ayuislands.accent.TintIntensity
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -51,7 +52,7 @@ class NavBarElementTest {
 
         mockkObject(AyuIslandsSettings.Companion)
         every { AyuIslandsSettings.getInstance() } returns mockSettings
-        every { mockSettings.state } returns state
+        every { mockSettings.state } answers { (state).acceptedTestView() }
 
         mockkStatic(UIManager::class)
         every { UIManager.put(any<String>(), any()) } returns null

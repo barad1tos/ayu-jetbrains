@@ -38,7 +38,6 @@ import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.settings.SettingsOpenContextSource
 import dev.ayuislands.settings.StartupVersionChange
-import dev.ayuislands.settings.resolvePluginVersion
 import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.fields.resolveEntitlement
 import dev.ayuislands.studio.model.AcceptanceBlock
@@ -293,7 +292,7 @@ internal class StudioPlatformApplication(
                     coordinator = authority.coordinator,
                     bindings = bindings,
                     createAccentSection = createAccentSection,
-                    version = resolvePluginVersion(),
+                    version = AyuPlugin.findLoadedPlugin(AyuPlugin.ID)?.version ?: "unknown",
                     openCommunityLink = openCommunityLink,
                 )
             },
@@ -304,10 +303,10 @@ internal class StudioPlatformApplication(
     val quickSwitcherProject: Project?
         get() = targets.activeProject()
 
-    fun toolbarAccent(
+    fun acceptedAccentChain(
         project: Project?,
         context: AccentContext,
-    ) = accent.toolbarAccent(project, context)
+    ) = accent.acceptedAccentChain(project, context)
 
     /** Prepares the opening project's accepted accent for readback on the EDT. */
     suspend fun openQuickSwitcher(project: Project?): StudioQuickSwitcherSession? {
@@ -702,7 +701,7 @@ internal class StudioPlatformApplication(
         val iconColor = studio.confirmedDocument()?.let { accent.projectIconAccent(it, opened.target.key) }
         val subscription = Disposer.newDisposable("Studio project open")
         return try {
-            val (request, lifetime) =
+            val admission =
                 withContext(Dispatchers.EDT) {
                     val observation = targets.observeOpenProject(opened) ?: return@withContext null
                     val openLifetime = StudioTargetLifetime(observation)
@@ -716,19 +715,23 @@ internal class StudioPlatformApplication(
                     )
                     StudioProjectOpen(observation, project.name, iconAccent = iconColor) to openLifetime
                 } ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-            val operation = UUID.randomUUID()
-            val initial = studio.openProject(request, operation, lifetime, accent::isIconAccentLicensed)
-            val submission =
-                if (initial is Submission.Recovery) {
-                    studio.openProject(request, operation, lifetime, accent::isIconAccentLicensed)
-                } else {
-                    initial
+            with(admission) {
+                val request = first
+                val lifetime = second
+                val operation = UUID.randomUUID()
+                val initial = studio.openProject(request, operation, lifetime, accent::isIconAccentLicensed)
+                val submission =
+                    if (initial is Submission.Recovery) {
+                        studio.openProject(request, operation, lifetime, accent::isIconAccentLicensed)
+                    } else {
+                        initial
+                    }
+                if (submission is Submission.Admitted && withContext(Dispatchers.EDT) { targets.isFocused(project) }) {
+                    val pinnedIcon = didPinProjectIcon(submission.result, request, operation)
+                    focus.requestActivation(project, reapplyAppearance = pinnedIcon)
                 }
-            if (submission is Submission.Admitted && withContext(Dispatchers.EDT) { targets.isFocused(project) }) {
-                val pinnedIcon = didPinProjectIcon(submission.result, request, operation)
-                focus.requestActivation(project, reapplyAppearance = pinnedIcon)
+                submission
             }
-            submission
         } finally {
             Disposer.dispose(subscription)
         }

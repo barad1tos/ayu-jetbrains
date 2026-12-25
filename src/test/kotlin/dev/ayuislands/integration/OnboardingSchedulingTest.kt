@@ -29,7 +29,6 @@ import dev.ayuislands.onboarding.OnboardingOrchestrator
 import dev.ayuislands.onboarding.OnboardingSchedulerService
 import dev.ayuislands.onboarding.OnboardingVirtualFile
 import dev.ayuislands.onboarding.WizardAction
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.SettingsBadges
 import dev.ayuislands.studio.StudioApplicationState
@@ -40,6 +39,7 @@ import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.EffectObservation
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioField
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
@@ -48,7 +48,6 @@ import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioEntitlementObservation
 import dev.ayuislands.studio.session.Submission
-import dev.ayuislands.whatsnew.WhatsNewLauncher
 import dev.ayuislands.whatsnew.WhatsNewOrchestrator
 import dev.ayuislands.whatsnew.WhatsNewVirtualFile
 import io.mockk.CapturingSlot
@@ -100,8 +99,7 @@ class OnboardingSchedulingTest {
     private val failures = ConcurrentLinkedQueue<Throwable>()
     private val exceptionHandler = CoroutineExceptionHandler { _, failure -> failures.add(failure) }
     private val scope = CoroutineScope(lifetime + dispatcher + exceptionHandler)
-    private val state = AyuIslandsState()
-    private val settings = AyuIslandsSettings()
+    private var state = AyuIslandsState()
     private val target = mockk<Project>()
     private val editors = mockk<FileEditorManager>()
     private var isDisposed = false
@@ -111,9 +109,6 @@ class OnboardingSchedulingTest {
     @Before
     fun setUp() {
         OnboardingOrchestrator.gate.resetForTesting()
-        settings.loadState(state)
-        mockkObject(AyuIslandsSettings.Companion)
-        every { AyuIslandsSettings.getInstance() } returns settings
         val scheduler = OnboardingSchedulerService(target, scope)
         every { target.getService(OnboardingSchedulerService::class.java) } returns scheduler
         every { target.getService(FileEditorManager::class.java) } returns editors
@@ -190,30 +185,6 @@ class OnboardingSchedulingTest {
         drain()
         assertTrue(state.freeOnboardingShown)
         assertIs<FreeOnboardingVirtualFile>(openedFiles.single())
-    }
-
-    @Test
-    fun `opening without an editor leaves What's New unseen and releases the claim`() {
-        val gate = WhatsNewOrchestrator.gate
-        gate.resetForTesting()
-        try {
-            state.lastWhatsNewShownVersion = "2.5.0"
-            every { editors.openFiles } returns emptyArray()
-            every { editors.openFile(any(), true) } returns emptyArray()
-            assertTrue(WhatsNewLauncher.openIfEligible(target, "2.6.0-SNAPSHOT"))
-
-            val failure = LoggedErrorProcessor.executeAndReturnLoggedError { drain() }
-
-            assertEquals("2.5.0", state.lastWhatsNewShownVersion)
-            assertIs<IllegalStateException>(failure)
-            allowOpening()
-            assertTrue(WhatsNewLauncher.openIfEligible(target, "2.6.0-SNAPSHOT"))
-            drain()
-            assertIs<WhatsNewVirtualFile>(openedFiles.single())
-            assertEquals("2.6.0", state.lastWhatsNewShownVersion)
-        } finally {
-            gate.resetForTesting()
-        }
     }
 
     @Test
@@ -566,18 +537,25 @@ class OnboardingSchedulingTest {
         return shown
     }
 
+    private fun changedUiFields(
+        before: StudioDocument,
+        after: StudioDocument,
+    ): List<StudioField> {
+        val priorRecords = before.auxiliary.ui.records
+        val currentRecords = after.auxiliary.ui.records
+        assertEquals(priorRecords.map { it.key }, currentRecords.map { it.key })
+        return currentRecords.zip(priorRecords) { current, prior -> current.takeIf { it != prior } }.filterNotNull()
+    }
+
     private fun assertTrialMarkerEdit(
         before: StudioDocument,
         after: StudioDocument,
         fields: Set<String>,
     ) {
         assertEquals(before.header.revision + 1, after.header.revision)
-        val priorRecords = before.auxiliary.ui.records
-        val currentRecords = after.auxiliary.ui.records
-        assertEquals(priorRecords.map { it.key }, currentRecords.map { it.key })
-        val changed = currentRecords.zip(priorRecords).filter { (current, prior) -> current != prior }
-        assertEquals(fields, changed.map { (field, _) -> field.key.name }.toSet())
-        assertTrue(changed.all { (field, _) -> field.value == RawValue.BooleanValue(true) })
+        val changed = changedUiFields(before, after)
+        assertEquals(fields, changed.map { it.key.name }.toSet())
+        assertTrue(changed.all { it.value == RawValue.BooleanValue(true) })
         assertEquals(
             before,
             after.copy(header = before.header, auxiliary = after.auxiliary.copy(ui = before.auxiliary.ui)),
@@ -652,12 +630,7 @@ class OnboardingSchedulingTest {
                         auxiliary = before.auxiliary.copy(ui = after.auxiliary.ui),
                     )
                 assertEquals(expected, after)
-                val changedFields =
-                    after.auxiliary.ui.records
-                        .zip(before.auxiliary.ui.records)
-                        .filter { (current, previous) -> current != previous }
-                        .map { it.first.key.name }
-                        .toSet()
+                val changedFields = changedUiFields(before, after).map { it.key.name }.toSet()
                 assertEquals(
                     setOf(
                         "lastSeenVersion",
@@ -740,13 +713,9 @@ class OnboardingSchedulingTest {
                             withContext(io) { Files.delete(journal) }
                             val recovered = assertIs<StudioApplicationState.Ready>(platform.studio.retry())
                             val after = assertNotNull(recovered.document)
-                            val changed =
-                                after.auxiliary.ui.records
-                                    .zip(before.auxiliary.ui.records)
-                                    .single { (current, previous) -> current != previous }
-                                    .first
-                            assertEquals("lastWhatsNewShownVersion", changed.key.name)
-                            assertEquals(RawValue.Text("2.6.0"), changed.value)
+                            val (key, value) = changedUiFields(before, after).single()
+                            assertEquals("lastWhatsNewShownVersion", key.name)
+                            assertEquals(RawValue.Text("2.6.0"), value)
                             assertFalse(platform.scheduleWhatsNew(target, "2.6.0", scope))
                             assertEquals(1, openedFiles.size)
 
@@ -1050,10 +1019,7 @@ class OnboardingSchedulingTest {
                     drain()
                     assertTrue(openedFiles.isEmpty())
                     val skipped = assertNotNull(ready.document)
-                    val changed =
-                        before.auxiliary.ui.records
-                            .zip(skipped.auxiliary.ui.records)
-                            .mapNotNull { (previous, current) -> current.takeIf { previous != it } }
+                    val changed = changedUiFields(before, skipped)
                     assertEquals(listOf("freeOnboardingShown"), changed.map { it.key.name })
                     assertEquals(RawValue.BooleanValue(true), changed.single().value)
                     assertEquals(
@@ -1116,7 +1082,7 @@ class OnboardingSchedulingTest {
 
     @Test
     fun `premium recovery marks shown without rewriting reloaded preferences`() {
-        settings.state.apply {
+        state.apply {
             freeOnboardingShown = true
             premiumOnboardingShown = false
             trialWelcomeShown = false
@@ -1128,8 +1094,8 @@ class OnboardingSchedulingTest {
             fontPresetName = "FUTURE_PRESET"
             fontPresetCustomizations["FUTURE_PRESET"] = "opaque|future|customization"
         }
-        settings.state.glowEnabled = false
-        val disabledXml = encodeState(settings.state)
+        state.glowEnabled = false
+        val disabledXml = encodeState(state)
         val failure = IllegalStateException("premium editor subsystem not ready")
         every { editors.openFile(any(), true) } throws failure
 
@@ -1138,10 +1104,10 @@ class OnboardingSchedulingTest {
 
         assertSame(failure, logged)
         assertTrue(openedFiles.isEmpty())
-        assertEquals(disabledXml, encodeState(settings.state))
+        assertEquals(disabledXml, encodeState(state))
 
-        settings.loadState(decodeState(disabledXml))
-        val disabledState = settings.state
+        state = decodeState(disabledXml)
+        val disabledState = state
         assertFalse(disabledState.glowEnabled)
         assertEquals("SHARP_NEON", disabledState.glowStyle)
         assertEquals(87, disabledState.sharpNeonIntensity)
@@ -1152,15 +1118,15 @@ class OnboardingSchedulingTest {
 
         disabledState.glowEnabled = true
         val reenabledXml = encodeState(disabledState)
-        settings.loadState(decodeState(reenabledXml))
-        val reloadedState = settings.state
+        state = decodeState(reenabledXml)
+        val reloadedState = state
         assertTrue(reloadedState.glowEnabled)
         assertEquals(reenabledXml, encodeState(reloadedState))
         val expectedState = decodeState(reenabledXml).apply { premiumOnboardingShown = true }
         val expectedXml = encodeState(expectedState)
         every { editors.openFile(any(), true) } answers {
             assertTrue(SwingUtilities.isEventDispatchThread())
-            val stateAtOpen = settings.state
+            val stateAtOpen = state
             assertFalse(stateAtOpen.premiumOnboardingShown, "Opening must complete before the premium wizard is marked")
             assertTrue(stateAtOpen.freeOnboardingShown)
             assertFalse(stateAtOpen.trialWelcomeShown)
@@ -1176,10 +1142,10 @@ class OnboardingSchedulingTest {
         drain()
 
         assertIs<OnboardingVirtualFile>(openedFiles.single())
-        assertEquals(expectedXml, encodeState(settings.state))
-        assertTrue(settings.state.premiumOnboardingShown)
-        assertTrue(settings.state.freeOnboardingShown)
-        assertFalse(settings.state.trialWelcomeShown)
+        assertEquals(expectedXml, encodeState(state))
+        assertTrue(state.premiumOnboardingShown)
+        assertTrue(state.freeOnboardingShown)
+        assertFalse(state.trialWelcomeShown)
     }
 
     @Test
@@ -1214,7 +1180,10 @@ class OnboardingSchedulingTest {
 
     @Test
     fun `cancelling during the startup delay leaves the wizard unseen`() {
-        StartupLicenseHandler.handleWizardAction(WizardAction.ShowFreeWizard, target, 60_000)
+        StartupLicenseHandler.handleWizardAction(WizardAction.ShowFreeWizard, target, 60_000) {
+            state.freeOnboardingShown =
+                true
+        }
         SwingUtilities.invokeAndWait { dispatcher.runPending() }
         assertFalse(state.freeOnboardingShown)
         assertTrue(openedFiles.isEmpty())
@@ -1254,7 +1223,7 @@ class OnboardingSchedulingTest {
 
     @Test
     fun `disposed project leaves queued premium onboarding unseen`() {
-        settings.state.apply {
+        state.apply {
             freeOnboardingShown = true
             premiumOnboardingShown = false
             trialWelcomeShown = false
@@ -1262,13 +1231,13 @@ class OnboardingSchedulingTest {
             fontPresetEnabled = true
             fontPresetName = "FUTURE_PRESET"
         }
-        val expectedXml = encodeState(settings.state)
+        val expectedXml = encodeState(state)
         schedulePremiumWizard()
         isDisposed = true
 
         drain()
 
-        assertEquals(expectedXml, encodeState(settings.state))
+        assertEquals(expectedXml, encodeState(state))
         assertTrue(openedFiles.isEmpty())
         verify(exactly = 0) { editors.openFile(any(), any<Boolean>()) }
     }
@@ -1293,11 +1262,17 @@ class OnboardingSchedulingTest {
     }
 
     private fun schedule() {
-        StartupLicenseHandler.handleWizardAction(WizardAction.ShowFreeWizard, target, 0)
+        StartupLicenseHandler.handleWizardAction(WizardAction.ShowFreeWizard, target, 0) {
+            state.freeOnboardingShown =
+                true
+        }
     }
 
     private fun schedulePremiumWizard() {
-        StartupLicenseHandler.handleWizardAction(WizardAction.ShowPremiumWizard, target, 0)
+        StartupLicenseHandler.handleWizardAction(WizardAction.ShowPremiumWizard, target, 0) {
+            state.premiumOnboardingShown =
+                true
+        }
     }
 
     private fun verifyStudioAcknowledgement(
@@ -1329,13 +1304,9 @@ class OnboardingSchedulingTest {
                         assertEquals(fileType, openedFiles.single().javaClass)
                         val after = assertNotNull(assertNotNull(platform.studio.readyAuthority()).document)
                         assertEquals(before.header.revision + 1, after.header.revision)
-                        val changed =
-                            after.auxiliary.ui.records
-                                .zip(before.auxiliary.ui.records)
-                                .single { (current, previous) -> current != previous }
-                                .first
-                        assertEquals(shownField, changed.key.name)
-                        assertEquals(RawValue.BooleanValue(true), changed.value)
+                        val (key, value) = changedUiFields(before, after).single()
+                        assertEquals(shownField, key.name)
+                        assertEquals(RawValue.BooleanValue(true), value)
                         assertEquals(
                             before,
                             after.copy(

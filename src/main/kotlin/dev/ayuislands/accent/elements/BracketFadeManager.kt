@@ -266,7 +266,7 @@ object BracketFadeManager {
             LOG.debug("BracketFade: blocked by license check")
             return
         }
-        if (!AyuIslandsSettings.getInstance().state.bracketScopeEnabled) {
+        if (AyuIslandsSettings.getInstance().state?.bracketScopeEnabled != true) {
             LOG.debug("BracketFade: bracketScopeEnabled=false")
             return
         }

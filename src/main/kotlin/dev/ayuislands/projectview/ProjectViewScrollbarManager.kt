@@ -3,7 +3,6 @@ package dev.ayuislands.projectview
 import com.intellij.ide.projectView.ProjectView
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
-import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.registry.Registry
 import com.intellij.openapi.util.registry.RegistryValue
@@ -13,6 +12,7 @@ import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.SimpleTextAttributes
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
+import dev.ayuislands.settings.AyuIslandsState.Companion.DEFAULT_AUTO_FIT_MAX_WIDTH
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspaceSettings
 import dev.ayuislands.settings.WorkspaceWidth
@@ -23,7 +23,6 @@ import dev.ayuislands.toolwindow.shouldTriggerAutoFitFor
 import dev.ayuislands.ui.ComponentTreeRefreshedListener
 import dev.ayuislands.ui.ComponentTreeRefreshedTopic
 import java.awt.Component
-import java.util.MissingResourceException
 import javax.swing.JScrollPane
 import javax.swing.JTree
 import javax.swing.SwingUtilities
@@ -58,7 +57,6 @@ class ProjectViewScrollbarManager private constructor(
         ProjectRootRendererOwner(project) {
             if (disposed || project.isDisposed) null else findProjectTree(onlyExisting = true)
         }
-    private var hasRegistryLease = false
     private var lastAppliedHidePath: Boolean? = null
     private var acceptedVisibility: ProjectVisibility? = null
     private val rootPathLease: RootPathLease
@@ -70,8 +68,11 @@ class ProjectViewScrollbarManager private constructor(
             minWidth = AutoFitCalculator.MIN_PROJECT_AUTOFIT_WIDTH,
             canApply = { LicenseChecker.isLicensedOrGrace() },
         ).apply {
-            maxWidthProvider = { AyuIslandsSettings.getInstance().state.autoFitMaxWidth }
-            minWidthProvider = { AyuIslandsSettings.getInstance().state.projectPanelAutoFitMinWidth }
+            maxWidthProvider = { AyuIslandsSettings.getInstance().state?.autoFitMaxWidth ?: DEFAULT_AUTO_FIT_MAX_WIDTH }
+            minWidthProvider = {
+                AyuIslandsSettings.getInstance().state?.projectPanelAutoFitMinWidth
+                    ?: AutoFitCalculator.MIN_PROJECT_AUTOFIT_WIDTH
+            }
         }
 
     init {
@@ -106,7 +107,7 @@ class ProjectViewScrollbarManager private constructor(
 
     private fun applyIfAnyProjectFeatureManaged() {
         val state = AyuIslandsSettings.getInstance().state
-        val widthMode = autoFitter.acceptedMode() ?: PanelWidthMode.fromString(state.projectPanelWidthMode)
+        val widthMode = autoFitter.acceptedMode() ?: PanelWidthMode.fromString(state?.projectPanelWidthMode)
         val allFeaturesDisabled = !hideRootPath() && !hideHorizontalScrollbar()
         if (allFeaturesDisabled && widthMode == PanelWidthMode.DEFAULT) return
         apply()
@@ -170,24 +171,19 @@ class ProjectViewScrollbarManager private constructor(
         }
     }
 
-    internal fun applyLegacySettings(widthChanged: Boolean) {
-        if (widthChanged) autoFitter.clearAcceptedWidth()
-        acceptedVisibility = null
-        apply()
-    }
-
     private fun isVisibilityLicensed(): Boolean =
         acceptedVisibility?.confirmedLicense ?: LicenseChecker.isLicensedOrGrace()
 
     private fun hideRootPath(): Boolean =
-        acceptedVisibility?.hidePath ?: AyuIslandsSettings.getInstance().state.hideProjectRootPath
+        acceptedVisibility?.hidePath ?: (AyuIslandsSettings.getInstance().state?.hideProjectRootPath == true)
 
     private fun hideHorizontalScrollbar(): Boolean =
-        acceptedVisibility?.hideHorizontal ?: AyuIslandsSettings.getInstance().state.hideProjectViewHScrollbar
+        acceptedVisibility?.hideHorizontal
+            ?: (AyuIslandsSettings.getInstance().state?.hideProjectViewHScrollbar == true)
 
     private fun manageAutoFit() {
         if (autoFitter.applyAcceptedWidth()) return
-        val state = AyuIslandsSettings.getInstance().state
+        val state = AyuIslandsSettings.getInstance().state ?: return
         when (PanelWidthMode.fromString(state.projectPanelWidthMode)) {
             PanelWidthMode.DEFAULT -> autoFitter.removeExpansionListener()
             PanelWidthMode.AUTO_FIT -> {
@@ -206,28 +202,6 @@ class ProjectViewScrollbarManager private constructor(
         val hidePath = hideRootPath()
         if (hidePath == lastAppliedHidePath) return
         lastAppliedHidePath = hidePath
-
-        // ProjectViewImpl.isShowURL() reads directly from this Registry key.
-        // Only resetToDefault when WE changed it — don't override the user's choice.
-        val registryKey =
-            try {
-                registryValueProvider()
-            } catch (_: MissingResourceException) {
-                LOG.warn(
-                    "Registry key '$SHOW_URL_KEY' not " +
-                        "found — the IDE may have removed it",
-                )
-                return
-            }
-        if (hidePath) {
-            if (!hasRegistryLease) {
-                rootPathLease.acquire(project, registryKey)
-                hasRegistryLease = true
-            }
-        } else if (hasRegistryLease) {
-            rootPathLease.release(project, registryKey)
-            hasRegistryLease = false
-        }
 
         val tree = findProjectTree() ?: return
         val visibility = acceptedVisibility
@@ -286,15 +260,6 @@ class ProjectViewScrollbarManager private constructor(
         rootRenderer.stopGuard()
         if (clearWidth) autoFitter.removeExpansionListener()
         applyScrollbar(hideHorizontal = false)
-        try {
-            rootPathLease.release(project, registryValueProvider())
-            hasRegistryLease = false
-        } catch (_: MissingResourceException) {
-            LOG.warn(
-                "Registry key '$SHOW_URL_KEY' not " +
-                    "found during dispose",
-            )
-        }
         rootRenderer.clear(findProjectTree())
         lastAppliedHidePath = null
     }
@@ -306,7 +271,6 @@ class ProjectViewScrollbarManager private constructor(
     )
 
     companion object {
-        private val LOG = logger<ProjectViewScrollbarManager>()
         private const val TOOL_WINDOW_ID = "Project"
         internal const val SHOW_URL_KEY = "project.tree.structure.show.url"
 
@@ -318,11 +282,12 @@ class ProjectViewScrollbarManager private constructor(
         internal fun prepareRootPath(
             managers: List<ProjectViewScrollbarManager>,
             hidePath: Boolean,
+            acceptedMetadata: RootPathMetadata,
         ): RootPathLease.Checkpoint? {
             val live = managers.filterNot { it.disposed || it.project.isDisposed }
             val manager = live.firstOrNull() ?: return null
             val projects = live.map { it.project }.toSet()
-            return manager.rootPathLease.prepare(projects, hidePath, manager.registryValueProvider())
+            return manager.rootPathLease.prepare(projects, hidePath, manager.registryValueProvider(), acceptedMetadata)
         }
 
         fun getInstance(project: Project): ProjectViewScrollbarManager =
@@ -338,7 +303,7 @@ class ProjectViewScrollbarManager private constructor(
 internal class RootFilteringRenderer(
     val delegate: TreeCellRenderer,
     private val project: Project,
-    private val hidePath: () -> Boolean = { AyuIslandsSettings.getInstance().state.hideProjectRootPath },
+    private val hidePath: () -> Boolean = { AyuIslandsSettings.getInstance().state?.hideProjectRootPath == true },
     private val canApply: () -> Boolean = { LicenseChecker.isLicensedOrGrace() },
 ) : TreeCellRenderer {
     override fun getTreeCellRendererComponent(
@@ -393,8 +358,8 @@ internal class RootFilteringRenderer(
         val savedIcon = component.icon
         component.clear()
         component.icon = savedIcon
-        for ((text, attrs) in kept) {
-            component.append(text, attrs)
+        for (fragment in kept) {
+            with(fragment) { component.append(first, second) }
         }
     }
 }

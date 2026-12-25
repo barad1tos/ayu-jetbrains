@@ -120,6 +120,9 @@ internal object StudioWorkspaceReceipts {
 
     private fun lostStatus(receipt: PortableReceipt): RestoreStatus {
         if (canRetain(receipt.owner, receipt.identity.field)) return RestoreStatus.KEPT_AFTER_RESTART
+        if (receipt.identity.field == WorkspaceNativeField.ROOT_PATH.name && receipt.status == RestoreStatus.OWNED) {
+            return RestoreStatus.OWNED
+        }
         return when (WorkspaceNativeField.entries.singleOrNull { it.name == receipt.identity.field }) {
             WorkspaceNativeField.EDITOR_SIZE,
             WorkspaceNativeField.EDITOR_BASELINE,

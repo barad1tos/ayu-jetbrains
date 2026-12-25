@@ -15,7 +15,7 @@ internal class ProjectRootRendererOwner(
     private val project: Project,
     private val currentTree: () -> JTree?,
 ) {
-    private val legacyVisibility = { AyuIslandsSettings.getInstance().state.hideProjectRootPath }
+    private val legacyVisibility = { AyuIslandsSettings.getInstance().state?.hideProjectRootPath == true }
     private val requestedHidden = { true }
     private var guard: RendererGuard? = null
     private var held: Checkpoint? = null

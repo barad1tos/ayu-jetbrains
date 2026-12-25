@@ -5,7 +5,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.fileTypes.LanguageFileType
 import com.intellij.openapi.project.Project
-import dev.ayuislands.accent.AccentApplicator
+import dev.ayuislands.accent.resolveFocusedProject
 
 internal data class ActiveFileContext(
     val fileName: String,
@@ -42,7 +42,7 @@ internal data class SettingsOpenContext(
 }
 
 internal class SettingsOpenContextSource(
-    private val focusedProject: () -> Project? = AccentApplicator::resolveFocusedProject,
+    private val focusedProject: () -> Project? = ::resolveFocusedProject,
     private val focusedEditorContext: (Project) -> SettingsOpenContext? = { project ->
         FocusedEditorContext.getInstance().get(project)
     },

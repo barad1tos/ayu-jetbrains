@@ -1,24 +1,35 @@
 package dev.ayuislands.studio
 
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.asContextElement
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.concurrency.AppExecutorUtil
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.StartupLicenseHandler
 import dev.ayuislands.accent.AccentContext
+import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.resolveActiveProject
+import dev.ayuislands.accent.toolbar.PopupCommand
 import dev.ayuislands.accent.toolbar.QuickSwitcherPopup
 import dev.ayuislands.accent.toolbar.QuickSwitcherProfilesSection
+import dev.ayuislands.accent.toolbar.toolbarWarning
+import dev.ayuislands.editor.EditorScrollbarManager
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.licensing.LicenseRecheckScheduler
 import dev.ayuislands.licensing.LicenseRecheckSlot
 import dev.ayuislands.licensing.resolveEntitlement
+import dev.ayuislands.onboarding.FreeOnboardingEditor
+import dev.ayuislands.onboarding.OnboardingEditor
+import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.rotation.ClockSample
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.studio.fields.licenseRecheckDelayMs
@@ -28,10 +39,13 @@ import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsToggle
+import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.AccentMappingsView
 import dev.ayuislands.studio.persistence.StoreIssue
+import dev.ayuislands.studio.persistence.StudioLegacyProjection
+import dev.ayuislands.studio.persistence.StudioLegacyView
 import dev.ayuislands.studio.runtime.StudioRotationBindings
 import dev.ayuislands.studio.session.ApplyExecution
-import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioQuickSwitcherSession
 import dev.ayuislands.studio.session.StudioThemeEditing
@@ -39,6 +53,8 @@ import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.ui.StudioAccentSection
 import dev.ayuislands.studio.ui.StudioCommunityLink
 import dev.ayuislands.studio.ui.StudioNativeSettings
+import dev.ayuislands.studio.ui.notifySettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -58,19 +74,29 @@ internal class StudioService(
     val application by lazy { StudioApplicationLifetime(scope, StudioPlatformStorage(Dispatchers.IO)) }
 }
 
+internal fun logAccentPinFailure(failure: Throwable?) {
+    if (failure != null && failure !is CancellationException) {
+        logger<StudioService>().warn("Quick Switcher pin change failed (${failure.javaClass.simpleName})")
+    }
+}
+
 /** Retains one native graph for the application service's lifetime. */
 internal class StudioApplicationLifetime(
     private val scope: CoroutineScope,
     storage: StudioPlatformStorage,
     private val readLicense: () -> Boolean? = LicenseChecker::isLicensed,
 ) {
+    // Modal Apply and Cancel wait for the same writer. Its appearance callbacks must be
+    // able to finish on the EDT while Settings is open. Keep other service work non-modal.
+    private val appearanceScope = CoroutineScope(scope.coroutineContext + ModalityState.any().asContextElement())
+
     val platform =
         createStudioPlatformApplication(
             storage = storage,
             observeEntitlement = ::observeEntitlement,
             rotationBindings =
                 StudioRotationBindings(
-                    scope = scope,
+                    scope = appearanceScope,
                     clock = { ClockSample(System.currentTimeMillis(), System.nanoTime()) },
                     scheduler = AppExecutorUtil.getAppScheduledExecutorService(),
                     reportFault = { LOG.warn("Ayu Islands could not advance accent rotation: $it") },
@@ -81,7 +107,7 @@ internal class StudioApplicationLifetime(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 platform.opened.first()
-                scope.launch { refreshLicense() }
+                licenseChanged()
                 awaitCancellation()
             } finally {
                 platform.close()
@@ -91,10 +117,10 @@ internal class StudioApplicationLifetime(
 
     suspend fun open(): StudioApplicationState {
         scope.ensureActive()
-        val state = platform.open(scope)
+        val state = platform.open(appearanceScope)
         val reason = (state as? StudioApplicationState.Unavailable)?.reason
         return when ((reason as? StudioBootstrapResult.ReadOnly)?.state?.issue) {
-            StoreIssue.LOCKED, StoreIssue.IO -> platform.open(scope, retry = true)
+            StoreIssue.LOCKED, StoreIssue.IO -> platform.open(appearanceScope, retry = true)
             else -> state
         }
     }
@@ -104,7 +130,38 @@ internal class StudioApplicationLifetime(
     }
 
     fun licenseChanged() {
-        scope.launch { refreshLicense() }
+        appearanceScope.launch { refreshLicense() }
+    }
+
+    fun acceptedLegacyView(target: StudioTarget = StudioTarget.Global): StudioLegacyView? =
+        platform.studio.confirmedDocument()?.let { StudioLegacyProjection.project(it, target) }
+
+    fun acceptedMappings(): AccentMappingsView? =
+        platform.studio.confirmedDocument()?.let(StudioLegacyProjection::mappings)
+
+    fun openPremiumOnboarding(
+        project: Project,
+        file: VirtualFile,
+    ): OnboardingEditor =
+        OnboardingEditor(
+            project,
+            file,
+            platform.onboardingFontActions(project, scope),
+            platform.onboardingAppearance(project, scope),
+        ) { observeEntitlement() == LicenseEntitlement.LICENSED }
+
+    fun openFreeOnboarding(
+        project: Project,
+        file: VirtualFile,
+    ): FreeOnboardingEditor = FreeOnboardingEditor(project, file, platform.freeOnboardingAppearance(project, scope))
+
+    fun openWhatsNew(
+        project: Project,
+        onUnavailable: () -> Unit,
+    ) {
+        scope.launch(Dispatchers.EDT) {
+            if (!project.isDisposed && !platform.openWhatsNew(project, scope)) onUnavailable()
+        }
     }
 
     @RequiresEdt
@@ -124,15 +181,14 @@ internal class StudioApplicationLifetime(
                         ShowSettingsUtil.getInstance().showSettingsDialog(project, "Ayu Islands")
                     }
                 }
-            val licensed = observeEntitlement() == LicenseEntitlement.LICENSED
-            QuickSwitcherPopup.showStudio(anchor, context, profiles, licensed)
+            QuickSwitcherPopup.showStudio(anchor, context, profiles, observeEntitlement())
         }
     }
 
     @RequiresEdt
     fun quickSwitcherAccent(): ResolvedAccent? {
         val context = quickSwitcherContext() ?: return null
-        return platform.toolbarAccent(platform.quickSwitcherProject, context)
+        return platform.acceptedAccentChain(platform.quickSwitcherProject, context)?.resolvedAccent
     }
 
     @RequiresEdt
@@ -144,6 +200,24 @@ internal class StudioApplicationLifetime(
         submitQuickSwitcherPin(StudioQuickSwitcherSession::toggleProjectPin, onPublished)
 
     @RequiresEdt
+    fun changeQuickSwitcherAccent(change: (AccentContext, AccentHex?) -> AccentHex?) {
+        val project = platform.quickSwitcherProject
+        val context = quickSwitcherContext() ?: return
+        val theme = AyuVariant.currentThemeName()
+        if (observeEntitlement() != LicenseEntitlement.LICENSED) return
+
+        scope.launch(Dispatchers.EDT) {
+            submitToolbarCommand(PopupCommand.COLOR, project, context, theme) { session, qualify ->
+                val previous = AccentHex.of(session.confirmedAccent(context)?.winner?.hex)
+                val next =
+                    change(context, previous)
+                        ?: return@submitToolbarCommand Submission.Blocked(AcceptanceBlock.INVALID_REQUEST)
+                session.chooseAccent(context, next, qualify)
+            }
+        }
+    }
+
+    @RequiresEdt
     private fun submitQuickSwitcherPin(
         execute: suspend (StudioQuickSwitcherSession, AccentContext.Ayu, () -> Boolean) -> Submission<ApplyExecution>,
         onPublished: (ResolvedAccent) -> Unit,
@@ -151,36 +225,55 @@ internal class StudioApplicationLifetime(
         val project = platform.quickSwitcherProject ?: return null
         val theme = AyuVariant.currentThemeName()
         val context = quickSwitcherContext() as? AccentContext.Ayu ?: return null
-        val qualifyCommand = {
-            AyuVariant.currentThemeName() == theme && observeEntitlement() == LicenseEntitlement.LICENSED
-        }
-        if (!qualifyCommand()) return null
+        if (observeEntitlement() != LicenseEntitlement.LICENSED) return null
 
         return scope.async(Dispatchers.EDT) {
-            val session =
-                platform.openQuickSwitcher(project)
-                    ?: return@async Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-            if (!qualifyCommand() || platform.quickSwitcherProject !== project) {
-                return@async Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
-            }
-            val result = execute(session, context, qualifyCommand)
-            val settlement = (result as? Submission.Admitted)?.result?.settlement
-            if (settlement is ApplySettlement.Accepted && quickSwitcherContext(project) == context) {
-                platform.toolbarAccent(project, context)?.let(onPublished)
+            val result =
+                submitToolbarCommand(PopupCommand.PIN, project, context, theme) { session, qualify ->
+                    execute(session, context, qualify)
+                }
+            if (result is Submission.Admitted && result.isAccepted() && quickSwitcherContext(project) == context) {
+                platform.acceptedAccentChain(project, context)?.resolvedAccent?.let(onPublished)
             }
             result
         }
+    }
+
+    private suspend fun submitToolbarCommand(
+        command: PopupCommand,
+        project: Project?,
+        context: AccentContext,
+        theme: String,
+        execute: suspend (StudioQuickSwitcherSession, () -> Boolean) -> Submission<ApplyExecution>,
+    ): Submission<ApplyExecution> {
+        val session = platform.openQuickSwitcher(project)
+        val result =
+            when {
+                session == null -> Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+                platform.quickSwitcherProject !== project -> Submission.Blocked(AcceptanceBlock.TARGET_REPLACED)
+                quickSwitcherContext() != context || AyuVariant.currentThemeName() != theme ->
+                    Submission.Blocked(AcceptanceBlock.STALE_SESSION)
+                observeEntitlement() != LicenseEntitlement.LICENSED ->
+                    Submission.Blocked(AcceptanceBlock.ENTITLEMENT_REQUIRED)
+                else ->
+                    execute(session) {
+                        AyuVariant.currentThemeName() == theme && observeEntitlement() == LicenseEntitlement.LICENSED
+                    }
+            }
+        toolbarWarning(command, result)?.let { notifySettings(it, NotificationType.WARNING) }
+        return result
     }
 
     @RequiresEdt
     private fun quickSwitcherContext(project: Project?): AccentContext? =
         if (platform.quickSwitcherProject === project) quickSwitcherContext() else null
 
-    private fun quickSwitcherContext(): AccentContext? {
-        val shared = platform.studio.confirmedDocument()?.shared ?: return null
-        if (!StudioThemeEditing.project(shared.system, StudioList(emptyList())).quickSwitcherVisible) return null
+    fun quickSwitcherContext(): AccentContext? {
+        val document = platform.studio.confirmedDocument() ?: return null
+        val theme = StudioThemeEditing.project(document.shared.system, StudioList(emptyList()))
+        if (!theme.quickSwitcherVisible) return null
         return AccentContext.detect {
-            val plugins = StudioPluginsEditing.settings(shared.plugins)
+            val plugins = StudioPluginsEditing.settings(document.shared.plugins)
             plugins.isEnabled(StudioPluginsToggle.EXTERNAL_ENHANCEMENTS) &&
                 plugins.isEnabled(StudioPluginsToggle.EXTERNAL_QUICK_SWITCHER)
         }
@@ -200,6 +293,12 @@ internal class StudioApplicationLifetime(
 
     suspend fun finishProjectStartup(project: Project) {
         if (project.isDisposed || AyuVariant.detect() == null) return
+        withContext(Dispatchers.EDT) {
+            if (!project.isDisposed) {
+                EditorScrollbarManager.getInstance(project)
+                ProjectViewScrollbarManager.getInstance(project)
+            }
+        }
         checkStartupEntitlement(project, StartupLicenseHandler.computeAdaptiveDelay())
         platform.showIfUpdated(project, scope)
     }
@@ -215,15 +314,15 @@ internal class StudioApplicationLifetime(
         val observe = { platform.observeNativeEntitlement(project, readLicense) }
         val observation = observe()
         val runtime = platform.studio.confirmedDocument()?.runtime ?: return
-        val entitlement = observation?.let { runtime.resolveEntitlement(it.rawLicense, it.observedAtMs).entitlement }
+        val entitlement = observation?.run { runtime.resolveEntitlement(rawLicense, observedAtMs).entitlement }
         val completed =
             entitlement != null &&
                 platform.runStartupEntitlement(entitlement, project, wizardDelayMs, scope, observe)
         if (completed) {
-            scheduleLicenseCheck(LicenseRecheckSlot.TRANSITION, completed = true, ::refreshLicense)
+            scheduleLicenseCheck(LicenseRecheckSlot.TRANSITION, completed = true, ::licenseChanged)
         } else {
             scheduleLicenseCheck(LicenseRecheckSlot.STARTUP, completed = false) {
-                checkStartupEntitlement(project, wizardDelayMs)
+                scope.launch { checkStartupEntitlement(project, wizardDelayMs) }
             }
         }
     }
@@ -236,27 +335,25 @@ internal class StudioApplicationLifetime(
                 .refreshEntitlement {
                     platform.observeNativeEntitlement(project, readLicense)?.takeIf { it.rawLicense != null }
                 }.isAccepted()
-        scheduleLicenseCheck(LicenseRecheckSlot.TRANSITION, accepted, ::refreshLicense)
+        scheduleLicenseCheck(LicenseRecheckSlot.TRANSITION, accepted, ::licenseChanged)
     }
 
     private suspend fun scheduleLicenseCheck(
         slot: LicenseRecheckSlot,
         completed: Boolean,
-        check: suspend () -> Unit,
+        check: () -> Unit,
     ) {
-        val delayMs = if (completed) licenseRecheckDelay() ?: return else LICENSE_RECHECK_MS
-        withContext(Dispatchers.EDT) {
-            LicenseRecheckScheduler.getInstance().schedule(slot, delayMs) {
-                scope.launch { check() }
+        val delayMs =
+            if (completed) {
+                val runtime = platform.studio.confirmedDocument()?.runtime ?: return
+                runtime.licenseRecheckDelayMs(System.currentTimeMillis()) ?: return
+            } else {
+                LICENSE_RECHECK_MS
             }
+        withContext(Dispatchers.EDT) {
+            LicenseRecheckScheduler.getInstance().schedule(slot, delayMs, check)
         }
     }
-
-    private fun licenseRecheckDelay(): Long? =
-        platform.studio
-            .confirmedDocument()
-            ?.runtime
-            ?.licenseRecheckDelayMs(System.currentTimeMillis())
 
     suspend fun openSettings(
         variant: AyuVariant,
@@ -268,7 +365,7 @@ internal class StudioApplicationLifetime(
         if (platform.studio.publishedState() !is StudioApplicationState.Ready) open()
 
         suspend fun openCapturedSettings() =
-            platform.openSettings(scope, variant, createAccentSection, openCommunityLink) { context }
+            platform.openSettings(appearanceScope, variant, createAccentSection, openCommunityLink) { context }
 
         val settings = openCapturedSettings()
         val project = context.project

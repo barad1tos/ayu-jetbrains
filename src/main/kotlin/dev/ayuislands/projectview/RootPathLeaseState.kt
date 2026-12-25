@@ -36,8 +36,6 @@ internal data class RootPathLeaseState(
 ) {
     fun withManualDrift(): RootPathLeaseState =
         if (owner == null) copy(metadata = metadata.copy(active = false)) else copy(owner = owner.copy(drifted = true))
-
-    fun canRelease(project: Project): Boolean = owner?.let { project in it.projects } ?: metadata.active
 }
 
 internal sealed interface RootPathWrite {
@@ -64,13 +62,14 @@ internal data class RootPathRecoveryPlan(
     val beforeMetadata: RootPathMetadata,
     val plannedWrite: RootPathWrite?,
     val plannedMetadata: RootPathMetadata,
+    val writeWasObserved: Boolean,
 ) {
     fun canRestore(
         observed: RootPathReading,
         metadata: RootPathMetadata,
     ): Boolean {
         if (observed == before) return metadata == beforeMetadata || metadata == plannedMetadata
-        if (metadata != plannedMetadata) return false
+        if (!writeWasObserved || (metadata != beforeMetadata && metadata != plannedMetadata)) return false
         val write = plannedWrite ?: return false
         if (!write.matches(observed)) return false
         return when (write) {
@@ -87,7 +86,7 @@ internal data class RootPathLeasePlan(
     val foundDrift: Boolean = false,
 )
 
-/** The 2.x callers and Studio use the same shared Registry lease decisions. */
+/** Plans a shared Registry lease for the open Project View surfaces. */
 internal object RootPathLeasePolicy {
     private val emptyMetadata = RootPathMetadata(active = false, shown = false, changed = false)
 

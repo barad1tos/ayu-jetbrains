@@ -6,7 +6,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfo
 import dev.ayuislands.font.FontDetector
 import dev.ayuislands.font.FontPreset
-import dev.ayuislands.font.FontUninstaller
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.SharedIntent
@@ -21,13 +20,30 @@ internal class StudioFontContext(
     val handleResource: (StudioFontAction.Resource, () -> Unit) -> Unit,
 ) {
     companion object {
+        fun availabilityOnly(): StudioFontContext =
+            StudioFontContext(
+                showManualInstall = false,
+                requestAvailability = { completed ->
+                    requestFontAvailability(
+                        {
+                            readFontAvailability {
+                                preset,
+                                family,
+                                ->
+                                StudioCuratedFont(FontDetector.status(preset), family)
+                            }
+                        },
+                        completed,
+                    )
+                },
+                handleResource = { _, _ -> },
+            )
+
         fun platform(
-            project: Project? = null,
-            observeAvailability: () -> StudioFontAvailability? = {
-                readFontAvailability { preset, family -> StudioCuratedFont(FontDetector.status(preset), family) }
-            },
-            installFont: StudioFontInstall = ::installLegacyStudioFont,
-            removeFont: StudioFontRemove = FontUninstaller::uninstall,
+            project: Project?,
+            observeAvailability: () -> StudioFontAvailability?,
+            installFont: StudioFontInstall,
+            removeFont: StudioFontRemove,
         ): StudioFontContext =
             StudioFontContext(
                 showManualInstall = SystemInfo.isMac,

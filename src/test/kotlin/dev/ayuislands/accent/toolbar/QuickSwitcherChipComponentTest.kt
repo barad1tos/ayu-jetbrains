@@ -4,18 +4,18 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationActivationListener
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.project.Project
 import com.intellij.util.messages.MessageBus
 import com.intellij.util.messages.MessageBusConnection
 import com.intellij.util.ui.JBUI
-import dev.ayuislands.accent.AccentApplicator
 import dev.ayuislands.accent.AccentChangedTopic
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ResolvedAccent
+import dev.ayuislands.studio.StudioApplicationLifetime
+import dev.ayuislands.studio.StudioService
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
@@ -39,7 +39,7 @@ import kotlin.test.assertTrue
  * and `dispose` disconnect and null the connection. `mousePressed` left-routes to the
  * popup; right-click routes to the context menu.
  *
- * Mirrors `AccentChangedPublishTest`'s [mockkStatic]([ApplicationManager.Companion])
+ * Uses [mockkStatic] for [ApplicationManager]
  * harness so the suite runs headless without booting the IntelliJ application.
  */
 class QuickSwitcherChipComponentTest {
@@ -47,12 +47,15 @@ class QuickSwitcherChipComponentTest {
     private val mockMessageBus = mockk<MessageBus>(relaxed = true)
     private val mockConnection = mockk<MessageBusConnection>(relaxed = true)
 
+    private lateinit var studio: StudioApplicationLifetime
+
     @BeforeTest
     fun setUp() {
         mockkStatic(ApplicationManager::class)
         every { ApplicationManager.getApplication() } returns mockApplication
         every { mockApplication.messageBus } returns mockMessageBus
         every { mockMessageBus.connect(any<Disposable>()) } returns mockConnection
+        studio = stubToolbarStudio(mockApplication)
     }
 
     @AfterTest
@@ -149,12 +152,7 @@ class QuickSwitcherChipComponentTest {
     @Test
     fun `refreshFromFocusedProject swallows RuntimeException and preserves chip paintability`() {
         stubAyuActive(true)
-        mockkObject(AccentResolver)
-        every {
-            AccentResolver.resolve(any(), any<AccentContext>())
-        } throws RuntimeException("transient mid-LAF-swap")
-        mockkObject(AccentApplicator)
-        every { AccentApplicator.resolveFocusedProject() } returns null
+        every { studio.quickSwitcherAccent() } throws RuntimeException("transient mid-LAF-swap")
 
         val chip = QuickSwitcherChipComponent()
         val originalIcon = chip.icon
@@ -258,26 +256,20 @@ class QuickSwitcherChipComponentTest {
     }
 
     @Test
-    fun `mousePressed left-click invokes QuickSwitcherPopup show with chip self-arg`() {
+    fun `mousePressed left-click opens Studio Quick Switcher for the chip`() {
         stubAyuActive(true)
         stubResolver(hex = "#FFCC66", source = AccentResolver.Source.GLOBAL)
-        mockkObject(QuickSwitcherPopup)
-        every { QuickSwitcherPopup.show(any(), any()) } returns Unit
 
         val chip = QuickSwitcherChipComponent()
         chip.dispatchEvent(leftClick(chip))
 
-        // Chip passes itself as the second arg so the popup can wire a
-        // per-popup JBPopupListener that flips popup-attached state.
-        verify(exactly = 1) { QuickSwitcherPopup.show(chip, chip) }
+        verify(exactly = 1) { studio.showQuickSwitcher(chip) }
     }
 
     @Test
     fun `mousePressed right-click does NOT invoke popup (RMB routes to context menu)`() {
         stubAyuActive(true)
         stubResolver(hex = "#FFCC66", source = AccentResolver.Source.GLOBAL)
-        mockkObject(QuickSwitcherPopup)
-        every { QuickSwitcherPopup.show(any(), any()) } returns Unit
         // RMB is routed to `ActionManager.createActionPopupMenu` - stub it so
         // dispatch through `mousePressed` does not NPE. The "RMB does NOT
         // invoke popup" assertion stays - the popup is for LMB only. Detailed
@@ -295,20 +287,18 @@ class QuickSwitcherChipComponentTest {
         val chip = QuickSwitcherChipComponent()
         chip.dispatchEvent(rightClick(chip))
 
-        verify(exactly = 0) { QuickSwitcherPopup.show(any(), any()) }
+        verify(exactly = 0) { studio.showQuickSwitcher(any()) }
     }
 
     @Test
     fun `mousePressed is a no-op when AyuVariant detect returns null`() {
         stubAyuActive(false)
-        mockkObject(QuickSwitcherPopup)
-        every { QuickSwitcherPopup.show(any(), any()) } returns Unit
 
         val chip = QuickSwitcherChipComponent()
         chip.dispatchEvent(leftClick(chip))
         chip.dispatchEvent(rightClick(chip))
 
-        verify(exactly = 0) { QuickSwitcherPopup.show(any(), any()) }
+        verify(exactly = 0) { studio.showQuickSwitcher(any()) }
     }
 
     @Test
@@ -332,33 +322,14 @@ class QuickSwitcherChipComponentTest {
     }
 
     private fun stubAyuActive(active: Boolean) {
-        mockkObject(AyuVariant.Companion)
-        every { AyuVariant.isAyuActive() } returns active
-        every { AyuVariant.detect() } returns if (active) AyuVariant.MIRAGE else null
-        mockkObject(AccentContext.Companion)
-        every { AccentContext.isQuickSwitcherActive() } returns active
-        every { AccentContext.detectQuickSwitcher() } returns if (active) AccentContext.Ayu(AyuVariant.MIRAGE) else null
+        every { studio.quickSwitcherContext() } returns if (active) AccentContext.Ayu(AyuVariant.MIRAGE) else null
     }
 
     private fun stubResolver(
         hex: String,
         source: AccentResolver.Source,
     ) {
-        mockkObject(AccentApplicator)
-        val mockProject = mockk<Project>(relaxed = true)
-        every { AccentApplicator.resolveFocusedProject() } returns mockProject
-        mockkObject(AccentResolver)
-        every { AccentResolver.resolve(any(), any<AccentContext>()) } returns hex
-        every { AccentResolver.resolve(any(), any<AyuVariant>()) } returns hex
-        every { AccentResolver.source(any(), any<AccentContext>()) } returns source
-        every { AccentResolver.source(any()) } returns source
-        every { AccentResolver.sourceLabel(AccentResolver.Source.PROJECT_OVERRIDE) } returns "Project override"
-        every {
-            AccentResolver.sourceLabel(AccentResolver.Source.FORCED_LANGUAGE_OVERRIDE)
-        } returns "Forced language override"
-        every { AccentResolver.sourceLabel(AccentResolver.Source.LANGUAGE_OVERRIDE) } returns "Language override"
-        every { AccentResolver.sourceLabel(AccentResolver.Source.PROJECT_FALLBACK) } returns "Project fallback"
-        every { AccentResolver.sourceLabel(AccentResolver.Source.GLOBAL) } returns "Global"
+        every { studio.quickSwitcherAccent() } returns ResolvedAccent(source, hex)
     }
 
     private fun leftClick(source: javax.swing.JComponent) =
@@ -386,4 +357,14 @@ class QuickSwitcherChipComponentTest {
             false,
             MouseEvent.BUTTON3,
         )
+}
+
+internal fun stubToolbarStudio(application: Application): StudioApplicationLifetime {
+    val studio = mockk<StudioApplicationLifetime>(relaxUnitFun = true)
+    val service = mockk<StudioService>()
+    every { service.application } returns studio
+    every { application.getService(StudioService::class.java) } returns service
+    every { studio.quickSwitcherContext() } returns AccentContext.Ayu(AyuVariant.MIRAGE)
+    every { studio.quickSwitcherAccent() } returns null
+    return studio
 }

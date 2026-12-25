@@ -2,9 +2,11 @@ package dev.ayuislands.whatsnew
 
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.DumbAwareAction
 import dev.ayuislands.AyuPlugin
+import dev.ayuislands.studio.StudioService
 import org.jetbrains.annotations.TestOnly
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -22,7 +24,7 @@ internal fun resetShowWhatsNewActionForTesting() {
  * Behavior:
  *  - Disabled when no manifest exists for the current plugin version (no
  *    content to show — better to grey out the menu item than open an empty tab).
- *  - When clicked, calls [WhatsNewLauncher.openManually], which bypasses the
+ *  - When clicked, opens the tab through Studio and bypasses the
  *    persistent `lastWhatsNewShownVersion` gate (the user explicitly asked).
  */
 internal class ShowWhatsNewAction : DumbAwareAction() {
@@ -58,17 +60,12 @@ internal class ShowWhatsNewAction : DumbAwareAction() {
 
     override fun actionPerformed(event: AnActionEvent) {
         val project = event.project ?: return
-        val scheduled = WhatsNewLauncher.openManually(project)
-        if (!scheduled) {
-            // update() should have hidden the menu when no manifest exists, but
-            // BGT update can race with the click. The launcher returns false in
-            // two cases: descriptor missing (a real anomaly — WARN) or no
-            // manifest for current version (expected on patches — INFO).
+        service<StudioService>().application.openWhatsNew(project) {
             val descriptor = AyuPlugin.findLoadedPlugin(AyuPlugin.ID)
             if (descriptor == null) {
                 LOG.warn("Ayu What's New: manual open declined — plugin descriptor missing")
             } else {
-                LOG.info("Ayu What's New: manual open declined — no manifest for ${descriptor.version}")
+                LOG.info("Ayu What's New: could not schedule a manual open for ${descriptor.version}")
             }
         }
     }

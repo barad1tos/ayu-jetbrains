@@ -22,6 +22,7 @@ import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceWidth
+import dev.ayuislands.settings.acceptedTestView
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceLease
@@ -154,7 +155,7 @@ class DockedToolWindowWidthTest {
                 val target = Dock()
                 val prepared = assertNotNull(target.fitter.prepareDockedWidth(fixed(420)))
                 assertTrue(prepared.apply())
-                target to prepared
+                PreparedDock(target, prepared)
             }
         SwingUtilities.invokeAndWait {
             assertTrue(checkpoint.hasPending)
@@ -440,7 +441,8 @@ class DockedToolWindowWidthTest {
         mockkObject(LicenseChecker, AyuIslandsSettings.Companion)
         try {
             every { LicenseChecker.isLicensedOrGrace() } returns (trigger == AcceptanceTrigger.USER_APPLY)
-            every { AyuIslandsSettings.getInstance() } returns mockk { every { state } returns AyuIslandsState() }
+            every { AyuIslandsSettings.getInstance() } returns
+                mockk { every { state } answers { (AyuIslandsState()).acceptedTestView() } }
             Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
                 StudioAppearanceStore(openStudioFiles(directory)).use { store ->
                     runBlocking { journalWidth(surface, store, io, trigger) }
@@ -559,16 +561,26 @@ class DockedToolWindowWidthTest {
         }
     }
 
-    private fun dockedTargets(projectView: Boolean): Pair<Dock, StudioWorkspaceOperation.Targets> =
+    private data class PreparedDock(
+        val dock: Dock,
+        val checkpoint: DockedWidthOwner.Checkpoint,
+    )
+
+    private data class DockedTargets(
+        val dock: Dock,
+        val targets: StudioWorkspaceOperation.Targets,
+    )
+
+    private fun dockedTargets(projectView: Boolean): DockedTargets =
         if (projectView) {
             val registry = mockk<RegistryValue>(relaxed = true)
             val dock = Dock(ToolWindowAnchor.RIGHT)
             val projectViewManager = ProjectViewScrollbarManager(project, RootPathLease()) { registry }
-            dock to StudioWorkspaceOperation.Targets(emptyList(), listOf(projectViewManager))
+            DockedTargets(dock, StudioWorkspaceOperation.Targets(emptyList(), listOf(projectViewManager)))
         } else {
             val dock = Dock(windowId = "Commit")
             val commitManager = CommitPanelAutoFitManager(project)
-            dock to StudioWorkspaceOperation.Targets(emptyList(), emptyList(), listOf(commitManager))
+            DockedTargets(dock, StudioWorkspaceOperation.Targets(emptyList(), emptyList(), listOf(commitManager)))
         }
 
     private fun StudioFields.replacing(field: StudioField): StudioFields =

@@ -2,10 +2,9 @@ package dev.ayuislands.accent
 
 import com.intellij.openapi.project.Project
 import dev.ayuislands.licensing.LicenseChecker
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
-import dev.ayuislands.settings.mappings.AccentMappingsSettings
 import dev.ayuislands.settings.mappings.AccentMappingsState
+import dev.ayuislands.settings.mappings.testResolutionRequest
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -25,10 +24,10 @@ class AccentResolverExternalTest {
             val project = stubProject(File(projectPath))
 
             withUiColorProvider({ key -> if (key == "material.accent") Color(0xAA, 0xBB, 0xCC) else null }) {
-                assertEquals("#112233", AccentResolver.resolve(project, AccentContext.External))
+                assertEquals("#112233", resolve(project).hex)
                 assertEquals(
                     AccentResolver.Source.PROJECT_OVERRIDE,
-                    AccentResolver.source(project, AccentContext.External),
+                    resolve(project).source,
                 )
             }
         }
@@ -43,10 +42,10 @@ class AccentResolverExternalTest {
             every { ProjectLanguageDetector.dominant(project) } returns "kotlin"
 
             withUiColorProvider({ key -> if (key == "material.accent") Color(0xAA, 0xBB, 0xCC) else null }) {
-                assertEquals("#223344", AccentResolver.resolve(project, AccentContext.External))
+                assertEquals("#223344", resolve(project).hex)
                 assertEquals(
                     AccentResolver.Source.LANGUAGE_OVERRIDE,
-                    AccentResolver.source(project, AccentContext.External),
+                    resolve(project).source,
                 )
             }
         }
@@ -61,10 +60,10 @@ class AccentResolverExternalTest {
             every { ProjectLanguageDetector.dominant(project) } returns "terraform"
 
             withUiColorProvider({ key -> if (key == "material.accent") Color(0xAA, 0xBB, 0xCC) else null }) {
-                assertEquals("#73D0FF", AccentResolver.resolve(project, AccentContext.External))
+                assertEquals("#73D0FF", resolve(project).hex)
                 assertEquals(
                     AccentResolver.Source.LANGUAGE_FALLBACK_OVERRIDE,
-                    AccentResolver.source(project, AccentContext.External),
+                    resolve(project).source,
                 )
             }
         }
@@ -79,10 +78,10 @@ class AccentResolverExternalTest {
             every { ProjectLanguageDetector.dominant(project) } returns "terraform"
 
             withUiColorProvider({ key -> if (key == "material.accent") Color(0xAA, 0xBB, 0xCC) else null }) {
-                assertEquals("#AABBCC", AccentResolver.resolve(project, AccentContext.External))
+                assertEquals("#AABBCC", resolve(project).hex)
                 assertEquals(
                     AccentResolver.Source.MATERIAL_THEME,
-                    AccentResolver.source(project, AccentContext.External),
+                    resolve(project).source,
                 )
             }
         }
@@ -99,10 +98,10 @@ class AccentResolverExternalTest {
             every { ProjectLanguageDetector.dominant(project) } returns "javascript"
 
             withUiColorProvider({ key -> if (key == "material.accent") Color(0xAA, 0xBB, 0xCC) else null }) {
-                assertEquals("#3178C6", AccentResolver.resolve(project, AccentContext.External))
+                assertEquals("#3178C6", resolve(project).hex)
                 assertEquals(
                     AccentResolver.Source.FORCED_LANGUAGE_OVERRIDE,
-                    AccentResolver.source(project, AccentContext.External),
+                    resolve(project).source,
                 )
             }
         }
@@ -120,10 +119,10 @@ class AccentResolverExternalTest {
             every { ProjectLanguageDetector.verdict(project, any<Boolean>()) } returns noWinnerVerdict
 
             withUiColorProvider({ key -> if (key == "material.accent") Color(0x12, 0x34, 0x56) else null }) {
-                assertEquals("#5CCFE6", AccentResolver.resolve(project, AccentContext.External))
+                assertEquals("#5CCFE6", resolve(project).hex)
                 assertEquals(
                     AccentResolver.Source.PROJECT_FALLBACK,
-                    AccentResolver.source(project, AccentContext.External),
+                    resolve(project).source,
                 )
             }
         }
@@ -135,10 +134,10 @@ class AccentResolverExternalTest {
             state.externalThemeAccent = "#445566"
 
             withUiColorProvider({ key -> if (key == "material.accent") Color(0x0A, 0x14, 0x1E) else null }) {
-                assertEquals("#0A141E", AccentResolver.resolve(null, AccentContext.External))
+                assertEquals("#0A141E", resolve(null).hex)
                 assertEquals(
                     AccentResolver.Source.MATERIAL_THEME,
-                    AccentResolver.source(null, AccentContext.External),
+                    resolve(null).source,
                 )
             }
         }
@@ -159,10 +158,10 @@ class AccentResolverExternalTest {
                     }
                 },
             ) {
-                assertEquals("#0A141E", AccentResolver.resolve(null, AccentContext.External))
+                assertEquals("#0A141E", resolve(null).hex)
                 assertEquals(
                     AccentResolver.Source.MATERIAL_THEME,
-                    AccentResolver.source(null, AccentContext.External),
+                    resolve(null).source,
                 )
             }
         }
@@ -182,10 +181,10 @@ class AccentResolverExternalTest {
                     }
                 },
             ) {
-                assertEquals("#C86432", AccentResolver.resolve(null, AccentContext.External))
+                assertEquals("#C86432", resolve(null).hex)
                 assertEquals(
                     AccentResolver.Source.IDE_ACCENT,
-                    AccentResolver.source(null, AccentContext.External),
+                    resolve(null).source,
                 )
             }
         }
@@ -197,10 +196,10 @@ class AccentResolverExternalTest {
             state.externalThemeAccent = "#445566"
 
             withUiColorProvider({ key -> if (key == "Actions.Blue") Color(0x11, 0x22, 0x33) else null }) {
-                assertEquals("#112233", AccentResolver.resolve(null, AccentContext.External))
+                assertEquals("#112233", resolve(null).hex)
                 assertEquals(
                     AccentResolver.Source.IDE_ACCENT,
-                    AccentResolver.source(null, AccentContext.External),
+                    resolve(null).source,
                 )
             }
         }
@@ -212,10 +211,10 @@ class AccentResolverExternalTest {
             state.externalThemeAccent = "#445566"
 
             withUiColorProvider({ null }) {
-                assertEquals("#445566", AccentResolver.resolve(null, AccentContext.External))
+                assertEquals("#445566", resolve(null).hex)
                 assertEquals(
                     AccentResolver.Source.EXTERNAL_ACCENT,
-                    AccentResolver.source(null, AccentContext.External),
+                    resolve(null).source,
                 )
             }
         }
@@ -233,10 +232,10 @@ class AccentResolverExternalTest {
             every { ProjectLanguageDetector.dominant(project) } returns "kotlin"
 
             withUiColorProvider({ key -> if (key == "material.accent") Color(0xAA, 0xBB, 0xCC) else null }) {
-                assertEquals("#13579B", AccentResolver.resolve(project, AccentContext.External))
+                assertEquals("#13579B", resolve(project).hex)
                 assertEquals(
                     AccentResolver.Source.EXTERNAL_ACCENT,
-                    AccentResolver.source(project, AccentContext.External),
+                    resolve(project).source,
                 )
             }
         }
@@ -253,10 +252,10 @@ class AccentResolverExternalTest {
             every { ProjectLanguageDetector.dominant(project) } returns "kotlin"
 
             withUiColorProvider({ key -> if (key == "material.accent") Color(0xAA, 0xBB, 0xCC) else null }) {
-                assertEquals("#AABBCC", AccentResolver.resolve(project, AccentContext.External))
+                assertEquals("#AABBCC", resolve(project).hex)
                 assertEquals(
                     AccentResolver.Source.MATERIAL_THEME,
-                    AccentResolver.source(project, AccentContext.External),
+                    resolve(project).source,
                 )
             }
         }
@@ -268,10 +267,13 @@ class AccentResolverExternalTest {
             state.externalThemeAccentSource = ExternalAccentSource.MANUAL.name
             state.externalThemeAccent = "not-a-hex"
 
-            assertEquals(AyuVariant.MIRAGE.defaultAccent, AccentResolver.resolve(null, AccentContext.External))
+            assertEquals(
+                expected = AyuVariant.MIRAGE.defaultAccent,
+                actual = resolve(null).hex,
+            )
             assertEquals(
                 AccentResolver.Source.EXTERNAL_ACCENT,
-                AccentResolver.source(null, AccentContext.External),
+                resolve(null).source,
             )
         }
     }
@@ -280,24 +282,11 @@ class AccentResolverExternalTest {
         licensed: Boolean = true,
         block: ResolverStubs.() -> Unit,
     ) {
-        mockkObject(AyuIslandsSettings.Companion)
-        mockkObject(AccentMappingsSettings.Companion)
         mockkObject(ProjectLanguageDetector)
         mockkObject(LicenseChecker)
         try {
-            val settings = mockk<AyuIslandsSettings>()
             val state = AyuIslandsState()
-            every { settings.state } returns state
-            every { settings.getAccentForVariant(AyuVariant.MIRAGE) } returns AyuVariant.MIRAGE.defaultAccent
-            every { settings.getAccentForVariant(AyuVariant.DARK) } returns AyuVariant.DARK.defaultAccent
-            every { settings.getAccentForVariant(AyuVariant.LIGHT) } returns AyuVariant.LIGHT.defaultAccent
-            every { AyuIslandsSettings.getInstance() } returns settings
-
             val mappingsState = AccentMappingsState()
-            val mappingsSettings = mockk<AccentMappingsSettings>()
-            every { mappingsSettings.state } returns mappingsState
-            every { AccentMappingsSettings.getInstance() } returns mappingsSettings
-
             every { ProjectLanguageDetector.dominant(any()) } returns null
             every { ProjectLanguageDetector.verdict(any()) } returns ProjectLanguageVerdict.Cold
             every { ProjectLanguageDetector.verdict(any(), any<Boolean>()) } returns ProjectLanguageVerdict.Cold
@@ -311,10 +300,16 @@ class AccentResolverExternalTest {
             AccentResolver.resetUiColorProviderForTest()
             unmockkObject(LicenseChecker)
             unmockkObject(ProjectLanguageDetector)
-            unmockkObject(AccentMappingsSettings.Companion)
-            unmockkObject(AyuIslandsSettings.Companion)
         }
     }
+
+    private fun ResolverStubs.resolve(project: Project?): ResolvedAccent =
+        AccentResolver.resolveExternal(state.externalThemeAccentSource, state.externalThemeAccent) {
+            AccentResolutionChainBuilder.overrideWinner(
+                project,
+                mappingsState.testResolutionRequest(AccentDetectorLookup.WarmingLookup, AccentHexPolicy.STRICT),
+            )
+        }
 
     private fun withUiColorProvider(
         provider: (String) -> Color?,

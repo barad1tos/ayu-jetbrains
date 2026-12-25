@@ -6,50 +6,11 @@ import com.intellij.notification.Notifications
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.progress.ProgressIndicator
-import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
-import org.jetbrains.annotations.TestOnly
 import java.io.File
 import java.io.IOException
 
-/**
- * Filesystem delete pipeline for curated font presets.
- *
- * Separation from [FontInstaller] is deliberate — install and uninstall are
- * opposite lifecycle operations with independent test surfaces and different
- * failure modes. [FontInstaller.persistFontState] remains the sole writer of
- * `state.installedFonts` on the install path; this object is the sole remover
- * via [runUninstallPipeline].
- *
- * Pipeline:
- * 1. Consent dialog via [FontInstallConsent.confirmUninstall] — **caller responsibility**.
- *    This object ASSUMES consent has been obtained. Consent is NOT inside the
- *    pipeline because [Task.Backgroundable] queue indirection would surface the
- *    dialog from a background thread, which either deadlocks on EDT or silently
- *    skips.
- * 2. Off-EDT filesystem work in [Task.Backgroundable], matching [FontInstaller.install]'s
- *    threading.
- * 3. Reads authoritative paths from `AyuIslandsState.installedFontFiles` — never
- *    re-derives from regex.
- * 4. Rejects any persisted path not canonically under [FontInstaller.platformFontDir]
- *    (path-traversal guard). Rejection returns [UninstallResult.Failure] WITHOUT
- *    mutating state.
- * 5. State mutation on EDT: removes from `AyuIslandsState.installedFonts`, adds to
- *    `AyuIslandsState.explicitlyUninstalledFonts` (resurrection guard), clears the
- *    `AyuIslandsState.installedFontFiles` entry, calls [FontDetector.invalidateCache].
- * 6. Calls [FontPresetApplicator.revert] for the deleted family across available
- *    schemes, restoring only surfaces whose recorded ownership still matches.
- * 7. Notifies outcome — success, partial (file lock), or failure (path rejection).
- *
- * **Residual risk:** TOCTOU between canonical-path check and `File.delete()` via
- * symlink swap. Accepted — requires local fs write access to race the delete in
- * milliseconds, and the attacker can already delete the target directly.
- *
- * No exception ever escapes to the caller; `onComplete` always fires with an
- * [UninstallResult].
- */
+/** Captures the installed files for the caller's confirmed removal transaction. */
 object FontUninstaller {
     private val LOG = logger<FontUninstaller>()
     private const val NOTIFICATION_GROUP = "Ayu Islands"
@@ -99,14 +60,6 @@ object FontUninstaller {
         val attempted: Int,
         val failed: List<String>,
     )
-
-    fun uninstall(
-        preset: FontPreset,
-        project: Project?,
-        onComplete: (UninstallResult) -> Unit,
-    ) = queueRemoval(preset, project, onComplete) { entry, indicator, complete ->
-        runUninstallPipeline(entry, project, indicator, complete)
-    }
 
     /** Reads the caller's confirmed installation after the resource task is admitted. */
     internal fun uninstallFromInventory(
@@ -186,51 +139,6 @@ object FontUninstaller {
         }
     }
 
-    @TestOnly
-    @Suppress("LongMethod")
-    internal fun runUninstallPipeline(
-        entry: FontCatalog.Entry,
-        project: Project?,
-        indicator: ProgressIndicator,
-        onComplete: (UninstallResult) -> Unit,
-    ) {
-        val state = AyuIslandsSettings.getInstance().state
-        val family = entry.familyName
-        val registration = Registration(family, AyuIslandsState.decodeFontPaths(state.installedFontFiles[family]))
-        removeFiles(
-            registration,
-            indicator,
-            onFailure = { finishUninstallFailure(entry, project, onComplete, it) },
-        ) { removed ->
-            ApplicationManager.getApplication().invokeLater {
-                state.installedFonts.remove(family)
-                state.installedFontFiles.remove(family)
-                state.explicitlyUninstalledFonts.add(family)
-                FontDetector.invalidateCache()
-
-                try {
-                    FontPresetApplicator.revert(family)
-                } catch (e: RuntimeException) {
-                    LOG.warn("FontPresetApplicator.revert() failed during uninstall of $family", e)
-                }
-                finishUninstall(entry, project, removed, onComplete)
-            }
-        }
-    }
-
-    private fun removeFiles(
-        registration: Registration,
-        indicator: ProgressIndicator,
-        onFailure: (String) -> Unit,
-        onRemoved: (RemovedFiles) -> Unit,
-    ) {
-        indicator.text = "Locating installed files…"
-        val safePaths = validateRemovalPaths(registration, onFailure) ?: return
-        indicator.text = "Removing files…"
-        val failed = deleteSafely(safePaths)
-        onRemoved(RemovedFiles(registration.family, safePaths.size, failed))
-    }
-
     private fun validateRemovalPaths(
         registration: Registration,
         onFailure: (String) -> Unit,
@@ -247,7 +155,8 @@ object FontUninstaller {
                 return null
             }
 
-        val (safePaths, rejectedPaths) = partitionSafePaths(registration.paths, platformDirCanonical)
+        val paths = registration.paths.toList()
+        val rejectedPaths = findRejectedPaths(paths, platformDirCanonical)
 
         if (rejectedPaths.isNotEmpty()) {
             LOG.warn(
@@ -260,7 +169,7 @@ object FontUninstaller {
             )
             return null
         }
-        return safePaths
+        return paths
     }
 
     private fun finishUninstall(
@@ -281,36 +190,20 @@ object FontUninstaller {
         onComplete(result)
     }
 
-    private fun partitionSafePaths(
+    private fun findRejectedPaths(
         rawPaths: List<String>,
         platformDirCanonical: String,
-    ): Pair<List<String>, List<String>> =
-        rawPaths.partition { rawPath ->
+    ): List<String> =
+        rawPaths.filterNot { rawPath ->
             val canonical =
                 try {
                     File(rawPath).canonicalPath
                 } catch (e: IOException) {
                     LOG.warn("Could not canonicalize $rawPath", e)
-                    return@partition false
+                    return@filterNot false
                 }
             canonical.startsWith(platformDirCanonical + File.separator)
         }
-
-    private fun deleteSafely(safePaths: List<String>): List<String> {
-        val failed = mutableListOf<String>()
-        for (path in safePaths) {
-            val file = File(path)
-            try {
-                if (file.exists() && !file.delete()) {
-                    failed.add(path)
-                }
-            } catch (e: SecurityException) {
-                LOG.warn("SecurityException deleting $path", e)
-                failed.add(path)
-            }
-        }
-        return failed
-    }
 
     private fun finishUninstallFailure(
         entry: FontCatalog.Entry,

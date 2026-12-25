@@ -104,18 +104,21 @@ class EditorScrollbarManager(
 
     private fun applyToEditor(editor: EditorEx) {
         val scrollPane = editor.scrollPane
-        val (hideVertical, hideHorizontal) = visibility()
+        with(visibility()) {
+            val hideVertical = first
+            val hideHorizontal = second
 
-        if (!hideVertical && !hideHorizontal) {
-            restoreEditor(scrollPane)
-            return
+            if (!hideVertical && !hideHorizontal) {
+                restoreEditor(scrollPane)
+                return
+            }
+
+            val patched = patchedScrollPanes.getOrPut(scrollPane) { PatchedState() }
+            patched.vertical = applyAxis(scrollPane.verticalScrollBar, patched.vertical, hideVertical)
+            patched.horizontal = applyAxis(scrollPane.horizontalScrollBar, patched.horizontal, hideHorizontal)
+            if (patched.isEmpty()) patchedScrollPanes.remove(scrollPane)
+            scrollPane.revalidate()
         }
-
-        val patched = patchedScrollPanes.getOrPut(scrollPane) { PatchedState() }
-        patched.vertical = applyAxis(scrollPane.verticalScrollBar, patched.vertical, hideVertical)
-        patched.horizontal = applyAxis(scrollPane.horizontalScrollBar, patched.horizontal, hideHorizontal)
-        if (patched.isEmpty()) patchedScrollPanes.remove(scrollPane)
-        scrollPane.revalidate()
     }
 
     internal fun acceptVisibility(
@@ -135,11 +138,6 @@ class EditorScrollbarManager(
         }
     }
 
-    internal fun applyLegacySettings() {
-        acceptedVisibility = null
-        apply()
-    }
-
     private fun isVisibilityLicensed(): Boolean =
         acceptedVisibility?.confirmedLicense ?: LicenseChecker.isLicensedOrGrace()
 
@@ -149,7 +147,8 @@ class EditorScrollbarManager(
         val horizontal = accepted?.hideHorizontal
         if (vertical != null && horizontal != null) return vertical to horizontal
         val state = AyuIslandsSettings.getInstance().state
-        return (vertical ?: state.hideEditorVScrollbar) to (horizontal ?: state.hideEditorHScrollbar)
+        return (vertical ?: (state?.hideEditorVScrollbar == true)) to
+            (horizontal ?: (state?.hideEditorHScrollbar == true))
     }
 
     private data class Visibility(

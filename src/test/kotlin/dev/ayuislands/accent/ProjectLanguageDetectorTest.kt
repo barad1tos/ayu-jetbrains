@@ -11,6 +11,7 @@ import com.intellij.openapi.projectRoots.SdkTypeId
 import com.intellij.openapi.roots.ProjectRootManager
 import dev.ayuislands.settings.mappings.AccentMappingsSettings
 import dev.ayuislands.settings.mappings.AccentMappingsState
+import dev.ayuislands.settings.mappings.acceptedView
 import io.mockk.clearMocks
 import io.mockk.clearStaticMockk
 import io.mockk.every
@@ -60,7 +61,7 @@ class ProjectLanguageDetectorTest {
         // fallback is what they're really asserting against.
         every { ProjectLanguageScanner.scan(any()) } returns emptyMap()
         val mappingsSettings = mockk<AccentMappingsSettings>()
-        every { mappingsSettings.state } returns AccentMappingsState()
+        every { mappingsSettings.state } returns AccentMappingsState().acceptedView()
         every { AccentMappingsSettings.getInstance() } returns mappingsSettings
         ProjectLanguageDetector.clear()
     }
@@ -82,8 +83,6 @@ class ProjectLanguageDetectorTest {
             ProjectLanguageScanAsync,
             AyuVariant.Companion,
             AccentResolver,
-            AccentApplicator,
-            dev.ayuislands.settings.mappings.ProjectAccentSwapService.Companion,
         )
         unmockkStatic(ApplicationManager::class, javax.swing.SwingUtilities::class)
     }
@@ -353,7 +352,7 @@ class ProjectLanguageDetectorTest {
                 dominanceFloor = 0.40f
             }
         val mappingsSettings = AccentMappingsSettings.getInstance()
-        every { mappingsSettings.state } returns policyState
+        every { mappingsSettings.state } returns policyState.acceptedView()
 
         val project = stubProject("/tmp/scan-policy-${System.nanoTime()}")
         every { ProjectLanguageScanner.scan(project) } returns
@@ -373,7 +372,7 @@ class ProjectLanguageDetectorTest {
                 forcedProjectLanguages[projectKey] = "  Kotlin  "
             }
         val mappingsSettings = AccentMappingsSettings.getInstance()
-        every { mappingsSettings.state } returns policyState
+        every { mappingsSettings.state } returns policyState.acceptedView()
 
         assertEquals("kotlin", ProjectLanguageDetector.dominant(project))
 
@@ -390,7 +389,7 @@ class ProjectLanguageDetectorTest {
                 forcedProjectLanguages[projectKey] = "typescript"
             }
         val mappingsSettings = AccentMappingsSettings.getInstance()
-        every { mappingsSettings.state } returns policyState
+        every { mappingsSettings.state } returns policyState.acceptedView()
         val weights = mapOf("typescript" to 500L, "javascript" to 500L)
         every { ProjectLanguageScanner.scan(project) } returns weights
         wireProjectRootManager(project, sdkName = null)
@@ -413,7 +412,7 @@ class ProjectLanguageDetectorTest {
                 forcedProjectLanguages[projectKey] = "   "
             }
         val mappingsSettings = AccentMappingsSettings.getInstance()
-        every { mappingsSettings.state } returns policyState
+        every { mappingsSettings.state } returns policyState.acceptedView()
         every { ProjectLanguageScanner.scan(project) } returns
             mapOf("kotlin" to 900L, "java" to 100L)
         wireProjectRootManager(project, sdkName = null)
@@ -432,7 +431,7 @@ class ProjectLanguageDetectorTest {
                 tiebreakMinShare = 0.60f
             }
         val mappingsSettings = AccentMappingsSettings.getInstance()
-        every { mappingsSettings.state } returns policyState
+        every { mappingsSettings.state } returns policyState.acceptedView()
 
         val project = stubProject("/tmp/scan-tiebreak-floor-${System.nanoTime()}")
         every { ProjectLanguageScanner.scan(project) } returns
@@ -450,7 +449,7 @@ class ProjectLanguageDetectorTest {
                 tiebreakMinShare = 0.0f
             }
         val mappingsSettings = AccentMappingsSettings.getInstance()
-        every { mappingsSettings.state } returns policyState
+        every { mappingsSettings.state } returns policyState.acceptedView()
 
         val project = stubProject("/tmp/scan-zero-floor-absent-hint-${System.nanoTime()}")
         every { ProjectLanguageScanner.scan(project) } returns
@@ -516,7 +515,7 @@ class ProjectLanguageDetectorTest {
                 languageAccents["kotlin"] = "#5CCFE6"
             }
         val mappingsSettings = AccentMappingsSettings.getInstance()
-        every { mappingsSettings.state } returns policyState
+        every { mappingsSettings.state } returns policyState.acceptedView()
         every { ProjectLanguageScanner.scan(project) } returns
             mapOf("kotlin" to 450L, "java" to 450L, "python" to 100L)
         wireProjectRootManager(project, sdkName = "JavaSDK")
@@ -1059,20 +1058,10 @@ class ProjectLanguageDetectorTest {
         wireMessageBus(project, listener)
         runInvokeLaterInline()
         runSchedulerInline()
-        mockkObject(AyuVariant.Companion)
-        every { AyuVariant.detect() } returns AyuVariant.MIRAGE
-        mockkObject(AccentResolver)
-        every { AccentResolver.resolve(project, AyuVariant.MIRAGE) } returns "#FFCC66"
-        mockkObject(AccentApplicator)
-        every { AccentApplicator.resolveFocusedProject() } returns project
-        every { AccentApplicator.apply(any()) } answers
-            { AccentApplyOutcome.Applied(requireNotNull(AccentHex.of(firstArg<String>()))) }
 
         ProjectLanguageDetector.rescan(project)
 
         verify(exactly = 1) { listener.scanCompleted(ScanOutcome.Unavailable) }
-        verify(exactly = 0) { AccentApplicator.resolveFocusedProject() }
-        verify(exactly = 0) { AccentApplicator.apply(any()) }
     }
 
     @Test
@@ -1098,47 +1087,6 @@ class ProjectLanguageDetectorTest {
     }
 
     @Test
-    fun `rescan refreshes fallback accent on polyglot no-winner verdict`() {
-        // Polyglot is a definitive cacheable verdict, not a transient failure.
-        // If the previous cache selected a language override, the UI must
-        // re-apply the resolver fallback immediately instead of waiting for
-        // focus swap to recover chrome and glow.
-        val project = stubProject("/tmp/rescan-polyglot-refresh-${System.nanoTime()}")
-        every { ProjectLanguageScanner.scan(project) } returns mapOf("kotlin" to 500L, "java" to 500L)
-        wireProjectRootManager(project, sdkName = null)
-        wireModuleManager(project, moduleNames = emptyList())
-
-        stubDumbServiceSmart(project)
-        val listener = mockk<ProjectLanguageDetectionListener>(relaxed = true)
-        wireMessageBus(project, listener)
-        runInvokeLaterInline()
-        runSchedulerInline()
-
-        mockkObject(AyuVariant.Companion)
-        every { AyuVariant.detect() } returns AyuVariant.MIRAGE
-        mockkObject(AccentResolver)
-        every { AccentResolver.resolve(project, AyuVariant.MIRAGE) } returns "#FFCC66"
-        mockkObject(AccentApplicator)
-        every { AccentApplicator.resolveFocusedProject() } returns project
-        every { AccentApplicator.apply(any()) } answers
-            { AccentApplyOutcome.Applied(requireNotNull(AccentHex.of(firstArg<String>()))) }
-        val swapService = mockk<dev.ayuislands.settings.mappings.ProjectAccentSwapService>(relaxed = true)
-        mockkObject(dev.ayuislands.settings.mappings.ProjectAccentSwapService.Companion)
-        every {
-            dev.ayuislands.settings.mappings.ProjectAccentSwapService
-                .getInstance()
-        } returns swapService
-
-        ProjectLanguageDetector.rescan(project)
-
-        verify(exactly = 1) { listener.scanCompleted(ScanOutcome.Polyglot) }
-        verify(exactly = 1) { AccentApplicator.applyFromHexString("#FFCC66") }
-        verify(exactly = 1) {
-            swapService.notifyExternalApply(AccentApplyOutcome.Applied(requireNotNull(AccentHex.of("#FFCC66"))))
-        }
-    }
-
-    @Test
     fun `rescan skips publish entirely when project disposes before scan completes`() {
         // Dispose-between-schedule-and-completion race: the scheduler's
         // executor thread checks isDisposed before calling detectAndCache AND
@@ -1161,7 +1109,7 @@ class ProjectLanguageDetectorTest {
         every { ProjectLanguageScanAsync.schedule(any(), any(), any()) } answers {
             every { project.isDisposed } returns true
             val task = thirdArg<() -> ProjectLanguageScanAsync.ScanResult>()
-            task()
+            assertEquals(ProjectLanguageScanAsync.ScanResult.Unavailable, task())
             true
         }
 
@@ -1452,29 +1400,13 @@ class ProjectLanguageDetectorTest {
         every { project.getService(com.intellij.openapi.project.DumbService::class.java) } returns dumbService
     }
 
-    /**
-     * Wires a mocked `MessageBus` whose `syncPublisher` fans each publish out
-     * to BOTH the test's [listener] (assertion surface) AND a real
-     * [ScanCompletionAccentRefresher] subscribed through the mocked
-     * connection — so detector specs exercise the production accent-refresh
-     * reaction end-to-end through the one-way `scanCompleted` event.
-     */
     private fun wireMessageBus(
         project: Project,
         listener: ProjectLanguageDetectionListener,
     ) {
         val bus = mockk<com.intellij.util.messages.MessageBus>()
         every { project.messageBus } returns bus
-        val connection = mockk<com.intellij.util.messages.MessageBusConnection>()
-        every { bus.connect(any<com.intellij.openapi.Disposable>()) } returns connection
-        val subscribed = mutableListOf<ProjectLanguageDetectionListener>()
-        every { connection.subscribe(ProjectLanguageDetectionListener.TOPIC, capture(subscribed)) } returns Unit
-        ScanCompletionAccentRefresher(project)
-        every { bus.syncPublisher(ProjectLanguageDetectionListener.TOPIC) } returns
-            ProjectLanguageDetectionListener { outcome ->
-                listener.scanCompleted(outcome)
-                subscribed.forEach { it.scanCompleted(outcome) }
-            }
+        every { bus.syncPublisher(ProjectLanguageDetectionListener.TOPIC) } returns listener
     }
 
     private fun runInvokeLaterInline() {
@@ -1489,8 +1421,7 @@ class ProjectLanguageDetectorTest {
         mockkObject(ProjectLanguageScanAsync)
         every { ProjectLanguageScanAsync.schedule(any(), any(), any()) } answers {
             val task = thirdArg<() -> ProjectLanguageScanAsync.ScanResult>()
-            task()
-            true
+            task().let { true }
         }
     }
 

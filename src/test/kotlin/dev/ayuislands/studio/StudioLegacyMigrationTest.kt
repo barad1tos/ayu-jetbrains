@@ -192,16 +192,16 @@ class StudioLegacyMigrationTest {
             val option = "<option name='followSystemAccent' value='$follow' />"
             val document = migrate(source(settings = component("AyuIslandsSettings", option)))
             val expected =
-                listOf(
+                mapOf(
                     SystemAccentPolicy.FORCE_ON to true,
                     SystemAccentPolicy.FORCE_OFF to false,
                     SystemAccentPolicy.BY_PROFILE to follow,
                 )
-            for ((policy, effective) in expected) {
+            for (policy in expected.keys) {
                 val revised = document.copy(shared = document.shared.copy(systemAccentPolicy = policy))
                 val view = assertNotNull(StudioLegacyProjection.project(revised, StudioTarget.Global))
                 assertEquals(follow, view.settings.followSystemAccent, policy.name)
-                assertEquals(effective, view.settings.effectiveFollowSystemAccent(), policy.name)
+                assertEquals(expected.getValue(policy), view.settings.effectiveFollowSystemAccent(), policy.name)
             }
         }
     }
@@ -233,11 +233,13 @@ class StudioLegacyMigrationTest {
 
     @Test
     fun `startup distinguishes no history from invalid retained timestamps`() {
-        for ((stamp, resume) in listOf(
-            0L to RotationResume.NoHistory,
-            -1L to RotationResume.FullInterval(FullIntervalReason.REPAIRED_SCHEDULE),
-            Long.MAX_VALUE to RotationResume.FullInterval(FullIntervalReason.REPAIRED_SCHEDULE),
-        )) {
+        val histories =
+            mapOf(
+                0L to RotationResume.NoHistory,
+                -1L to RotationResume.FullInterval(FullIntervalReason.REPAIRED_SCHEDULE),
+                Long.MAX_VALUE to RotationResume.FullInterval(FullIntervalReason.REPAIRED_SCHEDULE),
+            )
+        for (stamp in histories.keys) {
             val input =
                 source(
                     settings =
@@ -250,7 +252,7 @@ class StudioLegacyMigrationTest {
             val document = migrate(input)
             assertEquals(RawValue.LongValue(stamp), document.runtime.legacy.value("accentRotationLastSwitchMs"))
             val rotation = requireNotNull(document.runtime.rotation)
-            assertEquals(resume, rotation.resume)
+            assertEquals(histories.getValue(stamp), rotation.resume)
             assertNull(rotation.schedule)
             assertNull(rotation.output)
         }
@@ -267,7 +269,15 @@ class StudioLegacyMigrationTest {
                         "AyuIslandsAccentMappings",
                         "<option name='projectAccents'><map>" +
                             "<entry key='$prefix/z' value='#FFCD66' /><entry key='$second' value='#5CCFE6' />" +
-                            "</map></option>",
+                            "</map></option>" +
+                            "<option name='projectDisplayNames'><map>" +
+                            "<entry key='$prefix/z' value='Zed'/></map></option>" +
+                            "<option name='projectFallbackAccents'><map>" +
+                            "<entry key='$prefix/z' value='#DFBFFF'/></map></option>" +
+                            "<option name='forcedProjectLanguages'><map>" +
+                            "<entry key='$prefix/z' value='kotlin'/></map></option>" +
+                            "<option name='languageAccents'><map>" +
+                            "<entry key='$prefix/z' value='#73D0FF'/></map></option>",
                     ),
             )
 
@@ -279,6 +289,10 @@ class StudioLegacyMigrationTest {
         val legacy = assertNotNull(StudioLegacyProjection.project(document, StudioTarget.Global))
         val preserved = listOf("/home/ayu/z" to "#FFCD66", "/work/a" to "#5CCFE6")
         assertEquals(preserved, legacy.mappings.projectAccents.toList())
+        assertEquals(mapOf("/home/ayu/z" to "Zed"), legacy.mappings.projectDisplayNames)
+        assertEquals(mapOf("/home/ayu/z" to "#DFBFFF"), legacy.mappings.projectFallbackAccents)
+        assertEquals(mapOf("/home/ayu/z" to "kotlin"), legacy.mappings.forcedProjectLanguages)
+        assertEquals(mapOf("$prefix/z" to "#73D0FF"), legacy.mappings.languageAccents)
         assertFailsWith<UnsupportedOperationException> {
             (legacy.mappings.projectAccents as MutableMap<String, String>)["/work/a"] = "#FFAA33"
         }
@@ -315,8 +329,10 @@ class StudioLegacyMigrationTest {
                 capture.copy(factories = StudioList(capture.factories.reversed())) to MigrationIssue.INVALID_FACTORIES,
                 capture.copy(transactionId = "") to MigrationIssue.INVALID_IDENTITY,
             )
-        for ((snapshot, issue) in cases) {
-            assertEquals(issue, assertIs<MigrationResult.Conflict>(StudioLegacyMigration.plan(snapshot)).issue)
+        for (case in cases) {
+            with(case) {
+                assertEquals(second, assertIs<MigrationResult.Conflict>(StudioLegacyMigration.plan(first)).issue)
+            }
         }
     }
 
@@ -365,16 +381,16 @@ class StudioLegacyMigrationTest {
         }
     }
 
-    private fun rawReadValue(value: RawValue): Any? =
-        when (value) {
+    private fun rawReadValue(raw: RawValue): Any? =
+        when (raw) {
             RawValue.Null -> null
-            is RawValue.BooleanValue -> value.value
-            is RawValue.Text -> value.value
-            is RawValue.Integer -> value.value
-            is RawValue.LongValue -> value.value
-            is RawValue.FloatBits -> value.bits
-            is RawValue.OrderedMap -> value.entries.map { (key, raw) -> key to assertIs<RawValue.Text>(raw).value }
-            is RawValue.OrderedSet -> value.values.toList()
+            is RawValue.BooleanValue -> raw.value
+            is RawValue.Text -> raw.value
+            is RawValue.Integer -> raw.value
+            is RawValue.LongValue -> raw.value
+            is RawValue.FloatBits -> raw.bits
+            is RawValue.OrderedMap -> raw.entries.map { (key, value) -> key to assertIs<RawValue.Text>(value).value }
+            is RawValue.OrderedSet -> raw.values.toList()
             is RawValue.Bytes, is RawValue.OrderedList -> error("Unexpected legacy field type")
         }
 

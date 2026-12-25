@@ -34,8 +34,7 @@ internal data class ChromeTintSnapshot(
 internal object ChromeTintContext {
     private val current = ThreadLocal<ChromeTintSnapshot?>()
 
-    fun currentIntensity(fallbackState: AyuIslandsState): TintIntensity =
-        current.get()?.intensity ?: fallbackState.effectiveChromeTintIntensity()
+    fun currentIntensity(fallback: TintIntensity): TintIntensity = current.get()?.intensity ?: fallback
 
     fun isToggleEnabled(
         fallbackState: AyuIslandsState,

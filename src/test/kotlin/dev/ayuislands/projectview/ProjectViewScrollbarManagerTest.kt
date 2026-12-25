@@ -19,6 +19,8 @@ import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.settings.acceptedTestView
+import io.mockk.Called
 import io.mockk.clearMocks
 import io.mockk.every
 import io.mockk.mockk
@@ -72,7 +74,7 @@ class ProjectViewScrollbarManagerTest {
         realState = AyuIslandsState()
         settingsMock =
             mockk<AyuIslandsSettings> {
-                every { state } returns realState
+                every { state } answers { (realState).acceptedTestView() }
             }
         every {
             AyuIslandsSettings.getInstance()
@@ -172,51 +174,17 @@ class ProjectViewScrollbarManagerTest {
     }
 
     @Test
-    fun `fresh unlicensed manager releases the persisted root path lease`() {
+    fun `manager refresh leaves the shared Registry lease to the Studio operation`() {
         realState.hideProjectRootPath = true
         realState.hasRootPathLease = true
-        realState.wasRootPathShown = true
-        realState.wasRootPathChanged = true
         rootPathLease = mockk(relaxed = true)
-        every { registryValue.asBoolean() } returns false
         every { LicenseChecker.isLicensedOrGrace() } returns false
-
         val manager =
-            ProjectViewScrollbarManager(
-                project = project,
-                rootPathLease = rootPathLease,
-                registryValueProvider = { registryValue },
-            )
-        SwingUtilities.invokeAndWait {}
+            ProjectViewScrollbarManager(project, rootPathLease) { registryValue }
+
         SwingUtilities.invokeAndWait { manager.apply() }
 
-        verify(atLeast = 1) { rootPathLease.release(project, registryValue) }
-    }
-
-    @Test
-    fun `initial apply queued during construction uses the injected root path lease`() {
-        realState.hideProjectRootPath = true
-        realState.hasRootPathLease = true
-        realState.wasRootPathShown = true
-        realState.wasRootPathChanged = true
-        rootPathLease = mockk(relaxed = true)
-        every { registryValue.asBoolean() } returns false
-        every { LicenseChecker.isLicensedOrGrace() } returns false
-        var connections = 0
-        every { project.messageBus.connect(any<Disposable>()) } answers {
-            // The second subscription follows the queued initial apply: let the EDT run it mid-construction.
-            if (++connections == 2) SwingUtilities.invokeAndWait {}
-            connection
-        }
-
-        ProjectViewScrollbarManager(
-            project = project,
-            rootPathLease = rootPathLease,
-            registryValueProvider = { registryValue },
-        )
-        SwingUtilities.invokeAndWait {}
-
-        verify(exactly = 1) { rootPathLease.release(project, registryValue) }
+        verify { rootPathLease wasNot Called }
     }
 
     @Test

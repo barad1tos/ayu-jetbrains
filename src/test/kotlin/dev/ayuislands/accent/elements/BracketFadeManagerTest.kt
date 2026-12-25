@@ -22,6 +22,7 @@ import dev.ayuislands.accent.AccentApplyScope
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import io.mockk.clearAllMocks
 import io.mockk.every
 import io.mockk.mockk
@@ -47,8 +48,7 @@ import kotlin.test.assertTrue
 /**
  * Tests for [BracketFadeManager].
  *
- * Uses reflection to invoke private methods and access internal state,
- * following the same patterns as [dev.ayuislands.accent.AccentApplicatorTest].
+ * Uses reflection to invoke private methods and access internal state.
  */
 class BracketFadeManagerTest {
     private val mockApplication = mockk<com.intellij.openapi.application.Application>(relaxed = true)
@@ -86,7 +86,7 @@ class BracketFadeManagerTest {
 
         mockkObject(AyuIslandsSettings.Companion)
         every { AyuIslandsSettings.getInstance() } returns mockSettings
-        every { mockSettings.state } returns state
+        every { mockSettings.state } answers { (state).acceptedTestView() }
         state.bracketScopeEnabled = true
 
         mockkStatic(PsiDocumentManager::class)

@@ -22,7 +22,7 @@ import javax.swing.JComponent
 import javax.swing.JPanel
 
 internal class QuickSwitcherAccentDiagnosticsPanel(
-    initialChain: AccentResolutionChain,
+    initialChain: AccentResolutionChain?,
 ) : JPanel(BorderLayout()) {
     private var chain = initialChain
     private var isExpanded = false
@@ -32,16 +32,29 @@ internal class QuickSwitcherAccentDiagnosticsPanel(
         updateFromChain(initialChain)
     }
 
-    fun updateFromChain(nextChain: AccentResolutionChain) {
+    fun updateFromChain(nextChain: AccentResolutionChain?) {
         chain = nextChain
         rebuild()
     }
 
     private fun rebuild() {
         removeAll()
+        val content =
+            chain?.let(::buildRows)
+                ?: diagnosticLabel(
+                    text = UNAVAILABLE_TEXT,
+                    fullText = UNAVAILABLE_TEXT,
+                    fontSize = SUMMARY_FONT_SIZE,
+                    foregroundColor = SECONDARY_TEXT,
+                )
+        add(content, BorderLayout.CENTER)
+        revalidate()
+        repaint()
+    }
 
+    private fun buildRows(resolution: AccentResolutionChain): JPanel {
         val rows = JPanel(GridBagLayout()).apply { isOpaque = false }
-        val supportingSteps = supportingSteps()
+        val supportingSteps = resolution.supportingSteps()
         val hasSupportingSteps = supportingSteps.isNotEmpty()
         val hasExpandedChain = isExpanded && hasSupportingSteps
         val summaryTimelinePosition =
@@ -51,10 +64,10 @@ internal class QuickSwitcherAccentDiagnosticsPanel(
             row = 0,
             diagnosticsRow =
                 DiagnosticsRow(
-                    markerColor = markerColor(chain.winner),
+                    markerColor = markerColor(resolution.winner),
                     markerSize = SUMMARY_MARKER_SIZE,
                     timelinePosition = summaryTimelinePosition,
-                    content = buildSummaryPanel(hasSupportingSteps),
+                    content = buildSummaryPanel(resolution.winner, hasSupportingSteps),
                     isLastRow = !hasExpandedChain,
                 ),
         )
@@ -81,14 +94,12 @@ internal class QuickSwitcherAccentDiagnosticsPanel(
             }
         }
 
-        add(rows, BorderLayout.CENTER)
-        revalidate()
-        repaint()
+        return rows
     }
 
-    private fun supportingSteps(): List<AccentResolutionStep> {
-        val winnerIndex = chain.steps.indexOfLast { step -> step == chain.winner }
-        return chain.steps.filterIndexed { index, _ -> index != winnerIndex }
+    private fun AccentResolutionChain.supportingSteps(): List<AccentResolutionStep> {
+        val winnerIndex = steps.indexOfLast { step -> step == winner }
+        return steps.filterIndexed { index, _ -> index != winnerIndex }
     }
 
     private fun addRow(
@@ -127,8 +138,10 @@ internal class QuickSwitcherAccentDiagnosticsPanel(
         )
     }
 
-    private fun buildSummaryPanel(hasSupportingSteps: Boolean): JComponent {
-        val winner = chain.winner
+    private fun buildSummaryPanel(
+        winner: AccentResolutionStep,
+        hasSupportingSteps: Boolean,
+    ): JComponent {
         val panel =
             JPanel(
                 BorderLayout(
@@ -141,18 +154,28 @@ internal class QuickSwitcherAccentDiagnosticsPanel(
         val summaryRow = JPanel(BorderLayout(JBUI.scale(TEXT_GAP), 0))
         summaryRow.isOpaque = false
         val sourceLabel = AccentResolver.sourceLabel(winner.source)
-        val summaryDetail = summaryDetail(winner)
-        val summaryText = "$sourceLabel · ${summaryDetail.primary}"
-        val fullSummaryText = "$sourceLabel · ${winner.detail}"
-        summaryRow.add(
-            diagnosticLabel(
-                text = summaryText,
-                fullText = fullSummaryText,
-                fontStyle = Font.BOLD,
-                fontSize = SUMMARY_FONT_SIZE,
-            ),
-            BorderLayout.CENTER,
-        )
+        with(summaryDetail(winner)) {
+            summaryRow.add(
+                diagnosticLabel(
+                    text = "$sourceLabel · $primary",
+                    fullText = "$sourceLabel · ${winner.detail}",
+                    fontStyle = Font.BOLD,
+                    fontSize = SUMMARY_FONT_SIZE,
+                ),
+                BorderLayout.CENTER,
+            )
+            if (isExpanded && secondary != null) {
+                panel.add(
+                    diagnosticLabel(
+                        text = secondary,
+                        fullText = winner.detail,
+                        foregroundColor = SECONDARY_TEXT,
+                        fontSize = DETAIL_FONT_SIZE,
+                    ),
+                    BorderLayout.CENTER,
+                )
+            }
+        }
         winner.hex?.let { hex ->
             summaryRow.add(
                 JBLabel(hex).apply {
@@ -163,17 +186,6 @@ internal class QuickSwitcherAccentDiagnosticsPanel(
             )
         }
         panel.add(summaryRow, BorderLayout.NORTH)
-        if (isExpanded && summaryDetail.secondary != null) {
-            panel.add(
-                diagnosticLabel(
-                    text = summaryDetail.secondary,
-                    fullText = winner.detail,
-                    foregroundColor = SECONDARY_TEXT,
-                    fontSize = DETAIL_FONT_SIZE,
-                ),
-                BorderLayout.CENTER,
-            )
-        }
 
         if (!hasSupportingSteps) {
             return panel
@@ -367,6 +379,7 @@ internal class QuickSwitcherAccentDiagnosticsPanel(
         private const val DIAGNOSTIC_TEXT_WIDTH_LIMIT = 230
         private const val DETECTED_LANGUAGE_NAME_GROUP = 1
         private const val DETECTED_LANGUAGE_PROPORTIONS_GROUP = 2
+        private const val UNAVAILABLE_TEXT = "Accent source unavailable"
         private const val EXPAND_TEXT = "Show resolution chain..."
         private const val COLLAPSE_TEXT = "Collapse"
         private val DETECTED_LANGUAGE_PERCENTAGE_DETAIL =

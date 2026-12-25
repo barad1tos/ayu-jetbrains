@@ -25,9 +25,9 @@ import dev.ayuislands.syntax.FontEmphasis
 import dev.ayuislands.syntax.FontStyleOverride
 import dev.ayuislands.syntax.PrimitiveCategory
 import dev.ayuislands.syntax.SyntaxIntensityBaseState
-import dev.ayuislands.syntax.SyntaxIntensityState
 import dev.ayuislands.syntax.SyntaxPreset
 import dev.ayuislands.syntax.SyntaxReadabilityOptions
+import dev.ayuislands.syntax.toPresetConfig
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -137,8 +137,8 @@ class StudioSyntaxDraftTest {
                 saved.customStyles to resetSettings.customStyles,
                 saved.customEmphasis to resetSettings.customEmphasis,
             )
-        for ((original, remaining) in maps) {
-            assertEquals(original.keys.filterNot { it == "Java|KEYWORD" }, remaining.keys.toList())
+        for (change in maps) {
+            with(change) { assertEquals(first.keys.filterNot { it == "Java|KEYWORD" }, second.keys.toList()) }
         }
         assertEquals(draft.appearance.copy(syntax = reset.appearance.syntax), reset.appearance)
 
@@ -159,7 +159,7 @@ class StudioSyntaxDraftTest {
                     dimComments = true
                     quietOperators = true
                 }
-            val legacyConfig = SyntaxIntensityState().apply { loadState(source) }.toPresetConfig()
+            val legacyConfig = source.toPresetConfig()
             val appearance = migrate(source).currents.global.appearance
             val studioConfig = StudioSyntaxProjection.config(appearance)
             assertEquals(legacyConfig, studioConfig, selection)

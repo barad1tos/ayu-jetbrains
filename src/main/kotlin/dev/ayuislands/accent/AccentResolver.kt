@@ -2,7 +2,6 @@ package dev.ayuislands.accent
 
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
-import dev.ayuislands.settings.AyuIslandsSettings
 import org.jetbrains.annotations.TestOnly
 import java.awt.Color
 import java.io.File
@@ -11,38 +10,6 @@ import java.util.Locale
 import java.util.WeakHashMap
 import javax.swing.UIManager
 
-/**
- * Resolves the effective accent hex for a project + accent context in priority order.
- *
- * Native [AyuVariant] contexts keep the historical project + variant chain:
- *
- *  1. **Project override** — `AccentMappingsState.projectAccents` keyed by the project's
- *     canonical base path.
- *  2. **Forced language override** — per-project language id mapped to a language accent.
- *  3. **Language override** — dominant language of the project via [ProjectLanguageDetector].
- *  4. **Language fallback override** — default language accent for forced or detected ids
- *     without an exact mapping.
- *  5. **Project fallback** — applied only when [ProjectLanguageDetector.verdict] is
- *     [ProjectLanguageVerdict.NoWinner].
- *  6. **Global** — [AyuIslandsSettings.getAccentForVariant] (which itself honors
- *     follow-system-accent and per-variant stored hex).
- *
- * The ladder itself lives in ONE place — [AccentResolutionChainBuilder]. [resolve] and
- * [source] are projections of that engine's winning step, and [resolveChain] renders the
- * same walk as a diagnostics trace, so hex, source label, and chain cannot drift apart.
- * The projections differ from diagnostics only in their [AccentResolutionRequest] seams:
- * live resolution warms the detector cache ([AccentDetectorLookup.WarmingLookup]) and
- * judges hex leniently ([AccentHexPolicy.LENIENT]) for native variants, while the
- * external path validates strictly.
- *
- * Per-project and per-language overrides are premium features: when the license check
- * fails, the engine short-circuits to the global accent regardless of stored mappings.
- * The UI disables override add/edit for unlicensed users, but this guard protects against
- * trial expiry with previously-stored mappings and against manually imported settings XML.
- *
- * Zero-cost path: when no forced-language, language, or project-fallback work exists
- * for a project, the detector is never consulted and resolution stays on pure map lookups.
- */
 object AccentResolver {
     enum class Source {
         PROJECT_OVERRIDE,
@@ -71,75 +38,9 @@ object AccentResolver {
 
     private fun uiColor(key: String): Color? = uiColorProviderOverride.get()?.invoke(key) ?: UIManager.getColor(key)
 
-    internal fun uiColorForDiagnostics(key: String): Color? = uiColor(key)
-
     /**
-     * Resolves the effective accent hex: the engine's override winner, falling back
-     * to the global per-variant accent when no override rung wins.
-     */
-    fun resolve(
-        project: Project?,
-        variant: AyuVariant,
-    ): String = resolveAyu(project, variant).hex
-
-    fun resolve(
-        project: Project?,
-        context: AccentContext,
-    ): String = resolveContext(project, context).hex
-
-    /**
-     * Returns which layer of the resolution chain produced the accent for [project].
-     * Used by the settings UI to surface "Currently active: ... (project override)" context.
-     *
-     * Runs the same engine walk as [resolve] (same request seams), so the label and the
-     * applied hex agree by construction — unlicensed callers always see [Source.GLOBAL]
-     * because the engine's license gate fires before any mapping is read.
-     */
-    fun source(project: Project?): Source =
-        AccentResolutionChainBuilder
-            .overrideWinner(project, AccentResolutionRequest.liveResolve(AccentHexPolicy.LENIENT))
-            ?.source
-            ?: Source.GLOBAL
-
-    fun source(
-        project: Project?,
-        context: AccentContext,
-    ): Source = resolveContext(project, context).source
-
-    /**
-     * Returns the full resolution decision trace for [project] in the given
-     * [variant]. Each step records which [Source] was considered, what hex
-     * it would have produced, the [StepOutcome] explaining why it won or lost,
-     * and a human-readable detail string.
-     *
-     * The returned [AccentResolutionChain.winner] is always one of the
-     * [AccentResolutionChain.steps] — the global fallback always wins if no
-     * override does.
-     *
-     * Unlicensed callers see [StepOutcome.LICENSE_BLOCKED] for all premium
-     * sources and [StepOutcome.WON] for [Source.GLOBAL], mirroring the license
-     * gate in [resolve].
-     */
-    fun resolveChain(
-        project: Project?,
-        variant: AyuVariant,
-    ): AccentResolutionChain = AccentResolutionChainBuilder.resolveAyu(project, variant)
-
-    fun resolveChain(
-        project: Project?,
-        context: AccentContext,
-    ): AccentResolutionChain =
-        when (context) {
-            is AccentContext.Ayu -> AccentResolutionChainBuilder.resolveAyu(project, context.ayuVariant)
-            AccentContext.External -> AccentResolutionChainBuilder.resolveExternal(project)
-        }
-
-    /**
-     * Human-readable label for [source], suitable for tooltips and Settings
-     * "Currently active: …" readouts. The quick-switcher chip tooltip
-     * (`"{hex} — {label}"`) consumes this label; the `AyuIslandsAccentPanel`
-     * "currently active" comment may be migrated to use this helper in a
-     * follow-up to deduplicate the [Source]-to-string mapping.
+     * Human-readable label for the winning source, suitable for tooltips and Settings
+     * "Currently active: …" readouts, including the Quick Switcher chip tooltip.
      *
      * Pure pattern-match over the closed [Source] enum; no IO, no reflection.
      * Pattern L regression lock lives in `AccentResolverSourceLabelTest` —
@@ -162,14 +63,6 @@ object AccentResolver {
 
     // UI-color-dependent helpers stay in this object for uiColorProviderOverride access.
 
-    private fun resolveExternal(project: Project?): ResolvedAccent {
-        val state = AyuIslandsSettings.getInstance().state
-        return resolveExternal(state.externalThemeAccentSource, state.externalThemeAccent) {
-            val request = AccentResolutionRequest.liveResolve(AccentHexPolicy.STRICT)
-            AccentResolutionChainBuilder.overrideWinner(project, request)
-        }
-    }
-
     internal inline fun resolveExternal(
         source: String?,
         fallback: String?,
@@ -188,25 +81,6 @@ object AccentResolver {
         source: Source,
     ): ResolvedAccent? = uiColor(key)?.let { ResolvedAccent(source, it.toHex()) }
 
-    private fun resolveAyu(
-        project: Project?,
-        variant: AyuVariant,
-    ): ResolvedAccent {
-        val globalAccent = AyuIslandsSettings.getInstance().getAccentForVariant(variant)
-        return AccentResolutionChainBuilder
-            .overrideWinner(project, AccentResolutionRequest.liveResolve(AccentHexPolicy.LENIENT))
-            ?: ResolvedAccent(Source.GLOBAL, globalAccent)
-    }
-
-    private fun resolveContext(
-        project: Project?,
-        context: AccentContext,
-    ): ResolvedAccent =
-        when (context) {
-            is AccentContext.Ayu -> resolveAyu(project, context.ayuVariant)
-            AccentContext.External -> resolveExternal(project)
-        }
-
     /**
      * Stable key for a [project]: the canonicalized absolute path of `basePath`.
      * Returns `null` when:
@@ -224,7 +98,7 @@ object AccentResolver {
      * mid-dispose degrades to "return null" silently instead of escalating through the
      * resolver — while still letting [kotlin.coroutines.cancellation.CancellationException]
      * propagate, since the resolver is reachable from coroutine contexts
-     * (`AyuIslandsStartupActivity.execute`) where swallowing cancellation would keep
+     * (`StudioStartupActivity.execute`) where swallowing cancellation would keep
      * a cancelled coroutine alive past its structured-concurrency boundary.
      */
     fun projectKey(project: Project): String? {
@@ -303,7 +177,7 @@ object AccentResolver {
      *
      * Backed by a synchronized WeakHashMap because the resolver is called from multiple
      * threads (EDT from the AWT listener, coroutine from
-     * [dev.ayuislands.AyuIslandsStartupActivity], background from rotation). Weak references
+     * [dev.ayuislands.studio.StudioStartupActivity], background from rotation). Weak references
      * let entries age out with project disposal, so long-running IDE sessions don't
      * accumulate unbounded gate state as projects open and close.
      *

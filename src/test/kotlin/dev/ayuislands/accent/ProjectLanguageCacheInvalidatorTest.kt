@@ -7,6 +7,7 @@ import com.intellij.openapi.projectRoots.SdkTypeId
 import com.intellij.openapi.roots.ProjectRootManager
 import dev.ayuislands.settings.mappings.AccentMappingsSettings
 import dev.ayuislands.settings.mappings.AccentMappingsState
+import dev.ayuislands.settings.mappings.acceptedView
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -33,7 +34,7 @@ class ProjectLanguageCacheInvalidatorTest {
         mockkObject(ProjectLanguageScanner)
         every { ProjectLanguageScanner.scan(any()) } returns emptyMap()
         val mappingsSettings = mockk<AccentMappingsSettings>()
-        every { mappingsSettings.state } returns AccentMappingsState()
+        every { mappingsSettings.state } returns AccentMappingsState().acceptedView()
         mockkObject(AccentMappingsSettings.Companion)
         every { AccentMappingsSettings.getInstance() } returns mappingsSettings
         ProjectLanguageDetector.clear()

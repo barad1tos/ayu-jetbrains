@@ -1,5 +1,7 @@
 package dev.ayuislands.studio.persistence
 
+import dev.ayuislands.accent.LanguageDetectionRules
+
 /** Ordered mappings and exact stored policy values, without path rewriting or native project discovery. */
 internal class AccentMappingsView(
     values: LegacyValues,
@@ -14,4 +16,12 @@ internal class AccentMappingsView(
     val dominanceMarginRatio: Float = values.float("dominanceMarginRatio")
     val dominanceFloor: Float = values.float("dominanceFloor")
     val tiebreakMinShare: Float = values.float("tiebreakMinShare")
+
+    fun languageResolutionPolicy(): LanguageDetectionRules.ResolutionPolicy =
+        LanguageDetectionRules.ResolutionPolicy.fromStored(
+            dominanceThreshold,
+            dominanceMarginRatio,
+            dominanceFloor,
+            tiebreakMinShare,
+        )
 }

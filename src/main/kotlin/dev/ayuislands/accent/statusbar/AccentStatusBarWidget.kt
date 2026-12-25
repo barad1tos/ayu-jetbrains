@@ -1,5 +1,6 @@
 package dev.ayuislands.accent.statusbar
 
+import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.CustomStatusBarWidget
 import com.intellij.ui.JBColor
@@ -13,6 +14,7 @@ import dev.ayuislands.accent.AccentResolutionStep
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.ProjectLanguageDetectionListener
 import dev.ayuislands.accent.StepOutcome
+import dev.ayuislands.studio.StudioService
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
@@ -92,7 +94,7 @@ internal class AccentStatusBarWidget(
     fun refreshFromProject() {
         if (project.isDisposed) return
         val context = AccentContext.detect() ?: return
-        val chain = AccentResolver.resolveChain(project, context)
+        val chain = service<StudioService>().application.platform.acceptedAccentChain(project, context) ?: return
         panel.updateFromChain(chain)
     }
 

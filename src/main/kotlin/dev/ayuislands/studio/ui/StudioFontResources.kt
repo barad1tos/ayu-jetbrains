@@ -25,20 +25,13 @@ internal typealias StudioFontInstall = (
 
 internal typealias StudioFontRemove = (FontPreset, Project?, (FontUninstaller.UninstallResult) -> Unit) -> Unit
 
-internal fun installLegacyStudioFont(
-    entry: FontCatalog.Entry,
-    consent: FontInstallConsent.InstallConsent,
-    project: Project?,
-    onComplete: (FontInstaller.InstallResult) -> Unit,
-) = FontInstaller.install(entry, consent, project, applyPreset = false, onComplete)
-
 internal fun fontInstallCommand(preset: FontPreset): String? =
     FontCatalog.forPreset(preset)?.let { "brew install --cask ${it.brewCaskSlug}" }
 
 /** Resource completion refreshes inventory independently of the draft that opened the dialog. */
 internal class StudioFontResources(
-    private val installFont: StudioFontInstall = ::installLegacyStudioFont,
-    private val removeFont: StudioFontRemove = FontUninstaller::uninstall,
+    private val installFont: StudioFontInstall,
+    private val removeFont: StudioFontRemove,
     private val inventoryChanged: () -> Unit,
 ) {
     fun handle(

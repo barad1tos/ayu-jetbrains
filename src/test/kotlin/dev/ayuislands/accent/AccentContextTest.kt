@@ -2,6 +2,7 @@ package dev.ayuislands.accent
 
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -22,7 +23,7 @@ class AccentContextTest {
     fun setUp() {
         state = AyuIslandsState()
         settings = mockk(relaxed = true)
-        every { settings.state } returns state
+        every { settings.state } answers { (state).acceptedTestView() }
 
         mockkObject(AyuIslandsSettings.Companion)
         every { AyuIslandsSettings.getInstance() } returns settings
@@ -79,17 +80,6 @@ class AccentContextTest {
         state.externalThemeEnhancementsEnabled = false
         every { AyuVariant.detect() } returns null
         assertFalse(AccentContext.isAccentActive())
-    }
-
-    @Test
-    fun `detectQuickSwitcher returns null for external context when quick switcher inheritance is disabled`() {
-        state.externalThemeEnhancementsEnabled = true
-        state.externalThemeQuickSwitcherEnabled = false
-        every { AyuVariant.detect() } returns null
-
-        assertEquals(AccentContext.External, AccentContext.detect())
-        assertNull(AccentContext.detectQuickSwitcher())
-        assertFalse(AccentContext.isQuickSwitcherActive())
     }
 
     @Test

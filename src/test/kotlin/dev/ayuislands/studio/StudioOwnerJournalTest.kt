@@ -13,13 +13,12 @@ import dev.ayuislands.glow.GlowOverlayManager
 import dev.ayuislands.glow.GlowPaneAppearance
 import dev.ayuislands.glow.GlowPaneField
 import dev.ayuislands.glow.GlowPlacement
+import dev.ayuislands.glow.GlowRuntimeInput
 import dev.ayuislands.glow.GlowShape
 import dev.ayuislands.glow.GlowStyle
 import dev.ayuislands.glow.waveform.WaveformBaseline
 import dev.ayuislands.glow.waveform.WaveformConfig
 import dev.ayuislands.glow.waveform.WaveformMovement
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.GlowSettings
 import dev.ayuislands.studio.model.AcceptanceObservation
 import dev.ayuislands.studio.model.ApplyContext
@@ -86,9 +85,7 @@ import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.withGlow
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1579,14 +1576,18 @@ class StudioOwnerJournalTest {
         val updated = record.copy(generation = 1, work = record.work.copy(drafts = StudioList(listOf(edit))))
         val request = ApplyRequest(updated, 1)
         val operation = UUID.randomUUID()
-        val (selected, peer) = withContext(glowEdt) { GlowMount() to GlowMount() }
+        val mounts = withContext(glowEdt) { listOf(GlowMount(), GlowMount()) }
+        val selected = mounts.first()
+        val peer = mounts.last()
         try {
             val field = withContext(glowEdt) { JournalFocusField() }
-            val (pane, peerPane) =
+            val panes =
                 withContext(glowEdt) {
-                    installFocus(field, listOf(selected.manager, peer.manager).map(::focusManager))
-                    seedRetiringPane(selected) to seedRetiringPane(peer)
+                    installFocus(field, mounts.map { focusManager(it.manager) })
+                    mounts.map(::seedRetiringPane)
                 }
+            val pane = panes.first()
+            val peerPane = panes.last()
             val originalBorder = withContext(glowEdt) { field.border }
             StudioAppearanceStore(openStudioFiles(directory)).use { store ->
                 withContext(ioDispatcher) { bootstrap(store, initial) }
@@ -2165,21 +2166,26 @@ class StudioOwnerJournalTest {
         override fun getPermanentFocusOwner(): Component? = focused
     }
 
+    private data class RetirementFixture(
+        val mount: GlowMount,
+        val survivor: JPanel,
+        val previousFocus: KeyboardFocusManager,
+    )
+
     private suspend fun verifyRetirementPlayback(accept: Boolean) {
-        val settings = mockk<AyuIslandsSettings>()
-        every { settings.state } returns AyuIslandsState().apply { glowAnimation = GlowAnimation.REACTIVE.name }
-        mockkObject(AyuIslandsSettings.Companion)
-        every { AyuIslandsSettings.getInstance() } returns settings
+        val playback =
+            GlowRuntimeInput(GlowSettings(animation = GlowAnimation.REACTIVE), externalAllowed = false) { true }
         val focus = RetirementFocus()
         val (mount, survivor, previousFocus) =
             withContext(glowEdt) {
                 val mount = GlowMount()
+                mount.manager.acceptedGlowSource = { playback }
                 val survivor = JPanel().apply { setBounds(200, 9, 180, 90) }
                 mount.host.parent.add(survivor)
                 val previousFocus = KeyboardFocusManager.getCurrentKeyboardFocusManager()
                 focus.focused = mount.host
                 KeyboardFocusManager.setCurrentKeyboardFocusManager(focus)
-                Triple(mount, survivor, previousFocus)
+                RetirementFixture(mount, survivor, previousFocus)
             }
         try {
             val pane = withContext(glowEdt) { seedRetiringPane(mount) }
@@ -2225,16 +2231,12 @@ class StudioOwnerJournalTest {
                 }
             }
         } finally {
-            try {
-                withContext(glowEdt) {
-                    mount.manager.dispose()
-                    KeyboardFocusManager.setCurrentKeyboardFocusManager(previousFocus)
-                }
-                // Disposal queues pane removal and stops the panes' fade timers on the EDT.
-                withContext(glowEdt) { mount.verifyEmpty() }
-            } finally {
-                unmockkObject(AyuIslandsSettings.Companion)
+            withContext(glowEdt) {
+                mount.manager.dispose()
+                KeyboardFocusManager.setCurrentKeyboardFocusManager(previousFocus)
             }
+            // Disposal queues pane removal and stops the panes' fade timers on the EDT.
+            withContext(glowEdt) { mount.verifyEmpty() }
         }
     }
 
@@ -2360,6 +2362,12 @@ class StudioOwnerJournalTest {
         }
     }
 
+    private data class FocusFixture(
+        val field: JournalFocusField,
+        val managers: List<FocusRingManager>,
+        val holds: List<FocusRingManager.CallbackHold>,
+    )
+
     private suspend fun withFocusHolds(
         test: suspend (JournalFocusField, List<FocusRingManager.CallbackHold>) -> Unit,
     ) {
@@ -2368,7 +2376,7 @@ class StudioOwnerJournalTest {
                 val input = JournalFocusField()
                 val focusManagers = listOf(FocusRingManager(), FocusRingManager())
                 installFocus(input, focusManagers)
-                Triple(input, focusManagers, focusManagers.map { it.holdCallbacks() })
+                FocusFixture(input, focusManagers, focusManagers.map { it.holdCallbacks() })
             }
         try {
             test(field, holds)

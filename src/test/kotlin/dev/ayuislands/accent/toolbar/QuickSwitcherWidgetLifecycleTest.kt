@@ -7,11 +7,8 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.util.messages.MessageBus
 import com.intellij.util.messages.MessageBusConnection
 import dev.ayuislands.accent.AccentChangedTopic
-import dev.ayuislands.accent.AccentContext
-import dev.ayuislands.accent.AyuVariant
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
@@ -47,7 +44,7 @@ import kotlin.test.assertEquals
  * both `JComponent` AND `Disposable`; matching against `Disposable` aligns with
  * the platform interface AND the sibling test `QuickSwitcherChipComponentTest`.
  *
- * `AyuVariant.detect()` is stubbed to `null` so the tail of `addNotify` -
+ * Studio's accent read is stubbed to `null` so the tail of `addNotify` -
  * `refreshFromFocusedProject()` - early-returns before touching `LafManager`, the
  * `EditorColorsManager`, or `AccentResolver`. The lifecycle contract under test
  * is purely the connection bookkeeping; the refresh body is exercised by the
@@ -65,17 +62,7 @@ class QuickSwitcherWidgetLifecycleTest {
         every { application.messageBus } returns messageBus
         every { messageBus.connect(any<Disposable>()) } returns connection
 
-        // `addNotify` ends with `refreshFromFocusedProject()` which calls
-        // `AyuVariant.detect()` -> `LafManager.getInstance()`. Without booting
-        // the IntelliJ application, the service lookup throws `ClassCastException`.
-        // Stubbing `detect()` to `null` short-circuits the refresh body at the
-        // first guard (`val variant = AyuVariant.detect() ?: return`) - the
-        // lifecycle path under test is the connect/disconnect pair around the
-        // refresh, not the refresh body itself.
-        mockkObject(AyuVariant.Companion)
-        every { AyuVariant.detect() } returns null
-        mockkObject(AccentContext.Companion)
-        every { AccentContext.detectQuickSwitcher() } returns null
+        stubToolbarStudio(application)
     }
 
     @AfterEach

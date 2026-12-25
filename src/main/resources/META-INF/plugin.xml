@@ -435,26 +435,14 @@
         <!-- Settings panel under Appearance > Ayu Islands -->
         <applicationConfigurable
                 parentId="appearance"
-                instance="dev.ayuislands.settings.AyuIslandsConfigurable"
+                instance="dev.ayuislands.studio.ui.StudioSettingsConfigurable"
                 id="dev.ayuislands.settings.AyuIslandsConfigurable"
                 bundle="messages.AyuIslandsBundle"
                 key="configurable.display.name"/>
 
-        <!-- Persistent accent color state -->
-        <applicationService
-                serviceImplementation="dev.ayuislands.settings.AyuIslandsSettings"/>
-
-        <!-- Per-project and per-language accent overrides -->
-        <applicationService
-                serviceImplementation="dev.ayuislands.settings.mappings.AccentMappingsSettings"/>
-
-        <!-- Syntax intensity persistent state -->
-        <applicationService
-                serviceImplementation="dev.ayuislands.syntax.SyntaxIntensityState"/>
-
         <!-- Plugin lifecycle -->
         <postStartupActivity
-                implementation="dev.ayuislands.AyuIslandsStartupActivity"/>
+                implementation="dev.ayuislands.studio.StudioStartupActivity"/>
 
         <!-- Trial expiry notifications -->
         <notificationGroup id="Ayu Islands"
@@ -497,16 +485,10 @@
 
     <applicationListeners>
         <listener
-                class="dev.ayuislands.AyuIslandsAppListener"
+                class="dev.ayuislands.studio.StudioAppListener"
                 topic="com.intellij.ide.AppLifecycleListener"/>
         <listener
-                class="dev.ayuislands.AyuIslandsLafListener"
-                topic="com.intellij.ide.ui.LafManagerListener"/>
-        <listener
-                class="dev.ayuislands.AppearanceSyncListener"
-                topic="com.intellij.openapi.application.ApplicationActivationListener"/>
-        <listener
-                class="dev.ayuislands.licensing.LicenseTransitionListener"
+                class="dev.ayuislands.studio.StudioLicenseListener"
                 topic="com.intellij.ui.LicensingFacade$LicenseStateListener"/>
         <!-- Drop the language-detector cache on project close so canonical-path-keyed
              entries don't leak when a project is renamed / reopened at the same path -->

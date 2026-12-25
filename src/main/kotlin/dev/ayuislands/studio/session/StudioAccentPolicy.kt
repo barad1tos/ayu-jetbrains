@@ -4,7 +4,6 @@ import dev.ayuislands.accent.LanguageDetectionRules
 import dev.ayuislands.rotation.RotationIntent
 import dev.ayuislands.rotation.RotationResumeInput
 import dev.ayuislands.rotation.RotationRuntimeCheckpoint
-import dev.ayuislands.settings.mappings.toStoredDouble
 import dev.ayuislands.studio.model.AppearanceSnapshot
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.FieldAddress
@@ -134,7 +133,7 @@ internal object StudioAccentPolicy {
             number(values.getValue("tiebreakMinShare")),
         )
 
-    private fun number(value: RawValue): Double = Float.fromBits((value as RawValue.FloatBits).bits).toStoredDouble()
+    private fun number(value: RawValue): Float = Float.fromBits((value as RawValue.FloatBits).bits)
 
     private fun AppearanceSnapshot.accentValue(name: String): RawValue =
         accent.records.single { it.key.name == name }.value

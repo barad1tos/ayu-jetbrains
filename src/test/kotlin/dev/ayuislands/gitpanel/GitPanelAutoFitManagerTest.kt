@@ -16,6 +16,7 @@ import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspaceWidth
+import dev.ayuislands.settings.acceptedTestView
 import dev.ayuislands.toolwindow.AutoFitCalculator
 import io.mockk.every
 import io.mockk.mockk
@@ -53,7 +54,7 @@ class GitPanelAutoFitManagerTest {
         realState = AyuIslandsState()
         settingsMock =
             mockk<AyuIslandsSettings> {
-                every { state } returns realState
+                every { state } answers { (realState).acceptedTestView() }
             }
         every {
             AyuIslandsSettings.getInstance()

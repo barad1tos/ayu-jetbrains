@@ -20,7 +20,6 @@ import dev.ayuislands.accent.AccentChangeListener
 import dev.ayuislands.accent.AccentChangedTopic
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
-import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.ProjectLanguageDetectionListener
 import dev.ayuislands.accent.ScanOutcome
 import dev.ayuislands.accent.resolveActiveProject
@@ -28,7 +27,6 @@ import dev.ayuislands.glow.waveform.RouteEvent
 import dev.ayuislands.glow.waveform.WaveformConfig
 import dev.ayuislands.glow.waveform.WaveformEdge
 import dev.ayuislands.glow.waveform.WaveformMovement
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.GlowSettings
 import java.awt.Color
 import java.awt.Component
@@ -61,7 +59,7 @@ class GlowOverlayManager(
 
     private val focusRingManager = FocusRingManager()
     private val updates = GlowUpdateGate({ disposed }, focusRingManager::holdCallbacks)
-    private val runtime = GlowRuntimeSource { AyuIslandsSettings.getInstance().state }
+    private val runtime = GlowRuntimeSource()
     private val routeController =
         RouteController(
             project = project,
@@ -455,8 +453,8 @@ class GlowOverlayManager(
                     updates.dispatch { updateGlow(hex) }
                 } else if (runtime.readAccepted()?.accent != null) {
                     updates.dispatch {
-                        if (project === resolveActiveProject()) {
-                            acceptedFocusSource()?.let { focusRingManager.updateFocusRingGlow(it) }
+                        acceptedFocusSource()?.let { focus ->
+                            if (project === resolveActiveProject()) focusRingManager.updateFocusRingGlow(focus)
                         }
                     }
                 }
@@ -523,7 +521,7 @@ class GlowOverlayManager(
                 return
             }
         if (isExternalGlowBlocked(context, render, "initializeFocusRingGlow")) return
-        val accentHex = render.accentHex(context, null) { AccentResolver.resolve(project, context) }
+        val accentHex = render.accentHex(context, null)
         val accent = safeDecodeColor(accentHex)
         val focus = settings.focusAppearance(accent)
 
@@ -626,7 +624,7 @@ class GlowOverlayManager(
                 return
             }
         if (isExternalGlowBlocked(context, render, "attachOverlay($id)")) return
-        val accentHex = render.accentHex(context, null) { AccentResolver.resolve(project, context) }
+        val accentHex = render.accentHex(context, null)
         val style = settings.style
         val appearance =
             GlowPaneAppearance(
@@ -806,7 +804,7 @@ class GlowOverlayManager(
         if (!updates.admit()) return
         val accepted = runtime.readAccepted()
         if (!runtime.isLicensed(accepted)) {
-            removeOverlays()
+            removeOverlays(if (accepted == null) acceptedFocusSource() else null)
             return
         }
         val acceptedFocus = acceptedFocusSource()
@@ -833,7 +831,7 @@ class GlowOverlayManager(
             }
         }
 
-        val accentHex = render.accentHex(context, appliedAccent) { AccentResolver.resolve(project, context) }
+        val accentHex = render.accentHex(context, appliedAccent)
         val accent = safeDecodeColor(accentHex)
         val style = settings.style
         val config = settings.waveformConfig()
@@ -977,7 +975,7 @@ private fun findOverlayId(
     val hosts = overlayHosts.toList()
     var current: Component? = component
     while (current != null) {
-        hosts.firstOrNull { (_, host) -> current === host }?.let { (id) -> return id }
+        hosts.firstOrNull { current === it.second }?.let { return it.first }
         current = current.parent
     }
     return null

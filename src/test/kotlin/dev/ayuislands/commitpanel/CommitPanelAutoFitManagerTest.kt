@@ -24,6 +24,7 @@ import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspacePathField
 import dev.ayuislands.settings.WorkspaceSurface
 import dev.ayuislands.settings.WorkspaceWidth
+import dev.ayuislands.settings.acceptedTestView
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
@@ -99,7 +100,7 @@ class CommitPanelAutoFitManagerTest {
         realState = AyuIslandsState()
         settingsMock =
             mockk<AyuIslandsSettings> {
-                every { state } returns realState
+                every { state } answers { (realState).acceptedTestView() }
             }
         every {
             AyuIslandsSettings.getInstance()

@@ -10,30 +10,31 @@
 # Kotlin metadata
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# plugin.xml: applicationConfigurable, applicationService, postStartupActivity
--keep class dev.ayuislands.settings.AyuIslandsConfigurable { *; }
+# plugin.xml: Settings and lifecycle entry points
+-keep class dev.ayuislands.studio.ui.StudioSettingsConfigurable { *; }
+-keep class dev.ayuislands.studio.StudioStartupActivity { *; }
+-keep class dev.ayuislands.studio.StudioAppListener { *; }
+-keep class dev.ayuislands.studio.StudioLicenseListener { *; }
+
+# Read-only settings service
 -keep class dev.ayuislands.settings.AyuIslandsSettings { *; }
--keep class dev.ayuislands.AyuIslandsStartupActivity { *; }
--keep class dev.ayuislands.AyuIslandsLafListener { *; }
 
 # Extension point interface + all implementations
 -keep interface dev.ayuislands.accent.AccentElement { *; }
 -keep class dev.ayuislands.accent.elements.** { *; }
 
-# State class — XML serialized, all property names must be preserved
+# Preserve the field names used when importing 2.x preferences.
 -keep class dev.ayuislands.settings.AyuIslandsState { *; }
 
-# plugin.xml: applicationService (per-project + per-language accent overrides)
+# Application service reading confirmed project and language overrides
 -keep class dev.ayuislands.settings.mappings.AccentMappingsSettings { *; }
-# State class — XML serialized, preserve property names for map delegates
+# Preserve legacy XML map names during import.
 -keep class dev.ayuislands.settings.mappings.AccentMappingsState { *; }
 # Resolver + detector singletons called from kept classes
 -keep class dev.ayuislands.accent.AccentResolver { *; }
 -keep class dev.ayuislands.accent.ProjectLanguageDetector { *; }
-# plugin.xml: projectService (language detector cache invalidation)
+# Project service for language detector cache invalidation
 -keep class dev.ayuislands.accent.ProjectLanguageRootChangeListener { *; }
-# plugin.xml: applicationService (focus-swap listener)
--keep class dev.ayuislands.settings.mappings.ProjectAccentSwapService { *; }
 
 # MessageBus pub/sub for component-tree refresh. Topic is accessed reflectively by the
 # platform's message-bus machinery to deserialize listeners; the fun interface is the
@@ -68,28 +69,20 @@
 -keep enum dev.ayuislands.settings.PanelWidthMode { *; }
 -keep enum dev.ayuislands.settings.CommitPathDisplayMode { *; }
 
-# plugin.xml: projectService (Project View tweaks)
+# Project service for Project View tweaks
 -keep class dev.ayuislands.projectview.ProjectViewScrollbarManager { *; }
 -keep class dev.ayuislands.projectview.ProjectViewScrollbarManager$Companion { *; }
 
-# plugin.xml: projectService (Editor scrollbar tweaks)
+# Project service for editor scrollbars
 -keep class dev.ayuislands.editor.EditorScrollbarManager { *; }
 -keep class dev.ayuislands.editor.EditorScrollbarManager$Companion { *; }
 
-# plugin.xml: applicationListeners
--keep class dev.ayuislands.AyuIslandsAppListener { *; }
--keep class dev.ayuislands.AppearanceSyncListener { *; }
--keep class dev.ayuislands.AppearanceSyncService { *; }
-
-# plugin.xml: applicationService (accent rotation)
--keep class dev.ayuislands.rotation.AccentRotationService { *; }
-
-# plugin.xml: applicationService (syntax intensity presets and overlays)
+# Application services for syntax presets, overlays and confirmed settings
 -keep class dev.ayuislands.syntax.SyntaxOverlayLoader { *; }
 -keep class dev.ayuislands.syntax.SyntaxIntensityService { *; }
 -keep class dev.ayuislands.syntax.SyntaxIntensityState { *; }
 
-# plugin.xml: projectService (workspace panel managers)
+# Project services for workspace panels
 -keep class dev.ayuislands.commitpanel.CommitPanelAutoFitManager { *; }
 -keep class dev.ayuislands.gitpanel.GitPanelAutoFitManager { *; }
 
@@ -115,12 +108,9 @@
 -keep class dev.ayuislands.accent.statusbar.AccentStatusBarWidgetFactory { *; }
 
 # Public API singletons (called from kept classes)
--keep class dev.ayuislands.accent.AccentApplicator { *; }
 -keep class dev.ayuislands.accent.AccentColor { *; }
 -keep class dev.ayuislands.glow.GlowOverlayManager { *; }
 
-# plugin.xml: applicationListeners (license transition)
--keep class dev.ayuislands.licensing.LicenseTransitionListener { *; }
 
 # plugin.xml: applicationListeners (drop language-detector cache on project close)
 -keep class dev.ayuislands.accent.ProjectLanguageCacheInvalidator { *; }
@@ -133,7 +123,6 @@
     public final *** isLicensedOrGrace();
     public final *** requestLicense(java.lang.String);
     public final *** notifyTrialExpired(...);
-    public final *** revertToFreeDefaults(...);
 }
 
 # Kotlin singleton INSTANCE fields

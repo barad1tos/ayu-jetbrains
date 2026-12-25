@@ -217,7 +217,7 @@ class SyntaxIntensityService {
         sequence {
             val manager = EditorColorsManager.getInstance()
             val touched = mutableSetOf<EditorColorsScheme>()
-            for ((schemeName, overlayVariant) in AYU_SCHEMES) {
+            for (schemeName in AYU_SCHEMES.keys) {
                 val scheme = manager.getScheme(schemeName)
                 if (scheme == null) {
                     if (missingSchemeLogged.add(schemeName)) {
@@ -225,7 +225,7 @@ class SyntaxIntensityService {
                     }
                     continue
                 }
-                yield(schemeObservation(scheme, schemeName, overlayVariant, context))
+                yield(schemeObservation(scheme, schemeName, AYU_SCHEMES.getValue(schemeName), context))
                 touched.add(scheme)
             }
             activeSchemeObservation(context, touched)?.let { yield(it) }
@@ -259,7 +259,7 @@ class SyntaxIntensityService {
             preset = preset,
             isLicensed = isLicensed,
             ignorePluginSyntaxColorsEnabled =
-                AyuIslandsSettings.getInstance().state.ignorePluginSyntaxColorsEnabled,
+                AyuIslandsSettings.getInstance().state?.ignorePluginSyntaxColorsEnabled == true,
         )
     }
 
@@ -289,8 +289,7 @@ class SyntaxIntensityService {
     }
 
     fun reapplyForActiveLaf() {
-        val state = SyntaxIntensityState.getInstance()
-        val config = state.toPresetConfig()
+        val config = SyntaxIntensityState.getInstance().toPresetConfig() ?: return
         apply(config = config)
     }
 
@@ -395,7 +394,7 @@ class SyntaxIntensityService {
         variantTag: String,
     ): Color {
         val raw = scheme.defaultBackground
-        val isKnownVariant = AYU_SCHEMES.any { it.second == variantTag }
+        val isKnownVariant = variantTag in AYU_SCHEMES.values
         if (!isKnownVariant) {
             if (unknownVariantLogged.add(variantTag)) {
                 log.warn(
@@ -504,12 +503,12 @@ class SyntaxIntensityService {
      */
     private fun resolveActiveAyuOverlayVariant(activeSchemeName: String): String? {
         val normalized = activeSchemeName.removePrefix("_@user_")
-        for ((schemeName, overlayVariant) in AYU_SCHEMES) {
+        for (schemeName in AYU_SCHEMES.keys) {
             if (normalized.equals(schemeName, ignoreCase = true) ||
                 normalized.startsWith("$schemeName ", ignoreCase = true) ||
                 normalized.startsWith("$schemeName (", ignoreCase = true)
             ) {
-                return overlayVariant
+                return AYU_SCHEMES.getValue(schemeName)
             }
         }
         return null
@@ -701,7 +700,7 @@ class SyntaxIntensityService {
         // a hypothetical future "Ayu Islands Darkroom" does not silently
         // capture the "Dark" branch.
         private val AYU_SCHEMES =
-            listOf(
+            mapOf(
                 "Ayu Islands Mirage" to "Mirage",
                 "Ayu Islands Dark" to "Dark",
                 "Ayu Islands Light" to "Light",

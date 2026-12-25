@@ -112,8 +112,9 @@ object FontDetector {
             try {
                 AyuIslandsSettings
                     .getInstance()
-                    .state.installedFonts
-                    .toSet()
+                    .state
+                    ?.installedFonts
+                    .orEmpty()
             } catch (_: IllegalStateException) {
                 return false
             } catch (_: NullPointerException) {
@@ -141,8 +142,7 @@ object FontDetector {
      * cache epoch (see [installedFonts]), but filesystem path existence checks
      * (`File.exists()`) are re-evaluated on each call. In practice this is
      * fast (typical installs have fewer than 10 files) and
-     * [FontPresetPanel][dev.ayuislands.settings.FontPresetPanel] calls
-     * [status] only once per refresh cycle.
+     * Settings calls [status] once per refresh cycle.
      *
      * **Runtime note (macOS):** on JBR 25 / macOS, deleting a font file from
      * `~/Library/Fonts` does NOT propagate to `availableFontFamilyNames` within
@@ -169,10 +169,10 @@ object FontDetector {
             }
 
         val family =
-            preset.fontAliases.firstOrNull { alias -> state.installedFonts.contains(alias) }
+            preset.fontAliases.firstOrNull { alias -> state?.installedFonts?.contains(alias) == true }
                 ?: return FontStatus.HEALTHY
 
-        val paths = AyuIslandsState.decodeFontPaths(state.installedFontFiles[family])
+        val paths = AyuIslandsState.decodeFontPaths(state?.installedFontFiles?.get(family))
         if (paths.isEmpty()) return FontStatus.HEALTHY
 
         val anyMissing = paths.any { !File(it).exists() }

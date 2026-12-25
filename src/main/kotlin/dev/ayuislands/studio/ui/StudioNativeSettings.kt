@@ -194,8 +194,9 @@ private fun migrationFailure(issue: StoreIssue?): String =
 private fun StudioDocument.capturedPreferences(): String =
     legacyFields(currents.global.appearance)
         .filter { it.origin.presence != SourcePresence.ABSENT }
-        .joinToString("\n\n") { "${displayFieldName(it.key.name)}\n${it.value.displayValue()}" }
-        .ifEmpty { "No saved preference overrides were captured." }
+        .joinToString("\n\n") { field ->
+            with(field) { "${displayFieldName(key.name)}\n${value.displayValue()}" }
+        }.ifEmpty { "No saved preference overrides were captured." }
 
 internal interface StudioSettingsModal {
     fun <T> run(
@@ -223,7 +224,7 @@ internal fun Submission.Retained.forCancelledModal(
     hasPendingEdits: Boolean,
 ): Submission.Retained? =
     takeIf {
-        it.operation == requestedOperation || !hasPendingEdits || it.execution.settlement !is ApplySettlement.Finished
+        operation == requestedOperation || !hasPendingEdits || execution.settlement !is ApplySettlement.Finished
     }
 
 private const val RECOVERY_NOTICE = "Settings recovery needs attention. Retry Apply."
@@ -264,7 +265,7 @@ private fun notifyDiscardFailure() =
         NotificationType.WARNING,
     )
 
-private fun notifySettings(
+internal fun notifySettings(
     message: String,
     type: NotificationType,
 ) {

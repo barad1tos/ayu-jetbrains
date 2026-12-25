@@ -83,7 +83,7 @@ internal data class StudioSettingsBindings(
     val chromeSupport: () -> ChromeSupport = ChromeDecorationsProbe::probe,
     val isAppearanceLicensed: () -> Boolean = LicenseChecker::isLicensedOrGrace,
     val accentElements: StudioElementContext = StudioElementContext(),
-    val fonts: StudioFontContext = StudioFontContext.platform(),
+    val fonts: StudioFontContext = StudioFontContext.availabilityOnly(),
     val syntaxContext: SettingsOpenContext = SettingsOpenContext.EMPTY,
     val profileNamePrompt: StudioProfileNamePrompt = ::askStudioProfileName,
     val draftRecovery: StudioDraftRecoveryBinding? = null,

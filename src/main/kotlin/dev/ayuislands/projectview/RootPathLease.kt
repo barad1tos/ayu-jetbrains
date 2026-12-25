@@ -7,35 +7,32 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.registry.RegistryValue
 import com.intellij.util.concurrency.annotations.RequiresEdt
 import dev.ayuislands.accent.AccentCheckpoint
-import dev.ayuislands.settings.AyuIslandsSettings
 import javax.swing.SwingUtilities
 
 @Service(Service.Level.APP)
 internal class RootPathLease {
-    private var ownership: RootPathLeases? = null
+    private var current: RootPathLeaseState? = null
     private var held: Checkpoint? = null
-
-    @RequiresEdt
-    fun acquire(
-        project: Project,
-        registryValue: RegistryValue,
-    ) = applyLegacy(project, registryValue, hide = true)
-
-    @RequiresEdt
-    fun release(
-        project: Project,
-        registryValue: RegistryValue,
-    ) = applyLegacy(project, registryValue, hide = false)
 
     @RequiresEdt
     fun prepare(
         projects: Set<Project>,
         hide: Boolean,
         registryValue: RegistryValue,
+        acceptedMetadata: RootPathMetadata,
     ): Checkpoint? {
         checkEdt()
         check(held == null) { "Root path lease recovery must settle before capture" }
-        val before = leaseState()
+        val retained = current?.owner
+        val live =
+            retained
+                ?.projects
+                ?.filterNot(Project::isDisposed)
+                .orEmpty()
+                .toSet()
+        val owner = retained?.copy(projects = live)?.takeIf { live.isNotEmpty() }
+        val before = RootPathLeaseState(owner, current?.metadata ?: acceptedMetadata)
+        current = before
         val native = registryValue.readRootPath()
         val plan = RootPathLeasePolicy.plan(before, native.baseline, projects, hide)
         return if (plan.after == before && plan.write == null) null else Checkpoint(registryValue, before, native, plan)
@@ -47,96 +44,18 @@ internal class RootPathLease {
         plan: RootPathRecoveryPlan,
     ): Boolean {
         checkEdt()
-        val lease = leaseState()
+        val lease = current ?: RootPathLeaseState(null, plan.beforeMetadata)
         if (held != null || lease.owner != null) return false
         val observed = registryValue.readRootPath()
         if (!plan.canRestore(observed, lease.metadata)) return false
         if (observed != plan.before) {
             if (registryValue.isChangedSinceAppStart) return false
             registryValue.writeRootPath(plan.before.restoreWrite())
-            if (registryValue.readRootPath() != plan.before || held != null || leaseState() != lease) return false
+            if (registryValue.readRootPath() != plan.before) return false
+            if (held != null || (current ?: lease) != lease) return false
         }
-        if (lease.metadata != plan.beforeMetadata) publish(lease.copy(metadata = plan.beforeMetadata))
+        current = lease.copy(metadata = plan.beforeMetadata)
         return true
-    }
-
-    private fun applyLegacy(
-        project: Project,
-        registryValue: RegistryValue,
-        hide: Boolean,
-    ) {
-        val before = leaseState()
-        if (!hide && !before.canRelease(project)) return
-        val native = RootPathBaseline(registryValue.asBoolean(), registryValue.isChangedFromDefault())
-        val plan = RootPathLeasePolicy.plan(before, native, setOf(project), hide)
-        if (plan.foundDrift) logManualDrift()
-        if (plan.after == before && plan.write == null) return
-        if (hide && plan.write != null) {
-            acquireLegacy(registryValue, before, plan.after, plan.write)
-        } else {
-            plan.write?.let(registryValue::writeRootPath)
-            publish(plan.after)
-        }
-    }
-
-    private fun acquireLegacy(
-        registryValue: RegistryValue,
-        before: RootPathLeaseState,
-        applied: RootPathLeaseState,
-        write: RootPathWrite,
-    ) {
-        val previous = registryValue.readRootPath()
-        publish(applied)
-        try {
-            registryValue.writeRootPath(write)
-        } catch (failure: RuntimeException) {
-            try {
-                restoreLegacyAcquisition(registryValue, before, applied, previous, write)
-            } catch (restoreFailure: RuntimeException) {
-                if (restoreFailure !== failure) failure.addSuppressed(restoreFailure)
-            }
-            throw failure
-        }
-    }
-
-    private fun restoreLegacyAcquisition(
-        registryValue: RegistryValue,
-        before: RootPathLeaseState,
-        applied: RootPathLeaseState,
-        previous: RootPathReading,
-        write: RootPathWrite,
-    ) {
-        if (leaseState() != applied) return
-        try {
-            val current = registryValue.readRootPath()
-            if (current != previous && write.matches(current)) registryValue.writeRootPath(previous.restoreWrite())
-        } finally {
-            if (leaseState() == applied) {
-                val observed = registryValue.readRootPath()
-                when {
-                    observed == previous -> publish(before)
-                    !write.matches(observed) -> publish(before.withManualDrift())
-                    // Still owned after a failed restore; retain the existing durable baseline for recovery.
-                    else -> Unit
-                }
-            }
-        }
-    }
-
-    private fun leaseState(): RootPathLeaseState {
-        val state = AyuIslandsSettings.getInstance().state
-        val metadata = RootPathMetadata(state.hasRootPathLease, state.wasRootPathShown, state.wasRootPathChanged)
-        return RootPathLeaseState(ownership, metadata)
-    }
-
-    private fun publish(lease: RootPathLeaseState) {
-        ownership = lease.owner
-        val state = AyuIslandsSettings.getInstance().state
-        val metadata = lease.metadata
-        if (!metadata.active) state.hasRootPathLease = false
-        state.wasRootPathShown = metadata.shown
-        state.wasRootPathChanged = metadata.changed
-        if (metadata.active) state.hasRootPathLease = true
     }
 
     internal inner class Checkpoint internal constructor(
@@ -159,13 +78,16 @@ internal class RootPathLease {
         fun apply(): Boolean {
             checkEdt()
             check(phase == Phase.PREPARED)
-            if (held != null || leaseState() != beforeLease || registryValue.readRootPath() != beforeNative) {
+            if (held != null ||
+                (current ?: beforeLease) != beforeLease ||
+                registryValue.readRootPath() != beforeNative
+            ) {
                 phase = Phase.FOREIGN
                 return false
             }
             held = this
             phase = Phase.OWNED
-            publish(plan.after)
+            current = plan.after
             if (plan.foundDrift) logManualDrift()
             plan.write?.let(::write)
             return !nativeRelinquished && ownsLease()
@@ -180,16 +102,24 @@ internal class RootPathLease {
                 settle(Phase.FOREIGN)
                 return
             }
-            val current = registryValue.readRootPath()
-            if (!nativeRelinquished && current == expectedNative && current != beforeNative) {
+            val observed = registryValue.readRootPath()
+            if (!nativeRelinquished && observed == expectedNative && observed != beforeNative) {
                 check(blockedBy.none { it is Checkpoint && it.registryValue === registryValue && it.hasPending }) {
                     "Root path restoration is blocked by a newer Registry write"
                 }
                 write(beforeNative.restoreWrite())
             }
             val restored = registryValue.readRootPath() == beforeNative
-            if (ownsLease()) publish(if (restored) beforeLease else beforeLease.withManualDrift())
+            if (ownsLease()) current = if (restored) beforeLease else beforeLease.withManualDrift()
             settle(if (restored) Phase.RESTORED else Phase.FOREIGN)
+        }
+
+        fun confirmedMetadata(): RootPathMetadata {
+            checkEdt()
+            check(ownsLease() && !nativeRelinquished && registryValue.readRootPath() == expectedNative) {
+                "The Project View Registry value changed before Apply was accepted"
+            }
+            return plan.after.metadata
         }
 
         override fun commit() {
@@ -199,7 +129,7 @@ internal class RootPathLease {
             if (!ownsLease()) {
                 phase = Phase.FOREIGN
             } else if (nativeRelinquished || registryValue.readRootPath() != expectedNative) {
-                publish(plan.after.withManualDrift())
+                current = plan.after.withManualDrift()
                 phase = Phase.FOREIGN
             } else {
                 phase = Phase.ACCEPTED
@@ -216,7 +146,7 @@ internal class RootPathLease {
             check(!hasPending || held === this) { "Root path lease recovery lost its hold" }
         }
 
-        private fun ownsLease(): Boolean = held === this && leaseState() == plan.after
+        private fun ownsLease(): Boolean = held === this && current == plan.after
 
         private fun settle(result: Phase) {
             phase = result

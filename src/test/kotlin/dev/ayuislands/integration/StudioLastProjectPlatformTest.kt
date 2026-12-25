@@ -292,7 +292,8 @@ class StudioLastProjectPlatformTest {
                     )
                 assertEquals(PIN_COLOR, visibleAccent())
                 val context = AccentContext.Ayu(AyuVariant.MIRAGE)
-                assertEquals(PIN_COLOR, platform.toolbarAccent(project, context)?.hex?.let(Color::decode))
+                val published = platform.acceptedAccentChain(project, context)?.resolvedAccent
+                assertEquals(PIN_COLOR, published?.hex?.let(Color::decode))
                 Disposer.dispose(projectLifetime)
                 if (timing == CloseTiming.BEFORE_OPEN_WITH_REPLACEMENT) {
                     scope.verifyReplacementKeepsGlobal(platform, ready, nextProjectDirectory, lifetime, before)
@@ -314,10 +315,10 @@ class StudioLastProjectPlatformTest {
                 assertEquals(PIN_COLOR, visibleAccent())
                 val retainedAccent =
                     withTimeoutOrNull(1.seconds) {
-                        var accent = platform.toolbarAccent(null, context)
+                        var accent = platform.acceptedAccentChain(null, context)?.resolvedAccent
                         while (accent == null) {
                             delay(10.milliseconds)
-                            accent = platform.toolbarAccent(null, context)
+                            accent = platform.acceptedAccentChain(null, context)?.resolvedAccent
                         }
                         accent
                     }

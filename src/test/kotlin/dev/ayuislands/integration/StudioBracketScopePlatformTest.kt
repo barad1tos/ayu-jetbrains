@@ -13,7 +13,6 @@ import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.elements.BracketScopeRenderer
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.createStudioPlatformApplication
@@ -44,6 +43,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.path.createTempDirectory
+import kotlin.test.assertContentEquals
 import kotlin.test.assertIs
 
 class StudioBracketScopePlatformTest : BasePlatformTestCase() {
@@ -55,30 +55,29 @@ class StudioBracketScopePlatformTest : BasePlatformTestCase() {
             mockkObject(AyuLaf)
             try {
                 every { AyuLaf.currentThemeName(any()) } returns "Ayu Mirage"
-                val (oldScheme, oldPreference) =
+                val oldScheme =
                     withContext(Dispatchers.EDT) {
                         val manager = EditorColorsManager.getInstance()
                         val previous = manager.globalScheme
                         val fixtureScheme = EditorColorsSchemeImpl(previous).apply { name = "Ayu Islands Mirage" }
                         EditorColorsManager::setGlobalScheme.invoke(manager, fixtureScheme)
                         assertEquals(fixtureScheme.name, manager.globalScheme.name)
-                        val legacy = AyuIslandsSettings.getInstance().state
-                        previous to legacy.bracketScopeEnabled.also { legacy.bracketScopeEnabled = false }
+                        previous
                     }
                 try {
                     Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
-                        withContext(io) {
-                            val options = Files.createDirectory(config.resolve("options"))
-                            Files.writeString(
-                                options.resolve("ayuIslands.xml"),
-                                """
-                                <application><component name="AyuIslandsSettings">
-                                  <option name="bracketScopeEnabled" value="true" />
-                                  <option name="lastConfirmedEntitlement" value="LICENSED" />
-                                </component></application>
-                                """.trimIndent(),
-                            )
-                        }
+                        val legacyBytes =
+                            """
+                            <application><component name="AyuIslandsSettings">
+                              <option name="bracketScopeEnabled" value="false" />
+                              <option name="lastConfirmedEntitlement" value="LICENSED" />
+                            </component></application>
+                            """.trimIndent().encodeToByteArray()
+                        val legacyFile =
+                            withContext(io) {
+                                val options = Files.createDirectory(config.resolve("options"))
+                                Files.write(options.resolve("ayuIslands.xml"), legacyBytes)
+                            }
                         val accept = AtomicBoolean(true)
                         val platform =
                             createStudioPlatformApplication(
@@ -92,6 +91,8 @@ class StudioBracketScopePlatformTest : BasePlatformTestCase() {
                                 myFixture.configureByText("brackets.json", "{\n  \"item\": {\n    \"value\": 1\n  }\n}")
                             }
                             moveCaretToBracket()
+                            verifyGutter(visible = false)
+                            assertIs<ApplySettlement.Accepted>(setScope(ready, enabled = true).settlement)
                             verifyGutter(visible = true)
                             verifySchemeSwitch(oldScheme)
                             accept.set(false)
@@ -103,6 +104,7 @@ class StudioBracketScopePlatformTest : BasePlatformTestCase() {
                             assertIs<ApplySettlement.Accepted>(setScope(ready, enabled = true).settlement)
                             verifyGutter(visible = true)
                             verifyAccentChange(ready)
+                            assertContentEquals(legacyBytes, withContext(io) { Files.readAllBytes(legacyFile) })
                         } finally {
                             platform.close()
                         }
@@ -111,7 +113,6 @@ class StudioBracketScopePlatformTest : BasePlatformTestCase() {
                 } finally {
                     withContext(Dispatchers.EDT) {
                         uiDefaultsOwner.restore(AccentUiKeys.managed)
-                        AyuIslandsSettings.getInstance().state.bracketScopeEnabled = oldPreference
                         EditorColorsManager::setGlobalScheme.invoke(EditorColorsManager.getInstance(), oldScheme)
                     }
                 }

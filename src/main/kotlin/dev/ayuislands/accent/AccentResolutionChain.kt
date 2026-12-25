@@ -12,7 +12,7 @@ package dev.ayuislands.accent
  *
  * ### Construction
  *
- * Built by [AccentResolver.resolveChain]. The [winner] is always one of the
+ * The [winner] is always one of the
  * [steps] (guaranteed by construction — the global fallback always wins if
  * no override does).
  *
@@ -26,4 +26,7 @@ data class AccentResolutionChain(
     val steps: List<AccentResolutionStep>,
     val winner: AccentResolutionStep,
     val verdict: ProjectLanguageVerdict?,
-)
+) {
+    internal val resolvedAccent: ResolvedAccent?
+        get() = winner.hex?.let { ResolvedAccent(winner.source, it) }
+}

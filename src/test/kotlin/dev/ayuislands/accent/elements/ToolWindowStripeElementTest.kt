@@ -12,6 +12,7 @@ import dev.ayuislands.accent.TintIntensity
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -75,7 +76,7 @@ class ToolWindowStripeElementTest {
         // Mock the Application so the companion resolves without an IDE container.
         mockState = AyuIslandsState()
         mockSettings = mockk(relaxed = true)
-        every { mockSettings.state } returns mockState
+        every { mockSettings.state } answers { (mockState).acceptedTestView() }
 
         mockApplication = mockk(relaxed = true)
         every { mockApplication.getService(AyuIslandsSettings::class.java) } returns mockSettings

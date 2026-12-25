@@ -98,41 +98,41 @@ categories:
           Settings → Ayu Islands → Accent → Overrides.
 
         screenshot:
-          path: src/main/resources/whatsnew/v2.5.0/slide-project-overrides.png
+          path: assets/feature-project-pins.png
           caption: "Per-project accent overrides table"
           sources:
-            - src/main/kotlin/dev/ayuislands/settings/AyuIslandsAccentPanel.kt
-            - src/main/kotlin/dev/ayuislands/settings/AccentColorPanel.kt
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioAccentSection.kt
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "2d52bb76"
-          last_verified_date: "2026-08-09"
-          content_sha256: "4c86c5d855c6dcefd703f647451bac4117397e435b05dd9cae6b9cbc7f479616"
+          last_verified_sha: "06c6e9e8"
+          last_verified_date: "2026-12-25"
+          content_sha256: 272912b5e5919269030ef58de6b7b0f2c72e1094c671c475a179ae2e0d3f31c6
 
-          sources_sha256: "e9ead1d71c72bab67059f71f12107306179c20f071dfc084280a09b948290cb0"
+          sources_sha256: "5082e74d38323f07366238d8b409fe0c2c62a97bc6749cc58c2fbdbc66b1c5f3"
       - id: accent-scoped-language
         title: "Per-language accent pin"
         keyword: "per-language"
         introduced: "2.5.0"
         tier: paid
         description: >
-          Pin an accent to a programming language (Kotlin → cyan,
-          Python → gold). Applies when the project's dominant language
+          Pin an accent to a programming language (Kotlin → orange,
+          Python → cyan). Applies when the project's dominant language
           matches and no project override exists.
 
         screenshot:
-          path: src/main/resources/whatsnew/v2.5.0/slide-language-overrides.png
+          path: assets/feature-language-pins.png
           caption: "Per-language accent overrides table"
           sources:
-            - src/main/kotlin/dev/ayuislands/settings/AyuIslandsAccentPanel.kt
-            - src/main/kotlin/dev/ayuislands/settings/AccentColorPanel.kt
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioAccentSection.kt
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "2d52bb76"
-          last_verified_date: "2026-08-09"
-          content_sha256: "ea83498db84a5cd122dd1d09132d74774c6e24295188b93464fddb0d784bf4e1"
+          last_verified_sha: "06c6e9e8"
+          last_verified_date: "2026-12-25"
+          content_sha256: c1d3b9d694e5ce653d9ed5a493e781fccb41ec6a7cb31c2d1f409ed3bd529da9
 
-          sources_sha256: "e9ead1d71c72bab67059f71f12107306179c20f071dfc084280a09b948290cb0"
+          sources_sha256: "5082e74d38323f07366238d8b409fe0c2c62a97bc6749cc58c2fbdbc66b1c5f3"
       - id: accent-language-breakdown
         title: "Live language-proportions breakdown"
         keyword: "language-proportions"
@@ -330,13 +330,13 @@ categories:
           caption: "Glow settings panel"
           sources:
             - src/main/kotlin/dev/ayuislands/settings/GlowGroupPanel.kt
-            - src/main/kotlin/dev/ayuislands/settings/AyuIslandsEffectsPanel.kt
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioGlowControls.kt
             - src/main/kotlin/dev/ayuislands/glow
-          last_verified_sha: "95a44e1a"
-          last_verified_date: "2026-08-28"
-          content_sha256: "3ef51add4539d9c82ce6ad559bce68f6d88fb97606986910ea9b9d13da64fef5"
+          last_verified_sha: "06c6e9e8"
+          last_verified_date: "2026-12-25"
+          content_sha256: 904416f2ec2bd758f5591c8ccf1aadca1c2485eccc332037cb2e7bb6db806d1d
 
-          sources_sha256: "b286da15744d83a7e0d6deecb8207fe1714da105afdb1ffdcc07f20fa3d309ad"
+          sources_sha256: "766aa3d88fcde56f91a5796d12041186306a255d6989b21a0f04f70eff257f1f"
       - id: glow-waveform
         title: "ECG waveform glow"
         keyword: "Glow"
@@ -399,15 +399,15 @@ categories:
           path: assets/feature-font.png
           caption: "Font presets panel"
           sources:
-            - src/main/kotlin/dev/ayuislands/settings/FontPresetPanel.kt
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioFontControls.kt
             - src/main/kotlin/dev/ayuislands/settings/FontPreviewComponent.kt
             - src/main/kotlin/dev/ayuislands/settings/FontWeightControl.kt
             - src/main/kotlin/dev/ayuislands/font
-          last_verified_sha: "349a34a3"
-          last_verified_date: "2026-08-09"
-          content_sha256: "2303011928e4246c32edfcc3c4caa923d536aa73f848e225708da4374ce17b41"
+          last_verified_sha: "06c6e9e8"
+          last_verified_date: "2026-12-25"
+          content_sha256: 318196287aa78a46987984d4a6b7f3e75f620b6c8e3a2a23f556aeac75dcd48b
 
-          sources_sha256: "7bd7f38e7f2c0c802186a09b6a5124e8fb408fe6d4f73394033480804fb71f37"
+          sources_sha256: "ccdddb1382a94b4f2160de8163c042533e683bfbf68e97c94a0d08775be1fac2"
   workspace:
     title: "Workspace"
     features:
@@ -451,16 +451,16 @@ categories:
           path: assets/feature-workspace.png
           caption: "Workspace panel settings"
           sources:
-            - src/main/kotlin/dev/ayuislands/settings/WorkspacePanel.kt
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioWorkspaceControls.kt
             - src/main/kotlin/dev/ayuislands/commitpanel
             - src/main/kotlin/dev/ayuislands/gitpanel
             - src/main/kotlin/dev/ayuislands/projectview
             - src/main/kotlin/dev/ayuislands/editor/EditorScrollbarManager.kt
-          last_verified_sha: "95a44e1a"
-          last_verified_date: "2026-08-09"
-          content_sha256: ad849b17308901bc2dac85f895978be656f578c9c31f857b9e9578e5cf4289f2
+          last_verified_sha: "06c6e9e8"
+          last_verified_date: "2026-12-25"
+          content_sha256: 99ff64ba817bea2b643cda252cbf081466c9569aeb17952aee1c1026d5158ada
 
-          sources_sha256: "27e7562ce01ec77e2293f511903a9c5d073e51d566ceb7a6eae018d522c40b2a"
+          sources_sha256: "a3b47df6d44617280505408b01c3f1323947df674cef946beebd6ef25a85256c"
   tabs:
     title: "Tab styling"
     features:
@@ -503,6 +503,19 @@ categories:
           CodeGlance Pro and Indent Rainbow can sync to Ayu's external
           accent context while a non-Ayu IDE theme is active.
 
+        screenshot:
+          path: assets/feature-integrations.png
+          caption: "Plugin integrations and external theme support"
+          sources:
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioPluginsControls.kt
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioPluginsPreview.kt
+            - src/main/kotlin/dev/ayuislands/indent
+          last_verified_sha: "06c6e9e8"
+          last_verified_date: "2026-12-25"
+          content_sha256: c3250e5c1eb6c281be7076f20d21b039def67972a1763b1b7db277d7545bf5cb
+
+          sources_sha256: "67e9a4612f4d71bf4b8e52e5aaa44a35e8a60e61b47ed7e3e98831ba53f96064"
+
       - id: bracket-scope
         title: "Bracket scope gutter stripe"
         keyword: "Bracket scope"
@@ -513,17 +526,16 @@ categories:
           cursor lands on a bracket.
 
         screenshot:
-          path: assets/feature-integrations.png
-          caption: "Plugin integrations panel"
+          path: assets/feature-bracket-scope.png
+          caption: "Bracket scope in Accent Elements"
           sources:
-            - src/main/kotlin/dev/ayuislands/settings/PluginsPanel.kt
-            - src/main/kotlin/dev/ayuislands/indent
+            - src/main/kotlin/dev/ayuislands/studio/ui/StudioElementControls.kt
             - src/main/kotlin/dev/ayuislands/accent/elements/BracketScopeRenderer.kt
-          last_verified_sha: "122bdd5a"
-          last_verified_date: "2026-10-28"
-          content_sha256: "2a0c02b3ed22b7805119676ce17006b30c1aaaf60721c5b937ee4c84419ea18b"
+          last_verified_sha: "06c6e9e8"
+          last_verified_date: "2026-12-25"
+          content_sha256: ec33b12080350ce6391552411a38a22b12aaf033bfb38511ab8131119ec2bdbb
 
-          sources_sha256: "1a2a4bf8ba1852122ba53462e2c2b79262b97cc3d045add3ba497f5bd5c03024"
+          sources_sha256: "7afadfb348c24abf009307a20e5a2c71b3a6f258e8c7fab56b3af3d2f6e7b3ea"
   onboarding:
     title: "Onboarding wizard"
     features:
@@ -647,6 +659,10 @@ asset_inventory:
     referenced_by: [README.md]
 
   # Premium feature grid
+  - path: assets/feature-project-pins.png
+    referenced_by: [README.md]
+  - path: assets/feature-language-pins.png
+    referenced_by: [README.md]
   - path: assets/feature-glow.png
     referenced_by: [README.md]
   - path: assets/feature-font.png
@@ -654,6 +670,8 @@ asset_inventory:
   - path: assets/feature-workspace.png
     referenced_by: [README.md]
   - path: assets/feature-integrations.png
+    referenced_by: [README.md]
+  - path: assets/feature-bracket-scope.png
     referenced_by: [README.md]
 
   # Retired in v2.5.0 — replaced by two focused slide-*-overrides.png crops
@@ -666,11 +684,11 @@ asset_inventory:
       src/main/resources/whatsnew/v2.5.0/. Left on disk as a visual
       reference for the pre-v2.5.0 settings-panel layout.
 
-  # What's New slides — used both in the in-IDE showcase tab and the README
+  # Historical slides for the in-IDE What's New tab
   - path: src/main/resources/whatsnew/v2.5.0/slide-project-overrides.png
-    referenced_by: [README.md, src/main/resources/whatsnew/v2.5.0/manifest.json]
+    referenced_by: [src/main/resources/whatsnew/v2.5.0/manifest.json]
   - path: src/main/resources/whatsnew/v2.5.0/slide-language-overrides.png
-    referenced_by: [README.md, src/main/resources/whatsnew/v2.5.0/manifest.json]
+    referenced_by: [src/main/resources/whatsnew/v2.5.0/manifest.json]
   - path: src/main/resources/whatsnew/v2.5.0/slide-project-collage.png
     referenced_by: [src/main/resources/whatsnew/v2.5.0/manifest.json]
     justification: >
