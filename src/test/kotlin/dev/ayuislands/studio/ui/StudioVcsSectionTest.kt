@@ -2,6 +2,8 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.ui.TitledSeparator
+import com.intellij.ui.dsl.builder.IntelliJSpacingConfiguration
+import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.accessibility.ScreenReader
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.licensing.LicenseChecker
@@ -39,17 +41,23 @@ import org.junit.Test
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
+import java.awt.image.BufferedImage
 import javax.swing.AbstractButton
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
+import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JSlider
+import javax.swing.JToggleButton
+import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import javax.swing.plaf.basic.BasicHTML
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -176,13 +184,21 @@ class StudioVcsSectionTest {
             assertEquals(4, sliders.size)
             sliders[0].value = 84
             sliders[3].value = 75
-            val requested = StudioVcsProjection.settings(working.appearance)
-            assertEquals(84, requested.intensities.getValue(VcsColorCategory.DIFF_VIEWER))
-            assertEquals(75, requested.intensities.getValue(VcsColorCategory.CONFLICT_MARKERS))
-            assertEquals(rawName, requested.presets.getValue(VcsSection.BLAME))
+            with(StudioVcsProjection.settings(working.appearance)) {
+                assertEquals(84, intensities.getValue(VcsColorCategory.DIFF_VIEWER))
+                assertEquals(75, intensities.getValue(VcsColorCategory.CONFLICT_MARKERS))
+                assertEquals(rawName, presets.getValue(VcsSection.BLAME))
+            }
             assertEquals(initial.appearance.accent, working.appearance.accent)
             val presetHelp = descendants(root).filterIsInstance<JLabel>().single { rawName in it.toolTipText.orEmpty() }
             assertFalse(BasicHTML.isHTMLString(presetHelp.toolTipText), "The complete raw name must stay literal")
+            resize(root, 358)
+            assertTrue(compactChoices(root, VcsSection.BLAME).none { it.isSelected })
+            resize(root, 635)
+            section.render(view(initial, working))
+            resize(root, 358)
+            assertTrue(compactChoices(root, VcsSection.BLAME).none { it.isSelected })
+            assertEquals("Saved preset: $rawName", presetHelp.toolTipText)
         }
     }
 
@@ -242,10 +258,16 @@ class StudioVcsSectionTest {
                 val section = section(stage = { working = it(working) })
                 val root = section.content.component
                 section.render(view(initial))
+                resize(root, 358)
                 val presets = descendants(root).filterIsInstance<JComboBox<*>>().filter { visibleWithin(it, root) }
                 assertEquals(3, presets.size)
                 assertTrue(presets.all { it.selectedItem == VcsColorPreset.CUSTOM })
                 presets[1].selectedItem = VcsColorPreset.NEON
+                for (width in listOf(635, 358)) {
+                    resize(root, width)
+                    assertTrue(presets.all { visibleWithin(it, root) })
+                    assertEquals(VcsColorPreset.NEON, presets[1].selectedItem)
+                }
                 val requested = StudioVcsProjection.settings(working.appearance)
                 assertEquals("NEON", requested.presets.getValue(VcsSection.MERGE))
                 assertEquals("CUSTOM", requested.presets.getValue(VcsSection.DIFF))
@@ -258,6 +280,141 @@ class StudioVcsSectionTest {
         } finally {
             unmockkStatic(ScreenReader::class)
         }
+    }
+
+    @Test
+    fun `all three groups keep full preset names when Settings narrows and grows again`() {
+        SwingUtilities.invokeAndWait {
+            val section = section()
+            val root = section.content.component
+            section.render(view(draft()))
+            val names = VcsColorPreset.entries.map { it.displayName }
+            resize(root, 635)
+            val native = presetButtons(root, names)
+            // Content widths inside the 679, 519 and 402 px Settings panels.
+            for (width in listOf(635, 475, 358, 475, 635)) {
+                resize(root, width)
+                val choices = presetButtons(root, names)
+                assertEquals(VcsSection.entries.flatMap { names }, choices.map { it.accessibleContext.accessibleName })
+                if (width > 358) assertEquals(native, choices)
+                for (group in choices.chunked(names.size)) {
+                    val rows = group.groupingBy { SwingUtilities.convertPoint(it, 0, 0, root).y }.eachCount()
+                    assertEquals(if (width == 358) listOf(3, 2) else listOf(5), rows.values.toList())
+                }
+                for (choice in choices) assertPresetFits(choice, width)
+                assertEquals(5, visibleSliders(root).size)
+            }
+        }
+    }
+
+    @Test
+    fun `a native arrow visibly selects a compact preset and stages that choice once`() {
+        SwingUtilities.invokeAndWait {
+            val initial = draft()
+            val edits = mutableListOf<DraftRecord>()
+            val section = section(stage = { edits.add(it(initial)) })
+            val root = section.content.component
+            section.render(view(initial))
+            resize(root, 358)
+            val choices = compactChoices(root, VcsSection.DIFF)
+            val custom = choices.single { it.isSelected }
+            val cyberpunk = choices.single { it.text == "Cyberpunk" }
+            val before = pixels(cyberpunk)
+            val key = KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, 0)
+            val binding = custom.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)[key]
+            val action = assertNotNull(custom.actionMap[binding])
+            val event = KeyEvent(custom, KeyEvent.KEY_PRESSED, 0, 0, KeyEvent.VK_LEFT, KeyEvent.CHAR_UNDEFINED)
+            assertTrue(SwingUtilities.notifyAction(action, key, event, custom, 0))
+            assertTrue(cyberpunk.isSelected)
+            val saved = StudioVcsProjection.settings(edits.single().appearance)
+            assertEquals("CYBERPUNK", saved.presets.getValue(VcsSection.DIFF))
+            assertFalse(before.contentEquals(pixels(cyberpunk)))
+        }
+    }
+
+    private fun pixels(button: JToggleButton): IntArray {
+        val image = BufferedImage(button.width, button.height, BufferedImage.TYPE_INT_RGB)
+        val graphics = image.createGraphics()
+        try {
+            button.printAll(graphics)
+        } finally {
+            graphics.dispose()
+        }
+        return image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
+    }
+
+    @Test
+    fun `a compact preset edits only its group and survives resizing without extra writes`() {
+        SwingUtilities.invokeAndWait {
+            val initial = draft()
+            var working = initial
+            var writes = 0
+            val section =
+                section(stage = { edit ->
+                    writes++
+                    working = edit(working)
+                })
+            val root = section.content.component
+            section.render(view(initial))
+            resize(root, 358)
+            val merge = compactChoices(root, VcsSection.MERGE)
+            assertEquals("Custom", merge.single { it.isSelected }.text)
+            merge.single { it.text == "Cyberpunk" }.doClick()
+            val edit = StudioVcsEdit.Preset(VcsSection.MERGE, VcsColorPreset.CYBERPUNK)
+            val expected = StudioVcsEditing.edit(initial, edit)
+            assertEquals(expected.appearance, working.appearance)
+            resize(root, 635)
+            section.render(view(initial, working))
+            resize(root, 358)
+            assertEquals(merge, compactChoices(root, VcsSection.MERGE))
+            assertEquals("Cyberpunk", merge.single { it.isSelected }.text)
+            val current = view(initial, working)
+            for (locked in listOf(current.copy(isLicensed = false), current.copy(isEditable = false))) {
+                section.render(locked)
+                assertTrue(merge.none { it.isEnabled })
+                merge.first().doClick()
+            }
+            assertEquals(1, writes)
+        }
+    }
+
+    private fun resize(
+        root: Container,
+        width: Int,
+    ) {
+        root.setSize(JBUI.scale(width), JBUI.scale(875))
+        repeat(4) { layout(root) }
+    }
+
+    private fun compactChoices(
+        root: Container,
+        group: VcsSection,
+    ): List<JToggleButton> =
+        descendants(root)
+            .filterIsInstance<JToggleButton>()
+            .filter { visibleWithin(it, root) && it.accessibleContext.accessibleDescription == group.title }
+            .also { assertEquals(VcsColorPreset.entries.size, it.size, group.title) }
+
+    private fun presetButtons(
+        root: Container,
+        names: List<String>,
+    ): List<JComponent> =
+        descendants(root).filterIsInstance<JComponent>().filter {
+            visibleWithin(it, root) && it.accessibleContext?.accessibleName in names
+        }
+
+    private fun assertPresetFits(
+        choice: JComponent,
+        width: Int,
+    ) {
+        // Only the extra horizontal spacing of a native segment can shrink without clipping its text.
+        val gap = IntelliJSpacingConfiguration().segmentedButtonHorizontalGap
+        val padding = if (choice is JToggleButton) 0 else JBUI.scale(gap)
+        val required = choice.preferredSize.width - 2 * padding
+        val visible = choice.visibleRect
+        val name = choice.accessibleContext.accessibleName
+        assertTrue(visible.width >= required, "$name at $width needs $required px but has ${visible.width}")
+        assertTrue(visible.height >= choice.preferredSize.height, "$name at $width")
     }
 
     @Test

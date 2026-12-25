@@ -119,15 +119,9 @@ private class PreviewTrack(
 private class PreviewSegment(
     title: String,
     onSelected: () -> Unit,
-) : JToggleButton(title) {
+) : StudioSegment(title, onSelected) {
     init {
-        isOpaque = false
-        isBorderPainted = false
-        isContentAreaFilled = false
-        isRolloverEnabled = true
         font = JBUI.Fonts.smallFont()
-        // Native arrow navigation selects a grouped toggle without firing an ActionEvent.
-        addItemListener { if (it.stateChange == ItemEvent.SELECTED) onSelected() }
     }
 
     override fun getPreferredSize(): Dimension {
@@ -136,6 +130,26 @@ private class PreviewSegment(
             metrics.stringWidth(text) + JBUI.scale(LABEL_PADDING),
             maxOf(JBUI.scale(MIN_HEIGHT), metrics.height + StudioUiTokens.spacing().fieldGap),
         )
+    }
+
+    private companion object {
+        const val MIN_HEIGHT = 23
+        const val LABEL_PADDING = 18
+    }
+}
+
+/** A grouped toggle with the same selection mark for mouse and keyboard input. */
+internal open class StudioSegment(
+    title: String,
+    onSelected: () -> Unit,
+) : JToggleButton(title) {
+    init {
+        isOpaque = false
+        isBorderPainted = false
+        isContentAreaFilled = false
+        isRolloverEnabled = true
+        // Native arrow navigation selects a grouped toggle without firing an ActionEvent.
+        addItemListener { if (it.stateChange == ItemEvent.SELECTED) onSelected() }
     }
 
     override fun paintComponent(graphics: Graphics) {
@@ -184,8 +198,6 @@ private class PreviewSegment(
         }
 
     private companion object {
-        const val MIN_HEIGHT = 23
-        const val LABEL_PADDING = 18
         const val MARK_WIDTH = 14
         const val FOCUS_CLEARANCE = 4
         const val SEGMENT_ARC = 6

@@ -4,8 +4,11 @@ import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.observable.properties.AtomicProperty
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.dsl.builder.Align
+import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.IntelliJSpacingConfiguration
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.panel
+import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.settings.PremiumFeatureGate
 import dev.ayuislands.settings.VcsColorPreviewComponent
@@ -20,6 +23,7 @@ import dev.ayuislands.vcs.VcsColorSnapshot
 import dev.ayuislands.vcs.VcsIntensity
 import java.awt.BorderLayout
 import java.awt.Dimension
+import javax.swing.JComboBox
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JSlider
@@ -37,7 +41,7 @@ internal class StudioVcsControls(
     private val presetsEditable = AtomicBooleanProperty(false)
     private val sectionsVisible = AtomicBooleanProperty(false)
     private val locked = AtomicBooleanProperty(false)
-    private val groups = VcsSection.entries.associateWith { VcsPresetControls(it, ::emit) }
+    private val groups = VcsSection.entries.associateWith { VcsPresetControls(it, presetsEditable, ::emit) }
     private var isRendering = false
 
     init {
@@ -58,12 +62,17 @@ internal class StudioVcsControls(
         )
     }
 
+    override fun doLayout() {
+        for (group in groups.values) group.fit(width)
+        super.doLayout()
+    }
+
     private fun Panel.addGroup(
         section: VcsSection,
         controls: VcsPresetControls,
         disclosure: StudioDisclosureBinding,
     ) {
-        val group = collapsibleGroup(section.title) { controls.addRows(this, presetsEditable) }
+        val group = collapsibleGroup(section.title) { controls.addRows(this) }
         val status = JLabel()
         val statusRow = row { cell(status) }.visible(false)
         var restoring = false
@@ -133,9 +142,19 @@ internal class StudioVcsControls(
 
 private class VcsPresetControls(
     private val section: VcsSection,
+    private val editing: AtomicBooleanProperty,
     private val onEdit: (StudioVcsEdit) -> Unit,
 ) {
     private val selectedPreset = AtomicProperty<VcsColorPreset?>(null)
+    private val presetLabel = JLabel("Preset:")
+    private val spacing = IntelliJSpacingConfiguration()
+    private val compact = AtomicBooleanProperty(false)
+    private val choices =
+        StudioChoiceButtons(VcsColorPreset.entries, wrap = true) { preset ->
+            StudioSegment(preset.displayName) {
+                if (editing.get() && compact.get() && preset != selectedPreset.get()) selectedPreset.set(preset)
+            }
+        }
     private val customVisible = AtomicBooleanProperty(false)
     private val unavailable = AtomicBooleanProperty(false)
     private val unavailablePreset = JLabel("Preset unavailable")
@@ -146,20 +165,43 @@ private class VcsPresetControls(
             }
         }
 
-    fun addRows(
-        panel: Panel,
-        editing: AtomicBooleanProperty,
-    ) = with(panel) {
+    fun addRows(panel: Panel) {
         selectedPreset.afterChange { preset ->
+            choices.render(preset, editing.get())
             if (preset != null && editing.get()) onEdit(StudioVcsEdit.Preset(section, preset))
         }
-        row("Preset:") {
-            segmentedButton<VcsColorPreset?>(VcsColorPreset.entries) { text = it?.displayName.orEmpty() }
-                .bind(selectedPreset)
-        }.enabledIf(editing)
-        row { cell(unavailablePreset) }.visibleIf(unavailable)
+        val inline =
+            panel
+                .row(presetLabel) {
+                    segmentedButton<VcsColorPreset?>(VcsColorPreset.entries) { text = it?.displayName.orEmpty() }
+                        .bind(selectedPreset)
+                }.enabledIf(editing)
+        choices.describeGroup(section.title)
+        panel
+            .row(presetLabel.text) {
+                cell(choices).resizableColumn().align(AlignX.FILL)
+            }.enabledIf(editing)
+            .visibleIf(compact)
+        compact.afterChange { inline.visible(!it) }
+        panel.row { cell(unavailablePreset) }.visibleIf(unavailable)
         for (intensity in intensities.values) {
-            row { cell(intensity.component).resizableColumn().align(Align.FILL) }.visibleIf(customVisible)
+            panel.row { cell(intensity.component).resizableColumn().align(Align.FILL) }.visibleIf(customVisible)
+        }
+    }
+
+    fun fit(width: Int) {
+        val segments = presetLabel.labelFor ?: return
+        if (segments is JComboBox<*>) return
+        val reserved =
+            presetLabel.preferredSize.width + JBUI.scale(spacing.horizontalIndent + spacing.horizontalSmallGap)
+        // Keep at least half the native horizontal padding on each segment.
+        val shrink = JBUI.scale(spacing.segmentedButtonHorizontalGap) * VcsColorPreset.entries.size
+        val wrap = width - reserved < segments.preferredSize.width - shrink
+        if (wrap == compact.get()) return
+        val focused = segments.isFocusOwner || choices.components.any { it.isFocusOwner }
+        compact.set(wrap)
+        if (focused) {
+            if (wrap) choices.focusChoice() else segments.requestFocusInWindow()
         }
     }
 
