@@ -2,8 +2,10 @@ package dev.ayuislands.settings.mappings
 
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.intellij.util.ui.WrapLayout
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.LanguageDetectionRules
 import dev.ayuislands.accent.ProjectLanguageVerdict
@@ -12,7 +14,8 @@ import java.awt.Component
 import java.awt.Container
 import java.awt.Cursor
 import java.awt.FlowLayout
-import javax.swing.BoxLayout
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import javax.swing.Icon
 import javax.swing.JPanel
 import javax.swing.SwingConstants
@@ -45,9 +48,17 @@ internal class ProjectLanguageResolutionPanel(
         )
 
     init {
-        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        layout = VerticalLayout(0)
         isOpaque = false
         border = null
+        addComponentListener(
+            object : ComponentAdapter() {
+                override fun componentResized(event: ComponentEvent) {
+                    // Rows know their wrapped height only after the parent has assigned the new width.
+                    if (components.any { it.height != it.preferredSize.height }) revalidate()
+                }
+            },
+        )
     }
 
     fun refresh(nextState: State) {
@@ -156,21 +167,10 @@ internal class ProjectLanguageResolutionPanel(
         return proportions ?: displayName(verdict.languageId)
     }
 
-    private fun percentFor(
-        languageId: String,
-        weights: Map<String, Long>,
-    ): Int? =
-        LanguageDetectionRules
-            .pickDisplayEntries(weights)
-            .firstOrNull { it.id == languageId }
-            ?.percent
-
     private fun proportionsText(weights: Map<String, Long>): String {
         val entries = LanguageDetectionRules.pickDisplayEntries(weights)
         if (entries.isEmpty()) return "unresolved"
-        return entries.joinToString(ENTRY_SEPARATOR) { entry ->
-            "${entry.label} ${entry.percent}%"
-        }
+        return entries.joinToString(ENTRY_SEPARATOR, transform = ::proportionText)
     }
 
     private fun sourceText(state: State): String {
@@ -188,15 +188,15 @@ internal class ProjectLanguageResolutionPanel(
         }
     }
 
-    private fun detectedLanguageDetail(state: State): String? {
-        val verdict = state.verdict as? ProjectLanguageVerdict.Detected ?: return null
-        val percent =
-            verdict.weights
-                ?.let { weights -> percentFor(verdict.languageId, weights) }
-                ?.let { ", $it%" }
-                ?: ""
-        return displayName(verdict.languageId) + percent
-    }
+    private fun detectedLanguageDetail(state: State): String? =
+        (state.verdict as? ProjectLanguageVerdict.Detected)?.run {
+            val percent =
+                weights
+                    ?.let(LanguageDetectionRules::pickDisplayEntries)
+                    ?.firstOrNull { it.id == languageId }
+                    ?.percent
+            displayName(languageId) + (percent?.let { ", $it%" } ?: "")
+        }
 
     private fun actionSpecsFor(state: State): List<ActionSpec> {
         val specs = mutableListOf<ActionSpec>()
@@ -329,7 +329,7 @@ internal class ProjectLanguageResolutionPanel(
                     }
                     add(
                         JBLabel(
-                            safeLabelText("${entry.label} ${entry.percent}%"),
+                            safeLabelText(proportionText(entry)),
                             entry.id?.let(languageIconForId),
                             SwingConstants.LEADING,
                         ).apply {
@@ -342,21 +342,19 @@ internal class ProjectLanguageResolutionPanel(
 
     private fun buildActionsRow(actions: List<ActionSpec>): JPanel =
         buildRow().apply {
-            actions.forEach { action ->
-                add(
-                    ActionLink(safeLabelText(action.text)) {
-                        action.onClick()
-                    }.apply {
-                        toolTipText = action.tooltip?.let(::safeLabelText)
-                        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-                    },
-                )
-            }
+            actions.forEach { add(actionLink(it)) }
+        }
+
+    private fun actionLink(action: ActionSpec): ActionLink =
+        ActionLink(safeLabelText(action.text)) {
+            action.onClick()
+        }.apply {
+            toolTipText = action.tooltip?.let(::safeLabelText)
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         }
 
     private fun buildRow(): JPanel =
-        JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(ENTRY_GAP_PX), 0)).apply {
-            alignmentX = LEFT_ALIGNMENT
+        JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(ENTRY_GAP_PX), 0)).apply {
             border = JBUI.Borders.emptyBottom(ROW_GAP_PX)
             isOpaque = false
         }
@@ -396,6 +394,8 @@ internal class ProjectLanguageResolutionPanel(
         private const val ROW_GAP_PX: Int = 2
     }
 }
+
+private fun proportionText(entry: LanguageDetectionRules.DisplayEntry): String = "${entry.label} ${entry.percent}%"
 
 private fun polyglotText(state: ProjectLanguageResolutionPanel.State): String {
     val applied =

@@ -1,9 +1,15 @@
 package dev.ayuislands.settings.mappings
 
+import com.intellij.ui.components.ActionLink
 import com.intellij.util.ui.EmptyIcon
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.ProjectLanguageVerdict
+import java.awt.BorderLayout
+import java.awt.Rectangle
 import javax.swing.Icon
+import javax.swing.JLabel
+import javax.swing.JPanel
+import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -11,6 +17,84 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ProjectLanguageResolutionPanelTest {
+    @Test
+    fun `detected percentages stay visible above actions when the panel narrows and widens`() {
+        val calls = ResolutionCalls()
+        lateinit var host: ResolutionHost
+        SwingUtilities.invokeAndWait {
+            val panel = panel(calls = calls, languageIconForId = { EmptyIcon.create(16) })
+            panel.refresh(
+                ProjectLanguageResolutionPanel.State(
+                    verdict =
+                        ProjectLanguageVerdict.Detected(
+                            languageId = "kotlin",
+                            weights = linkedMapOf("kotlin" to 87L, "python" to 9L, "java" to 4L),
+                        ),
+                    forcedLanguageId = null,
+                    fallbackHex = null,
+                    activeSource = AccentResolver.Source.LANGUAGE_OVERRIDE,
+                    canMutate = true,
+                    canRescan = true,
+                ),
+            )
+            host = ResolutionHost(panel)
+        }
+        try {
+            SwingUtilities.invokeAndWait { host.addNotify() }
+            for (narrow in listOf(false, true, false)) {
+                SwingUtilities.invokeAndWait { host.resizePanel(narrow) }
+                // Let Swing deliver the resize before the next validation.
+                SwingUtilities.invokeAndWait {
+                    host.checkRows(narrow)
+                    if (narrow) host.actionLinks.forEach { it.doClick(0) }
+                }
+            }
+            assertEquals(listOf("kotlin"), calls.forcedLanguages)
+            assertEquals(1, calls.rescanCount)
+        } finally {
+            SwingUtilities.invokeAndWait { host.removeNotify() }
+        }
+    }
+
+    private class ResolutionHost(
+        private val panel: ProjectLanguageResolutionPanel,
+    ) : JPanel(BorderLayout()) {
+        private val rows = panel.components.filterIsInstance<JPanel>()
+        private val labels = rows.flatMap { it.components.toList() }.filterIsInstance<JLabel>()
+        private val prefix = labels.single { it.text == "Detected in this project:" }
+        private val breakdown = labels.single { it.text == "Kotlin (87%) • Python (9%) • Java (4%)" }
+        private val wide = panel.preferredSize
+        val actionLinks = rows.last().components.filterIsInstance<ActionLink>()
+
+        init {
+            add(panel, BorderLayout.NORTH)
+        }
+
+        fun resizePanel(narrow: Boolean) {
+            val target = if (narrow) wide.width - prefix.preferredSize.width / 2 else wide.width
+            setSize(target, wide.height * 2)
+            validate()
+        }
+
+        fun checkRows(narrow: Boolean) {
+            validate()
+            if (narrow) {
+                assertTrue(breakdown.y >= prefix.y + prefix.height)
+            } else {
+                assertTrue(breakdown.x >= prefix.x + prefix.width)
+                assertEquals(wide.height, panel.height)
+            }
+            assertTrue(Rectangle(breakdown.parent.size).contains(breakdown.bounds), "The percentages are clipped")
+            val actions = rows.last()
+            assertTrue(breakdown.parent.y + breakdown.parent.height <= actions.y)
+            assertTrue(Rectangle(panel.size).contains(actions.bounds))
+            assertEquals(listOf("Force Kotlin", "Rescan"), actionLinks.map { it.text })
+            for (link in actionLinks) {
+                assertTrue(link.isShowing && Rectangle(actions.size).contains(link.bounds), link.text)
+            }
+        }
+    }
+
     @Test
     fun `summary renders detected winner with active source`() {
         val panel = panel()
