@@ -3,6 +3,7 @@ package dev.ayuislands.commitpanel
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.CommitPathDisplayMode
 import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.studio.persistence.AyuSettingsView
 
 internal data class CommitPathPresentation(
     val widthMode: PanelWidthMode,
@@ -32,4 +33,14 @@ internal fun AyuIslandsState.commitPathPresentation(acceptedWidthMode: PanelWidt
         CommitPathDisplayMode.fromString(commitPanelPathDisplayMode),
         commitPanelPathMinHiddenLevels,
         commitPanelPathMaxHiddenLevels,
+    )
+
+internal fun AyuSettingsView?.commitPathPresentation(
+    acceptedWidthMode: PanelWidthMode? = null,
+): CommitPathPresentation =
+    CommitPathPresentation(
+        acceptedWidthMode ?: PanelWidthMode.fromString(this?.commitPanelWidthMode),
+        CommitPathDisplayMode.fromString(this?.commitPanelPathDisplayMode),
+        this?.commitPanelPathMinHiddenLevels ?: AyuIslandsState.DEFAULT_COMMIT_PATH_MIN_HIDDEN_LEVELS,
+        this?.commitPanelPathMaxHiddenLevels ?: AyuIslandsState.DEFAULT_COMMIT_PATH_MAX_HIDDEN_LEVELS,
     )

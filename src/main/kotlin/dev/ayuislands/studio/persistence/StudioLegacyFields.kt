@@ -1,7 +1,10 @@
 package dev.ayuislands.studio.persistence
 
-import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.glow.GlowAnimation
+import dev.ayuislands.glow.GlowPreset
+import dev.ayuislands.glow.GlowStyle
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.mappings.AccentMappingsState
 import dev.ayuislands.studio.model.FieldOrigin
 import dev.ayuislands.studio.model.LegacyFieldKey
@@ -18,12 +21,31 @@ import kotlin.reflect.KProperty1
 
 /** Typed reads of the original beans; the field catalog owns types and the beans own defaults. */
 internal object StudioLegacyFields {
+    private const val PRO_STARTUP_GLOW_INTENSITY = 100
+
     /** Derives first-license defaults from the same recipes using an isolated bean. */
     val proStartupValues: Map<String, RawValue> by lazy {
         val state = AyuIslandsState()
         val baseline = settingsValues(state)
-        LicenseChecker.seedFirstProGlow(state)
-        LicenseChecker.seedProWorkspace(state)
+        state.glowEnabled = true
+        state.glowStyle = GlowStyle.SHARP_NEON.name
+        state.glowPreset = GlowPreset.CUSTOM.name
+        state.sharpNeonIntensity = PRO_STARTUP_GLOW_INTENSITY
+        state.sharpNeonWidth = 2
+        state.glowAnimation = GlowAnimation.BREATHE.name
+        state.glowEditor = true
+        state.glowProject = true
+        state.glowTerminal = true
+        state.glowRun = true
+        state.glowDebug = true
+        state.glowGit = true
+        state.glowServices = true
+        state.glowFocusRing = true
+        state.projectPanelWidthMode = PanelWidthMode.AUTO_FIT.name
+        state.commitPanelWidthMode = PanelWidthMode.AUTO_FIT.name
+        state.gitPanelWidthMode = PanelWidthMode.AUTO_FIT.name
+        state.hideProjectRootPath = true
+        state.hideProjectViewHScrollbar = true
         settingsValues(state).filter { (name, value) -> value != baseline.getValue(name) }
     }
 

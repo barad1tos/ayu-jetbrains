@@ -1,24 +1,16 @@
 package dev.ayuislands.accent.toolbar
 
-import com.intellij.icons.AllIcons
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.util.IconLoader
 import com.intellij.ui.ColorPicker
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.components.ActionLink
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
-import dev.ayuislands.accent.AccentApplicator
-import dev.ayuislands.accent.AccentApplyOutcome
-import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
-import dev.ayuislands.accent.AccentResolver
-import dev.ayuislands.accent.persistExternalManualAccentIfNeeded
 import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.accent.toolbar.popup.Density
 import dev.ayuislands.accent.toolbar.popup.PopupSwatch
-import dev.ayuislands.settings.mappings.ProjectAccentSwapService
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.FlowLayout
@@ -30,17 +22,17 @@ import javax.swing.JPanel
 
 /**
  * Accent grid inside the quick-switcher popup: a 2-row × 6-column grid of
- * 36×24 [PopupSwatch] cells, plus a "Custom… / More…" link row underneath
+ * 36×24 [PopupSwatch] cells, plus a custom color link underneath
  * driven by the bundled `pipette.svg` icon.
  *
  * A Studio popup submits both preset and custom selections to its session.
  * Its selected swatch is refreshed from the confirmed resolved accent.
  */
 internal class QuickSwitcherAccentGrid(
-    initialAccent: String? = null,
-    private val submitAccent: ((AccentHex) -> Unit)? = null,
+    initialAccent: String?,
+    private val submitAccent: (AccentHex) -> Unit,
 ) {
-    private var displayedAccent = if (submitAccent == null) resolveCurrentAccent() else initialAccent
+    private var displayedAccent = initialAccent
     private val swatches: List<PopupSwatch>
     private val customLink = ActionLink("Custom…") { openCustomColorPicker() }
     val component: JComponent
@@ -54,7 +46,7 @@ internal class QuickSwitcherAccentGrid(
                 PopupSwatch(
                     hex = AccentHex.unsafeOf(preset.hex),
                     isSelected = preset.hex.equals(displayedAccent, ignoreCase = true),
-                    onClick = { applyPreset(it) },
+                    onClick = submitAccent,
                 )
             }
         val grid =
@@ -74,9 +66,6 @@ internal class QuickSwitcherAccentGrid(
             JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(CUSTOM_ROW_GAP), 0)).apply {
                 isOpaque = false
                 add(iconLink(customLink, pipetteIcon))
-                if (submitAccent == null) {
-                    add(iconLink(ActionLink("More…") { openAyuSettings() }, AllIcons.Actions.More))
-                }
             }
         component =
             JPanel(BorderLayout(0, JBUI.scale(CUSTOM_ROW_TOP_PAD))).apply {
@@ -111,44 +100,11 @@ internal class QuickSwitcherAccentGrid(
         return wrapper
     }
 
-    private fun resolveCurrentAccent(): String {
-        val context = AccentContext.detectQuickSwitcher() ?: return AYU_ACCENT_PRESETS.first().hex
-        val project = AccentApplicator.resolveFocusedProject()
-        return try {
-            AccentResolver.resolve(project, context)
-        } catch (exception: RuntimeException) {
-            exception.rethrowIfCancelled()
-            LOG.warn("Accent resolve failed for grid construction", exception)
-            AYU_ACCENT_PRESETS.first().hex
-        }
-    }
-
-    private fun applyPreset(hex: AccentHex) {
-        if (submitAccent != null) {
-            submitAccent.invoke(hex)
-            return
-        }
-        val raw = hex.value
-        try {
-            val outcome = AccentApplicator.applyFromHexString(raw)
-            if (outcome !is AccentApplyOutcome.Rejected) {
-                AccentContext.detectQuickSwitcher()?.persistExternalManualAccentIfNeeded(raw)
-                ProjectAccentSwapService.getInstance().notifyExternalApply(outcome)
-                showResolvedAccent(raw)
-            } else {
-                LOG.warn("Accent preset apply rejected hex=$raw")
-            }
-        } catch (exception: RuntimeException) {
-            exception.rethrowIfCancelled()
-            LOG.warn("Accent preset apply failed hex=$raw", exception)
-        }
-    }
-
     private fun openCustomColorPicker() {
         // Seed the dialog with the currently-resolved accent so the user lands
         // on their existing colour, not white. Parent is the popup's own
         // component so the dialog is modal to the popup chain.
-        val seedHex = if (submitAccent == null) resolveCurrentAccent() else displayedAccent
+        val seedHex = displayedAccent
         val seedColor =
             try {
                 seedHex?.let { ColorUtil.fromHex(it) }
@@ -187,6 +143,7 @@ internal class QuickSwitcherAccentGrid(
                 // the picker would also surface as a popup crash without this
                 // catch. Real bugs surface via WARN in `idea.log`, not via the
                 // popup going inert.
+                exception.rethrowIfCancelled()
                 LOG.warn("ColorPicker.showDialog failed for custom accent", exception)
                 null
             }
@@ -201,26 +158,10 @@ internal class QuickSwitcherAccentGrid(
                 LOG.warn("colorToHex produced unparseable hex for picked Color=$chosen")
                 return
             }
-        applyPreset(pickedHex)
+        submitAccent(pickedHex)
     }
 
     private fun colorToHex(color: Color): String = "#%02X%02X%02X".format(color.red, color.green, color.blue)
-
-    private fun openAyuSettings() {
-        val project = AccentApplicator.resolveFocusedProject()
-        // Pattern B — [ShowSettingsUtil.showSettingsDialog] throws
-        // [IllegalArgumentException] when the configurable id cannot be resolved
-        // (plugin reload mid-flight, malformed plugin.xml) and the platform's
-        // `ProcessCanceledException` (a [RuntimeException] subclass on 2025.1+)
-        // when the user dismisses the dialog mid-build. Neither is a programming
-        // error worth bubbling — the link handler stays clickable for the next
-        // attempt.
-        try {
-            ShowSettingsUtil.getInstance().showSettingsDialog(project, "Ayu Islands")
-        } catch (exception: RuntimeException) {
-            LOG.warn("Failed to open Ayu Islands settings dialog", exception)
-        }
-    }
 
     private companion object {
         const val GRID_ROWS = 2

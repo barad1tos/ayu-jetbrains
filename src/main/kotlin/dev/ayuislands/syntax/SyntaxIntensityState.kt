@@ -3,9 +3,8 @@ package dev.ayuislands.syntax
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.BaseState
 import com.intellij.openapi.components.Service
-import com.intellij.openapi.components.SimplePersistentStateComponent
-import com.intellij.openapi.components.State
-import com.intellij.openapi.components.Storage
+import com.intellij.openapi.components.service
+import dev.ayuislands.studio.StudioService
 import java.awt.Font
 
 internal const val SYNTAX_INTENSITY_SCHEMA_VERSION = 4
@@ -29,17 +28,11 @@ enum class FontStyleOverride(
     BOLD_ITALIC(Font.BOLD or Font.ITALIC),
     ;
 
-    val isBold: Boolean
-        get() = fontType and Font.BOLD != 0
-
-    val isItalic: Boolean
-        get() = fontType and Font.ITALIC != 0
-
     companion object {
         /**
          * Tamper-safe decode: an unknown / tampered string yields `null` so the
          * caller skips the cell (mirrors the `toIntOrNull` discipline used for
-         * the intensity slider in [SyntaxIntensityState.toPresetConfig]). Never
+         * the intensity slider in [SyntaxSettings.toPresetConfig]). Never
          * throws — a bad XML value degrades to "inherit the source style".
          */
         fun fromName(raw: String?): FontStyleOverride? = entries.firstOrNull { it.name == raw }
@@ -71,12 +64,6 @@ enum class FontEmphasis(
     BOLD_ITALIC(Font.BOLD or Font.ITALIC),
     ;
 
-    val isBold: Boolean
-        get() = fontType and Font.BOLD != 0
-
-    val isItalic: Boolean
-        get() = fontType and Font.ITALIC != 0
-
     companion object {
         fun fromName(raw: String?): FontEmphasis? = entries.firstOrNull { it.name == raw }
 
@@ -94,73 +81,18 @@ enum class FontEmphasis(
 }
 
 /**
- * Application-level persistence for per-language syntax tuning.
+ * Reads the confirmed global syntax settings. [toPresetConfig] returns null
+ * until the application has a confirmed appearance.
  *
- * Storage file: `ayu-islands-syntax-intensity.xml`. It stays distinct from the
- * legacy `ayu-islands-syntax-mode.xml` so the two persisted contracts cannot
- * be conflated. [SyntaxIntensityBaseState.schemaVersion] tracks compatible
- * changes within the current storage shape.
- *
- *  - `customOverrides` uses a flat composite-key `Map<String, String>`
- *    (`"language|category"` -> `"0..100"`). This is the BaseState shape that
- *    round-trips reliably while preserving unknown persisted entries.
- *  - `schemaVersion` is `4` since the sparse additive [FontEmphasis] layer was
- *    added. A v3 config has no `customEmphasis` element, so it deserialises to
- *    an empty map and needs no read-time migration; all legacy fields and
- *    replacement-style tokens remain unchanged.
- *  - [toPresetConfig] is the one-way bridge that adapts the flat
- *    composite-key map back into the nested
- *    `Map<String, Map<String, Int>>` shape consumed by
- *    [SyntaxIntensityApplicator.compute] and [SyntaxPreset.detect].
- *    [SyntaxPresetConfig] is the boundary type, keeping storage independent
- *    from preset behavior.
+ * Migration reads `ayu-islands-syntax-intensity.xml` into [SyntaxIntensityBaseState].
+ * This service does not write back to that file.
  */
 @Service
-@State(
-    name = "AyuIslandsSyntaxIntensityState",
-    storages = [Storage(value = "ayu-islands-syntax-intensity.xml")],
-)
-class SyntaxIntensityState : SimplePersistentStateComponent<SyntaxIntensityBaseState>(SyntaxIntensityBaseState()) {
-    /**
-     * Adapt the persisted flat `customOverrides: Map<String, String>` shape
-     * back to the nested `Map<String, Map<String, Int>>` shape consumed by
-     * [SyntaxIntensityApplicator.compute] and [SyntaxPreset.detect].
-     *
-     * The `customStyles` flat map is reshaped in parallel into a nested
-     * `language -> category -> fontType Int` map via the same `|`-split guard,
-     * decoding each value through [FontStyleOverride.fromName] so a tampered
-     * style token is skipped (the `fontType` bitmask is what the applicator
-     * writes into `TextAttributes.fontType`).
-     *
-     * Tamper resistance: keys missing the `|` separator, keys with an empty
-     * language ("|MISSING_LANG"), keys with an empty category ("Java|"),
-     * intensity values that don't parse as `Int`, and style values that don't
-     * decode to a [FontStyleOverride] are silently skipped — the BaseState
-     * round-trip preserves whatever XML contains, and this bridge is the
-     * place that normalises the surface presented to the applicator. No
-     * `runCatching` / `catch (Throwable)` — guarded with explicit conditionals
-     * + [String.toIntOrNull] / [FontStyleOverride.fromName].
-     *
-     * The default `selectedPreset` is `"AMBIENT"` — even
-     * if a future XML schema bug nulls the field out, the DTO consumer
-     * passes the literal through [SyntaxPreset.fromName] which falls back
-     * to [SyntaxPreset.AMBIENT].
-     */
-    fun toPresetConfig(): SyntaxPresetConfig =
-        SyntaxSettings(
-            selectedPreset = state.selectedPreset,
-            subordinatePreset = state.subordinatePreset,
-            customOverrides = state.customOverrides,
-            customStyles = state.customStyles,
-            customEmphasis = state.customEmphasis,
-            readability =
-                SyntaxReadabilityOptions(
-                    dimComments = state.dimComments,
-                    softenDocumentation = state.softenDocumentation,
-                    quietOperators = state.quietOperators,
-                    emphasizeDeclarations = state.emphasizeDeclarations,
-                ),
-        ).toPresetConfig()
+class SyntaxIntensityState {
+    fun toPresetConfig(): SyntaxPresetConfig? {
+        val accepted = service<StudioService>().application.acceptedLegacyView()
+        return accepted?.syntax?.toPresetConfig()
+    }
 
     companion object {
         fun getInstance(): SyntaxIntensityState {
@@ -171,7 +103,7 @@ class SyntaxIntensityState : SimplePersistentStateComponent<SyntaxIntensityBaseS
 }
 
 /**
- * BaseState backing for [SyntaxIntensityState].
+ * Detached XML import data for the previous syntax settings format.
  *
  * Persisted schema:
  *  - [selectedPreset]: enum name string, default `"AMBIENT"`.
@@ -185,7 +117,7 @@ class SyntaxIntensityState : SimplePersistentStateComponent<SyntaxIntensityBaseS
  *    [dev.ayuislands.settings.mappings.AccentMappingsState] flat-map BaseState
  *    shape; the nested `Map<String, Map<String, Int>>` shape consumed by the
  *    applicator and preset detector is reconstructed by
- *    [SyntaxIntensityState.toPresetConfig].
+ *    [toPresetConfig].
  *  - [customStyles]: sibling FLAT composite-key map for per-category font
  *    style. Key = `"language|category"` (identical shape to [customOverrides]),
  *    value = [FontStyleOverride] enum `name` (`"BOLD"` / `"ITALIC"` /
@@ -207,8 +139,7 @@ class SyntaxIntensityState : SimplePersistentStateComponent<SyntaxIntensityBaseS
  *    loaded schema version and deserialises this map as empty, so the bump
  *    needs NO read-time migration.
  *
- * The free tier never writes to [customOverrides] / [customStyles] — the
- * premium Custom drill-down is the only writer.
+ * Import keeps overrides and styles even when Custom controls are unavailable.
  */
 class SyntaxIntensityBaseState : BaseState() {
     var selectedPreset by string("AMBIENT")
@@ -222,3 +153,20 @@ class SyntaxIntensityBaseState : BaseState() {
     var emphasizeDeclarations by property(false)
     var schemaVersion by property(SYNTAX_INTENSITY_SCHEMA_VERSION)
 }
+
+/** Resolves a legacy XML state while preserving the original keys and values. */
+internal fun SyntaxIntensityBaseState.toPresetConfig(): SyntaxPresetConfig =
+    SyntaxSettings(
+        selectedPreset = selectedPreset,
+        subordinatePreset = subordinatePreset,
+        customOverrides = customOverrides,
+        customStyles = customStyles,
+        customEmphasis = customEmphasis,
+        readability =
+            SyntaxReadabilityOptions(
+                dimComments = dimComments,
+                softenDocumentation = softenDocumentation,
+                quietOperators = quietOperators,
+                emphasizeDeclarations = emphasizeDeclarations,
+            ),
+    ).toPresetConfig()

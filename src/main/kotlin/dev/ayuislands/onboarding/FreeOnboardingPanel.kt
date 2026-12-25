@@ -50,7 +50,7 @@ import javax.swing.event.AncestorListener
 internal class FreeOnboardingPanel(
     private val project: Project,
     private val virtualFile: VirtualFile,
-    private val appearance: FreeOnboardingAppearance = legacyFreeOnboardingAppearance,
+    private val appearance: FreeOnboardingAppearance,
 ) : JPanel(BorderLayout()) {
     /** Variant committed via click. Falls back to the variant active when the wizard opened. */
     private var committedVariant: AyuVariant? = AyuVariant.detect()
@@ -238,7 +238,7 @@ internal class FreeOnboardingPanel(
         row.alignmentX = CENTER_ALIGNMENT
 
         row.add(Box.createHorizontalGlue())
-        for ((index, spec) in VARIANT_CARDS.withIndex()) {
+        VARIANT_CARDS.forEachIndexed { index, spec ->
             row.add(createVariantCard(spec))
             if (index < VARIANT_CARDS.lastIndex) {
                 row.add(Box.createHorizontalStrut(JBUI.scale(CARD_GAP)))
@@ -366,7 +366,7 @@ internal class FreeOnboardingPanel(
         strip.isOpaque = false
         strip.alignmentX = CENTER_ALIGNMENT
 
-        for ((index, preset) in AYU_ACCENT_PRESETS.withIndex()) {
+        AYU_ACCENT_PRESETS.forEachIndexed { index, preset ->
             strip.add(AccentSwatch(preset))
             if (index < AYU_ACCENT_PRESETS.lastIndex) {
                 strip.add(Box.createHorizontalStrut(JBUI.scale(SWATCH_GAP)))

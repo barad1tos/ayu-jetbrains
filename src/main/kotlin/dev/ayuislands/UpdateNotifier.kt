@@ -4,32 +4,9 @@ import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.SettingsBadges
-import dev.ayuislands.settings.StartupVersionChange
-import dev.ayuislands.whatsnew.WhatsNewLauncher
 
 internal object UpdateNotifier {
     private val LOG = logger<UpdateNotifier>()
-
-    fun showIfUpdated(project: Project) {
-        val descriptor =
-            AyuPlugin.findLoadedPlugin(AyuPlugin.ID)
-                ?: return
-        val currentVersion = descriptor.version
-        val state = AyuIslandsSettings.getInstance().state
-        val change = StartupVersionChange.compare(state.lastSeenVersion, currentVersion)
-        state.lastSeenVersion = currentVersion
-        SettingsBadges.updateOnStartup(state, change, System.currentTimeMillis())
-        if (change != StartupVersionChange.UPDATED) return
-
-        // Tab supersedes balloon when the version ships rich What's New content.
-        // Falls through to balloon for patches without a manifest. The launcher's
-        // own gating (lastWhatsNewShownVersion + manifest existence) decides
-        // eligibility — we just defer to it.
-        if (WhatsNewLauncher.openIfEligible(project, currentVersion)) return
-        showBalloon(project, currentVersion)
-    }
 
     fun showBalloon(
         project: Project,

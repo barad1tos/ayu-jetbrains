@@ -56,7 +56,6 @@ class AyuLafTest {
         }
         every { manager.updateUI() } answers {
             assertTrue(AyuLaf.ownsThemeChange(manager))
-            AyuIslandsLafListener().lookAndFeelChanged(manager)
             selected = null
             assertFalse(AyuLaf.ownsThemeChange(manager))
             selected = external

@@ -3,34 +3,37 @@ package dev.ayuislands.accent.toolbar
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.Presentation
+import com.intellij.openapi.application.Application
+import com.intellij.openapi.application.ApplicationManager
 import dev.ayuislands.accent.AccentContext
-import dev.ayuislands.accent.AyuVariant
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
-import io.mockk.Runs
+import dev.ayuislands.studio.StudioApplicationLifetime
 import io.mockk.every
-import io.mockk.just
+import io.mockk.justRun
 import io.mockk.mockk
-import io.mockk.mockkObject
+import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.verify
+import javax.swing.JLabel
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
-/**
- * Two-conjunct visibility gate lock. The widget's `update()` must read EXACTLY
- * `AccentContext.isQuickSwitcherActive() && state.quickSwitcherWidgetEnabled` — no license
- * predicate (the chip is FREE), no unrelated state field.
- *
- * Pattern J discipline — single-source-of-truth predicate, asserted by toggling
- * each conjunct independently and verifying the presentation flips correctly.
- */
 class QuickSwitcherWidgetActionTest {
     private val action = QuickSwitcherWidgetAction()
+    private lateinit var studio: StudioApplicationLifetime
+
+    @BeforeTest
+    fun setUp() {
+        val application = mockk<Application>()
+        mockkStatic(ApplicationManager::class)
+        every { ApplicationManager.getApplication() } returns application
+        studio = stubToolbarStudio(application)
+    }
 
     @AfterTest
     fun tearDown() {
@@ -38,136 +41,40 @@ class QuickSwitcherWidgetActionTest {
     }
 
     @Test
-    fun `getActionUpdateThread returns BGT`() {
+    fun `action updates on a background thread`() {
         assertEquals(ActionUpdateThread.BGT, action.getActionUpdateThread())
     }
 
     @Test
-    fun `update sets visible when Ayu LAF active AND toggle on`() {
-        stubAyuActive(true)
-        val state = stubSettingsState(quickSwitcherEnabled = true)
+    fun `toolbar visibility uses the accepted Ayu or external widget context`() {
         val presentation = Presentation()
-        val event = mockk<AnActionEvent>(relaxed = true)
+        val event = mockk<AnActionEvent>()
         every { event.presentation } returns presentation
-
         action.update(event)
-
-        assertTrue(
-            presentation.isEnabledAndVisible,
-            "Both conjuncts true => visible; state=$state",
-        )
-    }
-
-    @Test
-    fun `update shows widget for external context when setting enabled`() {
-        stubAyuActive(false)
-        mockkObject(AccentContext.Companion)
-        every { AccentContext.isQuickSwitcherActive() } returns true
-        stubSettingsState(quickSwitcherEnabled = true)
-        val presentation = Presentation()
-        val event = mockk<AnActionEvent>(relaxed = true)
-        every { event.presentation } returns presentation
-
-        action.update(event)
-
         assertTrue(presentation.isEnabledAndVisible)
-    }
 
-    @Test
-    fun `update sets invisible when Ayu LAF inactive`() {
-        stubAyuActive(false)
-        stubSettingsState(quickSwitcherEnabled = true)
-        val presentation = Presentation()
-        val event = mockk<AnActionEvent>(relaxed = true)
-        every { event.presentation } returns presentation
-
+        every { studio.quickSwitcherContext() } returns AccentContext.External
         action.update(event)
+        assertTrue(presentation.isEnabledAndVisible)
 
-        assertFalse(
-            presentation.isEnabledAndVisible,
-            "AyuVariant.isAyuActive() false => chip hidden, even if toggle on",
-        )
-    }
-
-    @Test
-    fun `update sets invisible when settings toggle off`() {
-        stubAyuActive(true)
-        stubSettingsState(quickSwitcherEnabled = false)
-        val presentation = Presentation()
-        val event = mockk<AnActionEvent>(relaxed = true)
-        every { event.presentation } returns presentation
-
+        every { studio.quickSwitcherContext() } returns null
         action.update(event)
-
-        assertFalse(
-            presentation.isEnabledAndVisible,
-            "quickSwitcherWidgetEnabled false => chip hidden, even if LAF active",
-        )
+        assertFalse(presentation.isEnabledAndVisible)
     }
 
     @Test
-    fun `update sets invisible when BOTH LAF inactive AND toggle off (F,F locks AND vs OR)`() {
-        // Without this case a future `&&` → `||` regression would land silently
-        // because every other case (T,T enables, single-off disables) is
-        // consistent with both AND and OR semantics. (F,F) is the only case
-        // that distinguishes them.
-        stubAyuActive(false)
-        stubSettingsState(quickSwitcherEnabled = false)
-        val presentation = Presentation()
-        val event = mockk<AnActionEvent>(relaxed = true)
-        every { event.presentation } returns presentation
-
-        action.update(event)
-
-        assertFalse(
-            presentation.isEnabledAndVisible,
-            "(F,F) both off must disable — proves the gate is AND, not OR",
-        )
+    fun `custom component is the switcher chip`() {
+        assertIs<QuickSwitcherChipComponent>(action.createCustomComponent(Presentation(), "MainToolbarRight"))
     }
 
     @Test
-    fun `createCustomComponent returns a QuickSwitcherChipComponent instance`() {
-        val component = action.createCustomComponent(Presentation(), "MainToolbarRight")
-        assertTrue(
-            component is QuickSwitcherChipComponent,
-            "createCustomComponent must return a QuickSwitcherChipComponent; got ${component.javaClass}",
-        )
-    }
-
-    @Test
-    fun `updateCustomComponent calls refreshFromFocusedProject on the chip`() {
+    fun `updating a chip refreshes the accepted accent`() {
         val chip = spyk(QuickSwitcherChipComponent())
-        every { chip.refreshFromFocusedProject() } just Runs
+        justRun { chip.refreshFromFocusedProject() }
 
         action.updateCustomComponent(chip, Presentation())
+        action.updateCustomComponent(JLabel(), Presentation())
 
         verify(exactly = 1) { chip.refreshFromFocusedProject() }
-    }
-
-    @Test
-    fun `updateCustomComponent on a non-chip component is a no-op (safe cast)`() {
-        // Defensive: if the platform ever passes a different JComponent (theoretical —
-        // CustomComponentAction contract pairs createCustomComponent with this), the
-        // safe `as?` cast must not throw.
-        val notAChip = javax.swing.JLabel()
-        // Should not throw.
-        action.updateCustomComponent(notAChip, Presentation())
-    }
-
-    private fun stubAyuActive(active: Boolean) {
-        mockkObject(AyuVariant.Companion)
-        every { AyuVariant.isAyuActive() } returns active
-        mockkObject(AccentContext.Companion)
-        every { AccentContext.isQuickSwitcherActive() } returns active
-    }
-
-    private fun stubSettingsState(quickSwitcherEnabled: Boolean): AyuIslandsState {
-        val state = AyuIslandsState()
-        state.quickSwitcherWidgetEnabled = quickSwitcherEnabled
-        val settings = mockk<AyuIslandsSettings>(relaxed = true)
-        every { settings.state } returns state
-        mockkObject(AyuIslandsSettings.Companion)
-        every { AyuIslandsSettings.getInstance() } returns settings
-        return state
     }
 }

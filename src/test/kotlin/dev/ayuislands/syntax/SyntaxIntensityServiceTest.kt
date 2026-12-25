@@ -14,6 +14,7 @@ import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import dev.ayuislands.theme.EditorSchemeChange
 import dev.ayuislands.theme.EditorSchemeOverrides
 import dev.ayuislands.theme.EditorSchemeOwner
@@ -142,7 +143,7 @@ class SyntaxIntensityServiceTest {
         mockApp = mockk(relaxed = true)
         ayuState = AyuIslandsState()
         ayuSettings = mockk(relaxed = true)
-        every { ayuSettings.state } returns ayuState
+        every { ayuSettings.state } answers { (ayuState).acceptedTestView() }
 
         every { EditorColorsManager.getInstance() } returns mockManager
         every { mockManager.getScheme("Ayu Islands Mirage") } returns mockMirage
@@ -1161,6 +1162,15 @@ class SyntaxIntensityServiceTest {
                 },
             )
         }
+    }
+
+    @Test
+    fun `reapply waits for accepted syntax settings`() {
+        every { stateInstance.toPresetConfig() } returns null
+
+        SyntaxIntensityService().reapplyForActiveLaf()
+
+        verify(exactly = 0) { SyntaxIntensityApplicator.compute(any()) }
     }
 
     // ---------- Test 11: CUSTOM gate licensed - passes through ----------

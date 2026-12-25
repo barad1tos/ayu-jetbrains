@@ -12,7 +12,7 @@ import javax.swing.JComponent
 internal class FreeOnboardingEditor(
     project: Project,
     private val virtualFile: VirtualFile,
-    appearance: FreeOnboardingAppearance = legacyFreeOnboardingAppearance,
+    appearance: FreeOnboardingAppearance,
 ) : UserDataHolderBase(),
     FileEditor {
     private val panel = FreeOnboardingPanel(project, virtualFile, appearance)

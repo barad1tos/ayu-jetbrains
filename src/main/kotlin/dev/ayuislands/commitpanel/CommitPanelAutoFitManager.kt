@@ -7,6 +7,7 @@ import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.openapi.wm.ex.ToolWindowManagerListener
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
+import dev.ayuislands.settings.AyuIslandsState.Companion.DEFAULT_AUTO_FIT_MAX_WIDTH
 import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.settings.WorkspaceWidth
 import dev.ayuislands.toolwindow.AutoFitCalculator
@@ -26,8 +27,12 @@ class CommitPanelAutoFitManager(
             minWidth = AutoFitCalculator.MIN_COMMIT_AUTOFIT_WIDTH,
             canApply = { LicenseChecker.isLicensedOrGrace() },
         ).apply {
-            maxWidthProvider = { AyuIslandsSettings.getInstance().state.autoFitCommitMaxWidth }
-            minWidthProvider = { AyuIslandsSettings.getInstance().state.commitPanelAutoFitMinWidth }
+            maxWidthProvider =
+                { AyuIslandsSettings.getInstance().state?.autoFitCommitMaxWidth ?: DEFAULT_AUTO_FIT_MAX_WIDTH }
+            minWidthProvider = {
+                AyuIslandsSettings.getInstance().state?.commitPanelAutoFitMinWidth
+                    ?: AutoFitCalculator.MIN_COMMIT_AUTOFIT_WIDTH
+            }
         }
     private val pathRenderer = CommitPathRendererOwner(autoFitter::findTree, autoFitter::acceptedMode)
 
@@ -50,7 +55,7 @@ class CommitPanelAutoFitManager(
         if (autoFitter.applyAcceptedWidth()) return
         val mode =
             PanelWidthMode.fromString(
-                AyuIslandsSettings.getInstance().state.commitPanelWidthMode,
+                AyuIslandsSettings.getInstance().state?.commitPanelWidthMode,
             )
         if (mode == PanelWidthMode.DEFAULT) return
         apply()
@@ -63,7 +68,7 @@ class CommitPanelAutoFitManager(
             return
         }
         if (autoFitter.applyAcceptedWidth()) return
-        val state = AyuIslandsSettings.getInstance().state
+        val state = AyuIslandsSettings.getInstance().state ?: return
         val mode = PanelWidthMode.fromString(state.commitPanelWidthMode)
         pathRenderer.applyLegacy(mode, licensed = true)
         autoFitter.applyWidthMode(

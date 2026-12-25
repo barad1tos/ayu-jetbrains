@@ -156,6 +156,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -204,7 +205,7 @@ class StudioApplyCoordinatorTest {
 
     @Test
     fun `cancelled cleanup can finish after the pending journal is already gone`() =
-        exercise { fixture ->
+        exercise(cancelSettlementTimeout = 250.milliseconds) { fixture ->
             fixture.cancelAfterJournalRemoval = true
             val edit = editedJournalRecord(fixture.initial)
             assertFailsWith<CancellationException> { fixture.coordinator.submit(ApplyRequest(edit, 1), APPLY) }
@@ -1504,15 +1505,15 @@ class StudioApplyCoordinatorTest {
 
     @Test
     fun `licensed startup initializes absent defaults even when the license stamp is unchanged`() {
-        val (baseline, target) = licensedProject()
-        val workspace = baseline.shared.workspace
+        val (document, target) = licensedProject()
+        val workspace = document.shared.workspace
         val fixedWidth =
             StudioWorkspaceEditing
                 .edits(workspace, WorkspacePanelEvent.Mode(WorkspaceSurface.PROJECT, PanelWidthMode.FIXED))
                 .single()
         val records = workspace.records.map { if (it == fixedWidth.before) fixedWidth.after else it }
         val savedWorkspace = workspace.copy(records = StudioList(records))
-        val project = baseline.currents.projects.single()
+        val project = document.currents.projects.single()
         val appearance = project.current.appearance
         val shape = appearance.glow.records.single { it.key == StudioGlowField.SHAPE.key }
         val waveform =
@@ -1520,14 +1521,14 @@ class StudioApplyCoordinatorTest {
         val glowRecords = appearance.glow.records.map { if (it == shape) waveform else it }
         val savedGlow = appearance.glow.copy(records = StudioList(glowRecords))
         val savedProject = project.copy(current = project.current.copy(appearance = appearance.copy(glow = savedGlow)))
-        val document =
-            baseline.copy(
-                shared = baseline.shared.copy(workspace = savedWorkspace),
-                currents = baseline.currents.copy(projects = StudioList(listOf(savedProject))),
+        val configuredDocument =
+            document.copy(
+                shared = document.shared.copy(workspace = savedWorkspace),
+                currents = document.currents.copy(projects = StudioList(listOf(savedProject))),
             )
         val startup = entitlementLoss(target).copy(rawLicense = true, observedAtMs = 1_000)
 
-        exercise(document) { fixture ->
+        exercise(configuredDocument) { fixture ->
             fixture.captureAllOwners = true
             val execution =
                 assertIs<Submission.Admitted<ApplyExecution>>(
@@ -1552,10 +1553,10 @@ class StudioApplyCoordinatorTest {
             assertEquals(100, settings.sharpNeonIntensity)
             assertEquals(2, settings.sharpNeonWidth)
             assertEquals(setOf(EffectOwner.GLOW, EffectOwner.WORKSPACE), fixture.appliedOwners.toSet())
-            assertEquals(document.catalog, accepted.catalog)
-            assertEquals(document.sessions, accepted.sessions)
+            assertEquals(configuredDocument.catalog, accepted.catalog)
+            assertEquals(configuredDocument.sessions, accepted.sessions)
             assertEquals(
-                document.runtime.rotation?.copy(
+                configuredDocument.runtime.rotation?.copy(
                     owner = RuntimeOwner(StudioTarget.Global, accepted.currents.global.revision),
                 ),
                 accepted.runtime.rotation,
@@ -1630,17 +1631,17 @@ class StudioApplyCoordinatorTest {
 
     @Test
     fun `confirmed entitlement changes reconcile an enabled Workspace effect without rewriting preferences`() {
-        val (initial, target) = licensedProject(hasSeenPremiumWizard = true)
-        val workspace = initial.shared.workspace
+        val (document, target) = licensedProject(hasSeenPremiumWizard = true)
+        val workspace = document.shared.workspace
         val edit =
             StudioWorkspaceEditing
                 .edits(workspace, WorkspacePanelEvent.Toggle(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, true))
                 .single()
         val records = workspace.records.map { if (it == edit.before) edit.after else it }
         val configured = workspace.copy(records = StudioList(records))
-        val document = initial.copy(shared = initial.shared.copy(workspace = configured))
+        val configuredDocument = document.copy(shared = document.shared.copy(workspace = configured))
 
-        exercise(document) { fixture ->
+        exercise(configuredDocument) { fixture ->
             fixture.captureAllOwners = true
             val loss = entitlementLoss(target).copy(limitations = StudioList(emptyList()))
             val lost =
@@ -1649,7 +1650,7 @@ class StudioApplyCoordinatorTest {
                 ).result
             val unlicensed = assertIs<ApplySettlement.Accepted>(lost.settlement).document
             assertEquals(configured, unlicensed.shared.workspace)
-            assertEquals(document.auxiliary, unlicensed.auxiliary)
+            assertEquals(configuredDocument.auxiliary, unlicensed.auxiliary)
             assertEquals(LicenseEntitlement.UNLICENSED, unlicensed.runtime.confirmedEntitlement())
             assertEquals(1, fixture.appliedOwners.count { it == EffectOwner.WORKSPACE })
 
@@ -1717,7 +1718,7 @@ class StudioApplyCoordinatorTest {
         }
     }
 
-    private fun licensedProject(hasSeenPremiumWizard: Boolean = false): Pair<StudioDocument, StudioTarget.Project> {
+    private fun licensedProject(hasSeenPremiumWizard: Boolean = false): ProjectDocument {
         val (document, target) = focusDocument()
         val runtime = document.runtime.observeEntitlement(true, 1_000L)
         val auxiliary =
@@ -1726,7 +1727,7 @@ class StudioApplyCoordinatorTest {
             } else {
                 document.auxiliary
             }
-        return document.copy(runtime = runtime, auxiliary = auxiliary) to target
+        return ProjectDocument(document.copy(runtime = runtime, auxiliary = auxiliary), target)
     }
 
     private fun entitlementLoss(target: StudioTarget.Project): StudioEntitlementObservation =
@@ -1760,7 +1761,7 @@ class StudioApplyCoordinatorTest {
 
     @Test
     fun `appearance refresh problems expose the reason without including saved data`() {
-        val document = focusDocument().first
+        val document = focusDocument().document
         val accepted = ApplyExecution(ApplySettlement.Accepted(document), failure = null)
         val rejected = ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.LeaseLost)
         val unsettled = ApplyExecution(ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed), failure = null)
@@ -1777,7 +1778,7 @@ class StudioApplyCoordinatorTest {
 
     @Test
     fun `system appearance schedules the native owner for an already active target without editing preferences`() {
-        val (document, _) = focusDocument()
+        val document = focusDocument().document
         exercise(document) { fixture ->
             val accepted = fixture.acceptDraft(fixture.enableRotation())
             val active = fixture.rotationContext()
@@ -2068,13 +2069,18 @@ class StudioApplyCoordinatorTest {
         }
     }
 
-    private fun focusDocument(profileId: ProfileId = ENABLED_PROFILE): Pair<StudioDocument, StudioTarget.Project> {
+    private data class ProjectDocument(
+        val document: StudioDocument,
+        val target: StudioTarget.Project,
+    )
+
+    private fun focusDocument(profileId: ProfileId = ENABLED_PROFILE): ProjectDocument {
         val initial = rotationProfilesDocument()
         val profile = initial.catalog.single { it.id == profileId }
         val key = StudioProjectKey("focused")
         val project = StudioProjectRecord(key, "Focused", initial.currents.global.copy(appearance = profile.appearance))
         val document = initial.copy(currents = initial.currents.copy(projects = StudioList(listOf(project))))
-        return document to StudioTarget.Project(key)
+        return ProjectDocument(document, StudioTarget.Project(key))
     }
 
     @Test
@@ -2259,10 +2265,11 @@ class StudioApplyCoordinatorTest {
 
     private fun exercise(
         document: StudioDocument = catalogTestDocument(),
+        cancelSettlementTimeout: Duration = 5.seconds,
         block: suspend (Fixture) -> Unit,
     ) {
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
-            Fixture(directory, dispatcher, document).use { fixture ->
+            Fixture(directory, dispatcher, document, cancelSettlementTimeout).use { fixture ->
                 runBlocking { withTimeout(5.seconds) { block(fixture) } }
             }
         }
@@ -2270,7 +2277,7 @@ class StudioApplyCoordinatorTest {
 
     @Test
     fun `cancelled Apply releases the queue after bounded recovery and retains committed state`() =
-        exercise { fixture ->
+        exercise(cancelSettlementTimeout = 250.milliseconds) { fixture ->
             fixture.pauseRelease = true
             val edit = editedJournalRecord(fixture.initial)
             coroutineScope {
@@ -2303,6 +2310,7 @@ class StudioApplyCoordinatorTest {
         directory: Path,
         private val dispatcher: CoroutineDispatcher,
         val initial: StudioDocument,
+        cancelSettlementTimeout: Duration,
     ) : AutoCloseable {
         private val faultingFiles = FaultingStudioFiles(openStudioFiles(directory))
         private val files = Faults(faultingFiles)
@@ -2412,7 +2420,7 @@ class StudioApplyCoordinatorTest {
                             },
                             recover = { _, _ -> error("Live Apply still owns the recovery handles") },
                         ),
-                    cancelSettlementTimeout = 250.milliseconds,
+                    cancelSettlementTimeout = cancelSettlementTimeout,
                     rotationApply =
                         StudioRotationApply(
                             wallTime = { ROTATION_COMPLETED_AT },

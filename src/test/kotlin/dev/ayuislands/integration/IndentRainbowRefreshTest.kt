@@ -6,10 +6,12 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.indent.CurrentIrPalette
 import dev.ayuislands.indent.IndentPalette
 import dev.ayuislands.indent.IndentRainbowPlugin
 import dev.ayuislands.indent.IrPalette
-import dev.ayuislands.indent.ResolvedIrState
+import dev.ayuislands.indent.IrPart
+import dev.ayuislands.indent.refreshPalette
 import indent.rainbow.IrColorsPaletteNew
 import indent.rainbow.settings.IrCachedData
 import indent.rainbow.settings.IrConfig
@@ -23,12 +25,11 @@ class IndentRainbowRefreshTest : BasePlatformTestCase() {
         val config = IrConfig.INSTANCE
         // This fixture disables Marketplace plugin descriptors and supplies the vendor types on its classpath.
         val access = checkNotNull(IndentRainbowPlugin().current())
-        val resolved = ResolvedIrState(access)
-        assertTrue("The adapter must identify the current vendor configuration", resolved.isTarget(config))
-        val original = resolved.readPalette()
+        assertTrue("The adapter must identify the current vendor configuration", access.identity === config)
+        val original = access.readPalette()
         val initialEnabled = config.enabled
         val colors = IndentPalette.forAccent("#73D0FF", AyuVariant.MIRAGE).toColorStrings(45, highlightErrors = true)
-        val paletteType = checkNotNull(resolved.typeValue("CUSTOM"))
+        val paletteType = checkNotNull(access.typeValue("CUSTOM"))
         val target = IrPalette(paletteType.name, colors.joinToString(", "), colors.size)
         val observed = mutableListOf<IrPalette>()
         val lifetime = Disposer.newDisposable("IndentRainbowRefreshTest.listener")
@@ -54,15 +55,17 @@ class IndentRainbowRefreshTest : BasePlatformTestCase() {
                 assertFalse("Swing callback must start outside a write action", application.isWriteAccessAllowed)
                 IrCachedData.get(config)
                 try {
-                    resolved.writePalette(target, paletteType)
+                    IrPart.entries.forEach { access.writePart(it, CurrentIrPalette(target, paletteType)) }
+                    access.refreshPalette()
                     assertEquals("Listeners must complete before the palette write returns", listOf(target), observed)
                 } finally {
-                    resolved.writePalette(original.palette, original.typeValue)
+                    IrPart.entries.forEach { access.writePart(it, original) }
+                    access.refreshPalette()
                 }
                 assertEquals("Restoration must publish before returning", listOf(target, original.palette), observed)
             }
 
-            assertEquals(original, resolved.readPalette())
+            assertEquals(original, access.readPalette())
             assertEquals(initialEnabled, config.enabled)
         } finally {
             Disposer.dispose(lifetime)

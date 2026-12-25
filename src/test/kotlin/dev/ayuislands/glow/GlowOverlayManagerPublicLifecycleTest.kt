@@ -15,7 +15,6 @@ import com.intellij.util.messages.MessageBusConnection
 import com.intellij.util.xmlb.XmlSerializer
 import dev.ayuislands.accent.AccentChangeListener
 import dev.ayuislands.accent.AccentChangedTopic
-import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
@@ -23,9 +22,9 @@ import dev.ayuislands.accent.ProjectLanguageDetectionListener
 import dev.ayuislands.accent.ScanOutcome
 import dev.ayuislands.accent.resolveActiveProject
 import dev.ayuislands.licensing.LicenseChecker
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.GlowSettings
+import dev.ayuislands.settings.acceptedTestView
 import dev.ayuislands.settings.loadGlowSettings
 import io.mockk.Runs
 import io.mockk.every
@@ -164,7 +163,7 @@ class GlowOverlayManagerPublicLifecycleTest {
                 assertEquals(paneAppearance, pane.captureAppearance())
                 assertFocusAppearance(field, focused)
                 peer.acceptedGlowSource = { null }
-                peer.acceptedFocusSource = { focus }
+                peer.acceptedFocusSource = { focus.copy(enabled = LicenseChecker.isLicensedOrGrace()) }
 
                 environment.state.glowEnabled = false
                 peer.updateGlow()
@@ -295,7 +294,7 @@ class GlowOverlayManagerPublicLifecycleTest {
             val second = environment.secondaryRoot()
             val legacyXml = environment.stateXml()
             val manager = environment.createManager(first)
-            var accepted: GlowRuntimeInput? = null
+            var accepted = manager.acceptedGlowSource()
             manager.acceptedGlowSource = { accepted }
             manager.initialize()
             environment.drainUiCallbacks()
@@ -314,13 +313,13 @@ class GlowOverlayManagerPublicLifecycleTest {
                             islandToggles = mapOf("Project" to true),
                         ),
                     externalAllowed = false,
+                    accent = { AccentHex.require("#FFA659") },
                     isLicensed = { true },
                 )
 
             manager.updateGlow(AccentHex.require("#FFA659"))
             environment.drainUiCallbacks()
             assertAcceptedPane(first.singleOverlay())
-            every { AccentResolver.resolve(any(), any<AccentContext>()) } returns "#FFA659"
 
             first.root.contentPane.remove(first.host)
             second.contentPane.add(first.host)
@@ -332,11 +331,9 @@ class GlowOverlayManagerPublicLifecycleTest {
             assertAcceptedPane(second.singleOverlay())
 
             accepted = null
-            every { AccentResolver.resolve(any(), any<AccentContext>()) } returns "#5CCFE6"
             manager.updateGlow()
             environment.drainUiCallbacks()
-            assertConfiguredPane(second.singleOverlay(), Rectangle(20, 30, 300, 200))
-            assertFalse(second.singleOverlay().isWaveform)
+            assertTrue(second.overlays().isEmpty())
             assertEquals(legacyXml, environment.stateXml())
         }
     }
@@ -549,8 +546,8 @@ class GlowOverlayManagerPublicLifecycleTest {
         actual: List<*>,
     ) {
         assertEquals(expected.size, actual.size)
-        expected.zip(actual).forEach { (expectedComponent, actualComponent) ->
-            assertSame(expectedComponent, actualComponent)
+        for (index in expected.indices) {
+            assertSame(expected[index], actual[index])
         }
     }
 
@@ -598,7 +595,6 @@ private class PublicLifecycleEnvironment(
     private val application = mockk<com.intellij.openapi.application.Application>(relaxed = true)
     private val applicationBus = mockk<MessageBus>(relaxed = true)
     private val applicationConnection = mockk<MessageBusConnection>(relaxed = true)
-    private val settings = mockk<AyuIslandsSettings>(relaxed = true)
     private val projectManager = mockk<ProjectManager>(relaxed = true)
     private val focusManager = mockk<KeyboardFocusManager>(relaxed = true)
     private val managedManagers = mutableListOf<GlowOverlayManager>()
@@ -625,16 +621,11 @@ private class PublicLifecycleEnvironment(
         every { applicationBus.connect(any<Disposable>()) } returns applicationConnection
         every { application.getService(KeystrokeHub::class.java) } returns mockk(relaxed = true)
 
-        mockkObject(AyuIslandsSettings.Companion)
-        every { AyuIslandsSettings.getInstance() } returns settings
-        every { settings.state } answers { currentState }
-
         mockkObject(LicenseChecker)
         every { LicenseChecker.isLicensedOrGrace() } returns true
         mockkObject(AyuVariant.Companion)
         every { AyuVariant.detect() } returns AyuVariant.MIRAGE
         mockkObject(AccentResolver)
-        every { AccentResolver.resolve(any(), any<AccentContext>()) } returns "#5CCFE6"
 
         mockkStatic(PowerSaveMode::class)
         every { PowerSaveMode.isEnabled() } returns false
@@ -696,7 +687,18 @@ private class PublicLifecycleEnvironment(
         every { toolWindow.component } returns hostFixture.content
 
         toolWindowManager = manager
-        return GlowOverlayManager(project).also(managedManagers::add)
+        return GlowOverlayManager(project).also { overlayManager ->
+            overlayManager.acceptedGlowSource = {
+                val view = currentState.acceptedTestView()
+                GlowRuntimeInput(
+                    view.glowSettings(),
+                    view.allowsExternalGlow(),
+                    { AccentHex.require("#5CCFE6") },
+                    LicenseChecker::isLicensedOrGrace,
+                )
+            }
+            managedManagers.add(overlayManager)
+        }
     }
 
     fun publishSetLayout() {
@@ -789,7 +791,6 @@ private class PublicLifecycleEnvironment(
                     { unmockkObject(AccentResolver) },
                     { unmockkObject(AyuVariant.Companion) },
                     { unmockkObject(LicenseChecker) },
-                    { unmockkObject(AyuIslandsSettings.Companion) },
                     { unmockkStatic(ApplicationManager::class) },
                     { unmockkConstructor(Timer::class) },
                     { unmockkStatic(SwingUtilities::class) },

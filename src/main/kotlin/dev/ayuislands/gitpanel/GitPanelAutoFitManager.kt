@@ -53,7 +53,7 @@ class GitPanelAutoFitManager(
 
     private fun scheduleFitIfWidthManaged() {
         if (!isWidthLicensed()) return
-        val mode = PanelWidthMode.fromString(widthSettings().mode)
+        val mode = PanelWidthMode.fromString(widthSettings()?.mode)
         if (mode == PanelWidthMode.DEFAULT) return
         debounceTimer.restart()
     }
@@ -72,7 +72,7 @@ class GitPanelAutoFitManager(
             removeExpansionListeners()
             return
         }
-        val settings = widthSettings()
+        val settings = widthSettings() ?: return
         when (PanelWidthMode.fromString(settings.mode)) {
             PanelWidthMode.DEFAULT -> {
                 removeExpansionListeners()
@@ -104,14 +104,9 @@ class GitPanelAutoFitManager(
         }
     }
 
-    internal fun applyLegacySettings() {
-        acceptedWidth = null
-        apply()
-    }
-
     private fun resizeAfterRefresh() {
         if (acceptedWidth == null) {
-            fitSplitters(widthSettings())
+            widthSettings()?.let(::fitSplitters)
         } else {
             apply()
         }
@@ -119,8 +114,8 @@ class GitPanelAutoFitManager(
 
     private fun isWidthLicensed(): Boolean = acceptedWidth?.confirmedLicense ?: LicenseChecker.isLicensedOrGrace()
 
-    private fun widthSettings(): WorkspaceWidth =
-        acceptedWidth?.settings ?: AyuIslandsSettings.getInstance().state.let { state ->
+    private fun widthSettings(): WorkspaceWidth? =
+        acceptedWidth?.settings ?: AyuIslandsSettings.getInstance().state?.let { state ->
             WorkspaceWidth(
                 state.gitPanelWidthMode,
                 state.gitPanelAutoFitMinWidth,
@@ -239,8 +234,8 @@ class GitPanelAutoFitManager(
     }
 
     private fun removeExpansionListeners() {
-        for ((tree, listener) in expansionListeners) {
-            tree.removeTreeExpansionListener(listener)
+        for (expansion in expansionListeners) {
+            with(expansion) { first.removeTreeExpansionListener(second) }
         }
         expansionListeners.clear()
         debounceTimer.stop()

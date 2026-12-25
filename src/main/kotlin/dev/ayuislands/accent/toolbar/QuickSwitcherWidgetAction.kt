@@ -5,8 +5,8 @@ import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.Presentation
 import com.intellij.openapi.actionSystem.ex.CustomComponentAction
-import dev.ayuislands.accent.AccentContext
-import dev.ayuislands.settings.AyuIslandsSettings
+import com.intellij.openapi.components.service
+import dev.ayuislands.studio.StudioService
 import javax.swing.JComponent
 
 /**
@@ -15,15 +15,8 @@ import javax.swing.JComponent
  * the popup keeps free controls visible and replaces premium controls with one
  * explanatory card when the current entitlement is not licensed.
  *
- * Visibility is gated by a two-conjunct predicate on every BGT [update] tick:
- *   1. Quick-switcher context must be active — [AccentContext.isQuickSwitcherActive].
- *   2. Settings toggle ON — `AyuIslandsState.quickSwitcherWidgetEnabled`
- *      (default ON).
- *
- * No license predicate at chip level: the chip surface itself stays free so
- * the user sees value before any paywall. Pattern J discipline —
- * single-source-of-truth predicate, no third state field consulted at this
- * layer.
+ * The toolbar uses Studio's confirmed visibility and theme context. Entitlement
+ * gates individual popup actions while the chip stays available to Free users.
  */
 class QuickSwitcherWidgetAction :
     AnAction(),
@@ -31,10 +24,7 @@ class QuickSwitcherWidgetAction :
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
 
     override fun update(event: AnActionEvent) {
-        val state = AyuIslandsSettings.getInstance().state
-        event.presentation.isEnabledAndVisible =
-            AccentContext.isQuickSwitcherActive() &&
-            state.quickSwitcherWidgetEnabled
+        event.presentation.isEnabledAndVisible = service<StudioService>().application.quickSwitcherContext() != null
     }
 
     override fun actionPerformed(event: AnActionEvent) {

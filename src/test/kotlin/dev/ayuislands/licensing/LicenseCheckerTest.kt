@@ -1,12 +1,17 @@
 package dev.ayuislands.licensing
 
 import com.intellij.ide.plugins.IdeaPluginDescriptor
+import com.intellij.openapi.application.Application
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.ui.LicensingFacade
 import dev.ayuislands.AyuPlugin
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.studio.StudioService
+import dev.ayuislands.studio.catalogTestDocument
+import dev.ayuislands.studio.fields.observeEntitlement
+import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.persistence.StudioStateCodec
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -16,25 +21,20 @@ import java.nio.file.Path
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.hours
 
 class LicenseCheckerTest {
-    private val defaultSettings =
-        mockk<AyuIslandsSettings>(relaxed = true).also {
-            every { it.state } returns AyuIslandsState()
-        }
-
     @BeforeTest
     fun setUp() {
         mockkStatic(PathManager::class)
         mockkStatic(LicensingFacade::class)
         mockkObject(AyuPlugin)
         every { AyuPlugin.findLoadedPlugin(any<PluginId>()) } returns null
-        mockkObject(AyuIslandsSettings.Companion)
-        every { AyuIslandsSettings.getInstance() } returns defaultSettings
     }
 
     private fun mockSandboxPluginPath() {
@@ -43,6 +43,58 @@ class LicenseCheckerTest {
         every { path.toString() } returns "/repo/build/idea-sandbox/plugins/ayuIslands/lib/ayuIslands.jar"
         every { descriptor.pluginPath } returns path
         every { AyuPlugin.findLoadedPlugin(AyuPlugin.ID) } returns descriptor
+    }
+
+    private fun acceptedDocument(document: StudioDocument) {
+        val service = mockk<StudioService>()
+        every {
+            service.application.platform.studio
+                .confirmedDocument()
+        } returns document
+        val app = mockk<Application>()
+        every { app.getService(StudioService::class.java) } returns service
+        mockkStatic(ApplicationManager::class)
+        every { ApplicationManager.getApplication() } returns app
+    }
+
+    @Test
+    fun `an unavailable license facade preserves the last confirmed decision without writing`() {
+        val initial = catalogTestDocument()
+        every { LicensingFacade.getInstance() } returns null
+        acceptedDocument(initial)
+        assertTrue(LicenseChecker.isLicensedOrGrace())
+        assertFalse(LicenseChecker.canEditPremiumSettings())
+
+        for (licensed in listOf(false, true)) {
+            val document = initial.copy(runtime = initial.runtime.observeEntitlement(licensed, 1_000L))
+            val before = StudioStateCodec.encode(document)
+            acceptedDocument(document)
+            assertEquals(expected = licensed, actual = LicenseChecker.isLicensedOrGrace())
+            assertFalse(LicenseChecker.canEditPremiumSettings())
+            assertContentEquals(before, StudioStateCodec.encode(document))
+        }
+    }
+
+    @Test
+    fun `the accepted timestamp grants grace only until the 48 hour boundary`() {
+        val initial = catalogTestDocument()
+        val document = initial.copy(runtime = initial.runtime.observeEntitlement(true, 1_000L))
+        val before = StudioStateCodec.encode(document)
+        acceptedDocument(document)
+        val facade = mockk<LicensingFacade>()
+        every { LicensingFacade.getInstance() } returns facade
+        every { facade.getConfirmationStamp(LicenseChecker.PRODUCT_CODE) } returns null
+
+        val expiry = 1_000L + 48.hours.inWholeMilliseconds
+        LicenseCheckerClockSeam.withFixedNow(expiry - 1) {
+            assertTrue(LicenseChecker.isLicensedOrGrace())
+            assertTrue(LicenseChecker.canEditPremiumSettings())
+        }
+        LicenseCheckerClockSeam.withFixedNow(expiry) {
+            assertFalse(LicenseChecker.isLicensedOrGrace())
+            assertFalse(LicenseChecker.canEditPremiumSettings())
+        }
+        assertContentEquals(before, StudioStateCodec.encode(document))
     }
 
     @AfterTest
@@ -129,162 +181,5 @@ class LicenseCheckerTest {
         val result = LicenseChecker.isLicensed()
 
         assertEquals(false, result)
-    }
-
-    @Test
-    fun `isLicensedOrGrace returns true when facade null`() {
-        every { PathManager.getConfigPath() } returns "/home/user/.config/JetBrains/IntelliJIdea2025.1"
-        every { LicensingFacade.getInstance() } returns null
-
-        val result = LicenseChecker.isLicensedOrGrace()
-
-        // null (facade not initialized) is treated as grace period -> true
-        assertTrue(result)
-    }
-
-    @Test
-    fun `unknown facade state preserves a confirmed unlicensed decision`() {
-        every { PathManager.getConfigPath() } returns "/home/user/.config/JetBrains/IntelliJIdea2025.1"
-        val facade = mockk<LicensingFacade>()
-        every { LicensingFacade.getInstance() } returnsMany listOf(facade, null)
-        every { facade.getConfirmationStamp(LicenseChecker.PRODUCT_CODE) } returns null
-
-        assertFalse(LicenseChecker.isLicensedOrGrace())
-        assertFalse(LicenseChecker.isLicensedOrGrace())
-    }
-
-    @Test
-    fun `isLicensedOrGrace returns false when explicitly not licensed`() {
-        every { PathManager.getConfigPath() } returns "/home/user/.config/JetBrains/IntelliJIdea2025.1"
-        val facade = mockk<LicensingFacade>()
-        every { LicensingFacade.getInstance() } returns facade
-        every { facade.getConfirmationStamp(LicenseChecker.PRODUCT_CODE) } returns null
-
-        val result = LicenseChecker.isLicensedOrGrace()
-
-        // No stamp -> isLicensed() returns false -> isLicensedOrGrace() returns false
-        assertFalse(result)
-    }
-
-    // ---------- Grace-window boundary tests ----------
-    //
-    // Each case uses LicenseCheckerClockSeam so the pin/restore pair is uniform and the
-    // production defaults come back from one place. Restore runs in `finally` via
-    // withFixedNow / explicit `restore()`, so a failing assertion can never leak the
-    // fake clock to a sibling test.
-
-    @Test
-    fun `isLicensedOrGrace returns true within 47h 59m of last licensed check`() {
-        val realState = AyuIslandsState()
-        val settingsMock = mockk<AyuIslandsSettings>()
-        every { AyuIslandsSettings.getInstance() } returns settingsMock
-        every { settingsMock.state } returns realState
-        every { PathManager.getConfigPath() } returns "/home/user/.config/JetBrains/IntelliJIdea2025.1"
-        val facade = mockk<LicensingFacade>()
-        every { LicensingFacade.getInstance() } returns facade
-        every { facade.getConfirmationStamp(LicenseChecker.PRODUCT_CODE) } returns null
-
-        val msPerHour = 3_600_000L
-        val fixedNow = 1_700_000_000_000L
-        LicenseCheckerClockSeam.withFixedNow(fixedNow) {
-            realState.lastKnownLicensedMs = fixedNow - (47L * msPerHour) - (59L * 60_000L)
-            assertTrue(LicenseChecker.isLicensedOrGrace(), "47h 59m must still be inside grace window")
-        }
-    }
-
-    @Test
-    fun `isLicensedOrGrace returns false at exact 48h boundary`() {
-        val realState = AyuIslandsState()
-        val settingsMock = mockk<AyuIslandsSettings>()
-        every { AyuIslandsSettings.getInstance() } returns settingsMock
-        every { settingsMock.state } returns realState
-        every { PathManager.getConfigPath() } returns "/home/user/.config/JetBrains/IntelliJIdea2025.1"
-        val facade = mockk<LicensingFacade>()
-        every { LicensingFacade.getInstance() } returns facade
-        every { facade.getConfirmationStamp(LicenseChecker.PRODUCT_CODE) } returns null
-
-        val msPerHour = 3_600_000L
-        val fixedNow = 1_700_000_000_000L
-        LicenseCheckerClockSeam.withFixedNow(fixedNow) {
-            realState.lastKnownLicensedMs = fixedNow - (48L * msPerHour)
-            assertFalse(LicenseChecker.isLicensedOrGrace(), "Exactly 48h must be outside grace window (strict <)")
-        }
-    }
-
-    @Test
-    fun `licensed grace schedules a recheck at the exact expiry boundary`() {
-        val realState = AyuIslandsState()
-        val settingsMock = mockk<AyuIslandsSettings>()
-        every { AyuIslandsSettings.getInstance() } returns settingsMock
-        every { settingsMock.state } returns realState
-        val fixedNow = 1_700_000_000_000L
-        val elapsedMs = 47L * 3_600_000L
-        realState.lastConfirmedEntitlement = LicenseEntitlement.LICENSED.name
-        realState.lastKnownLicensedMs = fixedNow - elapsedMs
-
-        LicenseCheckerClockSeam.withFixedNow(fixedNow) {
-            assertEquals(3_600_000L, LicenseChecker.nextRecheckDelayMs())
-        }
-    }
-
-    @Test
-    fun `isLicensedOrGrace writes lastKnownLicensedMs monotonically on each licensed call`() {
-        val realState = AyuIslandsState()
-        val settingsMock = mockk<AyuIslandsSettings>()
-        every { AyuIslandsSettings.getInstance() } returns settingsMock
-        every { settingsMock.state } returns realState
-        every { PathManager.getConfigPath() } returns "/home/user/.config/JetBrains/IntelliJIdea2025.1"
-        val facade = mockk<LicensingFacade>()
-        every { LicensingFacade.getInstance() } returns facade
-        every { facade.getConfirmationStamp(LicenseChecker.PRODUCT_CODE) } returns "eval:1"
-
-        var nowTick = 1_700_000_000_000L
-        LicenseCheckerClockSeam.pinNow { nowTick }
-        try {
-            realState.lastKnownLicensedMs = 0L
-            LicenseChecker.isLicensedOrGrace()
-            val firstStamp = realState.lastKnownLicensedMs
-            assertEquals(nowTick, firstStamp, "First licensed call must write the clock value")
-
-            // Advance the fake clock; stamp must track the forward movement.
-            nowTick += 1_000L
-            LicenseChecker.isLicensedOrGrace()
-            assertEquals(nowTick, realState.lastKnownLicensedMs, "Stamp must move forward with the clock")
-        } finally {
-            LicenseCheckerClockSeam.restore()
-        }
-    }
-
-    @Test
-    fun `enableProDefaults sets all glow flags to true`() {
-        val realState = AyuIslandsState()
-        val settingsMock = mockk<AyuIslandsSettings>()
-        every { AyuIslandsSettings.getInstance() } returns settingsMock
-        every { settingsMock.state } returns realState
-
-        // Verify defaults before — glowEnabled and proDefaultsApplied start false,
-        // but all island toggles default to true (visibility controlled by glowEnabled)
-        assertFalse(realState.glowEnabled)
-        assertTrue(realState.glowEditor)
-        assertTrue(realState.glowProject)
-        assertTrue(realState.glowTerminal)
-        assertTrue(realState.glowRun)
-        assertTrue(realState.glowDebug)
-        assertTrue(realState.glowGit)
-        assertTrue(realState.glowServices)
-        assertFalse(realState.proDefaultsApplied)
-
-        LicenseChecker.enableProDefaults()
-
-        assertTrue(realState.glowEnabled)
-        assertTrue(realState.glowEditor)
-        assertTrue(realState.glowProject)
-        assertTrue(realState.glowTerminal)
-        assertTrue(realState.glowRun)
-        assertTrue(realState.glowDebug)
-        assertTrue(realState.glowGit)
-        assertTrue(realState.glowServices)
-        assertTrue(realState.glowFocusRing)
-        assertTrue(realState.proDefaultsApplied)
     }
 }

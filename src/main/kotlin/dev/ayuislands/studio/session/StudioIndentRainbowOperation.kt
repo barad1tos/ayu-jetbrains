@@ -4,8 +4,8 @@ import dev.ayuislands.indent.CurrentIrPalette
 import dev.ayuislands.indent.IrPalette
 import dev.ayuislands.indent.IrPaletteAccess
 import dev.ayuislands.indent.IrPart
-import dev.ayuislands.indent.ResolvedIrState
 import dev.ayuislands.indent.currentIndentRainbowPaletteAccess
+import dev.ayuislands.indent.refreshPalette
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.persistence.NativeValue
@@ -25,10 +25,10 @@ internal object StudioIndentRainbowOperation {
         dispatcher: CoroutineContext,
         desired: IrPalette,
     ): StudioOwnerOperation {
-        val (access, before) = snapshot
+        val access = snapshot.access
         requireNotNull(desired.palette) { "Indent Rainbow cannot write an absent palette through its public API" }
         val target = access.resolve(desired)
-        return journal.capture(nativeTarget(access, dispatcher), before, target, origin, transaction)
+        return journal.capture(nativeTarget(access, dispatcher), snapshot.current, target, origin, transaction)
     }
 
     fun reattach(
@@ -55,7 +55,7 @@ internal object StudioIndentRainbowOperation {
             read = access::readPalette,
             write = access::writePart,
             value = { snapshot, part -> value(snapshot.palette, part) },
-            refresh = { ResolvedIrState(access).refresh() },
+            refresh = access::refreshPalette,
         )
 
     private fun reconstruct(

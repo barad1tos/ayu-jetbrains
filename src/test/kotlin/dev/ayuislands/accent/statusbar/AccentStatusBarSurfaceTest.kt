@@ -1,6 +1,8 @@
 package dev.ayuislands.accent.statusbar
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.Application
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.popup.ComponentPopupBuilder
 import com.intellij.openapi.ui.popup.JBPopup
@@ -17,6 +19,9 @@ import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ProjectLanguageDetectionListener
 import dev.ayuislands.accent.StepOutcome
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.studio.StudioApplicationLifetime
+import dev.ayuislands.studio.StudioPlatformApplication
+import dev.ayuislands.studio.StudioService
 import io.mockk.CapturingSlot
 import io.mockk.every
 import io.mockk.mockk
@@ -128,10 +133,16 @@ class AccentStatusBarSurfaceTest {
         val chain = projectOverrideChain()
         mockkObject(AccentContext.Companion)
         every { AccentContext.detect() } returns AccentContext.Ayu(AyuVariant.MIRAGE)
-        mockkObject(AccentResolver)
-        every {
-            AccentResolver.resolveChain(project, AccentContext.Ayu(AyuVariant.MIRAGE))
-        } returns chain
+        mockkStatic(ApplicationManager::class)
+        val application = mockk<Application>()
+        val service = mockk<StudioService>()
+        val lifetime = mockk<StudioApplicationLifetime>()
+        val platform = mockk<StudioPlatformApplication>()
+        every { ApplicationManager.getApplication() } returns application
+        every { application.getService(StudioService::class.java) } returns service
+        every { service.application } returns lifetime
+        every { lifetime.platform } returns platform
+        every { platform.acceptedAccentChain(project, AccentContext.Ayu(AyuVariant.MIRAGE)) } returns chain
         val widget = AccentStatusBarWidget(project)
 
         widget.refreshFromProject()

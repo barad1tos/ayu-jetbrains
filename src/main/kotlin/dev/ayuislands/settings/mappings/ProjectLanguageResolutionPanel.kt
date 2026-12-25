@@ -20,7 +20,7 @@ import javax.swing.SwingConstants
 /**
  * Focused diagnostics strip for project-language accent resolution.
  *
- * The panel is deliberately state-only: [OverridesGroupBuilder] owns project
+ * The panel is deliberately state-only: the caller owns project
  * lookup, pending override maps, license gates, and detector reads. This class
  * formats that snapshot into compact source, scan, and action rows.
  */

@@ -1,8 +1,17 @@
 package dev.ayuislands.rotation
 
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
+import dev.ayuislands.accent.AccentColor
 import dev.ayuislands.accent.AccentHex
 import java.util.UUID
+
+internal fun nextPresetHex(
+    currentIndex: Int,
+    presets: List<AccentColor> = AYU_ACCENT_PRESETS,
+): Pair<Int, String> {
+    val nextIndex = (currentIndex + 1) % presets.size
+    return nextIndex to presets[nextIndex].hex
+}
 
 internal object RotationStepPlanner {
     fun planStep(
@@ -22,7 +31,7 @@ internal object RotationStepPlanner {
             return RotationStepPlan.Ready(retry, interval)
         }
 
-        val (cursor, color) =
+        val next =
             when (mode) {
                 AccentRotationMode.PRESET -> {
                     val current = Math.floorMod(checkpoint.sequenceCursorRaw, AYU_ACCENT_PRESETS.size)
@@ -33,11 +42,13 @@ internal object RotationStepPlanner {
                     checkpoint.sequenceCursorRaw to randomHex
                 }
             }
-        val hex = AccentHex.of(color) ?: return RotationStepPlan.Blocked(RotationStepBlock.INVALID_COLOR)
-        return RotationStepPlan.Ready(
-            RotationCandidate(operationId, inputs.owner, intent, mode, variant, hex.value, cursor),
-            interval,
-        )
+        return with(next) {
+            val hex = AccentHex.of(second) ?: return RotationStepPlan.Blocked(RotationStepBlock.INVALID_COLOR)
+            RotationStepPlan.Ready(
+                RotationCandidate(operationId, inputs.owner, intent, mode, variant, hex.value, first),
+                interval,
+            )
+        }
     }
 
     /** Propose history for the applied candidate. The caller commits it with the effect transaction. */

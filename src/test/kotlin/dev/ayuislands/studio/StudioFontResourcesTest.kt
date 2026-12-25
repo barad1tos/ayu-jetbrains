@@ -13,7 +13,9 @@ import dev.ayuislands.font.FontUninstaller
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.studio.session.StudioFontTerminal
 import dev.ayuislands.studio.ui.StudioFontAction
+import dev.ayuislands.studio.ui.StudioFontInstall
 import dev.ayuislands.studio.ui.StudioFontOperation
+import dev.ayuislands.studio.ui.StudioFontRemove
 import dev.ayuislands.studio.ui.StudioFontResources
 import io.mockk.every
 import io.mockk.mockk
@@ -33,32 +35,41 @@ class StudioFontResourcesTest {
     private val entry = FontCatalog.requirePreset(FontPreset.AMBIENT)
     private val consent = mockk<FontInstallConsent.InstallConsent>()
     private var refreshed = 0
-    private val resources = StudioFontResources { refreshed++ }
+    private val installs = mutableListOf<(FontInstaller.InstallResult) -> Unit>()
+    private val removals = mutableListOf<(FontUninstaller.UninstallResult) -> Unit>()
+    private val install: StudioFontInstall = { candidate, approval, project, complete ->
+        assertEquals(entry, candidate)
+        assertEquals(consent, approval)
+        assertEquals(null, project)
+        installs.add(complete)
+    }
+    private val remove: StudioFontRemove = { preset, project, complete ->
+        assertEquals(FontPreset.AMBIENT, preset)
+        assertEquals(null, project)
+        removals.add(complete)
+    }
+    private val resources = StudioFontResources(install, remove) { refreshed++ }
 
     @BeforeTest
     fun setUp() {
-        mockkObject(FontInstaller, FontInstallConsent, FontUninstaller, LicenseChecker)
+        mockkObject(FontInstallConsent, LicenseChecker)
         every { LicenseChecker.isLicensedOrGrace() } returns true
         every { LicenseChecker.requestLicense(any()) } answers { }
         every { FontInstallConsent.confirmInstall(entry, null, compact = true) } returns consent
     }
 
     @AfterTest
-    fun cleanup() = unmockkObject(FontInstaller, FontInstallConsent, FontUninstaller, LicenseChecker)
+    fun cleanup() = unmockkObject(FontInstallConsent, LicenseChecker)
 
     @Test
     fun `install and reinstall ask for consent and refresh inventory after the resource completes`() {
-        val completions = mutableListOf<(FontInstaller.InstallResult) -> Unit>()
-        every { FontInstaller.install(entry, consent, null, applyPreset = false, capture(completions)) } answers { }
-
         manage(StudioFontOperation.INSTALL)
         manage(StudioFontOperation.REINSTALL)
         assertEquals(0, refreshed)
-        completions.forEach { it(FontInstaller.InstallResult.Success(entry.familyName)) }
+        installs.forEach { it(FontInstaller.InstallResult.Success(entry.familyName)) }
 
         verify(exactly = 2) { FontInstallConsent.confirmInstall(entry, null, compact = true) }
-        verify(exactly = 2) { FontInstaller.install(entry, consent, null, applyPreset = false, any()) }
-        verify(exactly = 0) { FontInstaller.install(any(), any(), any(), any()) }
+        assertEquals(2, installs.size)
         assertEquals(2, refreshed)
     }
 
@@ -72,26 +83,22 @@ class StudioFontResourcesTest {
         every { LicenseChecker.isLicensedOrGrace() } returns true
         every { FontInstallConsent.confirmInstall(entry, null, compact = true) } returns null
         manage(StudioFontOperation.REINSTALL)
-        verify(exactly = 0) { FontInstaller.install(any(), any(), any(), any(), any()) }
+        assertEquals(0, installs.size)
         assertEquals(0, refreshed)
     }
 
     @Test
-    fun `deleting a font requires consent for the actual directory and preserves the v2 entitlement`() {
+    fun `deleting a font requires consent for the actual directory and works without a Pro license`() {
         val directory = FontInstaller.platformFontDir().absolutePath
         every { LicenseChecker.isLicensedOrGrace() } returns false
         every { FontInstallConsent.confirmUninstall(entry, null, directory) } returns false
         manage(StudioFontOperation.DELETE)
-        verify(exactly = 0) { FontUninstaller.uninstall(any(), any(), any()) }
+        assertEquals(0, removals.size)
 
         every { FontInstallConsent.confirmUninstall(entry, null, directory) } returns true
-        every { FontUninstaller.uninstall(FontPreset.AMBIENT, null, any()) } answers {
-            lastArg<(FontUninstaller.UninstallResult) -> Unit>()(
-                FontUninstaller.UninstallResult.Success(entry.familyName, filesRemoved = 1),
-            )
-        }
         manage(StudioFontOperation.DELETE)
-        verify(exactly = 1) { FontUninstaller.uninstall(FontPreset.AMBIENT, null, any()) }
+        assertEquals(1, removals.size)
+        removals.single()(FontUninstaller.UninstallResult.Success(entry.familyName, filesRemoved = 1))
         assertEquals(1, refreshed)
     }
 

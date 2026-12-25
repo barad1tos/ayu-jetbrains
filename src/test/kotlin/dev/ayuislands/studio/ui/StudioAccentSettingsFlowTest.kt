@@ -4574,7 +4574,7 @@ internal object StudioAccentSettingsScenarios {
             systemAppearanceAvailable: Boolean = false,
             observeRotation: Boolean = false,
             overrideContext: StudioOverrideContext? = null,
-            fontContext: StudioFontContext = StudioFontContext.platform(),
+            fontContext: StudioFontContext = StudioFontContext.availabilityOnly(),
         ): StudioSettingsHost =
             StudioSettingsHost(
                 document,

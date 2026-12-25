@@ -34,9 +34,12 @@ internal object StudioLegacyProjection {
                 document.shared.systemAccentPolicy,
             ),
             SyntaxStateView(LegacyValues(LegacyStore.SYNTAX, records), appearance),
-            AccentMappingsView(LegacyValues(LegacyStore.MAPPINGS, records)),
+            mappings(document),
         )
     }
+
+    fun mappings(document: StudioDocument): AccentMappingsView =
+        AccentMappingsView(LegacyValues(LegacyStore.MAPPINGS, document.shared.mappings.records))
 }
 
 internal fun StudioDocument.legacyFields(appearance: AppearanceSnapshot): List<StudioField> =

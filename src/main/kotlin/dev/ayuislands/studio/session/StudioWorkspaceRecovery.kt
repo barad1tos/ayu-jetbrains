@@ -113,10 +113,11 @@ internal class StudioWorkspaceRecovery private constructor(
             nativeContext: CoroutineContext,
             restoreRootPath: (RootPathRecoveryPlan) -> Boolean,
         ): StudioOwnerOperation? {
-            val (roots, others) = receipts.partition { it.identity.field == WorkspaceNativeField.ROOT_PATH.name }
-            val (properties, local) = others.partition { it.identity.field == WorkspaceNativeField.GIT_PROPERTY.name }
-            val unsupported = local.any { it.identity.field !in processLocalFields }
-            if (receipts.isEmpty() || roots.size > 1 || unsupported) return null
+            val byField = receipts.groupByTo(mutableMapOf()) { it.identity.field }
+            val roots = byField.remove(WorkspaceNativeField.ROOT_PATH.name).orEmpty()
+            val properties = byField.remove(WorkspaceNativeField.GIT_PROPERTY.name).orEmpty()
+            if (receipts.isEmpty() || roots.size > 1 || !processLocalFields.containsAll(byField.keys)) return null
+            val local = byField.values.flatten()
 
             val owner = StudioWorkspaceReceipts.ownerToken(token.transactionId)
             require(local.all { StudioWorkspaceReceipts.matchesIndexedIdentity(it, owner) }) {
@@ -168,6 +169,7 @@ internal class StudioWorkspaceRecovery private constructor(
                     evidence.beforeMetadata,
                     evidence.plannedWrite,
                     evidence.plannedMetadata,
+                    writeWasObserved = receipt.status == RestoreStatus.OWNED,
                 )
             return RootRestore(receipt, plan)
         }

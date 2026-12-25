@@ -67,7 +67,7 @@ class KeystrokeHub internal constructor(
         if (!licenseAllowsInput()) return
         val manager =
             project.getServiceIfCreated(GlowOverlayManager::class.java) ?: run {
-                if (!AyuIslandsSettings.getInstance().state.glowEnabled) return
+                if (AyuIslandsSettings.getInstance().state?.glowEnabled != true) return
                 GlowOverlayManager.getInstance(project)
             }
         manager.input.onKeystroke()

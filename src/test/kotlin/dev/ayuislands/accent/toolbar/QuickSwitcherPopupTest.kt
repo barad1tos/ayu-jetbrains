@@ -13,8 +13,6 @@ import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.openapi.ui.popup.JBPopupListener
 import com.intellij.ui.SimpleColoredComponent
 import dev.ayuislands.AyuLaf
-import dev.ayuislands.accent.AccentApplicator
-import dev.ayuislands.accent.AccentApplyOutcome
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentResolutionChain
 import dev.ayuislands.accent.AccentResolutionStep
@@ -33,9 +31,8 @@ import dev.ayuislands.accent.toolbar.popup.PopupSwatch
 import dev.ayuislands.accent.toolbar.popup.SegmentedControl
 import dev.ayuislands.accent.toolbar.popup.ToggleTile
 import dev.ayuislands.licensing.LicenseChecker
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.ContrastAwareColorGenerator
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ApplyOrigin
@@ -51,6 +48,7 @@ import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.StudioThemeChoice
 import dev.ayuislands.studio.model.TargetObservation
 import dev.ayuislands.studio.model.TargetPresence
+import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.SettlementProblem
@@ -98,14 +96,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/**
- * Locks the popup smoke contract:
- *   - early-return when `AyuVariant.detect() == null` (non-Ayu belt-and-braces),
- *   - the exact six-flag builder combination required by the JBPopup contract.
- *
- * Does NOT exercise variant/accent grid wiring — those have their own tests; this
- * file only verifies the popup envelope.
- */
+/** Exercises the native popup against a captured Studio session. */
 class QuickSwitcherPopupTest {
     private val edt =
         object : CoroutineDispatcher() {
@@ -154,68 +145,48 @@ class QuickSwitcherPopupTest {
         }
 
     @Test
-    fun `show is a no-op when AyuVariant detect returns null`() {
-        mockkObject(AyuVariant.Companion)
-        every { AyuVariant.detect() } returns null
-        mockkObject(AccentContext.Companion)
-        every { AccentContext.detectQuickSwitcher() } returns null
-        mockkStatic(JBPopupFactory::class)
-        val factory = mockk<JBPopupFactory>(relaxed = true)
-        every { JBPopupFactory.getInstance() } returns factory
-        mockkStatic(ApplicationManager::class)
-        every { ApplicationManager.getApplication() } returns mockk(relaxed = true)
-
-        QuickSwitcherPopup.show(JLabel())
-
-        verify(exactly = 0) { factory.createComponentPopupBuilder(any(), any()) }
-    }
-
-    @Test
-    fun `show builds the popup with the exact six-flag JBPopup builder combo`() {
+    fun `quick switcher distinguishes storage failures review recovery and declined edits`() {
         stubPopupBodyDependencies()
-        val (builder, popup) = stubPopupBuilder()
-
-        QuickSwitcherPopup.show(JLabel())
-
-        verify(exactly = 1) { builder.setRequestFocus(true) }
-        verify(exactly = 1) { builder.setCancelOnClickOutside(true) }
-        verify(exactly = 1) { builder.setCancelOnWindowDeactivation(false) }
-        verify(exactly = 1) { builder.setMovable(false) }
-        verify(exactly = 1) { builder.setResizable(false) }
-        verify(exactly = 1) { builder.setCancelKeyEnabled(true) }
-        verify(exactly = 1) { popup.showUnderneathOf(any()) }
-    }
-
-    @Test
-    fun `show builds popup in external quick-switcher context`() {
-        stubPopupBodyDependencies(
-            context = AccentContext.External,
-            detectedVariant = null,
-        )
-        val (_, popup) = stubPopupBuilder()
-
-        QuickSwitcherPopup.show(JLabel())
-
-        verify(exactly = 1) { popup.showUnderneathOf(any()) }
-    }
-
-    @Test
-    fun `show renders accent diagnostics inline in popup content`() {
-        val chain = polyglotFallbackChain()
-        stubPopupBodyDependencies(chain = chain)
-        val contentSlot = slot<JComponent>()
-        stubPopupBuilder(contentSlot)
-
-        QuickSwitcherPopup.show(JLabel())
-
-        verify(exactly = 1) {
-            AccentResolver.resolveChain(
-                null,
-                any<AccentContext>(),
-            )
+        val document = catalogTestDocument()
+        val saved = Submission.Admitted(ApplyExecution(ApplySettlement.Accepted(document), null))
+        val pending = ApplySettlement.AcceptedCleanupPending(document, SettlementProblem.TimedOut)
+        val cleanup = Submission.Admitted(ApplyExecution(pending, null))
+        val unavailable = Submission.StoreUnavailable(StoreIssue.LOCKED)
+        val review = Submission.Review(StudioList(emptyList()))
+        val rejected = Submission.Admitted(ApplyExecution(ApplySettlement.NotAccepted, null))
+        for (command in listOf(PopupCommand.COLOR, PopupCommand.PIN)) {
+            assertNull(toolbarWarning(command, saved))
+            assertNull(toolbarWarning(command, Submission.NoChanges))
+            assertEquals("Appearance settings unavailable", toolbarWarning(command, unavailable))
+            assertEquals("Review required", toolbarWarning(command, review))
+            assertEquals("Recovery required", toolbarWarning(command, Submission.Recovery("interrupted")))
         }
-        val texts = contentSlot.captured.visibleTexts()
-        assertTrue(texts.contains("Show resolution chain..."))
+        assertEquals("Accent saved · cleanup needs attention", toolbarWarning(PopupCommand.COLOR, cleanup))
+        assertEquals("Accent could not be applied", toolbarWarning(PopupCommand.COLOR, rejected))
+        assertEquals("Project accent could not be updated", toolbarWarning(PopupCommand.PIN, rejected))
+    }
+
+    @Test
+    fun `an unavailable license check keeps free controls without offering a purchase`() {
+        val context = AccentContext.Ayu(AyuVariant.MIRAGE)
+        stubPopupBodyDependencies()
+        val content = slot<JComponent>()
+        stubPopupBuilder(content)
+        val session =
+            StudioQuickSwitcherSession(
+                catalogTestDocument(),
+                TargetObservation(StudioTarget.Global, 1, TargetPresence.ACTIVE),
+                mockk(),
+            ) { _, _, _ -> polyglotFallbackChain() }
+        SwingUtilities.invokeAndWait {
+            val section = QuickSwitcherProfilesSection(session, CoroutineScope(edt), currentContext = { context }) {}
+            QuickSwitcherPopup.showStudio(JLabel(), context, section, LicenseEntitlement.UNKNOWN)
+            val texts = content.captured.visibleTexts()
+            assertTrue("Access check unavailable. Reopen to retry." in texts)
+            assertFalse(texts.any { "available with Premium" in it })
+            assertTrue("Follow system accent" in texts)
+            assertEquals(listOf("CopyHexAction"), content.captured.actionTypes())
+        }
     }
 
     @Test
@@ -227,7 +198,7 @@ class QuickSwitcherPopupTest {
         val clipboard = mockk<CopyPasteManager>(relaxed = true)
         every { CopyPasteManager.getInstance() } returns clipboard
         val contentSlot = slot<JComponent>()
-        val (_, popup) = stubPopupBuilder(contentSlot)
+        val popup = stubPopupBuilder(contentSlot).second
         val listener = slot<JBPopupListener>()
         every { popup.addListener(capture(listener)) } just Runs
         val initial = catalogTestDocument()
@@ -255,7 +226,7 @@ class QuickSwitcherPopupTest {
                 QuickSwitcherProfilesSection(profiles, scope, currentContext = { context }) {
                     error("Nothing selected for review")
                 }
-            QuickSwitcherPopup.showStudio(JLabel(), context, section, licensed = false)
+            QuickSwitcherPopup.showStudio(JLabel(), context, section, LicenseEntitlement.UNLICENSED)
             val content = contentSlot.captured
             val picker = assertIs<JComboBox<ProfileDefinition>>(content.descendants().single { it is JComboBox<*> })
             assertEquals(document.catalog.toList(), List(picker.itemCount, picker::getItemAt))
@@ -281,7 +252,6 @@ class QuickSwitcherPopupTest {
                 (clipboard::setContents)(match { it.getTransferData(DataFlavor.stringFlavor) == accent.winner.hex })
             }
             verify(exactly = 1) { (clipboard::setContents)(any()) }
-            verify(exactly = 0) { AccentResolver.resolve(any(), any<AccentContext>()) }
             listener.captured.onClosed(mockk(relaxed = true))
             val activate = content.descendants().filterIsInstance<AbstractButton>().single { it.text == "Activate" }
             assertFalse(activate.isEnabled)
@@ -310,7 +280,6 @@ class QuickSwitcherPopupTest {
         stubPopupBodyDependencies(licensed = true)
         every { AccentContext.detectQuickSwitcher() } returns null
         every { AccentContext.isQuickSwitcherActive() } returns false
-        every { AccentApplicator.applyFromHexString(any()) } answers { AccentApplyOutcome.Rejected(firstArg()) }
         val generatedAccent = "#5CCFE6"
         mockkObject(ContrastAwareColorGenerator)
         every { ContrastAwareColorGenerator.generate(AyuVariant.MIRAGE) } returns generatedAccent
@@ -351,7 +320,7 @@ class QuickSwitcherPopupTest {
         try {
             SwingUtilities.invokeAndWait {
                 val profiles = QuickSwitcherProfilesSection(popup, scope, currentContext = { currentContext }) {}
-                QuickSwitcherPopup.showStudio(JLabel(), context, profiles, licensed = true)
+                QuickSwitcherPopup.showStudio(JLabel(), context, profiles, LicenseEntitlement.LICENSED)
                 val current = StudioAccentEditing.sample(document.currents.global.appearance, AyuVariant.MIRAGE)
                 swatch =
                     content.captured
@@ -370,7 +339,6 @@ class QuickSwitcherPopupTest {
                     submitted.session.work.drafts
                         .single()
                 assertEquals(swatch.hex, StudioAccentEditing.sample(draft.appearance, AyuVariant.MIRAGE))
-                verify(exactly = 0) { AccentApplicator.applyFromHexString(any()) }
             }
             SwingUtilities.invokeAndWait {
                 assertTrue(swatch.selected, "The confirmed accent must replace the legacy swatch selection")
@@ -432,8 +400,6 @@ class QuickSwitcherPopupTest {
                 verify(exactly = 1) { ContrastAwareColorGenerator.generate(AyuVariant.MIRAGE) }
                 verify(exactly = 0) { AccentContext.detectQuickSwitcher() }
                 verify(exactly = 0) { AccentContext.isQuickSwitcherActive() }
-                verify(exactly = 0) { AccentApplicator.resolveFocusedProject() }
-                verify(exactly = 0) { AccentApplicator.applyFromHexString(any()) }
             }
         } finally {
             scope.cancel()
@@ -444,7 +410,7 @@ class QuickSwitcherPopupTest {
     fun `the Studio popup pins the displayed accent only while licensed`() {
         val context = AccentContext.Ayu(AyuVariant.MIRAGE)
         val chain = polyglotFallbackChain()
-        stubPopupBodyDependencies(context = context, chain = chain, licensed = true)
+        stubPopupBodyDependencies(context = context, licensed = true)
         every { AccentContext.detect() } returns null
         val content = slot<JComponent>()
         stubPopupBuilder(content)
@@ -455,21 +421,22 @@ class QuickSwitcherPopupTest {
         val target = StudioTarget.Project(key)
         val request = slot<ApplyRequest>()
         val coordinator = mockk<StudioApplyCoordinator>()
-        coEvery { coordinator.submit(capture(request), any()) } returns Submission.NoChanges
+        coEvery { coordinator.submit(capture(request), any()) } returns
+            Submission.Admitted(ApplyExecution(ApplySettlement.Accepted(document), failure = null))
         coEvery { coordinator.acknowledge(any()) } returns true
         val observation = TargetObservation(target, 7, TargetPresence.ACTIVE)
         var readbackAvailable = false
         val popup =
             StudioQuickSwitcherSession(document, observation, coordinator) { _, _, _ ->
                 check(readbackAvailable) { "Accent could not be observed" }
-                chain
+                chain.takeUnless { request.isCaptured }
             }
         val scope = CoroutineScope(edt)
         try {
             SwingUtilities.invokeAndWait {
                 fun showPin(): IconPillButton {
                     val profiles = QuickSwitcherProfilesSection(popup, scope, currentContext = { context }) {}
-                    QuickSwitcherPopup.showStudio(JLabel(), context, profiles, licensed = true)
+                    QuickSwitcherPopup.showStudio(JLabel(), context, profiles, LicenseEntitlement.LICENSED)
                     assertEquals(
                         listOf(
                             "PinAccentAction",
@@ -488,6 +455,7 @@ class QuickSwitcherPopupTest {
                         .single { it.action is PinAccentAction }
                 }
                 val unavailable = showPin()
+                assertTrue("Accent source unavailable" in content.captured.visibleTexts())
                 assertFalse(unavailable.isEnabled)
                 assertIs<PinAccentAction>(unavailable.action).actionPerformed(mockk(relaxed = true))
                 assertFalse(request.isCaptured)
@@ -500,10 +468,10 @@ class QuickSwitcherPopupTest {
                 every { event.presentation } returns Presentation()
                 action.update(event)
                 assertTrue(event.presentation.isEnabledAndVisible)
-                every { LicenseChecker.isLicensedOrGrace() } returns false
+                every { LicenseChecker.canEditPremiumSettings() } returns false
                 action.actionPerformed(mockk(relaxed = true))
                 assertFalse(request.isCaptured)
-                every { LicenseChecker.isLicensedOrGrace() } returns true
+                every { LicenseChecker.canEditPremiumSettings() } returns true
                 action.actionPerformed(mockk(relaxed = true))
 
                 val submitted = request.captured
@@ -520,108 +488,14 @@ class QuickSwitcherPopupTest {
                 val projectNames = assertIs<RawValue.OrderedMap>(names.after.value).entries
                 assertEquals(RawValue.Text(project.displayName), projectNames.single { it.key == key.value }.value)
             }
+            SwingUtilities.invokeAndWait {
+                val texts = content.captured.visibleTexts()
+                assertTrue("Accent source unavailable" in texts)
+                assertFalse(texts.any { it.startsWith("Global ·") })
+            }
         } finally {
             scope.cancel()
         }
-    }
-
-    @Test
-    fun `show preserves free controls and replaces premium controls with one locked block`() {
-        stubPopupBodyDependencies(licensed = true)
-        val licensedContent = slot<JComponent>()
-        stubPopupBuilder(licensedContent)
-
-        QuickSwitcherPopup.show(JLabel())
-
-        val licensedTexts = licensedContent.captured.visibleTexts()
-        assertTrue(licensedTexts.containsAll(listOf("TOGGLES", "ACTIONS", "Follow system accent")))
-        assertFalse(licensedTexts.contains("PREMIUM"))
-        assertTrue(
-            licensedContent.captured.actionTypes().containsAll(
-                listOf(
-                    PinAccentAction::class.java.simpleName,
-                    RandomAccentAction::class.java.simpleName,
-                    LighterAccentAction::class.java.simpleName,
-                    DarkerAccentAction::class.java.simpleName,
-                    CopyHexAction::class.java.simpleName,
-                ),
-            ),
-        )
-        SwingUtilities.invokeAndWait { QuickSwitcherPopup.closeOpenPopups() }
-        every { LicenseChecker.isLicensedOrGrace() } returns false
-        val unlicensedContent = slot<JComponent>()
-        stubPopupBuilder(unlicensedContent)
-
-        QuickSwitcherPopup.show(JLabel())
-
-        val unlicensedTexts = unlicensedContent.captured.visibleTexts()
-        assertTrue(unlicensedTexts.containsAll(listOf("TOGGLES", "ACTIONS", "Follow system accent")))
-        assertFalse(unlicensedTexts.contains("Chrome tinting"))
-        assertFalse(unlicensedTexts.contains("Glow"))
-        assertFalse(unlicensedTexts.contains("Accent rotation"))
-        assertFalse(unlicensedTexts.contains("Pin Accent"))
-        assertFalse(unlicensedTexts.contains("Random Accent"))
-        assertFalse(unlicensedTexts.contains("Lighter"))
-        assertFalse(unlicensedTexts.contains("Darker"))
-        assertTrue(unlicensedTexts.contains("PREMIUM"))
-        assertTrue(unlicensedTexts.contains("Learn about Premium"))
-        assertEquals(listOf(CopyHexAction::class.java.simpleName), unlicensedContent.captured.actionTypes())
-        assertTrue(
-            unlicensedTexts.any {
-                it.contains("Chrome tinting") &&
-                    it.contains("Glow") &&
-                    it.contains("Accent rotation") &&
-                    it.contains("Pin")
-            },
-        )
-    }
-
-    @Test
-    fun `closeOpenPopups cancels tracked popups and closed popups are removed`() {
-        stubPopupBodyDependencies()
-        val (_, popup) = stubPopupBuilder()
-        val listenerSlot = slot<JBPopupListener>()
-        every { popup.addListener(capture(listenerSlot)) } just Runs
-        QuickSwitcherPopup.show(JLabel())
-
-        SwingUtilities.invokeAndWait { QuickSwitcherPopup.closeOpenPopups() }
-
-        verify(exactly = 1) { popup.cancel() }
-        QuickSwitcherPopup.show(JLabel())
-        listenerSlot.captured.onClosed(mockk(relaxed = true))
-        SwingUtilities.invokeAndWait { QuickSwitcherPopup.closeOpenPopups() }
-        verify(exactly = 1) { popup.cancel() }
-    }
-
-    @Test
-    fun `show toggles chip popup-attached ring while popup is open`() {
-        stubPopupBodyDependencies()
-        val (_, popup) = stubPopupBuilder()
-        val listenerSlot = slot<JBPopupListener>()
-        every { popup.addListener(capture(listenerSlot)) } just Runs
-
-        val chip = QuickSwitcherChipComponent()
-        QuickSwitcherPopup.show(JLabel(), chip)
-
-        verify(exactly = 1) { popup.addListener(any()) }
-        assertFalse(
-            chip.isPopupAttached,
-            "Chip must stay detached until popup listener fires",
-        )
-
-        listenerSlot.captured.beforeShown(mockk(relaxed = true))
-        SwingUtilities.invokeAndWait { }
-        assertTrue(
-            chip.isPopupAttached,
-            "Chip must render attached ring while popup is open",
-        )
-
-        listenerSlot.captured.onClosed(mockk(relaxed = true))
-        SwingUtilities.invokeAndWait { }
-        assertFalse(
-            chip.isPopupAttached,
-            "Chip must clear attached ring after popup closes",
-        )
     }
 
     @Test
@@ -652,7 +526,12 @@ class QuickSwitcherPopupTest {
         lateinit var variant: SegmentedControl
         try {
             SwingUtilities.invokeAndWait {
-                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
+                QuickSwitcherPopup.showStudio(
+                    JLabel(),
+                    AccentContext.Ayu(AyuVariant.MIRAGE),
+                    QuickSwitcherProfilesSection(session, scope, edt = edt) {},
+                    entitlement = LicenseEntitlement.UNLICENSED,
+                )
                 pill =
                     content.captured
                         .descendants()
@@ -703,7 +582,12 @@ class QuickSwitcherPopupTest {
                 assertFalse(pill.isEnabled)
                 verify(exactly = 0) { AyuLaf.switchToThemeByName(any(), any(), any()) }
                 activeTheme = "Ayu Mirage"
-                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
+                QuickSwitcherPopup.showStudio(
+                    JLabel(),
+                    AccentContext.Ayu(AyuVariant.MIRAGE),
+                    QuickSwitcherProfilesSection(session, scope, edt = edt) {},
+                    entitlement = LicenseEntitlement.UNLICENSED,
+                )
                 pill =
                     content.captured
                         .descendants()
@@ -722,7 +606,12 @@ class QuickSwitcherPopupTest {
                 assertTrue(content.captured.visibleTexts().any { it.startsWith("Theme active.") })
                 verify(exactly = 0) { AyuLaf.switchToThemeByName(any(), any(), any()) }
 
-                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
+                QuickSwitcherPopup.showStudio(
+                    JLabel(),
+                    AccentContext.Ayu(AyuVariant.MIRAGE),
+                    QuickSwitcherProfilesSection(session, scope, edt = edt) {},
+                    entitlement = LicenseEntitlement.UNLICENSED,
+                )
                 val opened =
                     content.captured
                         .descendants()
@@ -739,7 +628,12 @@ class QuickSwitcherPopupTest {
             }
             SwingUtilities.invokeAndWait {
                 activeTheme = "Ayu Mirage"
-                QuickSwitcherPopup.show(JLabel(), profiles = QuickSwitcherProfilesSection(session, scope, edt = edt) {})
+                QuickSwitcherPopup.showStudio(
+                    JLabel(),
+                    AccentContext.Ayu(AyuVariant.MIRAGE),
+                    QuickSwitcherProfilesSection(session, scope, edt = edt) {},
+                    entitlement = LicenseEntitlement.UNLICENSED,
+                )
                 pill =
                     content.captured
                         .descendants()
@@ -825,20 +719,12 @@ class QuickSwitcherPopupTest {
     private fun stubPopupBodyDependencies(
         context: AccentContext = AccentContext.Ayu(AyuVariant.MIRAGE),
         detectedVariant: AyuVariant? = AyuVariant.MIRAGE,
-        chain: AccentResolutionChain = polyglotFallbackChain(),
         licensed: Boolean = false,
     ) {
         mockkObject(AyuVariant.Companion)
         every { AyuVariant.detect() } returns detectedVariant
         mockkObject(AccentContext.Companion)
         every { AccentContext.detectQuickSwitcher() } returns context
-        // The grid resolves the current accent at construction — stub the chain.
-        mockkObject(AccentApplicator)
-        every { AccentApplicator.resolveFocusedProject() } returns null
-        mockkObject(AccentResolver)
-        every { AccentResolver.resolve(any(), any<AccentContext>()) } returns "#FFB454"
-        every { AccentResolver.resolve(any(), any<AyuVariant>()) } returns "#FFB454"
-        every { AccentResolver.resolveChain(any(), any<AccentContext>()) } returns chain
         // VariantSwitcherRow reads the active theme name during construction.
         mockkStatic(LafManager::class)
         val lafManager = mockk<LafManager>(relaxed = true)
@@ -846,12 +732,8 @@ class QuickSwitcherPopupTest {
         mockkObject(AyuLaf)
         every { AyuLaf.currentThemeName(lafManager) } returns ""
         // The premium block reads settings and license state while binding rows.
-        val settings = mockk<AyuIslandsSettings>(relaxed = true)
-        every { settings.state } returns AyuIslandsState()
-        mockkObject(AyuIslandsSettings.Companion)
-        every { AyuIslandsSettings.getInstance() } returns settings
         mockkObject(LicenseChecker)
-        every { LicenseChecker.isLicensedOrGrace() } returns licensed
+        every { LicenseChecker.canEditPremiumSettings() } returns licensed
         // The quick-actions row instantiates actions that query ApplicationManager.
         mockkStatic(ApplicationManager::class)
         val mockApp = mockk<Application>(relaxed = true)

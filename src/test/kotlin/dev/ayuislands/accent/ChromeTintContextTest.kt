@@ -28,7 +28,7 @@ class ChromeTintContextTest {
 
         assertEquals(
             state.effectiveChromeTintIntensity(),
-            ChromeTintContext.currentIntensity(state),
+            ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()),
             "Without an active snapshot currentIntensity must mirror state's effective intensity",
         )
     }
@@ -41,7 +41,7 @@ class ChromeTintContextTest {
         ChromeTintContext.withSnapshot(snapshot) {
             assertEquals(
                 47,
-                ChromeTintContext.currentIntensity(state).percent,
+                ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent,
                 "Inside withSnapshot the snapshot intensity must override state",
             )
         }
@@ -60,14 +60,14 @@ class ChromeTintContextTest {
             ChromeTintContext.withSnapshot(null) {
                 assertEquals(
                     42,
-                    ChromeTintContext.currentIntensity(state).percent,
+                    ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent,
                     "withSnapshot(null) must not clear an outer snapshot",
                 )
             }
             // After the null pass-through frame returns, the outer snapshot
             // must still be visible — proves null pass-through never touched
             // the ThreadLocal slot.
-            assertEquals(42, ChromeTintContext.currentIntensity(state).percent)
+            assertEquals(42, ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent)
         }
     }
 
@@ -78,13 +78,13 @@ class ChromeTintContextTest {
         val inner = chromeSnapshot(intensityPercent = 35)
 
         ChromeTintContext.withSnapshot(outer) {
-            assertEquals(18, ChromeTintContext.currentIntensity(state).percent)
+            assertEquals(18, ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent)
             ChromeTintContext.withSnapshot(inner) {
-                assertEquals(35, ChromeTintContext.currentIntensity(state).percent)
+                assertEquals(35, ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent)
             }
             assertEquals(
                 18,
-                ChromeTintContext.currentIntensity(state).percent,
+                ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent,
                 "After nested withSnapshot exit, the outer snapshot must be restored — not null",
             )
         }
@@ -109,7 +109,7 @@ class ChromeTintContextTest {
         // the finally block popped the snapshot even though block() threw.
         assertEquals(
             state.effectiveChromeTintIntensity().percent,
-            ChromeTintContext.currentIntensity(state).percent,
+            ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent,
             "ThreadLocal slot must be cleared after withSnapshot throws",
         )
     }
@@ -121,7 +121,7 @@ class ChromeTintContextTest {
 
         val result =
             ChromeTintContext.withSnapshot(snapshot) {
-                "ok-${ChromeTintContext.currentIntensity(state).percent}"
+                "ok-${ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent}"
             }
         assertEquals("ok-9", result, "withSnapshot must thread the block's return value back to the caller")
     }
@@ -210,19 +210,19 @@ class ChromeTintContextTest {
         val snapshot = chromeSnapshot(intensityPercent = 47)
 
         ChromeTintContext.withSnapshot(snapshot) {
-            assertEquals(47, ChromeTintContext.currentIntensity(state).percent)
+            assertEquals(47, ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent)
             // Simulate an unrelated subsystem committing a different intensity
             // mid-flight. The snapshot must keep returning its captured value.
             state.chromeTintIntensity = 35
             assertEquals(
                 47,
-                ChromeTintContext.currentIntensity(state).percent,
+                ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent,
                 "Snapshot must remain pinned even when fallback state mutates underneath",
             )
         }
         // Once the snapshot frame exits, fallback state is the only source.
         // (35 is within the user-visible cap; effectiveChromeTintIntensity returns it as-is.)
-        assertEquals(35, ChromeTintContext.currentIntensity(state).percent)
+        assertEquals(35, ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent)
     }
 
     @Test
@@ -234,7 +234,7 @@ class ChromeTintContextTest {
         val snapshot = chromeSnapshot(intensityPercent = 45)
 
         ChromeTintContext.withSnapshot(snapshot) {
-            assertEquals(45, ChromeTintContext.currentIntensity(state).percent)
+            assertEquals(45, ChromeTintContext.currentIntensity(state.effectiveChromeTintIntensity()).percent)
             assertEquals(12, state.chromeTintIntensity, "Snapshot read must NEVER mutate state")
         }
         assertEquals(

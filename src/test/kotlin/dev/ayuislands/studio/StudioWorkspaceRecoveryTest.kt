@@ -8,8 +8,6 @@ import dev.ayuislands.projectview.RootPathLease
 import dev.ayuislands.projectview.RootPathMetadata
 import dev.ayuislands.projectview.RootPathReading
 import dev.ayuislands.projectview.RootPathWrite
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.studio.model.EffectOwner
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioList
@@ -34,12 +32,12 @@ import dev.ayuislands.studio.session.StudioRootPathReceipt
 import dev.ayuislands.studio.session.StudioRootPathState
 import dev.ayuislands.studio.session.StudioWorkspaceReceipts
 import dev.ayuislands.studio.session.WorkspaceNativeField
+import dev.ayuislands.studio.session.rootPathMetadata
+import dev.ayuislands.studio.session.withRootPathMetadata
 import dev.ayuislands.studio.session.withWorkspaceEffects
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkObject
 import io.mockk.mockkStatic
-import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
@@ -60,7 +58,6 @@ class StudioWorkspaceRecoveryTest {
     @TempDir
     lateinit var directory: Path
 
-    private val state = AyuIslandsState()
     private val lease = RootPathLease()
     private val oldProcess = StudioProcess(21, Instant.ofEpochSecond(100))
     private val restarted = StudioProcess(21, Instant.ofEpochSecond(200))
@@ -69,20 +66,10 @@ class StudioWorkspaceRecoveryTest {
     private val ownerToken = "workspace/$TRANSACTION_ID/scrollbars"
 
     @BeforeTest
-    fun setUp() {
-        val settings = mockk<AyuIslandsSettings>()
-        every { settings.state } returns state
-        mockkObject(AyuIslandsSettings.Companion)
-        mockkStatic(PropertiesComponent::class)
-        every { AyuIslandsSettings.getInstance() } returns settings
-        setMetadata(active)
-    }
+    fun setUp() = mockkStatic(PropertiesComponent::class)
 
     @AfterTest
-    fun tearDown() {
-        unmockkObject(AyuIslandsSettings.Companion)
-        unmockkStatic(PropertiesComponent::class)
-    }
+    fun tearDown() = unmockkStatic(PropertiesComponent::class)
 
     @Test
     fun `restart restores exact Registry override and retires lost native handles`() {
@@ -110,11 +97,38 @@ class StudioWorkspaceRecoveryTest {
                 settled,
             )
             assertEquals("TRUE", native.raw)
-            assertEquals(dormant, metadata())
             assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
-            assertIs<StoreLoad.Ready>(store.load())
+            assertEquals(dormant, assertIs<StoreLoad.Ready>(store.load()).document.runtime.rootPathMetadata())
         }
         assertEquals(listOf("TRUE"), native.writes)
+    }
+
+    @Test
+    fun `restart rolls back a settled root journal when the state was never published`() {
+        val native = RegistryFixture()
+        prepare(listOf(rootReceipt()), publication = Publication.INTERRUPTED)
+
+        recover(native) { journal, work, store ->
+            val candidate = work.journal.candidate
+            assertEquals(active, candidate.runtime.rootPathMetadata())
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            assertEquals("TRUE", native.raw)
+            assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            assertEquals(dormant, assertIs<StoreLoad.Ready>(store.load()).document.runtime.rootPathMetadata())
+        }
+        assertEquals(listOf("TRUE"), native.writes)
+    }
+
+    @Test
+    fun `a settled journal cannot restore a receipt from a different baseline`() {
+        val native = RegistryFixture()
+        prepare(listOf(rootReceipt()), publication = Publication.INTERRUPTED, baseline = dormant.copy(changed = false))
+
+        recover(native) { journal, work, _ ->
+            assertEquals(OwnerRollback.Pending, journal.rollback(work))
+        }
+        assertEquals(0, native.lookups)
+        assertEquals(emptyList(), native.writes)
     }
 
     @Test
@@ -126,11 +140,10 @@ class StudioWorkspaceRecoveryTest {
         recover(native) { journal, work, store ->
             assertEquals(OwnerRollback.Pending, journal.rollback(work))
             assertEquals(
-                listOf(root.copy(status = RestoreStatus.UNAVAILABLE)),
+                listOf(root.copy(status = RestoreStatus.OWNED)),
                 assertIs<StoreLoad.Recovering>(store.load()).journal.receipts,
             )
             assertEquals("FALSE", native.raw)
-            assertEquals(active, metadata())
         }
         assertEquals(emptyList(), native.writes)
     }
@@ -144,11 +157,10 @@ class StudioWorkspaceRecoveryTest {
         recover(native) { journal, work, store ->
             assertEquals(OwnerRollback.Pending, journal.rollback(work))
             assertEquals(
-                root.copy(status = RestoreStatus.UNAVAILABLE),
+                root.copy(status = RestoreStatus.OWNED),
                 assertIs<StoreLoad.Recovering>(store.load()).journal.receipts.single(),
             )
             assertEquals("false", native.raw)
-            assertEquals(active, metadata())
         }
         assertEquals(emptyList(), native.writes)
     }
@@ -167,15 +179,13 @@ class StudioWorkspaceRecoveryTest {
     }
 
     @Test
-    fun `a matching Registry value without the written lease marker does not authorize rollback`() {
-        setMetadata(dormant)
+    fun `a matching Registry value without an observed write does not authorize rollback`() {
         val native = RegistryFixture()
-        prepare(listOf(rootReceipt()))
+        prepare(listOf(rootReceipt().copy(status = RestoreStatus.PENDING)))
 
         recover(native) { journal, work, _ ->
             assertEquals(OwnerRollback.Pending, journal.rollback(work))
             assertEquals("false", native.raw)
-            assertEquals(dormant, metadata())
         }
         assertEquals(emptyList(), native.writes)
     }
@@ -187,7 +197,6 @@ class StudioWorkspaceRecoveryTest {
 
         recover(native) { journal, work, _ ->
             assertEquals(OwnerRollback.Settled, journal.rollback(work))
-            assertEquals(dormant, metadata())
         }
         assertEquals(emptyList(), native.writes)
     }
@@ -196,7 +205,6 @@ class StudioWorkspaceRecoveryTest {
     fun `restart restores a hidden path after an interrupted release reset the Registry`() {
         val priorMetadata = active.copy(changed = false)
         val released = RootPathMetadata(active = false, shown = false, changed = false)
-        setMetadata(released)
         val native = RegistryFixture("true")
         val before = RootPathReading("false", RootPathBaseline(shown = false, changed = true))
         val root =
@@ -204,12 +212,11 @@ class StudioWorkspaceRecoveryTest {
                 ownerToken,
                 StudioRootPathState(oldProcess, before, priorMetadata, RootPathWrite.Reset, released),
             )
-        prepare(listOf(root))
+        prepare(listOf(root.copy(status = RestoreStatus.OWNED)), baseline = priorMetadata)
 
         recover(native) { journal, work, _ ->
             assertEquals(OwnerRollback.Settled, journal.rollback(work))
             assertEquals("false", native.raw)
-            assertEquals(priorMetadata, metadata())
         }
         assertEquals(listOf("false"), native.writes)
     }
@@ -217,7 +224,6 @@ class StudioWorkspaceRecoveryTest {
     @Test
     fun `a changed platform default cannot be reported as the restored baseline`() {
         val planned = active.copy(changed = false)
-        setMetadata(planned)
         val native = RegistryFixture(defaultRaw = "TRUE")
         val root =
             rootReceipt(
@@ -229,9 +235,8 @@ class StudioWorkspaceRecoveryTest {
         recover(native) { journal, work, store ->
             assertEquals(OwnerRollback.Pending, journal.rollback(work))
             assertEquals("TRUE", native.raw)
-            assertEquals(planned, metadata())
             assertEquals(
-                root.copy(status = RestoreStatus.UNAVAILABLE),
+                root.copy(status = RestoreStatus.OWNED),
                 assertIs<StoreLoad.Recovering>(store.load()).journal.receipts.single(),
             )
         }
@@ -241,7 +246,6 @@ class StudioWorkspaceRecoveryTest {
     @Test
     fun `restart restores the platform default without creating an override`() {
         val planned = active.copy(changed = false)
-        setMetadata(planned)
         val native = RegistryFixture()
         prepare(
             listOf(
@@ -255,7 +259,6 @@ class StudioWorkspaceRecoveryTest {
         recover(native) { journal, work, _ ->
             assertEquals(OwnerRollback.Settled, journal.rollback(work))
             assertEquals("true", native.raw)
-            assertEquals(dormant, metadata())
         }
         assertEquals(listOf("reset"), native.writes)
     }
@@ -269,15 +272,13 @@ class StudioWorkspaceRecoveryTest {
         recover(native) { journal, work, store ->
             assertEquals(EffectOwner.WORKSPACE, assertIs<OwnerRollback.OwnerFailed>(journal.rollback(work)).owner)
             assertEquals(
-                root.copy(status = RestoreStatus.UNAVAILABLE),
+                root.copy(status = RestoreStatus.OWNED),
                 assertIs<StoreLoad.Recovering>(store.load()).journal.receipts.single(),
             )
-            assertEquals(active, metadata())
             assertEquals("false", native.raw)
         }
         recover(native) { journal, work, _ ->
             assertEquals(OwnerRollback.Settled, journal.rollback(work))
-            assertEquals(dormant, metadata())
         }
         assertEquals(listOf("TRUE"), native.writes)
     }
@@ -395,12 +396,12 @@ class StudioWorkspaceRecoveryTest {
     fun `an accepted Apply has no Registry or Git write during restart cleanup`() {
         val native = RegistryFixture()
         val property = GitPropertyFixture("0.78")
-        prepare(listOf(rootReceipt(), gitReceipt(RawValue.Null)), committed = true)
+        prepare(listOf(rootReceipt(), gitReceipt(RawValue.Null)), publication = Publication.COMMITTED)
 
         recover(native, gitProperties = property::lookup) { journal, work, store ->
             assertEquals(OwnerAcceptance.Completed, journal.accept(work))
             assertEquals(JournalResult.Acknowledged, store.finishAccepted(work.journal.token))
-            assertEquals(active, metadata())
+            assertEquals(active, assertIs<StoreLoad.Ready>(store.load()).document.runtime.rootPathMetadata())
         }
         assertEquals(0, native.lookups)
         assertEquals(0, property.lookups)
@@ -429,10 +430,11 @@ class StudioWorkspaceRecoveryTest {
         before: RootPathReading = RootPathReading("TRUE", RootPathBaseline(shown = true, changed = true)),
         plannedMetadata: RootPathMetadata = active,
     ): PortableReceipt =
-        StudioRootPathReceipt.encode(
-            ownerToken,
-            StudioRootPathState(oldProcess, before, dormant, RootPathWrite.SetVisibility(false), plannedMetadata),
-        )
+        StudioRootPathReceipt
+            .encode(
+                ownerToken,
+                StudioRootPathState(oldProcess, before, dormant, RootPathWrite.SetVisibility(false), plannedMetadata),
+            ).copy(status = RestoreStatus.OWNED)
 
     private fun receipt(
         field: WorkspaceNativeField,
@@ -456,11 +458,15 @@ class StudioWorkspaceRecoveryTest {
             RawValue.Text(planned),
         )
 
+    private enum class Publication { PREPARED, INTERRUPTED, COMMITTED }
+
     private fun prepare(
         receipts: List<PortableReceipt>,
-        committed: Boolean = false,
+        publication: Publication = Publication.PREPARED,
+        baseline: RootPathMetadata = dormant,
     ) {
-        val initial = catalogTestDocument()
+        val document = catalogTestDocument()
+        val initial = document.copy(runtime = document.runtime.withRootPathMetadata(baseline))
         val candidate = initial.copy(header = initial.header.copy(revision = 1, transactionId = TRANSACTION_ID))
         StudioAppearanceStore(openStudioFiles(directory)).use { store ->
             assertEquals(StoreLoad.Empty, store.load())
@@ -472,7 +478,12 @@ class StudioWorkspaceRecoveryTest {
             val plan = bootstrap.copy(owners = StudioList(listOf(EffectOwner.WORKSPACE)))
             val pending = assertIs<PrepareResult.Prepared>(store.prepare(0, candidate, plan)).token
             assertEquals(JournalResult.Acknowledged, store.recordRecovery(pending, receipts))
-            if (committed) assertIs<CommitResult.Committed>(store.commit(pending, candidate.runtime))
+            val settled = candidate.runtime.withRootPathMetadata(active)
+            when (publication) {
+                Publication.PREPARED -> Unit
+                Publication.INTERRUPTED -> assertIs<CommitResult.NotCommitted>(store.commit(pending, settled) { false })
+                Publication.COMMITTED -> assertIs<CommitResult.Committed>(store.commit(pending, settled))
+            }
         }
     }
 
@@ -507,15 +518,6 @@ class StudioWorkspaceRecoveryTest {
                 }
             }
         }
-    }
-
-    private fun metadata(): RootPathMetadata =
-        RootPathMetadata(state.hasRootPathLease, state.wasRootPathShown, state.wasRootPathChanged)
-
-    private fun setMetadata(metadata: RootPathMetadata) {
-        state.hasRootPathLease = metadata.active
-        state.wasRootPathShown = metadata.shown
-        state.wasRootPathChanged = metadata.changed
     }
 
     private class GitPropertyFixture(

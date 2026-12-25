@@ -11,6 +11,7 @@ import dev.ayuislands.accent.LiveChromeRefresher
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -64,7 +65,7 @@ class ChromeLiveRefreshMultiSurfaceTest {
 
         mockState = AyuIslandsState().apply { chromeTintIntensity = 40 }
         mockSettings = mockk(relaxed = true)
-        every { mockSettings.state } returns mockState
+        every { mockSettings.state } answers { (mockState).acceptedTestView() }
 
         mockApplication = mockk(relaxed = true)
         every { mockApplication.getService(AyuIslandsSettings::class.java) } returns mockSettings

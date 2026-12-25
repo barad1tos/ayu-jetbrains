@@ -54,8 +54,7 @@ internal class ChromeTintColors(
  * the logged fields (keysSeen / keysMissed / walk target class) differ per
  * element.
  *
- * EDT: callers are already on EDT (AccentApplicator dispatches its step plan
- * through `AccentApplyPlanRunner`), so [putAccentUiDefault] + peer mutation are safe.
+ * EDT: palette and peer writes are applied on the event dispatch thread.
  */
 abstract class AbstractChromeElement : AccentElement {
     /** UIManager keys that receive a tinted color on apply, nulled on revert. */
@@ -129,7 +128,10 @@ abstract class AbstractChromeElement : AccentElement {
     ) {
         if (!isEnabled) return
         val state = AyuIslandsSettings.getInstance().state
-        val intensity = ChromeTintContext.currentIntensity(state)
+        val intensity =
+            ChromeTintContext.currentIntensity(
+                state?.chromeTintIntensity?.let(TintIntensity::of) ?: TintIntensity.DEFAULT,
+            )
         val tintedBackgrounds = LinkedHashMap<String, Color>()
         var hasClaimedOwnership = false
         for (background in tintBackgrounds(color, intensity)) {

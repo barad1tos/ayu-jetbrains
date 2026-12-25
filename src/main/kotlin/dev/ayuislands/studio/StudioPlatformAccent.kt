@@ -1,9 +1,12 @@
 package dev.ayuislands.studio
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
 import com.intellij.util.concurrency.annotations.RequiresEdt
+import dev.ayuislands.accent.AccentChangedTopic
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentDetectorLookup
 import dev.ayuislands.accent.AccentHex
@@ -27,6 +30,7 @@ import dev.ayuislands.accent.SystemAccentProvider
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.color.ProjectIconAccentExtractor
 import dev.ayuislands.accent.conflict.ConflictRegistry
+import dev.ayuislands.accent.runCatchingPreservingCancellation
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RuntimeOwner
@@ -80,10 +84,10 @@ internal class StudioPlatformAccent(
 
     fun closingAccent(project: Project): StudioAccentContinuation? = publishedFor(project)?.continuation
 
-    fun toolbarAccent(
+    fun acceptedAccentChain(
         project: Project?,
         context: AccentContext,
-    ): ResolvedAccent? = publishedFor(project)?.takeIf { it.context == context }?.accent
+    ): AccentResolutionChain? = publishedFor(project)?.takeIf { it.context == context }?.chain
 
     fun continuePublishedAccent(project: Project) {
         publishedAccent.updateAndGet { published ->
@@ -200,20 +204,30 @@ internal class StudioPlatformAccent(
         bracketScopeEnabled: Boolean,
     ) {
         val color = selected?.hex
-        publishedAccent.set(
-            if (color == null || context == null) {
+        val chain = selected?.chain()
+        val published =
+            if (chain == null || context == null) {
                 null
             } else {
                 PublishedAccent(
                     project?.project?.let(::WeakReference),
                     context,
-                    ResolvedAccent(selected.winner.source, color.value),
+                    chain,
                     selected.continuation(context),
                 )
-            },
-        )
+            }
+        publishedAccent.set(published)
         val scopeColor = color?.takeIf { bracketScopeEnabled }
         publishBracketScope(scopeColor?.toColor())
+        if (published != null && color != null) {
+            runCatchingPreservingCancellation {
+                ApplicationManager
+                    .getApplication()
+                    .messageBus
+                    .syncPublisher(AccentChangedTopic.TOPIC)
+                    .accentChanged(project?.project, color, published.chain.winner.source)
+            }.onFailure { logger<StudioPlatformAccent>().warn("Could not refresh accepted accent subscribers", it) }
+        }
     }
 
     @RequiresEdt
@@ -418,7 +432,7 @@ internal class StudioPlatformAccent(
     private data class PublishedAccent(
         val project: WeakReference<Project>?,
         val context: AccentContext,
-        val accent: ResolvedAccent,
+        val chain: AccentResolutionChain,
         val continuation: StudioAccentContinuation?,
     )
 

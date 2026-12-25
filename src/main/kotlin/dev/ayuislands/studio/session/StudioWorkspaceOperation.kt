@@ -18,6 +18,7 @@ import dev.ayuislands.projectview.ProjectRootRendererOwner
 import dev.ayuislands.projectview.ProjectScrollbarOwner
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootPathLease
+import dev.ayuislands.projectview.RootPathMetadata
 import dev.ayuislands.projectview.RootPathRecoveryPlan
 import dev.ayuislands.settings.WorkspacePathField
 import dev.ayuislands.settings.WorkspaceSettings
@@ -30,6 +31,7 @@ import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
+import dev.ayuislands.studio.model.StudioRuntimeState
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
 import dev.ayuislands.studio.persistence.PortableReceipt
 import dev.ayuislands.studio.persistence.RestoreStatus
@@ -105,13 +107,21 @@ internal class StudioWorkspaceOperation private constructor(
             checkpoints.forEach { it.native.releaseResources() }
         }
 
+    suspend fun settledRuntime(runtime: StudioRuntimeState): StudioRuntimeState =
+        withContext(nativeContext) {
+            val rootPath = checkpoints.filterIsInstance<RootPathCheckpoint>().singleOrNull()
+            rootPath?.native?.confirmedMetadata()?.let(runtime::withRootPathMetadata) ?: runtime
+        }
+
     private fun isBlocked(
         checkpoint: WorkspaceCheckpoint,
         newer: List<PortableReceipt>,
     ): Boolean =
-        checkpoint.statuses(tokens).any { (resource, status) ->
-            status == RestoreStatus.OWNED &&
-                checkpoint.fields.any { StudioWorkspaceReceipts.isBlocked(resource, it.name, newer) }
+        checkpoint.statuses(tokens).any { receipt ->
+            with(receipt) {
+                second == RestoreStatus.OWNED &&
+                    checkpoint.fields.any { StudioWorkspaceReceipts.isBlocked(first, it.name, newer) }
+            }
         }
 
     private fun observeReceipts() {
@@ -384,17 +394,21 @@ internal class StudioWorkspaceOperation private constructor(
             write { check(native.apply()) { "Prepared Git splitter changed before Apply" } }
 
         override fun evidence(context: ReceiptContext): List<PortableReceipt> {
-            val (before, planned) =
+            val resource = resource(context.tokens)
+            val receipt =
                 when (native) {
-                    is GitSplitterWidth.Geometry -> {
-                        RawValue.FloatBits(native.before.toBits()) to RawValue.FloatBits(native.planned.toBits())
-                    }
+                    is GitSplitterWidth.Geometry ->
+                        context.receipt(
+                            resource,
+                            field,
+                            RawValue.FloatBits(native.before.toBits()),
+                            RawValue.FloatBits(native.planned.toBits()),
+                        )
 
-                    is GitSplitterWidth.Property -> {
-                        rawProperty(native.before) to rawProperty(native.planned)
-                    }
+                    is GitSplitterWidth.Property ->
+                        context.receipt(resource, field, rawProperty(native.before), rawProperty(native.planned))
                 }
-            return listOf(context.receipt(resource(context.tokens), field, before, planned))
+            return listOf(receipt)
         }
 
         override fun statuses(tokens: StudioNativeTokens): List<Pair<String, RestoreStatus>> {
@@ -420,6 +434,7 @@ internal class StudioWorkspaceOperation private constructor(
     internal class ReceiptContext(
         transactionId: String,
         private val process: StudioProcess,
+        val rootPathMetadata: RootPathMetadata,
     ) {
         private val owner = StudioWorkspaceReceipts.ownerToken(transactionId)
         val tokens = StudioNativeTokens(owner)
@@ -452,7 +467,7 @@ internal class StudioWorkspaceOperation private constructor(
             context: ReceiptContext,
             nativeContext: CoroutineContext,
             confirmedLicense: Boolean?,
-        ): StudioOwnerOperation? {
+        ): StudioWorkspaceOperation? {
             val vertical = selected(selection, WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR)
             val horizontal = selected(selection, WorkspaceToggle.EDITOR_HORIZONTAL_SCROLLBAR)
             val projectHorizontal = selected(selection, WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR)
@@ -476,7 +491,16 @@ internal class StudioWorkspaceOperation private constructor(
                                 .mapNotNull { it.prepareScrollbar(hide) }
                                 .map(::ProjectCheckpoint)
                         }.orEmpty()
-                val roots = hideRoot?.let { captureRootDisplay(targets.projects, it, confirmedLicense) }.orEmpty()
+                val roots =
+                    hideRoot
+                        ?.let {
+                            captureRootDisplay(
+                                targets.projects,
+                                it,
+                                confirmedLicense,
+                                context.rootPathMetadata,
+                            )
+                        }.orEmpty()
                 val renderers =
                     if (selection.isCommitRendererSelected) captureCommitRenderers(targets, selection) else emptyMap()
                 val checkpoints =
@@ -544,9 +568,12 @@ internal class StudioWorkspaceOperation private constructor(
             managers: List<ProjectViewScrollbarManager>,
             hidePath: Boolean,
             confirmedLicense: Boolean?,
+            acceptedMetadata: RootPathMetadata,
         ): List<WorkspaceCheckpoint> =
             buildList {
-                ProjectViewScrollbarManager.prepareRootPath(managers, hidePath)?.let { add(RootPathCheckpoint(it)) }
+                ProjectViewScrollbarManager.prepareRootPath(managers, hidePath, acceptedMetadata)?.let {
+                    add(RootPathCheckpoint(it))
+                }
                 managers.mapNotNullTo(this) { manager ->
                     manager.prepareRootRenderer(hidePath, confirmedLicense)?.let(::RootRendererCheckpoint)
                 }
@@ -591,6 +618,8 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
             val process = observeProcess().getOrThrow()
             val delegate = acquireDelegate()
             object : StudioApplyLease by delegate {
+                private var captured: StudioWorkspaceOperation? = null
+
                 override suspend fun qualifies(): Boolean =
                     entitlement != LicenseEntitlement.UNKNOWN &&
                         delegate.qualifies() &&
@@ -599,14 +628,25 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
                 override suspend fun capture(owner: EffectOwner): StudioOwnerOperation? {
                     if (owner != EffectOwner.WORKSPACE) return delegate.capture(owner)
                     val targets = withContext(nativeContext) { observeTargets(selection) }
-                    val context = StudioWorkspaceOperation.ReceiptContext(plan.document.header.transactionId, process)
-                    return StudioWorkspaceOperation.capture(
-                        targets,
-                        selection,
-                        context,
-                        nativeContext,
-                        confirmedLicense,
-                    )
+                    val context =
+                        StudioWorkspaceOperation.ReceiptContext(
+                            plan.document.header.transactionId,
+                            process,
+                            plan.document.runtime.rootPathMetadata(),
+                        )
+                    return StudioWorkspaceOperation
+                        .capture(
+                            targets,
+                            selection,
+                            context,
+                            nativeContext,
+                            confirmedLicense,
+                        ).also { captured = it }
+                }
+
+                override suspend fun settledRuntime(candidate: StudioDocument): StudioRuntimeState {
+                    val runtime = delegate.settledRuntime(candidate)
+                    return captured?.settledRuntime(runtime) ?: runtime
                 }
 
                 override suspend fun release(accepted: StudioDocument?) {
@@ -638,13 +678,18 @@ internal fun StudioApplyLeases.withWorkspaceEffects(
             }
         },
         reattach = { journal, receipts ->
+            val baseline = journal.rootPathBaseline(receipts)
             StudioWorkspaceRecovery.reattach(
                 journal.token,
                 receipts,
                 observeProcess().getOrNull(),
                 nativeContext,
-                restoreRootPath,
-            )
+            ) { recovery ->
+                val candidate = journal.candidate.runtime.rootPathMetadata()
+                recovery.beforeMetadata == baseline &&
+                    (candidate == baseline || candidate == recovery.plannedMetadata) &&
+                    restoreRootPath(recovery)
+            }
         },
     )
 

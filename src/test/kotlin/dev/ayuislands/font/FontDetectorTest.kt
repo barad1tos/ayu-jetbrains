@@ -2,6 +2,7 @@ package dev.ayuislands.font
 
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -114,7 +115,7 @@ class FontDetectorTest {
             AyuIslandsState().apply {
                 installedFonts.add(aliasToRecord)
             }
-        val settings = AyuIslandsSettings().apply { loadState(state) }
+        val settings = mockk<AyuIslandsSettings> { every { this@mockk.state } returns state.acceptedTestView() }
         mockkObject(AyuIslandsSettings.Companion)
         every { AyuIslandsSettings.getInstance() } returns settings
 
@@ -223,7 +224,7 @@ class FontDetectorTest {
         availableFonts: Array<String>,
     ) {
         mockkObject(AyuIslandsSettings.Companion)
-        val settings = AyuIslandsSettings().apply { loadState(state) }
+        val settings = mockk<AyuIslandsSettings> { every { this@mockk.state } returns state.acceptedTestView() }
         every { AyuIslandsSettings.getInstance() } returns settings
 
         mockkStatic(GraphicsEnvironment::class)
@@ -269,7 +270,7 @@ class FontDetectorTest {
         // return false so the preview falls back to "Install X to preview"
         // instead of stranding the panel.
         mockkObject(AyuIslandsSettings.Companion)
-        val settings = AyuIslandsSettings().apply { loadState(AyuIslandsState()) }
+        val settings = mockk<AyuIslandsSettings> { every { state } returns AyuIslandsState().acceptedTestView() }
         every { AyuIslandsSettings.getInstance() } returns settings
 
         mockkStatic(GraphicsEnvironment::class)
@@ -284,7 +285,7 @@ class FontDetectorTest {
         // Same defense for a generic AWT/JBR throw (e.g. macOS font cache
         // corruption surfaces as InternalError or RuntimeException).
         mockkObject(AyuIslandsSettings.Companion)
-        val settings = AyuIslandsSettings().apply { loadState(AyuIslandsState()) }
+        val settings = mockk<AyuIslandsSettings> { every { state } returns AyuIslandsState().acceptedTestView() }
         every { AyuIslandsSettings.getInstance() } returns settings
 
         mockkStatic(GraphicsEnvironment::class)

@@ -3,28 +3,17 @@ package dev.ayuislands
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
-import dev.ayuislands.commitpanel.CommitPanelAutoFitManager
-import dev.ayuislands.editor.EditorScrollbarManager
-import dev.ayuislands.gitpanel.GitPanelAutoFitManager
-import dev.ayuislands.licensing.LicenseChecker
-import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
 import dev.ayuislands.onboarding.OnboardingOrchestrator
 import dev.ayuislands.onboarding.OnboardingSchedulerService
 import dev.ayuislands.onboarding.OnboardingVirtualFile
 import dev.ayuislands.onboarding.WizardAction
-import dev.ayuislands.projectview.ProjectViewScrollbarManager
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.PanelWidthMode
 import dev.ayuislands.ui.FocusWinningTabOpener
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
-/**
- * License-state dispatch logic, extracted from
- * [AyuIslandsStartupActivity] for testability.
- */
+/** Schedules native onboarding for the project whose window has focus. */
 internal object StartupLicenseHandler {
     private val LOG = logger<StartupLicenseHandler>()
 
@@ -52,60 +41,6 @@ internal object StartupLicenseHandler {
         }
     }
 
-    fun applyLicensedDefaults(settings: AyuIslandsSettings) {
-        if (settings.state.trialExpiredNotified) {
-            settings.state.trialExpiredNotified = false
-            settings.state.proDefaultsApplied = false
-            // Reset premium onboarding so re-purchase shows premium wizard again
-            settings.state.premiumOnboardingShown = false
-        }
-
-        if (!settings.state.proDefaultsApplied) {
-            LicenseChecker.enableProDefaults()
-            LOG.info(
-                "Ayu Islands Pro defaults enabled " +
-                    "(first-time license activation)",
-            )
-        }
-
-        if (!settings.state.workspaceDefaultsApplied) {
-            LicenseChecker.applyWorkspaceDefaults()
-            LOG.info(
-                "Ayu Islands workspace defaults " +
-                    "migrated for existing user",
-            )
-        }
-    }
-
-    /** Migrate legacy `trialWelcomeShown` flag to the new `premiumOnboardingShown` flag. */
-    fun runOnboardingMigration(settings: AyuIslandsSettings) {
-        val state = settings.state
-        if (state.trialWelcomeShown && !state.premiumOnboardingShown) {
-            state.premiumOnboardingShown = true
-            LOG.info("Ayu onboarding: migrated trialWelcomeShown -> premiumOnboardingShown")
-        }
-    }
-
-    /** Delegate to [OnboardingOrchestrator.resolve], applying returning-user skip logic first. */
-    fun resolveOnboarding(
-        isLicensedOrGrace: Boolean,
-        settings: AyuIslandsSettings,
-        isReturningUser: Boolean,
-    ): WizardAction {
-        val state = settings.state
-        // Returning users auto-skip free wizard (they already know the plugin)
-        if (isReturningUser && !state.freeOnboardingShown) {
-            state.freeOnboardingShown = true
-            LOG.info("Ayu onboarding: returning user — skipping free wizard")
-        }
-        return OnboardingOrchestrator.resolve(
-            isLicensedOrGrace = isLicensedOrGrace,
-            freeOnboardingShown = state.freeOnboardingShown,
-            premiumOnboardingShown = state.premiumOnboardingShown,
-            isReturningUser = isReturningUser,
-        )
-    }
-
     /**
      * Focus-race protocol shared with the What's New launcher: EDT hop,
      * disposed guard, focus check, [OnboardingOrchestrator.gate] claim, and
@@ -130,7 +65,7 @@ internal object StartupLicenseHandler {
         action: WizardAction,
         project: Project,
         delayMs: Int,
-        onOpened: (WizardAction.Open) -> Unit = ::recordLegacyWizardOpened,
+        onOpened: (WizardAction.Open) -> Unit,
     ) {
         val wizard = action as? WizardAction.Open ?: return
         LOG.info("Ayu onboarding: scheduling $wizard (delay: ${delayMs}ms)")
@@ -151,75 +86,6 @@ internal object StartupLicenseHandler {
                     "No editor was opened for $wizard"
                 }
             }
-        }
-    }
-
-    private fun recordLegacyWizardOpened(wizard: WizardAction.Open) {
-        val state = AyuIslandsSettings.getInstance().state
-        when (wizard) {
-            WizardAction.ShowFreeWizard -> state.freeOnboardingShown = true
-            WizardAction.ShowPremiumWizard -> state.premiumOnboardingShown = true
-        }
-    }
-
-    fun applyEntitlement(
-        entitlement: LicenseEntitlement,
-        project: Project,
-        settings: AyuIslandsSettings,
-    ) {
-        when (entitlement) {
-            LicenseEntitlement.LICENSED -> applyLicensedDefaults(settings)
-            LicenseEntitlement.UNLICENSED -> notifyUnlicensed(project, settings)
-            LicenseEntitlement.UNKNOWN -> return
-        }
-    }
-
-    private fun notifyUnlicensed(
-        project: Project,
-        settings: AyuIslandsSettings,
-    ) {
-        if (!settings.state.trialExpiredNotified) {
-            LicenseChecker.notifyTrialExpired(project)
-            settings.state.trialExpiredNotified = true
-        }
-    }
-
-    fun initWorkspaceServices(
-        project: Project,
-        settings: AyuIslandsSettings,
-    ) {
-        if (project.isDisposed) {
-            LOG.info("Skipping workspace services — project disposed")
-            return
-        }
-        val state = settings.state
-        val hasProjectViewCustomizations =
-            state.hideProjectViewHScrollbar ||
-                state.hideProjectRootPath
-        if (hasProjectViewCustomizations ||
-            PanelWidthMode.fromString(
-                state.projectPanelWidthMode,
-            ) != PanelWidthMode.DEFAULT
-        ) {
-            ProjectViewScrollbarManager.getInstance(project)
-        }
-
-        if (state.hideEditorVScrollbar || state.hideEditorHScrollbar) {
-            EditorScrollbarManager.getInstance(project)
-        }
-
-        if (PanelWidthMode.fromString(
-                state.commitPanelWidthMode,
-            ) != PanelWidthMode.DEFAULT
-        ) {
-            CommitPanelAutoFitManager.getInstance(project)
-        }
-
-        if (PanelWidthMode.fromString(
-                state.gitPanelWidthMode,
-            ) != PanelWidthMode.DEFAULT
-        ) {
-            GitPanelAutoFitManager.getInstance(project)
         }
     }
 }

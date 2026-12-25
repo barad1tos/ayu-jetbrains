@@ -2,6 +2,9 @@ package dev.ayuislands.integration
 
 import com.intellij.ide.ui.LafManager
 import com.intellij.ide.ui.LafManagerListener
+import com.intellij.notification.Notification
+import com.intellij.notification.NotificationType
+import com.intellij.notification.Notifications
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
@@ -182,8 +185,6 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             assertSame(service, application.getService(StudioService::class.java))
             val retained = service.application
             assertSame(retained, service.application)
-            assertNull(retained.platform.studio.confirmedDocument())
-            withContext(Dispatchers.EDT) { assertNull(retained.quickSwitcherAccent()) }
             val config = createTempDirectory("ayu-studio-service")
             mockkStatic(::resolveActiveProject)
             try {
@@ -195,6 +196,8 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     try {
                         val scope = CoroutineScope(coroutineContext + lifetime)
                         val studio = StudioApplicationLifetime(scope, storage) { null }
+                        assertNull(studio.platform.studio.confirmedDocument())
+                        withContext(Dispatchers.EDT) { assertNull(studio.quickSwitcherAccent()) }
                         val template = withContext(Dispatchers.EDT) { ProjectManager.getInstance().defaultProject }
                         assertEquals(
                             Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE),
@@ -263,7 +266,11 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             }
         }
 
-    fun testQuickSwitcherUsesMigratedExternalSupport(): Unit =
+    fun testQuickSwitcherUsesMigratedExternalSupport() = verifyExternalQuickSwitcher(enabled = true)
+
+    fun testQuickSwitcherPreservesMigratedExternalOptOut() = verifyExternalQuickSwitcher(enabled = false)
+
+    private fun verifyExternalQuickSwitcher(enabled: Boolean): Unit =
         runBlocking {
             val config = createTempDirectory("ayu-studio-external-switcher")
             val lifetime = Job(coroutineContext[Job])
@@ -281,7 +288,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 )
                 every { resolveActiveProject() } returns null
                 every { AyuLaf.currentThemeName(any()) } returns "External Theme"
-                every { QuickSwitcherPopup.showStudio(anchor, context, any(), licensed = true) } answers {
+                every { QuickSwitcherPopup.showStudio(anchor, context, any(), LicenseEntitlement.LICENSED) } answers {
                     assertTrue(opened.complete(thirdArg()))
                 }
                 Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
@@ -293,7 +300,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                                 """
                                 <application><component name="AyuIslandsSettings">
                                     <option name="externalThemeEnhancementsEnabled" value="true" />
-                                    <option name="externalThemeQuickSwitcherEnabled" value="true" />
+                                    <option name="externalThemeQuickSwitcherEnabled" value="$enabled" />
                                     <option name="externalThemeAccentSource" value="MANUAL" />
                                     <option name="externalThemeAccent" value="$externalColor" />
                                 </component></application>
@@ -303,6 +310,10 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         val scope = CoroutineScope(coroutineContext + lifetime)
                         val studio = StudioApplicationLifetime(scope, StudioPlatformStorage(io, config)) { true }
                         assertIs<StudioApplicationState.Ready>(studio.open())
+                        if (!enabled) {
+                            withContext(Dispatchers.EDT) { assertNull(studio.quickSwitcherContext()) }
+                            return@use
+                        }
                         withContext(Dispatchers.EDT) { studio.showQuickSwitcher(anchor) }
                         val profiles = withTimeout(5.seconds) { opened.await() }
                         withContext(Dispatchers.EDT) {
@@ -328,7 +339,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             }
         }
 
-    fun testToolbarPinCommandsUseTheOpeningProject(): Unit =
+    fun testToolbarAccentAndPinCommandsUseTheOpeningProject(): Unit =
         runBlocking {
             val config = createTempDirectory("ayu-studio-toolbar-pin")
             val lifetime = Job(coroutineContext[Job])
@@ -350,6 +361,9 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     try {
                         val scope = CoroutineScope(coroutineContext + lifetime)
                         val studio = StudioApplicationLifetime(scope, StudioPlatformStorage(io, config), license::get)
+                        withContext(Dispatchers.EDT) {
+                            studio.changeQuickSwitcherAccent { _, _ -> error("Accent changes require loaded settings") }
+                        }
                         val ready = assertIs<StudioApplicationState.Ready>(studio.open())
                         assertIs<Submission.Admitted<StudioDocument>>(studio.startProject(project))
                         withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
@@ -361,7 +375,15 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                             }
                         }
                         val key = withContext(io) { checkNotNull(AccentResolver.projectKey(project)) }
-                        verifyToolbarProjectPins(studio, ready, key, license)
+                        mockkStatic(Notifications.Bus::class)
+                        try {
+                            every { Notifications.Bus.notify(any<Notification>(), isNull<Project>()) } answers { }
+                            verifyToolbarAccentChange(studio)
+                            verifyToolbarProjectPins(studio, ready, key, license)
+                            verifyUnavailableToolbarAccent(studio, ready)
+                        } finally {
+                            unmockkStatic(Notifications.Bus::class)
+                        }
                     } finally {
                         lifetime.cancelAndJoin()
                         withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.managed) }
@@ -371,6 +393,23 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 unmockkObject(AyuLaf)
                 unmockkStatic(::resolveActiveProject)
                 config.toFile().deleteRecursively()
+            }
+        }
+
+    private suspend fun verifyToolbarAccentChange(studio: StudioApplicationLifetime) =
+        withContext(Dispatchers.EDT) {
+            val previous = checkNotNull(studio.quickSwitcherAccent()).hex
+            val selected = AccentHex.unsafeOf(if (previous == "#547EAE") "#6EAA55" else "#547EAE")
+            studio.changeQuickSwitcherAccent { context, accent ->
+                assertEquals(AccentContext.Ayu(AyuVariant.MIRAGE), context)
+                assertEquals(previous, accent?.value)
+                selected
+            }
+
+            withTimeout(10.seconds) {
+                while (studio.quickSwitcherAccent()?.hex != selected.value) {
+                    delay(10.milliseconds)
+                }
             }
         }
 
@@ -394,9 +433,11 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         assertNull(accepted.get())
         assertEquals(pinned, ready.document)
 
+        verify(exactly = 0) { Notifications.Bus.notify(any<Notification>(), isNull<Project>()) }
         val stale = checkNotNull(studio.toggleQuickSwitcherPin(accepted::set))
+        studio.changeQuickSwitcherAccent { _, _ -> error("The opening project is no longer active") }
         every { resolveActiveProject() } returns null
-        stale.await()
+        assertIs<Submission.Blocked>(stale.await())
         assertNull(accepted.get())
         assertEquals(pinned, ready.document)
         assertNull(studio.pinQuickSwitcherAccent())
@@ -415,6 +456,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
 
         val unknownLicense = checkNotNull(studio.toggleQuickSwitcherPin(accepted::set))
         license.set(null)
+        studio.changeQuickSwitcherAccent { _, _ -> error("Accent changes require confirmed entitlement") }
         unknownLicense.await()
         assertNull(accepted.get())
         assertEquals(pinned, ready.document)
@@ -425,6 +467,33 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         val unpinned = StudioMappingsSnapshot(checkNotNull(ready.document).shared.mappings, emptyList())
         assertNull(unpinned.projectAccent(key))
         assertNull(unpinned.projectDisplayName(key))
+        verify(exactly = 4) {
+            Notifications.Bus.notify(
+                match<Notification> { it.type == NotificationType.WARNING && it.content.isNotBlank() },
+                isNull<Project>(),
+            )
+        }
+    }
+
+    private suspend fun verifyUnavailableToolbarAccent(
+        studio: StudioApplicationLifetime,
+        ready: StudioApplicationState.Ready,
+    ) = withContext(Dispatchers.EDT) {
+        val confirmed = checkNotNull(ready.document)
+        val warning = CompletableDeferred<Notification>()
+        every { Notifications.Bus.notify(any<Notification>(), isNull<Project>()) } answers {
+            warning.complete(firstArg())
+        }
+
+        studio.changeQuickSwitcherAccent { _, _ -> null }
+
+        val rejection = withTimeout(5.seconds) { warning.await() }
+        assertEquals(NotificationType.WARNING, rejection.type)
+        assertEquals("Accent could not be applied", rejection.content)
+        assertEquals(confirmed, ready.document)
+        verify(exactly = 1) {
+            Notifications.Bus.notify(match<Notification> { it.content == rejection.content }, isNull<Project>())
+        }
     }
 
     private suspend fun verifyQuickSwitcherHost(
@@ -440,7 +509,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         mockkStatic(ShowSettingsUtil::class)
         try {
             every { ShowSettingsUtil.getInstance() } returns settings
-            every { QuickSwitcherPopup.showStudio(anchor, accentContext, any(), licensed = false) } answers {
+            every { QuickSwitcherPopup.showStudio(anchor, accentContext, any(), LicenseEntitlement.UNKNOWN) } answers {
                 assertTrue(ApplicationManager.getApplication().isDispatchThread)
                 assertTrue(opened.complete(thirdArg()))
             }

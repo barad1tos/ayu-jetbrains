@@ -4,8 +4,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.util.messages.Topic
 
 /**
- * Listener fired after a successful [AccentApplicator.apply] OR a same-hex focus
- * swap routed through [dev.ayuislands.settings.mappings.ProjectAccentSwapService].
+ * Listener fired when Studio publishes the confirmed accent or changes its active project.
  *
  * Subscribers (toolbar stripe / chip today, the planned IDE status-bar widget
  * tomorrow) receive the focused `project`, the post-resolution [AccentHex], and
@@ -24,7 +23,7 @@ import com.intellij.util.messages.Topic
  */
 fun interface AccentChangeListener {
     fun accentChanged(
-        project: Project,
+        project: Project?,
         hex: AccentHex,
         source: AccentResolver.Source,
     )

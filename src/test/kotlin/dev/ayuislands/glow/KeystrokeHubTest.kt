@@ -15,6 +15,7 @@ import com.intellij.util.messages.MessageBusConnection
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import io.mockk.clearAllMocks
 import io.mockk.every
 import io.mockk.mockk
@@ -40,7 +41,7 @@ class KeystrokeHubTest {
     fun setUp() {
         mockkObject(AyuIslandsSettings.Companion)
         every { AyuIslandsSettings.getInstance() } returns settings
-        every { settings.state } returns state
+        every { settings.state } answers { (state).acceptedTestView() }
         state.glowEnabled = true
 
         mockkObject(LicenseChecker)

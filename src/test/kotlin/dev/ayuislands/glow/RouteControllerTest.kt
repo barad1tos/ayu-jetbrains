@@ -22,7 +22,6 @@ import dev.ayuislands.glow.waveform.WaveformConfig
 import dev.ayuislands.glow.waveform.WaveformFrame
 import dev.ayuislands.glow.waveform.WaveformMovement
 import dev.ayuislands.glow.waveform.WaveformSample
-import dev.ayuislands.settings.AyuIslandsState
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -290,7 +289,7 @@ class RouteControllerTest {
     }
 
     private fun controller(): RouteController {
-        val runtime = GlowRuntimeSource(::AyuIslandsState)
+        val runtime = GlowRuntimeSource()
         return RouteController(
             project = mockk<Project>(relaxed = true),
             overlays = { emptyList() },

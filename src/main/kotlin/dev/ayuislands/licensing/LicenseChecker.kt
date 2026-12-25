@@ -9,22 +9,14 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.PathManager
+import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import com.intellij.ui.LicensingFacade
 import dev.ayuislands.AyuPlugin
-import dev.ayuislands.accent.AyuVariant
-import dev.ayuislands.glow.GlowAnimation
-import dev.ayuislands.glow.GlowPreset
-import dev.ayuislands.glow.GlowStyle
-import dev.ayuislands.reapply.ReapplyReason
-import dev.ayuislands.reapply.ReapplyStatus
-import dev.ayuislands.reapply.ReapplyStep
-import dev.ayuislands.reapply.ThemeReapplication
-import dev.ayuislands.rotation.AccentRotationService
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.AyuIslandsState
-import dev.ayuislands.settings.PanelWidthMode
+import dev.ayuislands.studio.StudioService
+import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.fields.resolveEntitlement
 import org.jetbrains.annotations.VisibleForTesting
 import java.time.LocalDate
 import java.time.ZoneId
@@ -111,10 +103,9 @@ object LicenseChecker {
 
     private val LOG = logger<LicenseChecker>()
     private val verifier = LicenseVerifier()
-    private val entitlementOverride = ThreadLocal<LicenseEntitlement?>()
 
     /**
-     * Test seam for the wall-clock reads inside [currentEntitlement].
+     * Test seam for the wall-clock reads inside [isLicensedOrGrace].
      *
      * Production code uses the real system clock; tests can pin it to a deterministic
      * value to exercise the rollback guard and grace-window boundaries without relying
@@ -160,85 +151,28 @@ object LicenseChecker {
         return result
     }
 
-    /**
-     * Returns the effective runtime entitlement while keeping an uninitialized
-     * Marketplace facade distinct from a confirmed licensed state.
-     *
-     * A confirmed license advances the offline-grace timestamp monotonically.
-     * A future timestamp on an unlicensed check revokes grace and resets the stamp.
-     * [LicenseEntitlement.UNKNOWN] never changes the stamp and must not trigger a
-     * lifecycle transition.
-     */
-    internal fun currentEntitlement(): LicenseEntitlement {
+    /** Read the current Marketplace result and the last accepted grace timestamp. */
+    fun isLicensedOrGrace(): Boolean = hasAccess(retainConfirmed = true)
+
+    /** A missing Marketplace response can preserve effects but cannot authorize a new edit. */
+    internal fun canEditPremiumSettings(): Boolean = hasAccess(retainConfirmed = false)
+
+    private fun hasAccess(retainConfirmed: Boolean): Boolean {
+        val runtime =
+            service<StudioService>()
+                .application.platform.studio
+                .confirmedDocument()
+                ?.runtime
         val rawLicense = isLicensed()
-        val state = AyuIslandsSettings.getInstance().state
-        val now = nowMsSupplier()
-        val previousStamp = state.lastKnownLicensedMs
-        val result = resolveEntitlement(rawLicense, previousStamp, now)
-
-        if (result.lastLicensedMs != previousStamp) {
-            state.lastKnownLicensedMs = result.lastLicensedMs
-        }
-        if (result.entitlement != LicenseEntitlement.UNKNOWN) {
-            state.lastConfirmedEntitlement = result.entitlement.name
-        }
-        if (result.isStampReset) {
-            LOG.warn(
-                "Clock rollback or lastKnownLicensedMs tamper detected " +
-                    "(stamp=$previousStamp, now=$now); " +
-                    "revoking grace and resetting stamp",
-            )
-        }
-        if (rawLicense == false && result.entitlement == LicenseEntitlement.LICENSED) {
-            val elapsed = now - result.lastLicensedMs
-            LOG.info(
-                "License check returned false but within ${elapsed / MS_PER_HOUR}h " +
-                    "offline grace (${OFFLINE_GRACE_HOURS}h window) — treating as licensed",
-            )
-        }
-        return result.entitlement
-    }
-
-    /**
-     * Treat an unknown Marketplace startup state as fail-open only until the first
-     * confirmed entitlement. A transient outage cannot undo a confirmed loss.
-     */
-    fun isLicensedOrGrace(): Boolean {
-        entitlementOverride.get()?.let { return it == LicenseEntitlement.LICENSED }
-        return when (currentEntitlement()) {
+        val observedAtMs = nowMsSupplier()
+        val observed =
+            runtime?.resolveEntitlement(rawLicense, observedAtMs) ?: resolveEntitlement(rawLicense, 0, observedAtMs)
+        return when (observed.entitlement) {
             LicenseEntitlement.LICENSED -> true
             LicenseEntitlement.UNLICENSED -> false
             LicenseEntitlement.UNKNOWN ->
-                LicenseEntitlement.fromName(
-                    AyuIslandsSettings.getInstance().state.lastConfirmedEntitlement,
-                ) != LicenseEntitlement.UNLICENSED
+                retainConfirmed && runtime?.confirmedEntitlement() != LicenseEntitlement.UNLICENSED
         }
-    }
-
-    internal fun <T> withConfirmedEntitlement(
-        entitlement: LicenseEntitlement,
-        action: () -> T,
-    ): T {
-        require(entitlement != LicenseEntitlement.UNKNOWN) {
-            "Confirmed entitlement override cannot be UNKNOWN"
-        }
-        val previous = entitlementOverride.get()
-        entitlementOverride.set(entitlement)
-        return try {
-            action()
-        } finally {
-            if (previous == null) {
-                entitlementOverride.remove()
-            } else {
-                entitlementOverride.set(previous)
-            }
-        }
-    }
-
-    internal fun nextRecheckDelayMs(): Long? {
-        val state = AyuIslandsSettings.getInstance().state
-        val entitlement = LicenseEntitlement.fromName(state.lastConfirmedEntitlement)
-        return entitlement.licenseRecheckDelayMs(state.lastKnownLicensedMs, nowMsSupplier())
     }
 
     /** Open the JetBrains registration / purchase dialog. */
@@ -256,9 +190,8 @@ object LicenseChecker {
             .getNotificationGroup(NOTIFICATION_GROUP)
             .createNotification(
                 "Ayu Islands trial ended",
-                "Glow, accent toggles, auto-fit, and plugin sync " +
-                    "reverted to defaults. " +
-                    "A license brings them back \u2014 one-time, forever.",
+                "Your appearance preferences are saved. " +
+                    "A license re-enables glow, accent toggles, auto-fit, and plugin sync.",
                 NotificationType.INFORMATION,
             ).addAction(
                 object : NotificationAction("Get license") {
@@ -271,102 +204,6 @@ object LicenseChecker {
                     }
                 },
             ).notify(project)
-    }
-
-    /**
-     * Enable all Pro features on genuine first-time license activation.
-     *
-     * Guarded by `everBeenPro` which survives trial expiry, so a re-purchase does
-     * NOT overwrite user customizations. `proDefaultsApplied` is still set to
-     * prevent redundant calls within the same license period.
-     */
-    fun enableProDefaults() {
-        val state = AyuIslandsSettings.getInstance().state
-        if (state.everBeenPro) {
-            state.proDefaultsApplied = true
-            return
-        }
-        seedFirstProGlow(state)
-        state.everBeenPro = true
-        state.proDefaultsApplied = true
-    }
-
-    /**
-     * Apply workspace defaults (auto-fit, hide path/VCS).
-     * Callers must guard with the workspaceDefaultsApplied flag.
-     */
-    fun applyWorkspaceDefaults() {
-        val state = AyuIslandsSettings.getInstance().state
-        seedProWorkspace(state)
-        state.workspaceDefaultsApplied = true
-    }
-
-    /** Seeds the legacy first-activation values on the supplied state only. */
-    internal fun seedFirstProGlow(state: AyuIslandsState) {
-        state.glowEnabled = true
-        state.glowStyle = GlowStyle.SHARP_NEON.name
-        state.glowPreset = GlowPreset.CUSTOM.name
-        state.sharpNeonIntensity = PRO_DEFAULT_NEON_INTENSITY
-        state.sharpNeonWidth = PRO_DEFAULT_NEON_WIDTH
-        state.glowAnimation = GlowAnimation.BREATHE.name
-        state.glowEditor = true
-        state.glowProject = true
-        state.glowTerminal = true
-        state.glowRun = true
-        state.glowDebug = true
-        state.glowGit = true
-        state.glowServices = true
-        state.glowFocusRing = true
-    }
-
-    internal fun seedProWorkspace(state: AyuIslandsState) {
-        state.projectPanelWidthMode = PanelWidthMode.AUTO_FIT.name
-        state.commitPanelWidthMode = PanelWidthMode.AUTO_FIT.name
-        state.gitPanelWidthMode = PanelWidthMode.AUTO_FIT.name
-        state.hideProjectRootPath = true
-        state.hideProjectViewHScrollbar = true
-    }
-
-    /** Apply the free runtime presentation without changing saved premium preferences. */
-    fun revertToFreeDefaults(variant: AyuVariant) {
-        ApplicationManager.getApplication().getService(AccentRotationService::class.java)?.stopRotation()
-
-        // Re-apply accent (free-tier feature stays), sync glow, and revert VCS colors
-        // through the shared reapplication seam so this caller matches the LAF-listener
-        // and rotation-tick paths.
-        val freeHex = AyuIslandsSettings.getInstance().getAccentForVariant(variant)
-        ThemeReapplication.reapply(ReapplyReason.LicenseRevert(freeHex)) { result ->
-            if (result.status == ReapplyStatus.SUPERSEDED) return@reapply
-            for ((step, error) in result.failures) {
-                LOG.warn("License revert step=$step failed", error)
-            }
-            if (result.failed(ReapplyStep.ApplyExplicitHex)) {
-                notifyRevertIncomplete(
-                    "Accent revert incomplete",
-                    "Some accent colors could not be reverted. " +
-                        "Restart your IDE to complete the reset.",
-                )
-            }
-            if (result.failed(ReapplyStep.Glow)) {
-                notifyRevertIncomplete(
-                    "Glow sync incomplete",
-                    "Glow overlays could not be updated after license change. " +
-                        "Restart your IDE to complete the reset.",
-                )
-            }
-            // VcsRevert failures stay LOG.warn-only (above), matching pre-migration behavior.
-        }
-    }
-
-    private fun notifyRevertIncomplete(
-        title: String,
-        body: String,
-    ) {
-        NotificationGroupManager
-            .getInstance()
-            .getNotificationGroup(NOTIFICATION_GROUP)
-            .createNotification(title, body, NotificationType.WARNING)
-            .notify(null)
     }
 
     /**
@@ -389,26 +226,9 @@ object LicenseChecker {
         return if (days >= 0) days else null
     }
 
-    /** Show a two-stage trial expiry warning (7-day and 3-day thresholds). */
-    fun checkTrialExpiryWarning(project: Project?) {
-        val daysRemaining = getTrialDaysRemaining() ?: return
-        val state = AyuIslandsSettings.getInstance().state
-        val warnings =
-            dueTrialExpiryWarnings(
-                daysRemaining,
-                sevenDayShown = state.trialExpiryWarningShown,
-                threeDayShown = state.trialExpiry3DayWarningShown,
-            ) ?: return
-        if (warnings.markThreeDay) state.trialExpiry3DayWarningShown = true
-        if (warnings.markSevenDay) state.trialExpiryWarningShown = true
-        notifyTrialExpiryWarning(project, daysRemaining)
-    }
-
     private const val KEY_PREFIX_LENGTH = 4
     private const val STAMP_PREFIX_LENGTH = 6
     private const val STAMP_LOG_PREFIX_LENGTH = 10
-    private const val PRO_DEFAULT_NEON_INTENSITY = 100
-    private const val PRO_DEFAULT_NEON_WIDTH = 2
     private const val MARKETPLACE_URL = "https://plugins.jetbrains.com/plugin/30373-ayu-islands"
 
     /**

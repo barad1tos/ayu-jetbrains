@@ -1,19 +1,15 @@
 package dev.ayuislands.accent.toolbar.actions
 
 import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.components.service
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.studio.StudioService
 
 /**
- * Canonical [DefaultActionGroup] for the quick-actions surface. Both the
- * popup's quick-actions row AND the chip's right-click context menu MUST
- * consume this group so the two surfaces cannot diverge; the parity contract
- * is locked by `QuickSwitcherActionParityTest`.
- *
- * Order is fixed: `Pin -> Random -> Lighter -> Darker -> Copy Hex`. Each
- * [build] call returns a NEW [DefaultActionGroup] instance so two surfaces
- * never share mutable group state (would otherwise cause double-fire when
- * the popup row and context menu both consumed the same group).
+ * Builds a fresh group for the chip's context menu. Pin always pins the current accent.
+ * The popup builds its own actions in the same order and can toggle a pin through
+ * its captured session. `QuickSwitcherActionParityTest` checks the menu order.
  */
 object QuickSwitcherActionGroup {
     fun build(): DefaultActionGroup =
@@ -37,4 +33,4 @@ internal class QuickSwitcherAccentAccess(
 }
 
 internal fun QuickSwitcherAccentAccess?.hasQuickSwitcherContext(): Boolean =
-    this != null || AccentContext.isQuickSwitcherActive()
+    this != null || service<StudioService>().application.quickSwitcherContext() != null

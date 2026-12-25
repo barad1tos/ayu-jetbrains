@@ -8,8 +8,6 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
 import dev.ayuislands.AyuLaf
-import dev.ayuislands.accent.AccentApplicator
-import dev.ayuislands.accent.AccentApplyOutcome
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
@@ -24,8 +22,6 @@ import dev.ayuislands.onboarding.FreeOnboardingChoice
 import dev.ayuislands.onboarding.FreeOnboardingEditor
 import dev.ayuislands.onboarding.FreeOnboardingPanel
 import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
-import dev.ayuislands.onboarding.legacyFreeOnboardingAppearance
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationLifetime
 import dev.ayuislands.studio.StudioApplicationState
@@ -67,7 +63,6 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
-import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -412,47 +407,6 @@ class StudioSystemSettingsTest {
             }
         }
     }
-
-    @Test
-    fun `legacy free onboarding defers the native theme and writes only the chosen accent slot`() =
-        runBlocking {
-            val settings = AyuIslandsSettings()
-            val state = settings.state
-            state.mirageAccent = "#FFCC66"
-            state.lightAccent = "#F29718"
-            val color = AccentHex.unsafeOf("#5CCFE6")
-            val name = "Ayu Dark (Islands UI)"
-            val completed = mutableListOf<Boolean>()
-            mockkObject(AyuIslandsSettings.Companion, AyuLaf, AccentApplicator)
-            try {
-                every { AyuIslandsSettings.getInstance() } returns settings
-                every {
-                    AyuLaf.switchToThemeByName(name, shouldLockEditorScheme = true, shouldApplyLater = false)
-                } returnsMany listOf(false, true)
-                every { AyuLaf.currentThemeName(any()) } returns name
-                every { AccentApplicator.applyFromHexString(color.value) } returns AccentApplyOutcome.Applied(color)
-                withContext(Dispatchers.EDT) {
-                    val theme = FreeOnboardingChoice.Theme(AyuVariant.DARK)
-                    val accent = FreeOnboardingChoice.Accent(color)
-                    legacyFreeOnboardingAppearance.apply(theme) { completed.add(it) }
-                    legacyFreeOnboardingAppearance.apply(theme) { completed.add(it) }
-                    legacyFreeOnboardingAppearance.apply(accent) { completed.add(it) }
-                    assertTrue(completed.isEmpty())
-                }
-                withContext(Dispatchers.EDT) {
-                    assertEquals(listOf(false, true, true), completed)
-                    verify(exactly = 1) { AccentApplicator.applyFromHexString(color.value) }
-                }
-                verify(exactly = 2) {
-                    AyuLaf.switchToThemeByName(name, shouldLockEditorScheme = true, shouldApplyLater = false)
-                }
-                assertEquals(color.value, state.darkAccent)
-                assertEquals("#FFCC66", state.mirageAccent)
-                assertEquals("#F29718", state.lightAccent)
-            } finally {
-                unmockkObject(AyuIslandsSettings.Companion, AyuLaf, AccentApplicator)
-            }
-        }
 
     @Test
     fun `free onboarding allows another choice after synchronous rejection`() =

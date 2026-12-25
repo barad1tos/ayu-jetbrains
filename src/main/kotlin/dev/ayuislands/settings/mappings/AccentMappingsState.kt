@@ -25,11 +25,9 @@ class AccentMappingsState : BaseState() {
 
     internal fun languageResolutionPolicy(): LanguageDetectionRules.ResolutionPolicy =
         LanguageDetectionRules.ResolutionPolicy.fromStored(
-            dominanceThreshold = dominanceThreshold.toStoredDouble(),
-            dominanceMarginRatio = dominanceMarginRatio.toStoredDouble(),
-            dominanceFloor = dominanceFloor.toStoredDouble(),
-            tiebreakMinShare = tiebreakMinShare.toStoredDouble(),
+            dominanceThreshold,
+            dominanceMarginRatio,
+            dominanceFloor,
+            tiebreakMinShare,
         )
 }
-
-internal fun Float.toStoredDouble(): Double = toString().toDouble()

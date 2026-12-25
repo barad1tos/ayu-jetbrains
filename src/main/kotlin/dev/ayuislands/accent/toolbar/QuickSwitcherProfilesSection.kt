@@ -12,6 +12,7 @@ import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.accent.toolbar.popup.SectionCard
+import dev.ayuislands.studio.isAccepted
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.ProfileDefinition
@@ -214,7 +215,7 @@ internal class QuickSwitcherProfilesSection(
         val sameTheme = theme == null || activeTheme == theme.source
         pendingReview = if (result is Submission.Review) result.items else StudioList(emptyList())
         review.text = if (pendingReview.isEmpty()) "Open settings…" else "Review changes"
-        val message = resultMessage(command, result)
+        val message = quickSwitcherMessage(command, result)
         status.text = if (theme == null) message else themeStatus(theme, activeTheme, result, message)
         if (sameTheme && accepted) refreshAccent()
         setControlsEnabled(sameTheme && result.allowsAnotherCommand())
@@ -237,21 +238,6 @@ internal class QuickSwitcherProfilesSection(
         }
     }
 
-    private fun resultMessage(
-        command: PopupCommand,
-        result: Submission<ApplyExecution>,
-    ): String =
-        when (result) {
-            Submission.NoChanges -> command.unchanged
-            is Submission.Review -> "Review required"
-            is Submission.Blocked -> blockedMessage(command, result.reason)
-            is Submission.Recovery -> "Recovery required"
-            is Submission.StoreUnavailable -> "Appearance settings unavailable"
-            is Submission.FlushFailed -> command.failed
-            is Submission.Admitted -> outcomeMessage(command, result.result)
-            is Submission.Retained -> "Previous change needs attention"
-        }
-
     private fun setControlsEnabled(enabled: Boolean) {
         commandsEnabled = enabled
         picker.isEnabled = enabled
@@ -259,35 +245,6 @@ internal class QuickSwitcherProfilesSection(
         review.isEnabled = enabled
         updateAccentControls(enabled)
     }
-
-    private fun blockedMessage(
-        command: PopupCommand,
-        reason: AcceptanceBlock,
-    ): String =
-        when (reason) {
-            AcceptanceBlock.FONT_INSTALL -> "Install the profile font in Settings"
-            AcceptanceBlock.FONT_SELECT -> "Choose an available font in Settings"
-            AcceptanceBlock.FONT_REINSTALL -> "Reinstall the profile font in Settings"
-            AcceptanceBlock.FONT_RESTART -> "Restart to use the profile font"
-            AcceptanceBlock.TARGET_REPLACED, AcceptanceBlock.TARGET_UNAVAILABLE ->
-                "Project changed. Reopen the switcher"
-            AcceptanceBlock.ACTIVATE_TARGET -> "Activate the target project and retry"
-            AcceptanceBlock.STALE_SESSION -> "Reopen the switcher to refresh profiles"
-            AcceptanceBlock.RECOVERY -> "Recovery required"
-            else -> command.failed
-        }
-
-    private fun outcomeMessage(
-        command: PopupCommand,
-        execution: ApplyExecution,
-    ): String =
-        when (execution.settlement) {
-            is ApplySettlement.Accepted ->
-                execution.acceptedLimitationNotice()?.let { "${command.completed} · $it" } ?: command.confirmed
-            ApplySettlement.NotAccepted -> command.failed
-            is ApplySettlement.AcceptedCleanupPending -> "${command.completed} · cleanup needs attention"
-            is ApplySettlement.RecoveryRequired -> "Recovery required"
-        }
 
     private companion object {
         const val STALE_THEME = "Theme changed. Reopen the switcher"
@@ -306,7 +263,66 @@ private fun Submission<ApplyExecution>.allowsAnotherCommand(): Boolean =
         else -> false
     }
 
-private enum class PopupCommand(
+internal fun toolbarWarning(
+    command: PopupCommand,
+    result: Submission<ApplyExecution>,
+): String? {
+    val settlement = (result as? Submission.Admitted)?.result?.settlement
+    if (result.isAccepted() && settlement !is ApplySettlement.AcceptedCleanupPending) return null
+    return quickSwitcherMessage(command, result)
+}
+
+private fun quickSwitcherMessage(
+    command: PopupCommand,
+    result: Submission<ApplyExecution>,
+): String =
+    when (result) {
+        Submission.NoChanges -> command.unchanged
+        is Submission.Review -> "Review required"
+        is Submission.Blocked -> blockedMessage(command, result.reason)
+        is Submission.Recovery -> "Recovery required"
+        is Submission.StoreUnavailable -> "Appearance settings unavailable"
+        is Submission.FlushFailed -> command.failed
+        is Submission.Admitted -> outcomeMessage(command, result.result)
+        is Submission.Retained -> "Previous change needs attention"
+    }
+
+private fun blockedMessage(
+    command: PopupCommand,
+    reason: AcceptanceBlock,
+): String =
+    when (reason) {
+        AcceptanceBlock.FONT_INSTALL -> "Install the profile font in Settings"
+        AcceptanceBlock.FONT_SELECT -> "Choose an available font in Settings"
+        AcceptanceBlock.FONT_REINSTALL -> "Reinstall the profile font in Settings"
+        AcceptanceBlock.FONT_RESTART -> "Restart to use the profile font"
+        AcceptanceBlock.TARGET_REPLACED, AcceptanceBlock.TARGET_UNAVAILABLE ->
+            "Project changed. Reopen the switcher"
+        AcceptanceBlock.ACTIVATE_TARGET -> "Activate the target project and retry"
+        AcceptanceBlock.STALE_SESSION ->
+            if (command == PopupCommand.PROFILE) {
+                "Reopen the switcher to refresh profiles"
+            } else {
+                "Reopen the switcher to retry"
+            }
+        AcceptanceBlock.ENTITLEMENT_REQUIRED -> "Check Premium access and retry"
+        AcceptanceBlock.RECOVERY -> "Recovery required"
+        else -> command.failed
+    }
+
+private fun outcomeMessage(
+    command: PopupCommand,
+    execution: ApplyExecution,
+): String =
+    when (execution.settlement) {
+        is ApplySettlement.Accepted ->
+            execution.acceptedLimitationNotice()?.let { "${command.completed} · $it" } ?: command.confirmed
+        ApplySettlement.NotAccepted -> command.failed
+        is ApplySettlement.AcceptedCleanupPending -> "${command.completed} · cleanup needs attention"
+        is ApplySettlement.RecoveryRequired -> "Recovery required"
+    }
+
+internal enum class PopupCommand(
     val pending: String,
     val confirmed: String,
     val completed: String,

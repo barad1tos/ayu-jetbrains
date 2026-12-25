@@ -33,6 +33,19 @@ internal object LanguageDetectionRules {
             val DEFAULT = ResolutionPolicy()
 
             fun fromStored(
+                dominanceThreshold: Float,
+                dominanceMarginRatio: Float,
+                dominanceFloor: Float,
+                tiebreakMinShare: Float,
+            ): ResolutionPolicy =
+                fromStored(
+                    dominanceThreshold.toString().toDouble(),
+                    dominanceMarginRatio.toString().toDouble(),
+                    dominanceFloor.toString().toDouble(),
+                    tiebreakMinShare.toString().toDouble(),
+                )
+
+            fun fromStored(
                 dominanceThreshold: Double,
                 dominanceMarginRatio: Double,
                 dominanceFloor: Double,
@@ -649,7 +662,7 @@ internal object LanguageDetectionRules {
         val finalPcts = allocateLargestRemainder(sorted, total)
         val named = mutableListOf<DisplayEntry>()
         var collapsedPct = 0
-        for ((index, entry) in sorted.withIndex()) {
+        sorted.forEachIndexed { index, entry ->
             val pct = finalPcts[index]
             if (index < maxEntries && pct >= 1) {
                 named += DisplayEntry(id = entry.key, label = displayNameFor(entry.key), percent = pct)
@@ -688,7 +701,7 @@ internal object LanguageDetectionRules {
         val floors = IntArray(sorted.size)
         val remainders = DoubleArray(sorted.size)
         var floorSum = 0
-        for ((index, entry) in sorted.withIndex()) {
+        sorted.forEachIndexed { index, entry ->
             val exact = entry.value.toDouble() / total.toDouble() * PERCENT_SCALE
             val floor = exact.toInt()
             floors[index] = floor

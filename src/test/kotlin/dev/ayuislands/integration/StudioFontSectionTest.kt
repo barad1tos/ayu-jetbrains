@@ -72,7 +72,7 @@ class StudioFontSectionTest {
                 every { environment.availableFontFamilyNames } returns arrayOf("Monospaced", family)
 
                 val completed = CompletableDeferred<StudioFontAvailability?>()
-                StudioFontContext.platform().requestAvailability { completed.complete(it) }
+                StudioFontContext.availabilityOnly().requestAvailability { completed.complete(it) }
                 val observed = checkNotNull(withTimeout(5.seconds) { completed.await() })
                 assertEquals(family, observed.curated[FontPreset.AMBIENT]?.family)
             } finally {

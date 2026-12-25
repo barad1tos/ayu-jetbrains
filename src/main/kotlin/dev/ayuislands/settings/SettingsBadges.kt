@@ -1,11 +1,8 @@
 package dev.ayuislands.settings
 
-import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBTabbedPane
-import com.intellij.ui.dsl.builder.CollapsibleRow
-import com.intellij.ui.dsl.builder.Row
 import com.intellij.util.ui.JBUI
 import java.awt.Color
 import java.awt.Component
@@ -198,12 +195,6 @@ internal object SettingsBadges {
         return edit.result()
     }
 
-    fun updateOnStartup(
-        state: AyuIslandsState,
-        change: StartupVersionChange,
-        nowMs: Long,
-    ) = writeProgress(state, startupProgress(state.badgeProgress(), change, nowMs))
-
     private inline fun editProgress(
         state: AyuIslandsState,
         edit: BadgeProgressEdit.() -> Unit,
@@ -247,109 +238,6 @@ internal object SettingsBadges {
     ) = editProgress(state) { expire(anchorIds, nowMs) }
 }
 
-/** Live handles the root settings page uses to render and retire badges. */
-internal class SettingsBadgeController(
-    val headerText: String,
-    val headerVisible: AtomicBooleanProperty,
-    val jumpToFirstPending: () -> Unit,
-)
-
-/**
- * Wires badge dots onto [tabs] and collapsible group titles, and returns the
- * header-row controller, or null when nothing is pending (no header row, no
- * dots, no listeners). Selecting a tab acknowledges its visible anchors and
- * refreshes every level live; grouped anchors refresh through
- * [SettingsBadges.onBadgesChanged] when their spoiler expands.
- */
-internal fun installSettingsBadges(
-    tabs: JBTabbedPane,
-    tabTitles: List<String>,
-    accent: Color,
-): SettingsBadgeController? {
-    val state = AyuIslandsSettings.getInstance().state
-    val initialPending = SettingsBadges.pendingAnchors(state)
-    if (initialPending.isEmpty()) return null
-
-    val headerVisible = AtomicBooleanProperty(true)
-    // JBTabbedPane installs its own tab components; capture them so removing
-    // a dot restores the platform component (and its selected-tab styling)
-    // instead of nulling it out.
-    val defaultTabComponents = tabTitles.indices.map { tabs.getTabComponentAt(it) }
-
-    fun refresh() {
-        val pendingTabs = SettingsBadges.pendingAnchors(state).map { it.tabTitle }.toSet()
-        for ((index, title) in tabTitles.withIndex()) {
-            val default = defaultTabComponents[index]
-            tabs.setTabComponentAt(
-                index,
-                if (title in pendingTabs) badgeTabComponent(default, title, accent) else default,
-            )
-        }
-        refreshGroupTitleDots(tabs, tabTitles, accent, state)
-        headerVisible.set(pendingTabs.isNotEmpty())
-    }
-
-    fun acknowledgeSelected() {
-        val index = tabs.selectedIndex
-        if (index in tabTitles.indices) {
-            SettingsBadges.acknowledgeTab(state, tabTitles[index])
-            refresh()
-        }
-    }
-
-    SettingsBadges.onBadgesChanged = { refresh() }
-    refresh()
-    // The initially selected tab is on screen right now — that counts as seen.
-    acknowledgeSelected()
-    tabs.addChangeListener { acknowledgeSelected() }
-
-    return SettingsBadgeController(
-        headerText = "New in this release: " + initialPending.joinToString(", ") { it.title },
-        headerVisible = headerVisible,
-        jumpToFirstPending = {
-            val target = SettingsBadges.pendingAnchors(state).firstOrNull()?.tabTitle
-            val index = target?.let(tabTitles::indexOf) ?: -1
-            if (index >= 0) tabs.selectedIndex = index
-        },
-    )
-}
-
-/**
- * Marks this collapsible group as the home of a new-settings anchor: reports
- * live expanded state for tab-visit acknowledgement and retires the anchor
- * the moment the user expands the spoiler.
- *
- * [isVisible] covers groups behind visibility gates (preset-only
- * sections): while the group itself is hidden the spoiler cannot gate the
- * anchor, so a tab visit retires it — otherwise the badge would be
- * unreachable until the user flips an unrelated setting.
- */
-internal fun CollapsibleRow.bindNewSettingBadge(
-    anchorId: String,
-    isVisible: () -> Boolean = { true },
-) {
-    SettingsBadges.registerGroupExpanded(anchorId) { !isVisible() || expanded }
-    addExpandedListener { nowExpanded ->
-        if (nowExpanded) {
-            SettingsBadges.acknowledgeAnchor(AyuIslandsSettings.getInstance().state, anchorId)
-        }
-    }
-}
-
-/**
- * Adds a small "New" pill after the row content while [anchorId] is pending.
- * [isVisible] keeps tab visits from acknowledging dynamically hidden rows.
- */
-internal fun Row.newFeatureBadge(
-    anchorId: String,
-    isVisible: () -> Boolean = { true },
-) {
-    SettingsBadges.registerAnchorVisible(anchorId, isVisible)
-    val state = AyuIslandsSettings.getInstance().state
-    if (!SettingsBadges.isPending(state, anchorId)) return
-    label("New").applyToComponent { styleNewFeatureBadge() }
-}
-
 /** Native surfaces share the existing badge appearance without owning acknowledgement state. */
 internal fun newFeatureBadgeLabel(pending: Boolean): JLabel =
     JBLabel("New").apply {
@@ -361,31 +249,6 @@ private fun JLabel.styleNewFeatureBadge() {
     font = JBUI.Fonts.smallFont()
     foreground = JBUI.CurrentTheme.Link.Foreground.ENABLED
     accessibleContext.accessibleDescription = "New in this release"
-}
-
-/**
- * Puts an accent dot after the title of every collapsible group hiding a
- * pending anchor, and restores the plain title once acknowledged.
- *
- * The dot paints from a border decoration on the separator label: the label's
- * icon slot already carries the expand/collapse chevron, and a border keeps
- * the dot at the exact tab-dot size, vertically centered on the title text.
- */
-private fun refreshGroupTitleDots(
-    tabs: JBTabbedPane,
-    tabTitles: List<String>,
-    accent: Color,
-    state: AyuIslandsState,
-) {
-    for (anchor in SettingsBadges.registry) {
-        renderSettingsGroupBadge(
-            tabs,
-            anchor,
-            accent,
-            pending = SettingsBadges.isPending(state, anchor.id),
-            tabIndex = tabTitles.indexOf(anchor.tabTitle),
-        )
-    }
 }
 
 private const val DOT_MARKER = "ayu.newSettingsDotMarker"

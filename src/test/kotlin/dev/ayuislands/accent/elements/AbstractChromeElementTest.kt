@@ -11,6 +11,7 @@ import dev.ayuislands.accent.LiveChromeRefresher
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -60,7 +61,7 @@ class AbstractChromeElementTest {
 
         val state = AyuIslandsState().apply { chromeTintIntensity = 30 }
         val settings = mockk<AyuIslandsSettings>(relaxed = true)
-        every { settings.state } returns state
+        every { settings.state } answers { (state).acceptedTestView() }
 
         val application = mockk<Application>(relaxed = true)
         every { application.getService(AyuIslandsSettings::class.java) } returns settings

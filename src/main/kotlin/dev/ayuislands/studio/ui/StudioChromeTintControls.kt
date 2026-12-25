@@ -10,15 +10,25 @@ import com.intellij.ui.dsl.builder.panel
 import dev.ayuislands.accent.AccentElementId
 import dev.ayuislands.accent.ChromeSupport
 import dev.ayuislands.licensing.LicenseChecker
-import dev.ayuislands.settings.AyuIslandsChromePanel.Companion.INTENSITY_MAJOR_TICK
-import dev.ayuislands.settings.AyuIslandsChromePanel.Companion.INTENSITY_MINOR_TICK
-import dev.ayuislands.settings.AyuIslandsChromePanel.Companion.MAX_INTENSITY
-import dev.ayuislands.settings.AyuIslandsChromePanel.Companion.MIN_INTENSITY
-import dev.ayuislands.settings.mainToolbarUnavailableComment
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.session.StudioChromeTintEditing
 import dev.ayuislands.studio.session.StudioDisclosure
 import javax.swing.JSlider
+
+private const val MIN_INTENSITY = 10
+private const val MAX_INTENSITY = 50
+private const val INTENSITY_MAJOR_TICK = 10
+private const val INTENSITY_MINOR_TICK = 5
+
+private fun ChromeSupport.mainToolbarUnavailableComment(): String? =
+    when (this) {
+        ChromeSupport.Supported -> null
+        ChromeSupport.Unsupported.NativeMacTitleBar ->
+            "Disabled: macOS paints the native title bar (IDE 2026.1+ no longer exposes a toggle)."
+        ChromeSupport.Unsupported.WindowsNoCustomHeader -> "Disabled: your IDE is not using custom window decorations."
+        ChromeSupport.Unsupported.GnomeSsd -> "Disabled: your window manager paints the native title bar."
+        ChromeSupport.Unsupported.UnknownOs -> "Disabled: your OS paints the native title bar."
+    }
 
 /** Native controls for raw Chrome Tinting preferences in the current appearance draft. */
 internal class StudioChromeTintControls(

@@ -2,9 +2,8 @@ package dev.ayuislands.accent
 
 import com.intellij.openapi.project.Project
 import dev.ayuislands.licensing.LicenseChecker
-import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.mappings.AccentMappingsSettings
 import dev.ayuislands.settings.mappings.AccentMappingsState
+import dev.ayuislands.settings.mappings.testResolutionRequest
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -29,18 +28,6 @@ class AccentResolverTest {
     fun setUp() {
         mappingsState = AccentMappingsState()
 
-        val globalSettings = mockk<AyuIslandsSettings>()
-        every { globalSettings.getAccentForVariant(AyuVariant.MIRAGE) } returns globalMirageAccent
-        every { globalSettings.getAccentForVariant(AyuVariant.DARK) } returns "#E6B450"
-        every { globalSettings.getAccentForVariant(AyuVariant.LIGHT) } returns "#F29718"
-        mockkObject(AyuIslandsSettings.Companion)
-        every { AyuIslandsSettings.getInstance() } returns globalSettings
-
-        val mappingsSettings = mockk<AccentMappingsSettings>()
-        every { mappingsSettings.state } returns mappingsState
-        mockkObject(AccentMappingsSettings.Companion)
-        every { AccentMappingsSettings.getInstance() } returns mappingsSettings
-
         mockkObject(ProjectLanguageDetector)
         every { ProjectLanguageDetector.dominant(any()) } returns null
         every { ProjectLanguageDetector.verdict(any()) } returns ProjectLanguageVerdict.Cold
@@ -64,14 +51,14 @@ class AccentResolverTest {
 
     @Test
     fun `resolve returns global when project is null`() {
-        assertEquals(globalMirageAccent, AccentResolver.resolve(null, AyuVariant.MIRAGE))
+        assertEquals(expected = globalMirageAccent, actual = resolve(null))
     }
 
     @Test
     fun `resolve returns global when project has no matching override and no language mapping`() {
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "no-map-proj"))
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals(globalMirageAccent, resolve(project))
     }
 
     @Test
@@ -80,7 +67,7 @@ class AccentResolverTest {
         mappingsState.projectAccents[tmp] = "#123456"
 
         val project = stubProject(File(tmp))
-        assertEquals("#123456", AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals("#123456", resolve(project))
     }
 
     @Test
@@ -89,7 +76,7 @@ class AccentResolverTest {
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "kotlin-proj"))
         every { ProjectLanguageDetector.dominant(project) } returns "kotlin"
 
-        assertEquals("#ABCDEF", AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals("#ABCDEF", resolve(project))
     }
 
     @Test
@@ -99,8 +86,8 @@ class AccentResolverTest {
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "typescript-fallback"))
         every { ProjectLanguageDetector.dominant(project) } returns "typescript"
 
-        assertEquals("#73D0FF", AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.LANGUAGE_FALLBACK_OVERRIDE, AccentResolver.source(project))
+        assertEquals("#73D0FF", resolve(project))
+        assertEquals(AccentResolver.Source.LANGUAGE_FALLBACK_OVERRIDE, source(project))
     }
 
     @Test
@@ -110,8 +97,8 @@ class AccentResolverTest {
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "kotlin-exact-fallback"))
         every { ProjectLanguageDetector.dominant(project) } returns "kotlin"
 
-        assertEquals("#ABCDEF", AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.LANGUAGE_OVERRIDE, AccentResolver.source(project))
+        assertEquals("#ABCDEF", resolve(project))
+        assertEquals(AccentResolver.Source.LANGUAGE_OVERRIDE, source(project))
     }
 
     @Test
@@ -123,7 +110,7 @@ class AccentResolverTest {
         val project = stubProject(File(tmp))
         every { ProjectLanguageDetector.dominant(project) } returns "kotlin"
 
-        assertEquals("#111111", AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals("#111111", resolve(project))
     }
 
     @Test
@@ -136,8 +123,8 @@ class AccentResolverTest {
         val project = stubProject(File(tmp))
         every { ProjectLanguageDetector.dominant(project) } returns "javascript"
 
-        assertEquals("#3178C6", AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.FORCED_LANGUAGE_OVERRIDE, AccentResolver.source(project))
+        assertEquals("#3178C6", resolve(project))
+        assertEquals(AccentResolver.Source.FORCED_LANGUAGE_OVERRIDE, source(project))
     }
 
     @Test
@@ -149,8 +136,8 @@ class AccentResolverTest {
         val project = stubProject(File(tmp))
         every { ProjectLanguageDetector.dominant(project) } returns "javascript"
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.GLOBAL, AccentResolver.source(project))
+        assertEquals(globalMirageAccent, resolve(project))
+        assertEquals(AccentResolver.Source.GLOBAL, source(project))
         io.mockk.verify(exactly = 0) { ProjectLanguageDetector.dominant(any()) }
         io.mockk.verify(exactly = 0) { ProjectLanguageDetector.verdict(any()) }
     }
@@ -164,8 +151,8 @@ class AccentResolverTest {
         val project = stubProject(File(tmp))
         every { ProjectLanguageDetector.dominant(project) } returns "javascript"
 
-        assertEquals("#73D0FF", AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.LANGUAGE_FALLBACK_OVERRIDE, AccentResolver.source(project))
+        assertEquals("#73D0FF", resolve(project))
+        assertEquals(AccentResolver.Source.LANGUAGE_FALLBACK_OVERRIDE, source(project))
         io.mockk.verify(exactly = 0) { ProjectLanguageDetector.dominant(any()) }
     }
 
@@ -177,8 +164,8 @@ class AccentResolverTest {
         val project = stubProject(File(tmp))
         every { ProjectLanguageDetector.dominant(project) } returns "typescript"
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.GLOBAL, AccentResolver.source(project))
+        assertEquals(globalMirageAccent, resolve(project))
+        assertEquals(AccentResolver.Source.GLOBAL, source(project))
     }
 
     @Test
@@ -192,8 +179,8 @@ class AccentResolverTest {
         every { ProjectLanguageDetector.verdict(project) } returns noWinnerVerdict
         every { ProjectLanguageDetector.verdict(project, warmCache = true) } returns noWinnerVerdict
 
-        assertEquals("#5CCFE6", AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.PROJECT_FALLBACK, AccentResolver.source(project))
+        assertEquals("#5CCFE6", resolve(project))
+        assertEquals(AccentResolver.Source.PROJECT_FALLBACK, source(project))
         io.mockk.verify(atLeast = 1) { ProjectLanguageDetector.verdict(project, warmCache = true) }
     }
 
@@ -210,8 +197,8 @@ class AccentResolverTest {
         every { ProjectLanguageDetector.verdict(project) } returns noWinnerVerdict
         every { ProjectLanguageDetector.verdict(project, warmCache = true) } returns noWinnerVerdict
 
-        assertEquals("#5CCFE6", AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.PROJECT_FALLBACK, AccentResolver.source(project))
+        assertEquals("#5CCFE6", resolve(project))
+        assertEquals(AccentResolver.Source.PROJECT_FALLBACK, source(project))
         io.mockk.verify(atLeast = 1) { ProjectLanguageDetector.verdict(project, warmCache = true) }
     }
 
@@ -224,15 +211,15 @@ class AccentResolverTest {
         every { ProjectLanguageDetector.verdict(project) } returns ProjectLanguageVerdict.Cold
         every { ProjectLanguageDetector.verdict(project, warmCache = true) } returns ProjectLanguageVerdict.Cold
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.GLOBAL, AccentResolver.source(project))
+        assertEquals(globalMirageAccent, resolve(project))
+        assertEquals(AccentResolver.Source.GLOBAL, source(project))
     }
 
     @Test
     fun `resolve skips detector when no language maps or fallback maps exist`() {
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "skip-all-detector"))
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals(globalMirageAccent, resolve(project))
 
         io.mockk.verify(exactly = 0) { ProjectLanguageDetector.dominant(any()) }
         io.mockk.verify(exactly = 0) { ProjectLanguageDetector.verdict(any()) }
@@ -245,7 +232,7 @@ class AccentResolverTest {
 
         val project = stubProject(File(tmp))
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals(globalMirageAccent, resolve(project))
 
         io.mockk.verify(exactly = 0) { ProjectLanguageDetector.dominant(any()) }
         io.mockk.verify(exactly = 0) { ProjectLanguageDetector.verdict(any()) }
@@ -256,7 +243,7 @@ class AccentResolverTest {
         // No language overrides configured — detector must not be consulted at all.
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "skip-detector"))
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals(globalMirageAccent, resolve(project))
         io.mockk.verify(exactly = 0) { ProjectLanguageDetector.dominant(any()) }
     }
 
@@ -266,7 +253,7 @@ class AccentResolverTest {
         mappingsState.projectAccents[tmp] = "#111111"
         val project = stubProject(File(tmp))
 
-        assertEquals(AccentResolver.Source.PROJECT_OVERRIDE, AccentResolver.source(project))
+        assertEquals(AccentResolver.Source.PROJECT_OVERRIDE, source(project))
     }
 
     @Test
@@ -275,13 +262,13 @@ class AccentResolverTest {
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "src-lang"))
         every { ProjectLanguageDetector.dominant(project) } returns "python"
 
-        assertEquals(AccentResolver.Source.LANGUAGE_OVERRIDE, AccentResolver.source(project))
+        assertEquals(AccentResolver.Source.LANGUAGE_OVERRIDE, source(project))
     }
 
     @Test
     fun `source reports GLOBAL when nothing matches`() {
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "src-global"))
-        assertEquals(AccentResolver.Source.GLOBAL, AccentResolver.source(project))
+        assertEquals(AccentResolver.Source.GLOBAL, source(project))
     }
 
     @Test
@@ -303,7 +290,7 @@ class AccentResolverTest {
         every { project.basePath } returns tmp
         every { project.name } returns "default-proj"
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals(globalMirageAccent, resolve(project))
     }
 
     @Test
@@ -317,7 +304,7 @@ class AccentResolverTest {
         every { project.basePath } returns tmp
         every { project.name } returns "disposed-proj"
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals(globalMirageAccent, resolve(project))
     }
 
     @Test
@@ -330,7 +317,7 @@ class AccentResolverTest {
 
         assertNull(AccentResolver.projectKey(project))
         // And resolve should still fall through to global without throwing.
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals(globalMirageAccent, resolve(project))
     }
 
     @Test
@@ -341,7 +328,7 @@ class AccentResolverTest {
         every { LicenseChecker.isLicensedOrGrace() } returns false
 
         val project = stubProject(File(tmp))
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals(globalMirageAccent, resolve(project))
     }
 
     @Test
@@ -352,7 +339,7 @@ class AccentResolverTest {
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "unlicensed-lang"))
         every { ProjectLanguageDetector.dominant(project) } returns "kotlin"
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
+        assertEquals(globalMirageAccent, resolve(project))
     }
 
     @Test
@@ -367,7 +354,7 @@ class AccentResolverTest {
         val project = stubProject(File(tmp))
         every { ProjectLanguageDetector.dominant(project) } returns "kotlin"
 
-        assertEquals(AccentResolver.Source.GLOBAL, AccentResolver.source(project))
+        assertEquals(AccentResolver.Source.GLOBAL, source(project))
     }
 
     @Test
@@ -377,8 +364,8 @@ class AccentResolverTest {
         val project = stubProject(File(System.getProperty("java.io.tmpdir"), "python-only"))
         every { ProjectLanguageDetector.dominant(project) } returns "python"
 
-        assertEquals(globalMirageAccent, AccentResolver.resolve(project, AyuVariant.MIRAGE))
-        assertEquals(AccentResolver.Source.GLOBAL, AccentResolver.source(project))
+        assertEquals(globalMirageAccent, resolve(project))
+        assertEquals(AccentResolver.Source.GLOBAL, source(project))
     }
 
     @Test
@@ -389,7 +376,7 @@ class AccentResolverTest {
         val tmp = File(System.getProperty("java.io.tmpdir"), "null-src-proj").canonicalPath
         mappingsState.projectAccents[tmp] = "#FACADE"
 
-        assertEquals(AccentResolver.Source.GLOBAL, AccentResolver.source(null))
+        assertEquals(AccentResolver.Source.GLOBAL, source(null))
     }
 
     @Test
@@ -588,4 +575,15 @@ class AccentResolverTest {
         every { project.name } returns baseDir.name
         return project
     }
+
+    private fun resolve(project: Project?): String = overrideWinner(project)?.hex ?: globalMirageAccent
+
+    private fun source(project: Project?): AccentResolver.Source =
+        overrideWinner(project)?.source ?: AccentResolver.Source.GLOBAL
+
+    private fun overrideWinner(project: Project?): ResolvedAccent? =
+        AccentResolutionChainBuilder.overrideWinner(
+            project,
+            mappingsState.testResolutionRequest(AccentDetectorLookup.WarmingLookup, AccentHexPolicy.LENIENT),
+        )
 }

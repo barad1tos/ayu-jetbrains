@@ -52,6 +52,7 @@ import dev.ayuislands.onboarding.renderPremiumOnboarding
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
+import dev.ayuislands.settings.acceptedTestView
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.catalogTestDocument
@@ -544,6 +545,12 @@ class FontFieldWritesTest {
         return files
     }
 
+    private data class OnboardingFonts(
+        val fontBefore: FontSnapshot,
+        val ownerBefore: String?,
+        val console: FontSnapshot,
+    )
+
     private enum class OnboardingInstall {
         AVAILABLE,
         RESTART_REQUIRED,
@@ -585,14 +592,18 @@ class FontFieldWritesTest {
                 val scheme = withContext(Dispatchers.EDT) { scheme().also { it.name = "Onboarding Font" } }
                 val (fontBefore, ownerBefore, console) =
                     withContext(Dispatchers.EDT) {
-                        Triple(
+                        OnboardingFonts(
                             FontSurface.EDITOR.captureExact(scheme),
                             scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY),
                             FontSurface.CONSOLE.captureExact(scheme),
                         )
                     }
                 val services = Disposer.newDisposable()
-                val legacy = AyuIslandsSettings().apply { state.fontPresetEnabled = !managed }
+                val legacy =
+                    mockk<AyuIslandsSettings> {
+                        every { state } returns
+                            AyuIslandsState().apply { fontPresetEnabled = !managed }.acceptedTestView()
+                    }
                 mockkObject(AyuIslandsSettings.Companion)
                 mockkStatic(Notifications.Bus::class)
                 try {
@@ -611,7 +622,7 @@ class FontFieldWritesTest {
                             try {
                                 val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
                                 assertIs<DraftWriteResult.Saved>(ready.settings.saveDraft(draft))
-                                val before = assertNotNull(ready.document)
+                                val documentBefore = assertNotNull(ready.document)
                                 withTimeout(10.seconds) {
                                     coroutineScope {
                                         val actions = platform.onboardingFontActions(null, this)
@@ -619,7 +630,9 @@ class FontFieldWritesTest {
                                     }
                                 }
                                 verify(exactly = 0) { AyuIslandsSettings.getInstance() }
-                                assertNotNull(ready.document).also { if (!shouldCommit) assertEquals(before, it) }
+                                assertNotNull(ready.document).also {
+                                    if (!shouldCommit) assertEquals(documentBefore, it)
+                                }
                             } finally {
                                 platform.close()
                             }
@@ -851,20 +864,20 @@ class FontFieldWritesTest {
                         observeEntitlement = { LicenseEntitlement.UNKNOWN },
                         applyLeases = StudioApplyLeases(acquire = { noNativeFontLease }, recover = { _, _ -> null }),
                     ).studio
-                val (accepted, removed) =
-                    try {
-                        val ready = assertIs<StudioApplicationState.Ready>(platform.start())
-                        assertIs<DraftWriteResult.Saved>(ready.settings.saveDraft(draft))
-                        val installed = recordThroughSettings(this, ready, installedFile, StudioFontOperation.INSTALL)
-                        val view = StudioLegacyProjection.project(installed, StudioTarget.Global)
-                        val files = assertNotNull(view).settings.installedFontFiles
-                        assertEquals(encodeFontFile(installedFile), files[installedFamily])
-                        val reinstalled = recordThroughSettings(this, ready, replacement, StudioFontOperation.REINSTALL)
-                        val deleted = deleteThroughSettings(this, ready, replacement, io)
-                        reinstalled to deleted
-                    } finally {
-                        platform.close()
-                    }
+                val accepted: StudioDocument
+                val removed: StudioDocument
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(platform.start())
+                    assertIs<DraftWriteResult.Saved>(ready.settings.saveDraft(draft))
+                    val installed = recordThroughSettings(this, ready, installedFile, StudioFontOperation.INSTALL)
+                    val view = StudioLegacyProjection.project(installed, StudioTarget.Global)
+                    val files = assertNotNull(view).settings.installedFontFiles
+                    assertEquals(encodeFontFile(installedFile), files[installedFamily])
+                    accepted = recordThroughSettings(this, ready, replacement, StudioFontOperation.REINSTALL)
+                    removed = deleteThroughSettings(this, ready, replacement, io)
+                } finally {
+                    platform.close()
+                }
                 val settings = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global)).settings
                 val existingFamily = existing.fontAliases.first()
                 assertEquals(listOf(existingFamily, installedFamily), settings.installedFonts.toList())
@@ -917,7 +930,7 @@ class FontFieldWritesTest {
             every { ProgressManager.getInstance() } returns progress
             every { progress.run(any<Task.Backgroundable>()) } answers { task.complete(firstArg()) }
             every { AyuIslandsSettings.getInstance() } returns settings
-            every { settings.state } returns legacy
+            every { settings.state } answers { legacy.acceptedTestView() }
             every { FontInstaller.platformFontDir() } returns root
             every { FontInstallConsent.confirmUninstall(entry, null, root.absolutePath) } returns true
             withContext(Dispatchers.EDT) {
@@ -1012,7 +1025,7 @@ class FontFieldWritesTest {
                 withContext(Dispatchers.EDT) {
                     val editorRecord = captureManagedFont(scheme, editor.surface, family)
                     val consoleRecord = captureManagedFont(scheme, console.surface, "Monospaced")
-                    editorRecord to consoleRecord.copy(status = FontOwnershipStatus.OWNED)
+                    UninstallRecords(editorRecord, consoleRecord.copy(status = FontOwnershipStatus.OWNED))
                 }
             val installed = recordInstalledFont(catalogTestDocument(), preset, file)
             val runtime = StudioFontOwnership(installed.runtime).replace(mapOf(editor to removed, console to retained))
@@ -1072,6 +1085,11 @@ class FontFieldWritesTest {
                 unmockkStatic(Notifications.Bus::class)
             }
         }
+
+    private data class UninstallRecords(
+        val removed: FontOwnershipRecord,
+        val retained: FontOwnershipRecord,
+    )
 
     private fun captureManagedFont(
         scheme: EditorColorsScheme,
@@ -2043,7 +2061,7 @@ class FontFieldWritesTest {
             val scheme = studioScheme()
             val editor = FontSurface.EDITOR
             val console = FontSurface.CONSOLE
-            val baseline = withContext(fontEdt) { editor.captureExact(scheme) to console.captureExact(scheme) }
+            val baselines = withContext(fontEdt) { listOf(editor, console).associateWith { it.captureExact(scheme) } }
             val result = applyStudioPreset(scheme, catalogTestDocument(), applyToConsole = true)
             val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document
 
@@ -2061,10 +2079,10 @@ class FontFieldWritesTest {
                 val reopened = assertIs<StoreLoad.Ready>(store.load()).document
                 assertEquals(accepted, reopened)
                 val ownership = StudioFontOwnership(reopened.runtime)
-                for ((surface, original) in listOf(editor to baseline.first, console to baseline.second)) {
+                for (surface in baselines.keys) {
                     val record = checkNotNull(ownership.read(StudioFontOwner(SCHEME_ID, surface)))
                     assertEquals(FontOwnershipStatus.OWNED, record.status)
-                    assertEquals(original, record.baseline)
+                    assertEquals(baselines.getValue(surface), record.baseline)
                     assertEquals(withContext(fontEdt) { surface.captureExact(scheme) }, record.applied)
                 }
             }
@@ -2140,7 +2158,7 @@ class FontFieldWritesTest {
             val scheme = studioScheme()
             val editor = FontSurface.EDITOR
             val console = FontSurface.CONSOLE
-            val (appPreferences, original) =
+            val inheritedFont =
                 withContext(fontEdt) {
                     scheme.setUseAppFontPreferencesInEditor()
                     scheme.setUseEditorFontPreferencesInConsole()
@@ -2159,7 +2177,7 @@ class FontFieldWritesTest {
                 assertEquals(listOf(FontFamily("Monospaced", 18f)), applied.preferences.families)
                 assertEquals(applied, record.applied)
                 assertEquals(FontSnapshot.Inherited, console.captureExact(scheme))
-                assertEquals(original, FontData.captureExact(appPreferences))
+                with(inheritedFont) { assertEquals(second, FontData.captureExact(first)) }
             }
         }
 
@@ -2380,7 +2398,7 @@ class FontFieldWritesTest {
             assertNull(ownership.read(StudioFontOwner(SCHEME_ID, editor)))
             assertNull(ownership.read(StudioFontOwner(secondId, editor)))
             withContext(fontEdt) {
-                for ((index, scheme) in listOf(first, second).withIndex()) {
+                listOf(first, second).forEachIndexed { index, scheme ->
                     assertEquals(FontSnapshot.Inherited, editor.captureExact(scheme))
                     assertEquals(originals[index], FontData.captureExact(editor.preferences(scheme)))
                     assertEquals(FontSnapshot.Inherited, FontSurface.CONSOLE.captureExact(scheme))
@@ -2498,7 +2516,7 @@ class FontFieldWritesTest {
             val editor = FontSurface.EDITOR
             val initial = catalogTestDocument()
             var active = scheme
-            val (baseline, otherBaseline) =
+            val baselines =
                 withContext(fontEdt) {
                     scheme.afterCopy = { active = other }
                     editor.read(scheme) to editor.read(other)
@@ -2517,8 +2535,10 @@ class FontFieldWritesTest {
             assertEquals(OwnerApply.LeaseLost, failure.result)
             withContext(fontEdt) {
                 assertSame(other, active)
-                assertEquals(baseline, editor.read(scheme))
-                assertEquals(otherBaseline, editor.read(other))
+                with(baselines) {
+                    assertEquals(first, editor.read(scheme))
+                    assertEquals(second, editor.read(other))
+                }
             }
             StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
                 val reopened = assertIs<StoreLoad.Ready>(store.load()).document
@@ -2571,18 +2591,18 @@ class FontFieldWritesTest {
             val result = applyStudioPreset(scheme, catalogTestDocument(), applyToConsole = false)
 
             val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document
-            val (id, applied) =
-                withContext(fontEdt) {
-                    val identity = checkNotNull(scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY))
-                    val font = editor.read(scheme)
-                    assertEquals(listOf(FontFamily("Monospaced", 18f)), font.families)
-                    assertTrue(font.ligatures)
-                    UUID.fromString(identity) to FontSnapshot.Explicit(font)
-                }
             val ownership = StudioFontOwnership(accepted.runtime)
-            val record = checkNotNull(ownership.read(StudioFontOwner(id, editor)))
-            assertEquals(original, record.baseline)
-            assertEquals(applied, record.applied)
+            withContext(fontEdt) {
+                val identity = checkNotNull(scheme.metaProperties.getProperty(FONT_OWNERSHIP_ID_KEY))
+                val font = editor.read(scheme)
+                assertEquals(listOf(FontFamily("Monospaced", 18f)), font.families)
+                assertTrue(font.ligatures)
+                val owner = StudioFontOwner(UUID.fromString(identity), editor)
+                with(checkNotNull(ownership.read(owner))) {
+                    assertEquals(original, baseline)
+                    assertEquals(FontSnapshot.Explicit(font), applied)
+                }
+            }
         }
 
     @Test
@@ -2593,7 +2613,7 @@ class FontFieldWritesTest {
             val editor = FontSurface.EDITOR
             val initial = catalogTestDocument()
             var writtenIdentity: Any? = null
-            val (baseline, otherBaseline) =
+            val baselines =
                 withContext(fontEdt) {
                     scheme.afterCopy = { writtenIdentity = scheme.metaProperties[FONT_OWNERSHIP_ID_KEY] }
                     scheme.failAfterCopy = true
@@ -2614,9 +2634,11 @@ class FontFieldWritesTest {
             withContext(fontEdt) {
                 assertIs<String>(writtenIdentity)
                 assertNull(scheme.metaProperties[FONT_OWNERSHIP_ID_KEY])
-                assertEquals(baseline, editor.captureExact(scheme))
-                assertEquals(SCHEME_ID.toString(), other.metaProperties[FONT_OWNERSHIP_ID_KEY])
-                assertEquals(otherBaseline, editor.captureExact(other))
+                with(baselines) {
+                    assertEquals(first, editor.captureExact(scheme))
+                    assertEquals(SCHEME_ID.toString(), other.metaProperties[FONT_OWNERSHIP_ID_KEY])
+                    assertEquals(second, editor.captureExact(other))
+                }
             }
             StudioAppearanceStore(openStudioFiles(directory.root.toPath())).use { store ->
                 val reopened = assertIs<StoreLoad.Ready>(store.load()).document
@@ -2641,9 +2663,8 @@ class FontFieldWritesTest {
                             ligatures = true,
                         )
                     scheme.fontPreferences = font.toPreferences()
-                    editor.captureExact(scheme) to scheme.copies
+                    FontWriteBaseline(editor.captureExact(scheme), scheme.copies)
                 }
-
             val result = applyStudioPreset(scheme, catalogTestDocument(), applyToConsole = false)
 
             val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document
@@ -3254,15 +3275,15 @@ class FontFieldWritesTest {
             )
         val customization = RawValue.Entry(font.preset.name, RawValue.Text(settings.encode()))
         val fields =
-            listOf(
+            mapOf(
                 StudioFontFields.enabled to RawValue.BooleanValue(enabled),
                 StudioFontFields.presetName to RawValue.Text(font.preset.name),
                 StudioFontFields.console to RawValue.BooleanValue(applyToConsole),
                 StudioFontFields.customizations to RawValue.OrderedMap(StudioList(listOf(customization))),
             )
         val draft =
-            fields.fold(session.work.drafts.single()) { current, (field, value) ->
-                StudioDraftPolicy.edit(current, FieldAddress(field), FieldValue.Present(value))
+            fields.keys.fold(session.work.drafts.single()) { current, key ->
+                StudioDraftPolicy.edit(current, FieldAddress(key), FieldValue.Present(fields.getValue(key)))
             }
         return ApplyRequest(session.copy(work = session.work.copy(drafts = StudioList(listOf(draft)))), 1)
     }
@@ -3404,6 +3425,11 @@ class FontFieldWritesTest {
             consoleFontPreferences = console.toPreferences()
         }
     }
+
+    private data class FontWriteBaseline(
+        val original: FontSnapshot,
+        val copies: Int,
+    )
 
     private class FailingFontScheme(
         parent: EditorColorsScheme,

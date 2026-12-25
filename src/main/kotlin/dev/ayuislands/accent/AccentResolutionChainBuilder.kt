@@ -3,9 +3,6 @@ package dev.ayuislands.accent
 import com.intellij.lang.Language
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
-import dev.ayuislands.settings.AyuIslandsSettings
-import java.awt.Color
-import java.util.Locale
 
 private typealias Source = AccentResolver.Source
 
@@ -17,24 +14,7 @@ internal data class AccentOverrideTrace(
     val winner: AccentResolutionStep?,
 )
 
-/**
- * The single accent-resolution engine: one walk of the override priority
- * ladder (project override → forced language → language override / fallback →
- * project fallback), parameterized by an [AccentResolutionRequest].
- *
- * Every consumer is a projection of the same walk:
- * - [resolveAyu] / [resolveExternal] build the full diagnostics trace
- *   (steps + winner + verdict) for the status-bar widget and Settings.
- * - [overrideWinner] reduces the walk to its winning `(source, hex)` pair —
- *   the projection behind [AccentResolver.resolve], [AccentResolver.source],
- *   and the Settings pending preview in
- *   `dev.ayuislands.settings.mappings.OverridesGroupBuilder`.
- *
- * Parity between hex, source label, and the rendered chain therefore holds by
- * construction: they cannot disagree on ladder order, license gating, or
- * short-circuit points, only on the seams a request explicitly selects
- * (mapping source, detector consultation, hex validation).
- */
+/** Walks the override priority ladder using the supplied mappings and detector. */
 internal object AccentResolutionChainBuilder {
     private const val PROPORTIONS_TOP_N = 3
     private const val NO_WINNER_TOP_N = 2
@@ -43,84 +23,6 @@ internal object AccentResolutionChainBuilder {
     private const val DETAIL_NO_PROJECT = "No project open"
     private const val DETAIL_NO_PROJECT_KEY = "Project path unavailable"
 
-    private const val MATERIAL_ACCENT_KEY = "material.accent"
-    private const val COMPONENT_ACCENT_KEY = "Component.accentColor"
-    private const val ACTIONS_BLUE_KEY = "Actions.Blue"
-
-    fun resolveAyu(
-        project: Project?,
-        variant: AyuVariant,
-    ): AccentResolutionChain {
-        val globalAccent = AyuIslandsSettings.getInstance().getAccentForVariant(variant)
-        val steps = mutableListOf<AccentResolutionStep>()
-        val verdict = collectOverrideChainSteps(project, steps, AccentResolutionRequest.diagnostics())
-        val winner =
-            steps.firstOrNull { it.outcome == StepOutcome.WON }
-                ?: AccentResolutionStep(
-                    Source.GLOBAL,
-                    globalAccent,
-                    StepOutcome.WON,
-                    "Default accent for ${variant.name.lowercase()}",
-                )
-        if (winner.source == Source.GLOBAL) {
-            steps.add(winner)
-        }
-        return AccentResolutionChain(steps, winner, verdict)
-    }
-
-    fun resolveExternal(project: Project?): AccentResolutionChain {
-        val state = AyuIslandsSettings.getInstance().state
-        val steps = mutableListOf<AccentResolutionStep>()
-        val isManual =
-            ExternalAccentSource.fromName(state.externalThemeAccentSource) ==
-                ExternalAccentSource.MANUAL
-        if (isManual) {
-            val hex = AccentHex.of(state.externalThemeAccent)?.value ?: AyuVariant.MIRAGE.defaultAccent
-            val step =
-                AccentResolutionStep(
-                    Source.EXTERNAL_ACCENT,
-                    hex,
-                    StepOutcome.WON,
-                    "Manual accent selection",
-                )
-            return AccentResolutionChain(listOf(step), step, null)
-        }
-
-        val verdict = collectOverrideChainSteps(project, steps, AccentResolutionRequest.diagnostics())
-        collectUiColorStep(
-            steps,
-            Source.MATERIAL_THEME,
-            uiColorHex(MATERIAL_ACCENT_KEY),
-            "Material Theme accent found",
-            "No Material Theme accent",
-        )?.let { return AccentResolutionChain(steps, it, verdict) }
-
-        val ideHex = uiColorHex(COMPONENT_ACCENT_KEY) ?: uiColorHex(ACTIONS_BLUE_KEY)
-        collectUiColorStep(steps, Source.IDE_ACCENT, ideHex, "IDE accent found", "No IDE accent")
-            ?.let { return AccentResolutionChain(steps, it, verdict) }
-
-        val storedHex = AccentHex.of(state.externalThemeAccent)?.value ?: AyuVariant.MIRAGE.defaultAccent
-        val winner =
-            steps.firstOrNull { it.outcome == StepOutcome.WON }
-                ?: AccentResolutionStep(
-                    Source.EXTERNAL_ACCENT,
-                    storedHex,
-                    StepOutcome.WON,
-                    "Stored external accent",
-                )
-        if (winner.source == Source.EXTERNAL_ACCENT) {
-            steps.add(winner)
-        }
-        return AccentResolutionChain(steps, winner, verdict)
-    }
-
-    /**
-     * Runs one ladder walk for [request] and reduces it to the winning
-     * override, or `null` when no override rung won (the caller then serves
-     * its own global / external fallback). This is the ONLY reduction from
-     * chain to accent — [AccentResolver.resolve] and [AccentResolver.source]
-     * both go through here, so their answers agree by construction.
-     */
     fun overrideWinner(
         project: Project?,
         request: AccentResolutionRequest,
@@ -517,8 +419,6 @@ internal object AccentResolutionChainBuilder {
         return false
     }
 
-    private fun uiColorHex(key: String): String? = AccentResolver.uiColorForDiagnostics(key)?.toHex()
-
     private fun displayNameFor(languageId: String): String =
         Language
             .getRegisteredLanguages()
@@ -556,8 +456,6 @@ internal object AccentResolutionChainBuilder {
         val percentage = weight * PERCENTAGE_SCALE / total
         return "$percentage%"
     }
-
-    private fun Color.toHex(): String = "#%02X%02X%02X".format(Locale.ROOT, red, green, blue)
 }
 
 private fun overrideHex(winner: AccentResolutionStep): String? {
@@ -568,20 +466,4 @@ private fun overrideHex(winner: AccentResolutionStep): String? {
         return null
     }
     return hex
-}
-
-private fun collectUiColorStep(
-    steps: MutableList<AccentResolutionStep>,
-    source: Source,
-    hex: String?,
-    foundDetail: String,
-    missingDetail: String,
-): AccentResolutionStep? {
-    if (hex != null) {
-        val step = AccentResolutionStep(source, hex, StepOutcome.WON, foundDetail)
-        steps.add(step)
-        return step
-    }
-    steps.add(AccentResolutionStep(source, null, StepOutcome.NOT_SET, missingDetail))
-    return null
 }

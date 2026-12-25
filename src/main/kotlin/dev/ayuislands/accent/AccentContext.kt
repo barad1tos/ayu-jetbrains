@@ -1,6 +1,8 @@
 package dev.ayuislands.accent
 
+import com.intellij.openapi.components.service
 import dev.ayuislands.settings.AyuIslandsSettings
+import dev.ayuislands.studio.StudioService
 
 sealed interface AccentContext {
     val variant: AyuVariant?
@@ -19,7 +21,7 @@ sealed interface AccentContext {
     companion object {
         fun detect(): AccentContext? =
             detect {
-                AyuIslandsSettings.getInstance().state.externalThemeEnhancementsEnabled
+                AyuIslandsSettings.getInstance().state?.externalThemeEnhancementsEnabled == true
             }
 
         internal fun detect(externalAllowed: () -> Boolean): AccentContext? {
@@ -32,21 +34,8 @@ sealed interface AccentContext {
         /** Returns true for both native Ayu themes and opted-in external theme compatibility. */
         fun isAccentActive(): Boolean = detect() != null
 
-        fun detectQuickSwitcher(): AccentContext? {
-            val context = detect() ?: return null
-            if (context is Ayu) return context
-
-            val state = AyuIslandsSettings.getInstance().state
-            return if (state.isExternalQuickSwitcherAllowed()) External else null
-        }
+        fun detectQuickSwitcher(): AccentContext? = service<StudioService>().application.quickSwitcherContext()
 
         fun isQuickSwitcherActive(): Boolean = detectQuickSwitcher() != null
     }
-}
-
-internal fun AccentContext.persistExternalManualAccentIfNeeded(hex: String) {
-    if (this != AccentContext.External) return
-    val state = AyuIslandsSettings.getInstance().state
-    state.externalThemeAccent = hex
-    state.externalThemeAccentSource = ExternalAccentSource.MANUAL.name
 }

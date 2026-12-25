@@ -58,17 +58,17 @@ internal data class WaveformControlVisibility(
 )
 
 internal class WaveformControlBadges(
-    val attach: (Row, String, () -> Boolean) -> Unit = { row, id, visible -> row.newFeatureBadge(id, visible) },
+    val attach: (Row, String, () -> Boolean) -> Unit,
     val acknowledge: (
         String,
-    ) -> Unit = { id -> SettingsBadges.acknowledgeAnchor(AyuIslandsSettings.getInstance().state, id) },
+    ) -> Unit,
 )
 
 internal class WaveformSettingsControls(
     initial: WaveformSettingsValue,
     private val gate: PremiumFeatureGate,
     private val visibility: WaveformControlVisibility,
-    private val badges: WaveformControlBadges = WaveformControlBadges(),
+    private val badges: WaveformControlBadges,
     private val onChange: (WaveformSettingsValue) -> Unit,
 ) {
     internal var shapeCombo: ComboBox<String>? = null

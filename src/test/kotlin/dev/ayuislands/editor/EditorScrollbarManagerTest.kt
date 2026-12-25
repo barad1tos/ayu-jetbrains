@@ -22,10 +22,12 @@ import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.projectview.RootFilteringRenderer
 import dev.ayuislands.projectview.RootPathLease
+import dev.ayuislands.projectview.RootPathMetadata
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.WorkspacePanelEvent
 import dev.ayuislands.settings.WorkspaceToggle
+import dev.ayuislands.settings.acceptedTestView
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.fields.observeEntitlement
 import dev.ayuislands.studio.model.AcceptanceLease
@@ -63,6 +65,7 @@ import dev.ayuislands.studio.session.StudioOwnerWork
 import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.StudioWorkspaceOperation
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.withRootPathMetadata
 import dev.ayuislands.studio.session.withWorkspaceEffects
 import dev.ayuislands.ui.ComponentTreeRefreshedListener
 import dev.ayuislands.ui.ComponentTreeRefreshedTopic
@@ -130,7 +133,7 @@ class EditorScrollbarManagerTest {
         realState = AyuIslandsState()
         val settingsMock =
             mockk<AyuIslandsSettings> {
-                every { state } returns realState
+                every { state } answers { (realState).acceptedTestView() }
             }
         every { AyuIslandsSettings.getInstance() } returns settingsMock
         every { LicenseChecker.isLicensedOrGrace() } returns true
@@ -1199,7 +1202,7 @@ class EditorScrollbarManagerTest {
         }
 
     @Test
-    fun `accepted Project View visibility survives refresh before legacy license updates`() =
+    fun `accepted Project View visibility survives refresh until entitlement expires`() =
         runBlocking {
             val edt = Executor(SwingUtilities::invokeLater).asCoroutineDispatcher()
             val toggles = listOf(WorkspaceToggle.PROJECT_ROOT_PATH, WorkspaceToggle.PROJECT_HORIZONTAL_SCROLLBAR)
@@ -1211,7 +1214,7 @@ class EditorScrollbarManagerTest {
                             horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS
                         }
                     val scenario = JournalScenario(JournalOutcome.ACCEPTED, toggles)
-                    Triple(root, pane, requireNotNull(createProjectViewManager(pane, root, scenario)))
+                    ProjectViewFixture(root, pane, requireNotNull(createProjectViewManager(pane, root, scenario)))
                 }
             try {
                 val targets = StudioWorkspaceOperation.Targets(emptyList(), listOf(manager))
@@ -1243,6 +1246,9 @@ class EditorScrollbarManagerTest {
                             root.tree.cellRenderer = original
                             assertSame(original, root.tree.cellRenderer)
                             manager.apply()
+                        }
+                        submitWorkspaceEntitlement(coordinator, licensed = false, time = 400_000_000)
+                        withContext(edt) {
                             root.assertHidden(hidden = false)
                             val visiblePolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS
                             assertEquals(visiblePolicy, pane.horizontalScrollBarPolicy)
@@ -1407,7 +1413,7 @@ class EditorScrollbarManagerTest {
                 scrollPane.verticalScrollBar.preferredSize = null
                 scrollPane.horizontalScrollBar.preferredSize = horizontalSize
                 projectPane.horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_ALWAYS
-                createManager() to createProjectViewManager(projectPane, root, scenario)
+                WorkspaceManagers(createManager(), createProjectViewManager(projectPane, root, scenario))
             }
         try {
             withContext(nativeDispatcher) {
@@ -1595,10 +1601,22 @@ class EditorScrollbarManagerTest {
         return ProjectViewScrollbarManager(project, RootPathLease()) { registry }
     }
 
-    private class RootFixture {
+    private data class ProjectViewFixture(
+        val root: RootFixture,
+        val pane: JScrollPane,
+        val manager: ProjectViewScrollbarManager,
+    )
+
+    private data class WorkspaceManagers(
+        val manager: EditorScrollbarManager,
+        val projectManager: ProjectViewScrollbarManager?,
+    )
+
+    private class RootFixture(
+        private var shown: Boolean = true,
+    ) {
         val tree = JTree()
         private val original = tree.cellRenderer
-        private var shown = true
         val registry =
             mockk<RegistryValue> {
                 every { asBoolean() } answers { shown }
@@ -1686,7 +1704,7 @@ class EditorScrollbarManagerTest {
         val rootIsHidden get() = if (accept) hides(WorkspaceToggle.PROJECT_ROOT_PATH) else rootWasHidden
         val writesBeforeRegistry get() = if (includesEditor) 1 else 0
 
-        fun createRoot(): RootFixture? = if (includesRoot) RootFixture() else null
+        fun createRoot(): RootFixture? = if (includesRoot) RootFixture(shown = !rootWasHidden) else null
 
         fun hides(toggle: WorkspaceToggle): Boolean = toggle != WorkspaceToggle.PROJECT_ROOT_PATH || !rootWasHidden
 
@@ -1698,7 +1716,13 @@ class EditorScrollbarManagerTest {
             val edit = StudioWorkspaceEditing.edits(workspace, hide).single().after
             val records = workspace.records.map { if (it.key == edit.key) edit else it }
             val fields = workspace.copy(records = StudioList(records))
-            return document.copy(shared = document.shared.copy(workspace = fields))
+            return document.copy(
+                shared = document.shared.copy(workspace = fields),
+                runtime =
+                    document.runtime.withRootPathMetadata(
+                        RootPathMetadata(active = true, shown = true, changed = false),
+                    ),
+            )
         }
 
         fun expectedFields(): List<String> =
@@ -1713,7 +1737,7 @@ class EditorScrollbarManagerTest {
     }
 
     @Test
-    fun `legacy Apply replaces accepted scrollbar visibility for current and new editors`() {
+    fun `accepted visibility updates current and new editors`() {
         SwingUtilities.invokeAndWait {
             val original = Dimension(scrollPane.verticalScrollBar.preferredSize)
             val manager = createManager()
@@ -1722,8 +1746,8 @@ class EditorScrollbarManagerTest {
                 manager.apply()
                 assertEquals(Dimension(), scrollPane.verticalScrollBar.preferredSize)
 
-                realState.hideEditorVScrollbar = false
-                manager.applyLegacySettings()
+                manager.acceptVisibility(hideVertical = false, hideHorizontal = null, confirmedLicense = true)
+                manager.apply()
                 assertEquals(original, scrollPane.verticalScrollBar.preferredSize)
 
                 val newPane = JScrollPane()

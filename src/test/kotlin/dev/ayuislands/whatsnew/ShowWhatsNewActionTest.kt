@@ -3,13 +3,18 @@ package dev.ayuislands.whatsnew
 import com.intellij.ide.plugins.IdeaPluginDescriptor
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.Presentation
+import com.intellij.openapi.application.Application
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.Project
 import com.intellij.testFramework.LoggedErrorProcessor
 import dev.ayuislands.AyuPlugin
+import dev.ayuislands.studio.StudioApplicationLifetime
+import dev.ayuislands.studio.StudioService
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
+import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlin.test.AfterTest
@@ -24,10 +29,17 @@ class ShowWhatsNewActionTest {
     private val event = mockk<AnActionEvent>(relaxed = true)
     private val project = mockk<Project>(relaxed = true)
     private val descriptor = mockk<IdeaPluginDescriptor>()
+    private val studio = mockk<StudioApplicationLifetime>(relaxUnitFun = true)
 
     @BeforeTest
     fun setUp() {
         mockkObject(AyuPlugin)
+        mockkStatic(ApplicationManager::class)
+        val application = mockk<Application>()
+        val service = mockk<StudioService>()
+        every { service.application } returns studio
+        every { ApplicationManager.getApplication() } returns application
+        every { application.getService(StudioService::class.java) } returns service
         every { event.presentation } returns presentation
         every { event.project } returns project
     }
@@ -80,28 +92,21 @@ class ShowWhatsNewActionTest {
     }
 
     @Test
-    fun `actionPerformed delegates to launcher`() {
-        // The action wrapper holds no business logic; it just forwards to the
-        // launcher, which handles the in-session orchestrator pick + manifest
-        // lookup. Verify the delegation contract.
-        mockkObject(WhatsNewLauncher)
-        every { WhatsNewLauncher.openManually(project) } returns true
-
+    fun `actionPerformed opens the tab through Studio`() {
         action.actionPerformed(event)
 
-        verify(exactly = 1) { WhatsNewLauncher.openManually(project) }
+        verify(exactly = 1) { studio.openWhatsNew(project, any()) }
     }
 
     @Test
     fun `actionPerformed is a no-op when event has no project`() {
         // Tools menu may dispatch with a null project in extreme cases (welcome
         // screen, before any project loads). Don't NPE — just bail out.
-        mockkObject(WhatsNewLauncher)
         every { event.project } returns null
 
         action.actionPerformed(event)
 
-        verify(exactly = 0) { WhatsNewLauncher.openManually(any()) }
+        verify(exactly = 0) { studio.openWhatsNew(any(), any()) }
     }
 
     @Test
@@ -113,8 +118,7 @@ class ShowWhatsNewActionTest {
         // expected race, not an anomaly.
         every { AyuPlugin.findLoadedPlugin(any<PluginId>()) } returns descriptor
         every { descriptor.version } returns "0.0.0"
-        mockkObject(WhatsNewLauncher)
-        every { WhatsNewLauncher.openManually(project) } returns false
+        every { studio.openWhatsNew(project, any()) } answers { secondArg<() -> Unit>().invoke() }
 
         val captured = mutableListOf<String>()
         LoggedErrorProcessor.executeWith<RuntimeException>(
@@ -131,7 +135,7 @@ class ShowWhatsNewActionTest {
         ) {
             action.actionPerformed(event)
         }
-        verify(exactly = 1) { WhatsNewLauncher.openManually(project) }
+        verify(exactly = 1) { studio.openWhatsNew(project, any()) }
         assertTrue(
             captured.isEmpty(),
             "manifest-missing race is INFO-level, must NOT escalate to WARN; got: $captured",
@@ -185,8 +189,7 @@ class ShowWhatsNewActionTest {
         // surfacing as WARN so a future "menu does nothing" report has a
         // diagnostic that distinguishes "patch release" from "platform broken".
         every { AyuPlugin.findLoadedPlugin(any<PluginId>()) } returns null
-        mockkObject(WhatsNewLauncher)
-        every { WhatsNewLauncher.openManually(project) } returns false
+        every { studio.openWhatsNew(project, any()) } answers { secondArg<() -> Unit>().invoke() }
 
         val captured = mutableListOf<String>()
         LoggedErrorProcessor.executeWith<RuntimeException>(

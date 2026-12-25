@@ -1,15 +1,21 @@
 package dev.ayuislands.integration
 
+import com.intellij.ide.AppLifecycleListener
 import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.options.Configurable
+import com.intellij.openapi.util.JDOMUtil
+import com.intellij.platform.ide.progress.ModalTaskOwner
+import com.intellij.platform.ide.progress.TaskCancellation
+import com.intellij.platform.ide.progress.runWithModalProgressBlocking
 import com.intellij.testFramework.LightProjectDescriptor
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.testFramework.replaceService
 import com.intellij.ui.ColorPicker
+import com.intellij.ui.LicensingFacade
 import com.intellij.ui.components.ActionLink
-import dev.ayuislands.accent.AccentApplicator
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
@@ -21,6 +27,7 @@ import dev.ayuislands.accent.ScanOutcome
 import dev.ayuislands.accent.color.ProjectIconAccentExtractor
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.accent.resolveActiveProject
+import dev.ayuislands.accent.resolveFocusedProject
 import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.licensing.LicenseEntitlement
@@ -28,54 +35,82 @@ import dev.ayuislands.licensing.LicenseRecheckScheduler
 import dev.ayuislands.licensing.LicenseRecheckSlot
 import dev.ayuislands.onboarding.OnboardingUrls
 import dev.ayuislands.rotation.ContrastAwareColorGenerator
-import dev.ayuislands.settings.AyuIslandsConfigurable
-import dev.ayuislands.settings.AyuIslandsEffectsPanel
 import dev.ayuislands.settings.AyuIslandsSettings
-import dev.ayuislands.settings.SettingsOpenContext
+import dev.ayuislands.settings.mappings.AccentMappingsSettings
+import dev.ayuislands.studio.StudioAppListener
 import dev.ayuislands.studio.StudioApplicationLifetime
 import dev.ayuislands.studio.StudioApplicationState
+import dev.ayuislands.studio.StudioLicenseListener
 import dev.ayuislands.studio.StudioPlatformStorage
 import dev.ayuislands.studio.StudioService
 import dev.ayuislands.studio.StudioStartupActivity
 import dev.ayuislands.studio.fields.confirmedEntitlement
+import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
 import dev.ayuislands.studio.ui.StudioAccentPalette
 import dev.ayuislands.studio.ui.StudioProfileControls
 import dev.ayuislands.studio.ui.StudioSettingsConfigurable
+import dev.ayuislands.syntax.SyntaxIntensityState
 import io.mockk.every
 import io.mockk.justRun
 import io.mockk.mockk
-import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
-import io.mockk.unmockkConstructor
 import io.mockk.unmockkStatic
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.Color
 import java.awt.Container
 import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.imageio.ImageIO
 import javax.swing.JButton
-import javax.swing.JCheckBox
 import javax.swing.JLabel
 import javax.swing.JTabbedPane
+import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.io.path.createTempDirectory
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
     override fun getProjectDescriptor(): LightProjectDescriptor = SETTINGS_PROJECT
+
+    fun testPluginRegistersStudioLifecycle() {
+        val descriptor = requireNotNull(javaClass.classLoader.getResourceAsStream("META-INF/plugin.xml"))
+        val plugin = descriptor.use { JDOMUtil.load(it) }
+        val listeners = plugin.getChild("applicationListeners").getChildren("listener")
+        val appListener = listeners.single { it.getAttributeValue("topic") == AppLifecycleListener::class.java.name }
+        val licenseListener =
+            listeners.single { it.getAttributeValue("topic") == LicensingFacade.LicenseStateListener::class.java.name }
+        assertEquals(StudioAppListener::class.java.name, appListener.getAttributeValue("class"))
+        assertEquals(StudioLicenseListener::class.java.name, licenseListener.getAttributeValue("class"))
+    }
+
+    fun testLegacySettingsServicesHaveNoPersistenceAuthority() {
+        val readers =
+            listOf(
+                AyuIslandsSettings::class.java,
+                AccentMappingsSettings::class.java,
+                SyntaxIntensityState::class.java,
+            )
+        val writers = readers.filter { PersistentStateComponent::class.java.isAssignableFrom(it) }
+        assertTrue("Unexpected legacy persistence owners: ${writers.map { it.simpleName }}", writers.isEmpty())
+    }
 
     fun testSettingsAdapterOpensStudio() {
         val licensed = AtomicBoolean(false)
@@ -107,13 +142,98 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
         }
     }
 
+    fun testModalCancelRetiresDraftDuringLicenseRefresh() {
+        val licensed = AtomicBoolean(false)
+        val pauseRefresh = AtomicBoolean(false)
+        val readingLicense = CountDownLatch(1)
+        val resumeRefresh = CountDownLatch(1)
+        val readLicense = {
+            if (!SwingUtilities.isEventDispatchThread() && pauseRefresh.compareAndSet(true, false)) {
+                readingLicense.countDown()
+                check(resumeRefresh.await(SETTINGS_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS))
+            }
+            licensed.get()
+        }
+        withStudioService(readLicense) { studio, _ ->
+            withLicensedProject(studio, licensed, variant = null) {
+                val authority =
+                    PlatformTestUtil.callOnBgtSynchronously(
+                        {
+                            runBlocking {
+                                studio.platform.projectActivated()
+                                studio.platform.studio.readyAuthority()
+                            }
+                        },
+                        SETTINGS_TIMEOUT_SECONDS,
+                    ) ?: error("Settings must have a ready project")
+                try {
+                    licensed.set(true)
+                    pauseRefresh.set(true)
+                    studio.licenseChanged()
+                    PlatformTestUtil.waitWithEventsDispatching(
+                        "A license refresh must have reached the writer before Cancel",
+                        { readingLicense.count == 0L },
+                        SETTINGS_TIMEOUT_SECONDS,
+                    )
+                    val retired =
+                        runWithModalProgressBlocking(
+                            ModalTaskOwner.project(project),
+                            "Cancel Ayu settings",
+                            TaskCancellation.cancellable(),
+                        ) {
+                            resumeRefresh.countDown()
+                            withTimeoutOrNull(5.seconds) { authority.settings.retireDraft("unsaved") }
+                        }
+                    assertTrue("Cancel must finish inside its own modal dialog", retired is DraftWriteResult.Saved)
+                    assertEquals(LicenseEntitlement.LICENSED, authority.document?.runtime?.confirmedEntitlement())
+                } finally {
+                    resumeRefresh.countDown()
+                }
+            }
+        }
+    }
+
+    fun testOpeningSettingsCanFinishProjectFocusInsideModalProgress() {
+        withStudioService(readLicense = { true }) { studio, _ ->
+            mockkStatic(::resolveActiveProject, ::resolveFocusedProject)
+            try {
+                mockkObject(AyuVariant.Companion) {
+                    every { resolveActiveProject() } returns project
+                    every { resolveFocusedProject() } returns project
+                    every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+                    isolateLifecycleEditor(testRootDisposable)
+                    val retired =
+                        runWithModalProgressBlocking(
+                            ModalTaskOwner.project(project),
+                            "Opening Ayu Islands",
+                            TaskCancellation.cancellable(),
+                        ) {
+                            studio.startProject(project)
+                            withTimeoutOrNull(5.seconds) {
+                                while (studio.platform.observeNativeEntitlement(project) { true } == null) {
+                                    delay(10.milliseconds)
+                                }
+                                val authority = requireNotNull(studio.platform.studio.readyAuthority())
+                                authority.settings.retireDraft("unsaved")
+                            }
+                        }
+                    assertTrue("Project focus must release the Settings writer", retired is DraftWriteResult.Saved)
+                }
+            } finally {
+                unmockkStatic(::resolveActiveProject, ::resolveFocusedProject)
+            }
+        }
+    }
+
     fun testStudioSettingsOpensWithAnExternalTheme() {
         withStudioService(readLicense = { false }) { studio, _ ->
             val configurable = StudioSettingsConfigurable()
+            mockkStatic(::resolveActiveProject, ::resolveFocusedProject)
             try {
-                mockkObject(AccentApplicator, AyuVariant.Companion) {
-                    every { AccentApplicator.resolveFocusedProject() } returns null
+                mockkObject(AyuVariant.Companion) {
                     every { AyuVariant.detect() } returns null
+                    every { resolveActiveProject() } returns null
+                    every { resolveFocusedProject() } returns null
 
                     assertEquals("Ayu Islands", configurable.displayName)
                     assertFalse(configurable.isModified)
@@ -126,6 +246,7 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                 }
             } finally {
                 configurable.disposeUIResources()
+                unmockkStatic(::resolveActiveProject, ::resolveFocusedProject)
             }
         }
     }
@@ -285,11 +406,11 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
         variant: AyuVariant? = AyuVariant.MIRAGE,
         exercise: () -> Unit,
     ) {
-        mockkStatic(::resolveActiveProject)
+        mockkStatic(::resolveActiveProject, ::resolveFocusedProject)
         try {
-            mockkObject(AccentApplicator, AyuVariant.Companion) {
+            mockkObject(AyuVariant.Companion) {
                 every { resolveActiveProject() } returns project
-                every { AccentApplicator.resolveFocusedProject() } returns project
+                every { resolveFocusedProject() } returns project
                 every { AyuVariant.detect() } returns variant
                 isolateLifecycleEditor(testRootDisposable)
                 val retryStartup = slot<() -> Unit>()
@@ -325,7 +446,7 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                 exercise()
             }
         } finally {
-            unmockkStatic(::resolveActiveProject)
+            unmockkStatic(::resolveActiveProject, ::resolveFocusedProject)
         }
     }
 
@@ -395,6 +516,11 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
         try {
             val content = requireNotNull(configurable.createComponent())
             assertSame(content, configurable.createComponent())
+            val tabs = descendants(content, JTabbedPane::class.java).single()
+            assertEquals(
+                listOf("Accent", "Font", "Glow", "Syntax", "VCS", "Workspace", "Plugins"),
+                List(tabs.tabCount, tabs::getTitleAt),
+            )
             configurable.reset()
             assertTrue(
                 "Studio Settings must show profile controls",
@@ -445,131 +571,6 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
         }
     }
 
-    fun testConfigurableCreatesComponent() {
-        val configurable = AyuIslandsConfigurable()
-        try {
-            val component = configurable.createComponent()
-            assertNotNull("Configurable must produce a non-null component", component)
-        } finally {
-            configurable.disposeUIResources()
-        }
-    }
-
-    fun testConfigurableIsNotModifiedByDefault() {
-        val configurable = AyuIslandsConfigurable()
-        try {
-            configurable.createComponent()
-            assertFalse(
-                "Fresh configurable must not report modified",
-                configurable.isModified,
-            )
-        } finally {
-            configurable.disposeUIResources()
-        }
-    }
-
-    fun testConfigurableExposesPluginsTabByDefault() {
-        val configurable = AyuIslandsConfigurable()
-        try {
-            val component = configurable.createComponent()
-            val tabTitles =
-                collectTabbedPanes(component)
-                    .flatMap { tabbedPane ->
-                        (0 until tabbedPane.tabCount).map(tabbedPane::getTitleAt)
-                    }
-
-            assertTrue(
-                "Plugins tab must stay reachable when Settings opens outside an Ayu theme",
-                tabTitles.contains("Plugins"),
-            )
-        } finally {
-            configurable.disposeUIResources()
-        }
-    }
-
-    fun testConfigurableDelegatesModifiedResetAndApplyToItsSession() {
-        val settings = AyuIslandsSettings.getInstance()
-        val storedIgnoreSetting = settings.state.ignorePluginSyntaxColorsEnabled
-        val configurable = AyuIslandsConfigurable()
-        try {
-            val component = configurable.createComponent()
-            val checkbox =
-                descendants(component, JCheckBox::class.java)
-                    .single { it.text == ".ignore syntax colors" }
-
-            assertEquals(storedIgnoreSetting, checkbox.isSelected)
-            checkbox.doClick()
-            assertTrue(configurable.isModified)
-
-            configurable.reset()
-            assertEquals(storedIgnoreSetting, checkbox.isSelected)
-            assertFalse(configurable.isModified)
-
-            checkbox.doClick()
-            configurable.apply()
-            assertEquals(!storedIgnoreSetting, settings.state.ignorePluginSyntaxColorsEnabled)
-            assertFalse(configurable.isModified)
-        } finally {
-            settings.state.ignorePluginSyntaxColorsEnabled = storedIgnoreSetting
-            configurable.disposeUIResources()
-        }
-    }
-
-    fun testConfigurableClosesReplacedAndDisposedSessions() {
-        mockkConstructor(AyuIslandsEffectsPanel::class)
-        val configurable = AyuIslandsConfigurable()
-        try {
-            configurable.createPanel()
-            configurable.createPanel()
-
-            verify(exactly = 1) { anyConstructed<AyuIslandsEffectsPanel>().dispose() }
-
-            configurable.disposeUIResources()
-
-            verify(exactly = 2) { anyConstructed<AyuIslandsEffectsPanel>().dispose() }
-        } finally {
-            configurable.disposeUIResources()
-            unmockkConstructor(AyuIslandsEffectsPanel::class)
-        }
-    }
-
-    fun testConfigurableCapturesEditorContextBeforeCancellingThePreviousSession() {
-        val events = mutableListOf<String>()
-        mockkConstructor(AyuIslandsEffectsPanel::class)
-        every { anyConstructed<AyuIslandsEffectsPanel>().cancel() } answers {
-            events += "cancel"
-        }
-        val configurable =
-            AyuIslandsConfigurable {
-                events += "capture"
-                SettingsOpenContext(project = null, activeFile = null)
-            }
-        try {
-            configurable.createPanel()
-            events.clear()
-
-            configurable.createPanel()
-
-            assertEquals(listOf("capture", "cancel"), events.take(2))
-        } finally {
-            configurable.disposeUIResources()
-            unmockkConstructor(AyuIslandsEffectsPanel::class)
-        }
-    }
-
-    private fun collectTabbedPanes(
-        root: java.awt.Component,
-        found: MutableList<JTabbedPane> = mutableListOf(),
-    ): List<JTabbedPane> {
-        if (root is JTabbedPane) {
-            found += root
-        }
-        if (root is Container) {
-            root.components.forEach { collectTabbedPanes(it, found) }
-        }
-        return found
-    }
-
     private fun <T : java.awt.Component> descendants(
         root: java.awt.Component,
         type: Class<T>,
@@ -585,7 +586,8 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
     }
 
     private companion object {
-        const val SETTINGS_TIMEOUT_SECONDS = 10
+        // A cold native startup can confirm several durable Apply journals before the settings open.
+        const val SETTINGS_TIMEOUT_SECONDS = 45
         val SETTINGS_PROJECT = LightProjectDescriptor()
     }
 }

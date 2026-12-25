@@ -8,16 +8,14 @@ import com.intellij.openapi.application.Application
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.util.messages.MessageBus
 import com.intellij.util.messages.MessageBusConnection
-import dev.ayuislands.accent.AccentContext
-import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.toolbar.actions.CopyHexAction
 import dev.ayuislands.accent.toolbar.actions.DarkerAccentAction
 import dev.ayuislands.accent.toolbar.actions.LighterAccentAction
 import dev.ayuislands.accent.toolbar.actions.PinAccentAction
 import dev.ayuislands.accent.toolbar.actions.RandomAccentAction
+import dev.ayuislands.studio.StudioApplicationLifetime
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
@@ -36,7 +34,7 @@ import kotlin.test.assertEquals
  *
  *  - RMB invokes `ActionManager.createActionPopupMenu("AyuQuickSwitcher.ContextMenu", group)`.
  *  - The passed group has 5 children matching the canonical order.
- *  - When LAF is non-Ayu (`AyuVariant.detect() == null`), RMB is a no-op —
+ *  - When Studio has no accepted widget context, RMB is a no-op —
  *    early return in `mousePressed` before reaching `showContextMenu`.
  */
 class QuickSwitcherChipContextMenuTest {
@@ -46,6 +44,8 @@ class QuickSwitcherChipContextMenuTest {
     private val mockActionManager = mockk<ActionManager>(relaxed = true)
     private val mockMenu = mockk<ActionPopupMenu>(relaxed = true)
     private val mockMenuComponent = mockk<JPopupMenu>(relaxed = true)
+
+    private lateinit var studio: StudioApplicationLifetime
 
     @BeforeTest
     fun setUp() {
@@ -60,12 +60,7 @@ class QuickSwitcherChipContextMenuTest {
         every { mockMenu.component } returns mockMenuComponent
         every { mockMenuComponent.show(any<Component>(), any(), any()) } returns Unit
 
-        mockkObject(AyuVariant.Companion)
-        every { AyuVariant.isAyuActive() } returns true
-        every { AyuVariant.detect() } returns AyuVariant.MIRAGE
-        mockkObject(AccentContext.Companion)
-        every { AccentContext.isQuickSwitcherActive() } returns true
-        every { AccentContext.detectQuickSwitcher() } returns AccentContext.Ayu(AyuVariant.MIRAGE)
+        studio = stubToolbarStudio(mockApplication)
     }
 
     @AfterTest
@@ -150,13 +145,8 @@ class QuickSwitcherChipContextMenuTest {
     }
 
     @Test
-    fun `mousePressed RMB is a no-op when AyuVariant detect returns null`() {
-        // Non-Ayu guard. `createActionPopupMenu` must NOT be reached when LAF
-        // is non-Ayu; the early return in `mousePressed` short-circuits.
-        every { AyuVariant.isAyuActive() } returns false
-        every { AyuVariant.detect() } returns null
-        every { AccentContext.isQuickSwitcherActive() } returns false
-        every { AccentContext.detectQuickSwitcher() } returns null
+    fun `mousePressed RMB is a no-op without an accepted widget context`() {
+        every { studio.quickSwitcherContext() } returns null
 
         val chip = QuickSwitcherChipComponent()
         chip.dispatchEvent(rightClick(chip))

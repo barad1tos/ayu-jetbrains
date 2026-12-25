@@ -5,7 +5,6 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import dev.ayuislands.AyuPlugin
 import dev.ayuislands.onboarding.OnboardingSchedulerService
-import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.ui.FocusWinningTabOpener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -55,17 +54,6 @@ internal object WhatsNewLauncher {
     fun openIfEligible(
         project: Project,
         currentVersion: String,
-    ): Boolean =
-        openIfEligible(
-            project,
-            currentVersion,
-            AyuIslandsSettings.getInstance().state.lastWhatsNewShownVersion,
-            ::recordLegacyOpen,
-        )
-
-    fun openIfEligible(
-        project: Project,
-        currentVersion: String,
         lastShownVersion: String?,
         onOpened: (String) -> Unit,
     ): Boolean {
@@ -91,8 +79,6 @@ internal object WhatsNewLauncher {
      * case, so this is a defense-in-depth check). Returns `true` when an open
      * was scheduled — caller can use this to log/notify on no-op.
      */
-    fun openManually(project: Project): Boolean = openManually(project, ::recordLegacyOpen)
-
     fun openManually(
         project: Project,
         onOpened: (String) -> Unit,
@@ -102,11 +88,6 @@ internal object WhatsNewLauncher {
         if (!WhatsNewManifestLoader.manifestExists(descriptor.version)) return false
         scheduleOpen(project, normalized, isManual = true, onOpened)
         return true
-    }
-
-    private fun recordLegacyOpen(version: String) {
-        AyuIslandsSettings.getInstance().state.lastWhatsNewShownVersion = version
-        LOG.info("Ayu What's New: marked $version as shown")
     }
 
     private fun scheduleOpen(

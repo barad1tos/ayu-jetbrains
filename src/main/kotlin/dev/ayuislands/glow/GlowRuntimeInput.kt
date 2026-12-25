@@ -2,12 +2,10 @@ package dev.ayuislands.glow
 
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.glow.waveform.WaveformConfig
 import dev.ayuislands.glow.waveform.forPlayback
-import dev.ayuislands.licensing.LicenseChecker
-import dev.ayuislands.settings.AyuIslandsState
 import dev.ayuislands.settings.GlowSettings
-import dev.ayuislands.settings.loadGlowSettings
 import java.awt.Color
 
 /** The runtime owner supplies the confirmed Glow settings and the current eligibility. */
@@ -18,17 +16,14 @@ internal data class GlowRuntimeInput(
     val isLicensed: () -> Boolean,
 )
 
-internal class GlowRuntimeSource(
-    private val legacyState: () -> AyuIslandsState,
-) {
+internal class GlowRuntimeSource {
     @Volatile
     var readAccepted: () -> GlowRuntimeInput? = { null }
 
-    fun isLicensed(accepted: GlowRuntimeInput?): Boolean =
-        accepted?.isLicensed?.invoke() ?: LicenseChecker.isLicensedOrGrace()
+    fun isLicensed(accepted: GlowRuntimeInput?): Boolean = accepted?.isLicensed?.invoke() == true
 
     fun context(accepted: GlowRuntimeInput?): AccentContext? {
-        if (accepted == null) return AccentContext.detect()
+        if (accepted == null) return null
         return AccentContext.detect { accepted.externalAllowed }
     }
 
@@ -36,44 +31,36 @@ internal class GlowRuntimeSource(
         if (accepted != null) {
             return GlowRenderInput(accepted.settings, accepted.externalAllowed, acceptedAccent = accepted.accent)
         }
-        val legacy = legacyState()
-        val settings = loadGlowSettings(legacy, legacy.glowPreset ?: GlowPreset.WHISPER.name, islandIds)
-        return GlowRenderInput(settings, legacy.isExternalGlowAllowed(), cachedAccent = legacy.trustedCachedAccent())
+        return GlowRenderInput(GlowSettings(), externalAllowed = false)
     }
 
-    fun keystrokeAnimation(): GlowAnimation? {
-        val accepted = readAccepted()?.settings
-        if (accepted != null) return accepted.animation.takeIf { accepted.enabled }
-        val legacy = legacyState()
-        return if (legacy.glowEnabled) legacy.animation() else null
+    fun keystrokeAnimation(): GlowAnimation? = settings()?.takeIf(GlowSettings::enabled)?.animation
+
+    fun animation(): GlowAnimation = settings()?.animation ?: GlowAnimation.NONE
+
+    fun enabledIslands(): (String) -> Boolean {
+        val settings = settings()
+        return { id -> settings?.isIslandEnabled(id) == true }
     }
 
-    fun animation(): GlowAnimation = readAccepted()?.settings?.animation ?: legacyState().animation()
+    fun isIslandEnabled(id: String): Boolean = settings()?.isIslandEnabled(id) == true
 
-    fun enabledIslands(): (String) -> Boolean =
-        readAccepted()?.settings?.let { it::isIslandEnabled } ?: legacyState()::isIslandEnabled
+    fun waveform(): WaveformConfig = settings()?.waveformConfig() ?: WaveformConfig()
 
-    fun isIslandEnabled(id: String): Boolean =
-        readAccepted()?.settings?.isIslandEnabled(id) ?: legacyState().isIslandEnabled(id)
-
-    fun waveform(): WaveformConfig = readAccepted()?.settings?.waveformConfig() ?: resolveWaveformConfig(legacyState())
-
-    private companion object {
-        val islandIds = GlowIsland.entries.map(GlowIsland::id)
-    }
+    private fun settings(): GlowSettings? = readAccepted()?.settings
 }
 
 internal class GlowRenderInput(
     val settings: GlowSettings,
     val externalAllowed: Boolean,
-    private val cachedAccent: AccentHex? = null,
     private val acceptedAccent: ((AccentContext) -> AccentHex?)? = null,
 ) {
     fun accentHex(
         context: AccentContext,
         requested: AccentHex?,
-        fallback: () -> String,
-    ): String = acceptedAccent?.invoke(context)?.value ?: requested?.value ?: cachedAccent?.value ?: fallback()
+    ): String =
+        acceptedAccent?.invoke(context)?.value ?: requested?.value
+            ?: (context.variant ?: AyuVariant.MIRAGE).defaultAccent
 }
 
 internal fun GlowSettings.isIslandEnabled(id: String): Boolean =
@@ -84,9 +71,6 @@ internal fun GlowSettings.focusAppearance(
     available: Boolean = true,
 ): GlowFocusAppearance =
     GlowFocusAppearance(accent, style, intensity.getValue(style), available && enabled && focusRing)
-
-private fun AyuIslandsState.animation(): GlowAnimation =
-    GlowAnimation.fromName(glowAnimation ?: GlowAnimation.NONE.name)
 
 internal fun GlowSettings.waveformConfig(): WaveformConfig =
     WaveformConfig(

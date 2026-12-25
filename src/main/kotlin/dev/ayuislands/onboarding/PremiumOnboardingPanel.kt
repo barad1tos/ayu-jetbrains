@@ -54,8 +54,9 @@ import javax.swing.event.AncestorListener
 internal class PremiumOnboardingPanel(
     private val project: Project,
     private val virtualFile: VirtualFile,
-    private val fontActions: OnboardingFontActions = OnboardingFontActions.legacy(project),
-    private val appearance: OnboardingAppearance = legacyOnboardingAppearance(project),
+    private val fontActions: OnboardingFontActions,
+    private val appearance: OnboardingAppearance,
+    private val licensed: () -> Boolean,
 ) : JPanel(BorderLayout()) {
     private var activeGlowColor: Color? = null
     private var activeGlowWidth: Int = 0
@@ -361,7 +362,7 @@ internal class PremiumOnboardingPanel(
         row.alignmentX = CENTER_ALIGNMENT
 
         row.add(Box.createHorizontalGlue())
-        for ((index, card) in PRESETS.withIndex()) {
+        PRESETS.forEachIndexed { index, card ->
             row.add(createCardPanel(card))
             if (index < PRESETS.lastIndex) {
                 row.add(Box.createHorizontalStrut(JBUI.scale(CARD_GAP)))
@@ -451,7 +452,7 @@ internal class PremiumOnboardingPanel(
     private fun populateFontRow(row: JPanel) {
         row.removeAll()
         row.add(Box.createHorizontalGlue())
-        for ((index, preset) in FONT_PRESETS.withIndex()) {
+        FONT_PRESETS.forEachIndexed { index, preset ->
             row.add(createFontCard(preset))
             if (index < FONT_PRESETS.lastIndex) {
                 row.add(Box.createHorizontalStrut(JBUI.scale(CARD_GAP)))
@@ -572,7 +573,7 @@ internal class PremiumOnboardingPanel(
             fontActions.select(preset)
             return
         }
-        if (!LicenseChecker.isLicensedOrGrace()) {
+        if (!licensed()) {
             LicenseChecker.requestLicense("Unlock font installation")
             return
         }
