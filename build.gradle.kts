@@ -267,6 +267,12 @@ dependencies {
     testImplementation("junit:junit:${providers.gradleProperty("junitVersion").get()}")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testRuntimeOnly("org.junit.vintage:junit-vintage-engine")
+
+    constraints {
+        testImplementation("org.objenesis:objenesis:${providers.gradleProperty("objenesisVersion").get()}") {
+            because("Avoid instantiator cache collisions across class loaders in MockK tests (CVE-2026-116486)")
+        }
+    }
 }
 
 tasks.test {
