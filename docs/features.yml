@@ -105,11 +105,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "7a78b1b6"
+          last_verified_sha: "2e610f83"
           last_verified_date: "2026-12-25"
           content_sha256: 272912b5e5919269030ef58de6b7b0f2c72e1094c671c475a179ae2e0d3f31c6
 
-          sources_sha256: "829f6fafc5ad1a2d410395531f9f123e82ff75fd710f75966853bd16146c6d7c"
+          sources_sha256: "53dedcc5ab7b1a0aa9fa42fa03fa3cc00c36b4c2bec974210df98113e3088b3f"
       - id: accent-scoped-language
         title: "Per-language accent pin"
         keyword: "per-language"
@@ -128,11 +128,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "7a78b1b6"
+          last_verified_sha: "2e610f83"
           last_verified_date: "2026-12-25"
           content_sha256: c1d3b9d694e5ce653d9ed5a493e781fccb41ec6a7cb31c2d1f409ed3bd529da9
 
-          sources_sha256: "829f6fafc5ad1a2d410395531f9f123e82ff75fd710f75966853bd16146c6d7c"
+          sources_sha256: "53dedcc5ab7b1a0aa9fa42fa03fa3cc00c36b4c2bec974210df98113e3088b3f"
       - id: accent-language-breakdown
         title: "Live language-proportions breakdown"
         keyword: "language-proportions"

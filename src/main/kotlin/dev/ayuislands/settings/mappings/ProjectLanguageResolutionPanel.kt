@@ -8,6 +8,8 @@ import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.WrapLayout
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.LanguageDetectionRules
+import dev.ayuislands.accent.LanguageDetectionRules.DISPLAY_ENTRY_SEPARATOR
+import dev.ayuislands.accent.LanguageDetectionRules.DisplayEntry
 import dev.ayuislands.accent.ProjectLanguageVerdict
 import org.jetbrains.annotations.TestOnly
 import java.awt.Component
@@ -19,6 +21,8 @@ import java.awt.event.ComponentEvent
 import javax.swing.Icon
 import javax.swing.JPanel
 import javax.swing.SwingConstants
+import javax.swing.plaf.basic.BasicGraphicsUtils
+import javax.swing.plaf.basic.BasicHTML
 
 /**
  * Focused diagnostics strip for project-language accent resolution.
@@ -65,20 +69,8 @@ internal class ProjectLanguageResolutionPanel(
         state = nextState
         removeAll()
 
-        add(
-            buildTextRow(
-                prefix = SOURCE_PREFIX,
-                value = sourceText(nextState),
-                icon = null,
-            ),
-        )
-        add(
-            buildTextRow(
-                prefix = SCAN_PREFIX,
-                value = scanStatusText(nextState),
-                icon = iconForState(nextState),
-            ),
-        )
+        add(buildTextRow(SOURCE_PREFIX, StatusLine(sourceText(nextState))))
+        add(buildTextRow(SCAN_PREFIX, scanStatus(nextState), iconForState(nextState)))
         scanDetailText(nextState)?.let { detail ->
             val weights =
                 when (val verdict = nextState.verdict) {
@@ -134,21 +126,21 @@ internal class ProjectLanguageResolutionPanel(
     private fun summaryLinesFor(state: State): List<String> =
         buildList {
             add("$SOURCE_PREFIX: ${sourceText(state)}")
-            add("$SCAN_PREFIX: ${scanStatusText(state)}")
+            add("$SCAN_PREFIX: ${scanStatus(state).text}")
             scanDetailText(state)?.let(::add)
         }
 
-    private fun scanStatusText(state: State): String {
+    private fun scanStatus(state: State): StatusLine {
         state.forcedLanguageId?.let { languageId ->
-            return "${displayName(languageId)} (manual)"
+            return StatusLine("${displayName(languageId)} (manual)")
         }
-        if (state.hasForcedLanguageEntry) return "Forced language entry is empty"
+        if (state.hasForcedLanguageEntry) return StatusLine("Forced language entry is empty")
         return when (val verdict = state.verdict) {
-            is ProjectLanguageVerdict.Detected -> detectedText(verdict)
-            is ProjectLanguageVerdict.NoWinner -> polyglotText(state)
-            ProjectLanguageVerdict.Cold -> "Detection pending"
-            ProjectLanguageVerdict.Empty -> "No project languages detected"
-            ProjectLanguageVerdict.Unavailable -> "Project language detection unavailable"
+            is ProjectLanguageVerdict.Detected -> detectedStatus(verdict)
+            is ProjectLanguageVerdict.NoWinner -> StatusLine(polyglotText(state))
+            ProjectLanguageVerdict.Cold -> StatusLine("Detection pending")
+            ProjectLanguageVerdict.Empty -> StatusLine("No project languages detected")
+            ProjectLanguageVerdict.Unavailable -> StatusLine("Project language detection unavailable")
         }
     }
 
@@ -159,12 +151,10 @@ internal class ProjectLanguageResolutionPanel(
             else -> null
         }
 
-    private fun detectedText(verdict: ProjectLanguageVerdict.Detected): String {
-        val proportions =
-            verdict.weights
-                ?.let(LanguageDetectionRules::pickTopLanguagesForDisplay)
-                ?.takeIf { it.isNotEmpty() }
-        return proportions ?: displayName(verdict.languageId)
+    private fun detectedStatus(verdict: ProjectLanguageVerdict.Detected): StatusLine {
+        val entries = verdict.weights?.let(LanguageDetectionRules::pickDisplayEntries).orEmpty()
+        if (entries.isEmpty()) return StatusLine(displayName(verdict.languageId))
+        return StatusLine(LanguageDetectionRules.formatEntries(entries), entries)
     }
 
     private fun proportionsText(weights: Map<String, Long>): String {
@@ -195,7 +185,7 @@ internal class ProjectLanguageResolutionPanel(
                     ?.let(LanguageDetectionRules::pickDisplayEntries)
                     ?.firstOrNull { it.id == languageId }
                     ?.percent
-            displayName(languageId) + (percent?.let { ", $it%" } ?: "")
+            displayName(languageId) + percent?.let { ", $it%" }.orEmpty()
         }
 
     private fun actionSpecsFor(state: State): List<ActionSpec> {
@@ -290,21 +280,23 @@ internal class ProjectLanguageResolutionPanel(
 
     private fun buildTextRow(
         prefix: String,
-        value: String,
-        icon: Icon?,
-    ): JPanel =
-        buildRow().apply {
+        status: StatusLine,
+        icon: Icon? = null,
+    ): JPanel {
+        val breakdown = if (status.hasBreakdown) BreakdownLabel(status, icon) else null
+        return buildRow(breakdown).apply {
             add(
                 JBLabel(safeLabelText("$prefix:")).apply {
                     foreground = UIUtil.getContextHelpForeground()
                 },
             )
             add(
-                JBLabel(safeLabelText(value), icon, SwingConstants.LEADING).apply {
+                (breakdown ?: JBLabel(safeLabelText(status.text), icon, SwingConstants.LEADING)).apply {
                     foreground = UIUtil.getLabelForeground()
                 },
             )
         }
+    }
 
     private fun buildDetailRow(
         detail: String,
@@ -353,10 +345,17 @@ internal class ProjectLanguageResolutionPanel(
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         }
 
-    private fun buildRow(): JPanel =
-        JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(ENTRY_GAP_PX), 0)).apply {
-            border = JBUI.Borders.emptyBottom(ROW_GAP_PX)
-            isOpaque = false
+    private fun buildRow(breakdown: BreakdownLabel? = null): JPanel =
+        object : JPanel(WrapLayout(FlowLayout.LEFT, JBUI.scale(ENTRY_GAP_PX), 0)) {
+            init {
+                border = JBUI.Borders.emptyBottom(ROW_GAP_PX)
+                isOpaque = false
+            }
+
+            override fun doLayout() {
+                breakdown?.fit(width - JBUI.scale(ENTRY_GAP_PX))
+                super.doLayout()
+            }
         }
 
     private fun displayName(languageId: String): String = LanguageDetectionRules.displayNameForLanguageId(languageId)
@@ -395,7 +394,65 @@ internal class ProjectLanguageResolutionPanel(
     }
 }
 
-private fun proportionText(entry: LanguageDetectionRules.DisplayEntry): String = "${entry.label} ${entry.percent}%"
+private class StatusLine(
+    val text: String,
+    private val entries: List<DisplayEntry> = emptyList(),
+) {
+    val hasBreakdown: Boolean = entries.size > 1
+    private val pairs =
+        if (hasBreakdown) {
+            entries.chunked((entries.size + 1) / 2).map(LanguageDetectionRules::formatEntries)
+        } else {
+            emptyList()
+        }
+
+    fun linesFor(
+        available: Int,
+        measure: (String) -> Int,
+        clip: (String, Int) -> String,
+    ): List<String> {
+        if (measure(text) <= available) return listOf(text)
+        if (pairs.all { measure(it) <= available }) return pairs
+        return entries.map { entry ->
+            val suffix = LanguageDetectionRules.percentageSuffix(entry)
+            clip(entry.label, (available - measure(suffix)).coerceAtLeast(0)) + suffix
+        }
+    }
+}
+
+private class BreakdownLabel(
+    private val status: StatusLine,
+    languageIcon: Icon?,
+) : JBLabel(plainLabel(status.text), languageIcon, LEADING) {
+    init {
+        getAccessibleContext().accessibleName = status.text
+    }
+
+    fun fit(availableWidth: Int) {
+        val textWidth = availableWidth - (icon?.let { it.iconWidth + iconTextGap } ?: 0)
+        val metrics = getFontMetrics(font)
+        val lines =
+            status.linesFor(textWidth, metrics::stringWidth) { name, remaining ->
+                BasicGraphicsUtils.getClippedString(this, metrics, name, remaining)
+            }
+        val singleLine = lines.size == 1
+        val next =
+            if (singleLine) {
+                plainLabel(status.text)
+            } else {
+                lines.joinToString("<br>", "<html>", "</html>", transform = ::safeLabelText)
+            }
+        if (text == next) return
+        verticalTextPosition = if (singleLine) CENTER else TOP
+        text = next
+        toolTipText = if (lines.joinToString(DISPLAY_ENTRY_SEPARATOR) == status.text) null else plainLabel(status.text)
+    }
+}
+
+private fun plainLabel(value: String): String =
+    if (BasicHTML.isHTMLString(value)) "<html>${safeLabelText(value)}</html>" else value
+
+private fun proportionText(entry: DisplayEntry): String = "${entry.label} ${entry.percent}%"
 
 private fun polyglotText(state: ProjectLanguageResolutionPanel.State): String {
     val applied =

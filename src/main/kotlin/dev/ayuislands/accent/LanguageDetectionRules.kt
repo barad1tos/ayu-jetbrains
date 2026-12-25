@@ -230,7 +230,7 @@ internal object LanguageDetectionRules {
      * The `•` glyph matches the existing Ayu Islands visual language for inline
      * bullet separators.
      */
-    private const val DISPLAY_ENTRY_SEPARATOR: String = " • "
+    const val DISPLAY_ENTRY_SEPARATOR: String = " • "
 
     /**
      * Suffix label for the collapsed "other" bucket at the end of the display line.
@@ -535,13 +535,14 @@ internal object LanguageDetectionRules {
     fun pickTopLanguagesForDisplay(
         weights: Map<String, Long>,
         maxEntries: Int = DEFAULT_DISPLAY_MAX_ENTRIES,
-    ): String {
-        val entries = pickDisplayEntries(weights, maxEntries)
-        if (entries.isEmpty()) return ""
-        return entries.joinToString(DISPLAY_ENTRY_SEPARATOR) { entry ->
-            "${entry.label} (${entry.percent}%)"
-        }
-    }
+    ): String = formatEntries(pickDisplayEntries(weights, maxEntries))
+
+    fun formatEntries(entries: List<DisplayEntry>): String =
+        entries.joinToString(DISPLAY_ENTRY_SEPARATOR, transform = ::displayPercentage)
+
+    private fun displayPercentage(entry: DisplayEntry): String = entry.label + percentageSuffix(entry)
+
+    fun percentageSuffix(entry: DisplayEntry): String = " (${entry.percent}%)"
 
     /**
      * Best matching user-mapped language among the same top-N entries shown in Settings.

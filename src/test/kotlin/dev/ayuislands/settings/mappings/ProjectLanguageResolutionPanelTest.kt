@@ -19,17 +19,53 @@ import kotlin.test.assertTrue
 class ProjectLanguageResolutionPanelTest {
     @Test
     fun `detected percentages stay visible above actions when the panel narrows and widens`() {
+        checkResizing(
+            weights = mapOf("kotlin" to 87L, "python" to 9L, "java" to 4L),
+            narrowText = "Kotlin (87%) • Python (9%) • Java (4%)",
+        )
+    }
+
+    @Test
+    fun `a long breakdown wraps between pairs without losing the other percentage`() {
+        checkResizing(
+            weights = mapOf("kotlin" to 62L, "python" to 21L, "java" to 12L, "ruby" to 3L, "swift" to 2L),
+            narrowText = "Kotlin (62%) • Python (21%)\nJava (12%) • other (5%)",
+        )
+    }
+
+    @Test
+    fun `an iconless breakdown keeps a language name and its percentage together when pairs no longer fit`() {
+        checkResizing(
+            weights = mapOf("kotlin" to 56L, "custom • a&b" to 24L, "java" to 15L, "ruby" to 5L),
+            narrowText = "Kotlin (56%)\nCustom • a&b (24%)\nJava (15%)\nother (5%)",
+            iconWidth = null,
+        )
+    }
+
+    @Test
+    fun `a single oversized plugin name keeps its share and exposes the full name on hover`() {
+        val name = "dialect".repeat(10)
+        checkResizing(
+            weights = mapOf("kotlin" to 65L, name to 35L),
+            expectClipping = true,
+            narrowText = "Kotlin (65%)\n${name.replaceFirstChar { it.uppercase() }} (35%)",
+        )
+    }
+
+    private fun checkResizing(
+        weights: Map<String, Long>,
+        narrowText: String,
+        iconWidth: Int? = 16,
+        expectClipping: Boolean = false,
+    ) {
         val calls = ResolutionCalls()
         lateinit var host: ResolutionHost
         SwingUtilities.invokeAndWait {
-            val panel = panel(calls = calls, languageIconForId = { EmptyIcon.create(16) })
+            val languageIcon = iconWidth?.let { EmptyIcon.create(it) }
+            val panel = panel(calls = calls, languageIconForId = { languageIcon })
             panel.refresh(
                 ProjectLanguageResolutionPanel.State(
-                    verdict =
-                        ProjectLanguageVerdict.Detected(
-                            languageId = "kotlin",
-                            weights = linkedMapOf("kotlin" to 87L, "python" to 9L, "java" to 4L),
-                        ),
+                    verdict = ProjectLanguageVerdict.Detected(languageId = "kotlin", weights = weights),
                     forcedLanguageId = null,
                     fallbackHex = null,
                     activeSource = AccentResolver.Source.LANGUAGE_OVERRIDE,
@@ -37,7 +73,7 @@ class ProjectLanguageResolutionPanelTest {
                     canRescan = true,
                 ),
             )
-            host = ResolutionHost(panel)
+            host = ResolutionHost(panel, narrowText, iconWidth, expectClipping)
         }
         try {
             SwingUtilities.invokeAndWait { host.addNotify() }
@@ -58,12 +94,22 @@ class ProjectLanguageResolutionPanelTest {
 
     private class ResolutionHost(
         private val panel: ProjectLanguageResolutionPanel,
+        private val narrowText: String,
+        private val iconWidth: Int?,
+        private val expectClipping: Boolean,
     ) : JPanel(BorderLayout()) {
         private val rows = panel.components.filterIsInstance<JPanel>()
         private val labels = rows.flatMap { it.components.toList() }.filterIsInstance<JLabel>()
         private val prefix = labels.single { it.text == "Detected in this project:" }
-        private val breakdown = labels.single { it.text == "Kotlin (87%) • Python (9%) • Java (4%)" }
+        private val fullText = narrowText.replace("\n", " • ")
+        private val breakdown = labels.single { it.parent === prefix.parent && it !== prefix }
         private val wide = panel.preferredSize
+        private val narrowWidth =
+            when {
+                narrowText == fullText -> wide.width - prefix.preferredSize.width / 2
+                narrowText.lines().size == 2 && !expectClipping -> breakdown.preferredSize.width
+                else -> breakdown.preferredSize.width / 2
+            }
         val actionLinks = rows.last().components.filterIsInstance<ActionLink>()
 
         init {
@@ -71,8 +117,7 @@ class ProjectLanguageResolutionPanelTest {
         }
 
         fun resizePanel(narrow: Boolean) {
-            val target = if (narrow) wide.width - prefix.preferredSize.width / 2 else wide.width
-            setSize(target, wide.height * 2)
+            setSize(if (narrow) narrowWidth else wide.width, wide.height * 2)
             validate()
         }
 
@@ -85,6 +130,19 @@ class ProjectLanguageResolutionPanelTest {
                 assertEquals(wide.height, panel.height)
             }
             assertTrue(Rectangle(breakdown.parent.size).contains(breakdown.bounds), "The percentages are clipped")
+            val visibleText = breakdown.text.removeSurrounding("<html>", "</html>").replace("<br>", "\n")
+            assertEquals(fullText, breakdown.accessibleContext.accessibleName)
+            if (narrow && expectClipping) {
+                assertTrue(visibleText.startsWith("Kotlin (65%)\nDialect"))
+                assertTrue(visibleText.endsWith(" (35%)"))
+                assertEquals(fullText, breakdown.toolTipText)
+            } else {
+                assertEquals(if (narrow) narrowText.replace("&", "&amp;") else fullText, visibleText)
+                assertNull(breakdown.toolTipText)
+            }
+            assertEquals(iconWidth, breakdown.icon?.iconWidth)
+            val lineHeight = breakdown.getFontMetrics(breakdown.font).height
+            assertTrue(breakdown.height >= lineHeight * visibleText.lines().size)
             val actions = rows.last()
             assertTrue(breakdown.parent.y + breakdown.parent.height <= actions.y)
             assertTrue(Rectangle(panel.size).contains(actions.bounds))
