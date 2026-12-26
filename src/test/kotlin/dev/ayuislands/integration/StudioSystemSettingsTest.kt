@@ -1,5 +1,7 @@
 package dev.ayuislands.integration
 
+import com.intellij.ide.ui.LafManager
+import com.intellij.ide.ui.LafManagerListener
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.editor.colors.EditorColorsManager
@@ -91,11 +93,14 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.UIManager
 import javax.swing.event.AncestorEvent
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -231,45 +236,250 @@ class StudioSystemSettingsTest {
 
     @Test
     fun `Welcome startup reconciles license state after the service becomes ready`() =
-        runBlocking {
-            val disposable = Disposer.newDisposable()
-            val lifetime = Job(coroutineContext[Job])
-            val scheduled = AtomicReference<(() -> Unit)?>(null)
-            val scheduler = mockk<LicenseRecheckScheduler>(relaxUnitFun = true)
-            every { scheduler.schedule(LicenseRecheckSlot.TRANSITION, any(), any()) } answers {
-                scheduled.set(thirdArg())
-            }
-            val application = ApplicationManager.getApplication()
-            application.replaceService(LicenseRecheckScheduler::class.java, scheduler, disposable)
-            try {
-                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
-                    val storage = StudioPlatformStorage(io, config.newFolder().toPath())
-                    val scope = CoroutineScope(coroutineContext + lifetime)
-                    val studio = StudioApplicationLifetime(scope, storage) { true }
-                    val app = studio.platform.studio
-                    try {
-                        studio.licenseChanged()
-                        yield()
-                        assertEquals(StudioApplicationState.Loading, app.publishedState())
-                        studio.startApplication()
-                        withTimeout(10.seconds) {
-                            while (true) {
-                                val entitlement = app.confirmedDocument()?.runtime?.confirmedEntitlement()
-                                if (entitlement == LicenseEntitlement.LICENSED) break
-                                scheduled.getAndSet(null)?.invoke()
-                                delay(10.milliseconds)
-                            }
-                        }
-                        assertTrue(assertNotNull(app.confirmedDocument()).currents.projects.isEmpty())
-                    } finally {
-                        lifetime.cancelAndJoin()
-                    }
+        verifyWelcomeStartup(WelcomeStart.IMMEDIATE)
+
+    @Test
+    fun `Welcome resumes the saved appearance when the license becomes available after startup`() =
+        verifyWelcomeStartup(WelcomeStart.DARK_THEN_LIGHT)
+
+    @Test
+    fun `Welcome settles a delayed negative license without losing the saved theme`() =
+        verifyWelcomeStartup(WelcomeStart.LIGHT_THEN_DARK, licensed = false)
+
+    @Test
+    fun `Welcome reapplies the saved accent without a theme event when the license stays valid`() =
+        verifyWelcomeStartup(WelcomeStart.RETURNING)
+
+    @Test
+    fun `Welcome remembers the last native choice when an older notification runs late`() =
+        verifyWelcomeStartup(WelcomeStart.REORDERED)
+
+    private enum class WelcomeStart { IMMEDIATE, RETURNING, DARK_THEN_LIGHT, LIGHT_THEN_DARK, REORDERED }
+
+    /** Delay one notification without blocking the EDT or changing the order of the remaining tasks. */
+    private class WelcomeNotifications(
+        private val delegate: CoroutineDispatcher,
+    ) : CoroutineDispatcher() {
+        private val hold = AtomicBoolean()
+        private val held = AtomicReference<Runnable>()
+
+        suspend fun deliver(
+            start: WelcomeStart,
+            themes: StudioTestThemeHost,
+            afterDelivery: suspend () -> Unit,
+        ) {
+            val choices =
+                when (start) {
+                    WelcomeStart.DARK_THEN_LIGHT -> listOf(themes.dark, themes.light)
+                    WelcomeStart.LIGHT_THEN_DARK -> listOf(themes.light, themes.dark)
+                    WelcomeStart.REORDERED -> listOf(themes.dark)
+                    else -> emptyList()
                 }
-            } finally {
-                lifetime.cancelAndJoin()
-                Disposer.dispose(disposable)
+            for (theme in choices) {
+                withContext(Dispatchers.EDT) {
+                    val bus = ApplicationManager.getApplication().messageBus
+                    val listener = bus.syncPublisher(LafManagerListener.TOPIC)
+                    if (start == WelcomeStart.REORDERED) {
+                        hold.set(true)
+                        listener.lookAndFeelChanged(LafManager.getInstance())
+                    }
+                    themes.switchTo(theme)
+                    listener.lookAndFeelChanged(LafManager.getInstance())
+                }
+                afterDelivery()
+                if (start == WelcomeStart.REORDERED) {
+                    assertTrue(release())
+                    afterDelivery()
+                }
             }
         }
+
+        override fun dispatch(
+            context: CoroutineContext,
+            block: Runnable,
+        ) {
+            if (hold.getAndSet(false)) {
+                held.set { delegate.dispatch(context, block) }
+            } else {
+                delegate.dispatch(context, block)
+            }
+        }
+
+        fun release(): Boolean {
+            val task = held.getAndSet(null) ?: return false
+            task.run()
+            return true
+        }
+    }
+
+    private fun verifyWelcomeStartup(
+        start: WelcomeStart,
+        licensed: Boolean = true,
+    ) = runBlocking {
+        val delayedLicense = start != WelcomeStart.IMMEDIATE
+        val disposable = Disposer.newDisposable()
+        val lifetime = Job(coroutineContext[Job])
+        val scheduled = Channel<() -> Unit>(Channel.CONFLATED)
+        val scheduler = mockk<LicenseRecheckScheduler>(relaxUnitFun = true)
+        every { scheduler.schedule(LicenseRecheckSlot.TRANSITION, any(), any()) } answers {
+            check(scheduled.trySend(thirdArg()).isSuccess)
+        }
+        val application = ApplicationManager.getApplication()
+        application.replaceService(LicenseRecheckScheduler::class.java, scheduler, disposable)
+        val themes = StudioTestThemeHost()
+
+        suspend fun nativeAccents() =
+            withContext(Dispatchers.EDT) {
+                val defaults = UIManager.getDefaults()
+                AccentUiKeys.managed.associateWith { readRawUiDefault(defaults, it) }
+            }
+
+        val previous = nativeAccents()
+        mockkObject(AyuLaf)
+        try {
+            every { AyuLaf.currentTheme(any()) } answers { themes.observe().theme }
+            every { AyuLaf.currentThemeName(any()) } answers { assertNotNull(themes.observe().theme).name }
+            every { AyuLaf.installedThemes(any()) } answers { themes.installed() }
+            withContext(Dispatchers.EDT) {
+                registerThemeSchemes(themes)
+                application.replaceService(EditorColorsManager::class.java, editorSchemes(themes), disposable)
+            }
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                val directory = config.newFolder().toPath()
+                if (delayedLicense) withContext(io) { writeWelcomeSettings(directory, start) }
+                val storage = StudioPlatformStorage(io, directory)
+                val dispatcher = coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
+                val notifications = WelcomeNotifications(dispatcher)
+                val scope = CoroutineScope(coroutineContext + lifetime + notifications)
+                val license = AtomicReference(if (delayedLicense) null else true)
+                val observed = Channel<Unit>(Channel.CONFLATED)
+                val studio =
+                    StudioApplicationLifetime(scope, storage) {
+                        val result = license.get()
+                        observed.trySend(Unit)
+                        result
+                    }
+                val app = studio.platform.studio
+                try {
+                    studio.licenseChanged()
+                    yield()
+                    assertEquals(StudioApplicationState.Loading, app.publishedState())
+                    studio.startApplication()
+                    withTimeout(10.seconds) {
+                        observed.receive()
+                        var recheck = scheduled.receive()
+                        if (delayedLicense) {
+                            val before = assertNotNull(app.confirmedDocument())
+                            recheck()
+                            recheck = scheduled.receive()
+                            assertEquals(before, app.confirmedDocument())
+                            assertEquals(previous, nativeAccents())
+                            observed.tryReceive()
+                            notifications.deliver(start, themes) {
+                                observed.receive()
+                                assertEquals(before, app.readyAuthority()?.document)
+                                assertEquals(previous, nativeAccents())
+                            }
+                            license.set(licensed)
+                        }
+                        val expected = if (licensed) LicenseEntitlement.LICENSED else LicenseEntitlement.UNLICENSED
+                        val confirmed = app.confirmedDocument()?.runtime?.confirmedEntitlement()
+                        if (delayedLicense || confirmed != expected) recheck()
+                        awaitWelcomeLicense(studio, expected)
+                        assertNotNull(studio.platform.observeNativeEntitlement(null, license::get))
+                    }
+                    assertTrue(assertNotNull(app.confirmedDocument()).currents.projects.isEmpty())
+                    if (delayedLicense) {
+                        assertWelcomeSettings(assertNotNull(app.confirmedDocument()), themes, start)
+                        assertWelcomeAccent(start)
+                    }
+                } finally {
+                    notifications.release()
+                    lifetime.cancelAndJoin()
+                }
+                if (delayedLicense) {
+                    val reopened = openPlatformApplication(directory, io)
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(reopened.start())
+                        assertWelcomeSettings(assertNotNull(ready.document), themes, start)
+                    } finally {
+                        reopened.close()
+                    }
+                }
+            }
+        } finally {
+            lifetime.cancelAndJoin()
+            unmockkObject(AyuLaf)
+            withContext(Dispatchers.EDT) {
+                Disposer.dispose(disposable)
+                uiDefaultsOwner.restore(AccentUiKeys.managed)
+                previous.forEach(UIManager::put)
+            }
+        }
+    }
+
+    private suspend fun awaitWelcomeLicense(
+        studio: StudioApplicationLifetime,
+        expected: LicenseEntitlement,
+    ) {
+        val application = studio.platform.studio
+        val licensed = expected == LicenseEntitlement.LICENSED
+        while (application.confirmedDocument()?.runtime?.confirmedEntitlement() != expected ||
+            (licensed && studio.acceptedLegacyView()?.settings?.lastKnownLicensedMs == 0L)
+        ) {
+            delay(10.milliseconds)
+        }
+    }
+
+    private suspend fun assertWelcomeAccent(start: WelcomeStart) =
+        withContext(Dispatchers.EDT) {
+            val expected =
+                when (start) {
+                    WelcomeStart.DARK_THEN_LIGHT -> "#FFCD66"
+                    WelcomeStart.RETURNING -> "#DFBFFF"
+                    else -> "#5CCFE6"
+                }
+            val background = UIManager.getColor("Button.default.startBackground")
+            assertEquals(AccentHex.unsafeOf(expected).toColor(), background)
+        }
+
+    private fun writeWelcomeSettings(
+        directory: Path,
+        start: WelcomeStart,
+    ) {
+        val options = Files.createDirectory(directory.resolve("options"))
+        val confirmed = if (start == WelcomeStart.RETURNING) "LICENSED" else "UNKNOWN"
+        Files.writeString(
+            options.resolve("ayuIslands.xml"),
+            """
+            <application><component name="AyuIslandsSettings">
+                <option name="followSystemAppearance" value="true" />
+                <option name="lastConfirmedEntitlement" value="$confirmed" />
+                <option name="mirageAccent" value="#DFBFFF" />
+                <option name="lastLightAppearanceTheme" value="Ayu Light" />
+                <option name="lightAccent" value="#FFCD66" />
+                <option name="darkAccent" value="#5CCFE6" />
+            </component></application>
+            """.trimIndent(),
+        )
+    }
+
+    private fun assertWelcomeSettings(
+        document: StudioDocument,
+        themes: StudioTestThemeHost,
+        start: WelcomeStart,
+    ) {
+        with(assertNotNull(StudioLegacyProjection.project(document, StudioTarget.Global)).settings) {
+            assertTrue(followSystemAppearance)
+            val choseLight = start == WelcomeStart.DARK_THEN_LIGHT || start == WelcomeStart.LIGHT_THEN_DARK
+            val night = if (start == WelcomeStart.RETURNING) themes.mirage else themes.dark
+            assertEquals(night.name, lastDarkAppearanceTheme)
+            assertEquals(if (choseLight) themes.light.name else "Ayu Light", lastLightAppearanceTheme)
+            assertEquals("#DFBFFF", mirageAccent)
+            assertEquals("#5CCFE6", darkAccent)
+            assertEquals("#FFCD66", lightAccent)
+        }
+    }
 
     @Test
     fun `platform Apply owns the native theme and scheme through acceptance and rollback`() {
