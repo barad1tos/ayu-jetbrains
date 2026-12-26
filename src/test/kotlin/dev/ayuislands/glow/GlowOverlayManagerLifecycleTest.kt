@@ -841,20 +841,7 @@ class GlowOverlayManagerLifecycleTest {
 
     @Test
     fun `Power Save suspends and resumes the central chaotic timer`() {
-        state.glowEnabled = true
-        state.glowEditor = true
-        state.glowGit = true
-        state.glowShape = GlowShape.WAVEFORM.name
-        state.waveformDirection = WaveformMovement.CHAOTIC.name
-        val project = stubProject("chaotic-power-save-project")
-        val manager = createManager(project)
-        seedRouteOverlays(manager, project)
-        markManagerWarm(manager)
-        every { AyuVariant.detect() } returns AyuVariant.MIRAGE
-
-        try {
-            manager.updateGlow()
-            rebuildRouteGraph(manager)
+        withRunningChaoticTimer("chaotic-power-save-project") { manager ->
             manager.input.onKeystroke()
             manager.input.onPowerSaveChanged(enabled = true)
 
@@ -864,30 +851,15 @@ class GlowOverlayManagerLifecycleTest {
 
             manager.input.onPowerSaveChanged(enabled = false)
             assertEquals(1, routeTimerCount(manager))
-        } finally {
-            manager.dispose()
-            stopOverlayAnimations(manager)
         }
     }
 
     @Test
     fun `global application activation suspends and resumes the central chaotic timer`() {
-        state.glowEnabled = true
-        state.glowEditor = true
-        state.glowGit = true
-        state.glowShape = GlowShape.WAVEFORM.name
-        state.waveformDirection = WaveformMovement.CHAOTIC.name
-        val project = stubProject("chaotic-application-project")
-        val manager = createManager(project)
-        seedRouteOverlays(manager, project)
-        markManagerWarm(manager)
-        every { AyuVariant.detect() } returns AyuVariant.MIRAGE
         val frame = mockk<IdeFrame>()
         every { frame.project } returns stubProject("other-project")
 
-        try {
-            manager.updateGlow()
-            rebuildRouteGraph(manager)
+        withRunningChaoticTimer("chaotic-application-project") { manager ->
             val listener = readActivationListener(manager)
 
             listener.applicationDeactivated(frame)
@@ -895,10 +867,42 @@ class GlowOverlayManagerLifecycleTest {
 
             listener.applicationActivated(frame)
             assertEquals(1, routeTimerCount(manager))
+        }
+    }
+
+    private fun withRunningChaoticTimer(
+        projectName: String,
+        exercise: (GlowOverlayManager) -> Unit,
+    ) {
+        state.glowEnabled = true
+        state.glowEditor = true
+        state.glowGit = true
+        state.glowShape = GlowShape.WAVEFORM.name
+        state.waveformDirection = WaveformMovement.CHAOTIC.name
+        val project = stubProject(projectName)
+        every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+
+        val manager = createManager(project)
+        try {
+            // SwingUtilities is mocked in this fixture. The real timer still fires on the event queue.
+            EventQueue.invokeAndWait {
+                try {
+                    seedRouteOverlays(manager, project)
+                    markManagerWarm(manager)
+                    manager.updateGlow()
+                    rebuildRouteGraph(manager)
+                    assertEquals(1, routeTimerCount(manager))
+                    assertTrue(EventQueue.isDispatchThread(), "Timer lifecycle checks must run on the Swing EDT")
+                    exercise(manager)
+                } finally {
+                    manager.dispose()
+                }
+            }
         } finally {
-            manager.dispose()
+            // From the test thread this waits behind the removal queued by dispose, even if an assertion failed.
             stopOverlayAnimations(manager)
         }
+        assertTrue(readOverlaysMap(manager).isEmpty(), "Dispose must remove the overlays before mock cleanup")
     }
 
     @Test
@@ -1204,9 +1208,7 @@ class GlowOverlayManagerLifecycleTest {
 
                 invokeMoveGlowFocus(manager, from = "Editor", to = "Commit")
 
-                val after = readRouteState(manager)
-                assertEquals(before.currentSurfaceId, after.currentSurfaceId)
-                assertEquals(before.distanceOnLeg, after.distanceOnLeg, 0.001f)
+                assertSameRoutePosition(before, readRouteState(manager))
             } finally {
                 manager.dispose()
                 stopOverlayAnimations(manager)
@@ -2235,6 +2237,14 @@ class GlowOverlayManagerLifecycleTest {
 
     private fun readRouteState(manager: GlowOverlayManager): RouteSnapshot =
         requireNotNull(readRouteCoordinator(manager)).snapshot
+
+    private fun assertSameRoutePosition(
+        before: RouteSnapshot,
+        after: RouteSnapshot,
+    ) {
+        assertEquals(before.currentSurfaceId, after.currentSurfaceId)
+        assertEquals(before.distanceOnLeg, after.distanceOnLeg, 0.001f)
+    }
 
     private fun readRouteGraph(manager: GlowOverlayManager): RouteGraph? {
         val controller = readRouteController(manager)
