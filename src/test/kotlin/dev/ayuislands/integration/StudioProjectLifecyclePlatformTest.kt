@@ -672,6 +672,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                     verifyFocusRoundTrip(platform, ready, io, peer, watcher)
                     verifyClosingPeerKeepsGlobal(platform, ready, io, peer, peerLifetime)
                     verifyThemeNotification(platform, ready, peer)
+                    verifyProjectDuringStartup(ready, io)
                     verifyDeferredAppearance(ready, io)
                     verifyQueuedLanguageRefresh(platform, peer)
                 } finally {
@@ -805,6 +806,49 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         }
     }
 
+    private suspend fun verifyProjectDuringStartup(
+        ready: StudioApplicationState.Ready,
+        io: CoroutineDispatcher,
+    ) {
+        val active = AtomicReference<Project?>(null)
+        val projects = AtomicReference(emptyList<Project>())
+        val targets =
+            StudioPlatformTargets(
+                ioDispatcher = io,
+                openProjects = projects::get,
+                focusedProject = active::get,
+            )
+        val entitlement = AtomicReference(LicenseEntitlement.UNKNOWN)
+        val focus = StudioPlatformFocus(targets) { entitlement.get() }
+        val before = checkNotNull(ready.document)
+        assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.REAPPLY_APPEARANCE))
+        assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.SYSTEM_APPEARANCE))
+        projects.set(listOf(project))
+        active.set(project)
+        assertEquals(Submission.NoChanges, focus.activate(ready))
+        assertEquals(before, ready.document)
+        assertTrue(focus.hasPendingStartupAppearance())
+
+        // The license can arrive after the window that requested the refresh loses focus.
+        active.set(null)
+        entitlement.set(LicenseEntitlement.LICENSED)
+        val windowEvent = StudioPlatformFocus.Activation.WINDOW_EVENT
+        val unavailable = Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        assertEquals(unavailable, focus.activate(ready, windowEvent))
+        assertEquals(before, ready.document)
+        assertTrue(focus.hasPendingStartupAppearance())
+
+        active.set(project)
+        val resumed = assertIs<Submission.Admitted<ApplyExecution>>(focus.activate(ready))
+        assertIs<ApplySettlement.Accepted>(resumed.result.settlement)
+        assertNotNull(focus.acceptedContext(project))
+        assertFalse(focus.hasPendingStartupAppearance())
+
+        projects.set(emptyList())
+        assertNull(focus.acceptedContext(project))
+        assertEquals(unavailable, focus.activate(ready, windowEvent))
+    }
+
     private suspend fun verifyDeferredAppearance(
         ready: StudioApplicationState.Ready,
         io: CoroutineDispatcher,
@@ -829,6 +873,7 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         activeProject.set(null)
         assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.SYSTEM_APPEARANCE))
         assertTrue(focus.shouldReapply(StudioPlatformFocus.Activation.FOCUSED_PROJECT))
+        assertFalse(focus.hasPendingStartupAppearance())
         activeProject.set(project)
         assertEquals(Submission.NoChanges, focus.activate(ready))
         withContext(Dispatchers.EDT) {

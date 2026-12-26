@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.session
 
+import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.rotation.RotationHandoffKind
 import dev.ayuislands.rotation.RotationResume
 import dev.ayuislands.rotation.RotationResumeChange
@@ -12,6 +13,7 @@ import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.AcceptanceLease
 import dev.ayuislands.studio.model.AcceptancePlan
 import dev.ayuislands.studio.model.AcceptanceTrigger
+import dev.ayuislands.studio.model.AcceptedAppearance
 import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
@@ -25,8 +27,14 @@ internal data class StudioFocusProjection(
     val reapplyAccepted: Boolean = false,
     val limitations: StudioList<EffectLimitation> = StudioList(emptyList()),
     val syncAppearance: Boolean = false,
-    val observedTheme: String? = null,
+    val observedThemes: StudioList<String> = StudioList(emptyList()),
 )
+
+internal fun awaitsStartupLicense(
+    reapply: Boolean,
+    hasAcceptedFocus: Boolean,
+    entitlement: LicenseEntitlement,
+): Boolean = reapply && !hasAcceptedFocus && entitlement == LicenseEntitlement.UNKNOWN
 
 internal fun Submission<ApplyExecution>.canRetryAppearanceRefresh(): Boolean =
     when (this) {
@@ -61,18 +69,20 @@ internal fun planFocusHandoff(
     operation: UUID,
     projection: StudioFocusProjection = StudioFocusProjection(),
 ): AcceptancePlan {
-    val target = incoming.target
-    if (target.presence != TargetPresence.ACTIVE) return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+    if (incoming.target.presence != TargetPresence.ACTIVE) {
+        return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+    }
+    val destination = incoming.target.target
     // A project keeps its lifetime generation when focus returns to it.
     if (incoming.serviceGeneration != previous.serviceGeneration) {
         return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
     }
-    val current =
-        StudioTargets.current(document, target.target)
+    val selection =
+        StudioTargets.current(document, destination)
             ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
     val checkpoint = document.runtime.rotation
-    val owner = RuntimeOwner(target.target, current.revision)
-    val sameOwner = owner == checkpoint?.owner || (checkpoint == null && previous.target.target == target.target)
+    val owner = incoming.rotationOwner(selection)
+    val sameOwner = owner == checkpoint?.owner || (checkpoint == null && previous.target.target == destination)
     val system = document.shared.system
     val syncAppearance = projection.syncAppearance && StudioThemeEditing.followsAppearance(system)
     if (sameOwner && !projection.reapplyAccepted && !syncAppearance) return AcceptancePlan.NoChanges
@@ -80,27 +90,27 @@ internal fun planFocusHandoff(
         if (sameOwner) {
             document.runtime
         } else {
-            val outgoing =
+            val previousSelection =
                 StudioTargets.current(document, previous.target.target)
                     ?: return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
-            if (checkpoint != null && checkpoint.owner != RuntimeOwner(previous.target.target, outgoing.revision)) {
+            if (checkpoint != null && checkpoint.owner != previous.rotationOwner(previousSelection)) {
                 return AcceptancePlan.Blocked(AcceptanceBlock.TARGET_REPLACED)
             }
             val policy = document.shared.systemAccentPolicy
             val rotation =
                 checkpoint?.handoff(
                     owner,
-                    previous.rotationInput(outgoing.appearance, policy),
-                    incoming.rotationInput(current.appearance, policy),
+                    previous.rotationInput(previousSelection.appearance, policy),
+                    incoming.rotationInput(selection.appearance, policy),
                 )
             document.runtime.copy(rotation = rotation, effectiveContinuation = null)
         }
     val header = document.header
-    val preservedSystem = StudioThemeEditing.rememberNativeSelection(system, projection.observedTheme)
-    val requested = StudioEffectPolicy.focusRoute(current.appearance, syncAppearance)
+    val preservedSystem = StudioThemeEditing.rememberNativeSelections(system, projection.observedThemes)
+    val requested = StudioEffectPolicy.focusRoute(selection.appearance, syncAppearance)
     val applicableLimitations = projection.limitations.filter { it.owner in requested.owners }
     return AcceptancePlan.Commit(
-        target = target.target,
+        target = destination,
         document =
             document.copy(
                 header = header.copy(revision = header.revision + 1, transactionId = operation.toString()),
@@ -110,11 +120,14 @@ internal fun planFocusHandoff(
         route = StudioApplyPreflight.allowedRoute(requested, applicableLimitations),
         limitations = StudioList(applicableLimitations),
         native = StudioList(emptyList()),
-        lease = AcceptanceLease(header.revision, target.generation, incoming.capabilityRevision),
+        lease = AcceptanceLease(header.revision, incoming.target.generation, incoming.capabilityRevision),
         rotation = null,
         trigger = AcceptanceTrigger.FOCUS_HANDOFF,
     )
 }
+
+private fun RotationReadbackContext.rotationOwner(selection: AcceptedAppearance) =
+    RuntimeOwner(target.target, selection.revision)
 
 internal fun RotationReadbackContext.matchesFocusLease(other: RotationReadbackContext): Boolean =
     target == other.target &&

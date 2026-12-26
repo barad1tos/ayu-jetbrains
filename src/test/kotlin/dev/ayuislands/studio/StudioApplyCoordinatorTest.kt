@@ -122,6 +122,7 @@ import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.appearanceRefreshProblem
 import dev.ayuislands.studio.session.applyRecoveryId
+import dev.ayuislands.studio.session.awaitsStartupLicense
 import dev.ayuislands.studio.session.canRetryAppearanceRefresh
 import dev.ayuislands.studio.session.planFocusHandoff
 import kotlinx.coroutines.CancellationException
@@ -1745,6 +1746,16 @@ class StudioApplyCoordinatorTest {
         )
 
     @Test
+    fun `only the first appearance refresh waits for a definitive license`() {
+        val unknown = LicenseEntitlement.UNKNOWN
+        assertTrue(awaitsStartupLicense(reapply = true, hasAcceptedFocus = false, unknown))
+        assertFalse(awaitsStartupLicense(reapply = false, hasAcceptedFocus = false, unknown))
+        assertFalse(awaitsStartupLicense(reapply = true, hasAcceptedFocus = true, unknown))
+        assertFalse(awaitsStartupLicense(reapply = true, hasAcceptedFocus = false, LicenseEntitlement.LICENSED))
+        assertFalse(awaitsStartupLicense(reapply = true, hasAcceptedFocus = false, LicenseEntitlement.UNLICENSED))
+    }
+
+    @Test
     fun `native refresh may retry a lost target or transient read but waits for unsettled recovery`() {
         assertTrue(Submission.Blocked(AcceptanceBlock.TARGET_REPLACED).canRetryAppearanceRefresh())
         assertTrue(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE).canRetryAppearanceRefresh())
@@ -1797,12 +1808,25 @@ class StudioApplyCoordinatorTest {
             assertEquals(following.copy(header = plan.document.header), plan.document)
 
             val choice = "Ayu Dark (Islands UI)"
-            val manual = StudioFocusProjection(reapplyAccepted = true, observedTheme = choice)
+            val previous = StudioList(listOf("Ayu Mirage", "Ayu Light"))
+            val observed = StudioThemeEditing.observeNativeSelection(previous, choice)
+            assertEquals(listOf("Ayu Light", choice), observed)
+            assertEquals(observed, StudioThemeEditing.observeNativeSelection(observed, null))
+            val manual = StudioFocusProjection(reapplyAccepted = true, observedThemes = observed)
+            val disabled = assertIs<AcceptancePlan.Commit>(planFocusHandoff(accepted, active, active, AFTER, manual))
+            assertEquals(accepted.shared, disabled.document.shared)
             val confirmed = assertIs<AcceptancePlan.Commit>(planFocusHandoff(following, active, active, AFTER, manual))
             assertFalse(confirmed.route.syncAppearance)
             val projected = requireNotNull(StudioLegacyProjection.project(confirmed.document, StudioTarget.Global))
             assertEquals(choice, projected.settings.lastDarkAppearanceTheme)
+            assertEquals("Ayu Light", projected.settings.lastLightAppearanceTheme)
             assertEquals(following.currents, confirmed.document.currents)
+
+            val external = StudioThemeEditing.observeNativeSelection(observed, "External theme")
+            assertEquals(listOf("Ayu Light", choice, "External theme"), external)
+            val saved = confirmed.document.shared.system
+            assertEquals(saved, StudioThemeEditing.rememberNativeSelections(shared.system, external))
+            assertEquals(saved, StudioThemeEditing.rememberNativeSelections(saved, external))
         }
     }
 
