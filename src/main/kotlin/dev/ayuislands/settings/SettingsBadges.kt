@@ -200,24 +200,11 @@ internal object SettingsBadges {
         edit: BadgeProgressEdit.() -> Unit,
     ) {
         val changed = BadgeProgressEdit(state.badgeProgress()).apply(edit)
-        writeProgress(state, changed.result())
+        state.updateBadgeProgress(changed.result())
     }
 
     private fun AyuIslandsState.badgeProgress() =
         SettingsBadgeProgress(acknowledgedSettingsBadges, settingsBadgeDeadlines, settingsBadgesExpireAtMs)
-
-    private fun writeProgress(
-        state: AyuIslandsState,
-        progress: SettingsBadgeProgress,
-    ) {
-        if (state.acknowledgedSettingsBadges != progress.acknowledged) {
-            state.acknowledgedSettingsBadges = progress.acknowledged.toMutableSet()
-        }
-        if (state.settingsBadgeDeadlines != progress.deadlines) {
-            state.settingsBadgeDeadlines = progress.deadlines.toMutableMap()
-        }
-        state.settingsBadgesExpireAtMs = progress.legacyExpiryMs
-    }
 
     /** Fresh install: everything is new to this user, so nothing is badged. */
     fun seedAllAcknowledged(state: AyuIslandsState) = editProgress(state) { anchorIds.forEach(::acknowledge) }

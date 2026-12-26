@@ -1,6 +1,7 @@
 package dev.ayuislands.settings.mappings
 
 import com.intellij.openapi.components.BaseState
+import com.intellij.util.xmlb.annotations.OptionTag
 import dev.ayuislands.accent.LanguageDetectionRules
 
 /**
@@ -12,11 +13,20 @@ import dev.ayuislands.accent.LanguageDetectionRules
  * exists on disk) can still render meaningfully in the settings table.
  */
 class AccentMappingsState : BaseState() {
-    var projectAccents: MutableMap<String, String> by map()
-    var languageAccents: MutableMap<String, String> by map()
-    var projectDisplayNames: MutableMap<String, String> by map()
-    var projectFallbackAccents: MutableMap<String, String> by map()
-    var forcedProjectLanguages: MutableMap<String, String> by map()
+    @get:OptionTag
+    val projectAccents: MutableMap<String, String> by map()
+
+    @get:OptionTag
+    val languageAccents: MutableMap<String, String> by map()
+
+    @get:OptionTag
+    val projectDisplayNames: MutableMap<String, String> by map()
+
+    @get:OptionTag
+    val projectFallbackAccents: MutableMap<String, String> by map()
+
+    @get:OptionTag
+    val forcedProjectLanguages: MutableMap<String, String> by map()
     var languageFallbackAccent: String? by string(null)
     var dominanceThreshold: Float by property(LanguageDetectionRules.DEFAULT_DOMINANCE_THRESHOLD.toFloat())
     var dominanceMarginRatio: Float by property(LanguageDetectionRules.DOMINANCE_MARGIN_RATIO.toFloat())

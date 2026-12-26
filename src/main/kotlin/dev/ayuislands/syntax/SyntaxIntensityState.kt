@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.BaseState
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import com.intellij.util.xmlb.annotations.OptionTag
 import dev.ayuislands.studio.StudioService
 import java.awt.Font
 
@@ -144,9 +145,15 @@ class SyntaxIntensityState {
 class SyntaxIntensityBaseState : BaseState() {
     var selectedPreset by string("AMBIENT")
     var subordinatePreset by string("AMBIENT")
-    var customOverrides by map<String, String>()
-    var customStyles by map<String, String>()
-    var customEmphasis by map<String, String>()
+
+    @get:OptionTag
+    val customOverrides by map<String, String>()
+
+    @get:OptionTag
+    val customStyles by map<String, String>()
+
+    @get:OptionTag
+    val customEmphasis by map<String, String>()
     var dimComments by property(false)
     var softenDocumentation by property(false)
     var quietOperators by property(false)
