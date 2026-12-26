@@ -105,11 +105,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "bd41eb55"
+          last_verified_sha: "342d52c0"
           last_verified_date: "2026-12-25"
           content_sha256: 272912b5e5919269030ef58de6b7b0f2c72e1094c671c475a179ae2e0d3f31c6
 
-          sources_sha256: "53dedcc5ab7b1a0aa9fa42fa03fa3cc00c36b4c2bec974210df98113e3088b3f"
+          sources_sha256: "c0ef14f51843386a78f7638fed3e94e0254a435b93e88fbf149d2fd943043df5"
       - id: accent-scoped-language
         title: "Per-language accent pin"
         keyword: "per-language"
@@ -128,11 +128,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "bd41eb55"
+          last_verified_sha: "342d52c0"
           last_verified_date: "2026-12-25"
           content_sha256: c1d3b9d694e5ce653d9ed5a493e781fccb41ec6a7cb31c2d1f409ed3bd529da9
 
-          sources_sha256: "53dedcc5ab7b1a0aa9fa42fa03fa3cc00c36b4c2bec974210df98113e3088b3f"
+          sources_sha256: "c0ef14f51843386a78f7638fed3e94e0254a435b93e88fbf149d2fd943043df5"
       - id: accent-language-breakdown
         title: "Live language-proportions breakdown"
         keyword: "language-proportions"
@@ -332,11 +332,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/settings/GlowGroupPanel.kt
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioGlowControls.kt
             - src/main/kotlin/dev/ayuislands/glow
-          last_verified_sha: "06c6e9e8"
+          last_verified_sha: "342d52c0"
           last_verified_date: "2026-12-25"
           content_sha256: 904416f2ec2bd758f5591c8ccf1aadca1c2485eccc332037cb2e7bb6db806d1d
 
-          sources_sha256: "766aa3d88fcde56f91a5796d12041186306a255d6989b21a0f04f70eff257f1f"
+          sources_sha256: "cfb3c4ee7b0ab945da22d192832900ac9df09dbaba7b5065391f30b51f8366cd"
       - id: glow-waveform
         title: "ECG waveform glow"
         keyword: "Glow"
@@ -531,11 +531,11 @@ categories:
           sources:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioElementControls.kt
             - src/main/kotlin/dev/ayuislands/accent/elements/BracketScopeRenderer.kt
-          last_verified_sha: "06c6e9e8"
+          last_verified_sha: "342d52c0"
           last_verified_date: "2026-12-25"
           content_sha256: ec33b12080350ce6391552411a38a22b12aaf033bfb38511ab8131119ec2bdbb
 
-          sources_sha256: "7afadfb348c24abf009307a20e5a2c71b3a6f258e8c7fab56b3af3d2f6e7b3ea"
+          sources_sha256: "6585b4af87221c4ab7a644061228760e36116f08a679150a635c56e4ec9c716b"
   onboarding:
     title: "Onboarding wizard"
     features:

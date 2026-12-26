@@ -30,7 +30,7 @@ internal data class StudioElementContext(
         ConflictRegistry
             .detectConflicts()
             .filter { it.type == ConflictType.BLOCK }
-            .flatMap { conflict -> conflict.affectedElements.map { it to conflict.pluginDisplayName } }
+            .flatMap { conflict -> with(conflict) { affectedElements.map { it to pluginDisplayName } } }
             .toMap()
     },
 )
@@ -52,11 +52,15 @@ internal class StudioElementControls(
     private val heightReadout = JBLabel()
     private val syncGlow =
         JBCheckBox("Sync with glow width").apply {
-            addActionListener { if (isEnabled) edit { StudioElementEditing.syncGlowWidth(it, isSelected) } }
+            addActionListener {
+                if (isEnabled) edit { current -> StudioElementEditing.syncGlowWidth(current, isSelected) }
+            }
         }
     private val bracketScope =
         JBCheckBox("Highlight bracket scope on gutter").apply {
-            addActionListener { if (isEnabled) edit { StudioElementEditing.showBracketScope(it, isSelected) } }
+            addActionListener {
+                if (isEnabled) edit { current -> StudioElementEditing.showBracketScope(current, isSelected) }
+            }
         }
     private val notice = JBLabel()
     private lateinit var group: CollapsibleRow
@@ -120,12 +124,12 @@ internal class StudioElementControls(
     ) {
         draft = selected
         val settings = StudioElementEditing.settings(selected.appearance)
-        val glow = StudioGlowProjection.settings(selected.appearance)
-        val glowWidth = glow.width[glow.style].takeIf { glow.enabled }
+        val glowWidth = StudioGlowProjection.settings(selected.appearance).run { if (enabled) width[style] else null }
         val allowed = isEditable && isLicensed
         locked.set(!isLicensed)
         editable.set(allowed)
-        toggles.forEach { (id, checkbox) ->
+        for (id in toggles.keys) {
+            val checkbox = toggles.getValue(id)
             checkbox.isSelected = settings.toggles.getValue(id)
             checkbox.isEnabled = allowed && id !in blockedElements
         }
@@ -137,7 +141,7 @@ internal class StudioElementControls(
     private fun elementCheckbox(id: AccentElementId): JBCheckBox =
         JBCheckBox(id.displayName).apply {
             addActionListener {
-                if (isEnabled) edit { StudioElementEditing.select(it, id, isSelected) }
+                if (isEnabled) edit { current -> StudioElementEditing.select(current, id, isSelected) }
             }
             addMouseListener(
                 object : MouseAdapter() {
@@ -153,8 +157,9 @@ internal class StudioElementControls(
         title: String,
     ) {
         row { label(title).bold() }
-        toggles.filterKeys { it.group == kind }.forEach { (id, checkbox) ->
-            row { cell(checkbox) }
+        for (id in toggles.keys) {
+            if (id.group != kind) continue
+            row { cell(toggles.getValue(id)) }
             blockedElements[id]?.let { plugin -> row { comment("Managed by $plugin") } }
         }
     }

@@ -48,7 +48,7 @@ internal class StudioChromeTintControls(
     private val enabledToggle =
         JBCheckBox("Enable chrome tinting").apply {
             addActionListener {
-                if (isEnabled) edit { StudioChromeTintEditing.setEnabled(it, isSelected) }
+                if (isEnabled) edit { current -> StudioChromeTintEditing.setEnabled(current, isSelected) }
             }
         }
     private val intensityValue = JBLabel()
@@ -59,7 +59,9 @@ internal class StudioChromeTintControls(
             paintTicks = true
             accessibleContext.accessibleName = "Chrome tint intensity"
             addChangeListener {
-                if (isEnabled && value != displayedIntensity) edit { StudioChromeTintEditing.setIntensity(it, value) }
+                if (isEnabled && value != displayedIntensity) {
+                    edit { current -> StudioChromeTintEditing.setIntensity(current, value) }
+                }
             }
         }
     private val checkboxes =
@@ -67,7 +69,7 @@ internal class StudioChromeTintControls(
             val label = if (surface == AccentElementId.PANEL_BORDER) "Panel borders" else surface.displayName
             JBCheckBox(label).apply {
                 addActionListener {
-                    if (isEnabled) edit { StudioChromeTintEditing.select(it, surface, isSelected) }
+                    if (isEnabled) edit { current -> StudioChromeTintEditing.select(current, surface, isSelected) }
                 }
             }
         }
@@ -80,8 +82,8 @@ internal class StudioChromeTintControls(
                     row { link("Unlock chrome tinting") { LicenseChecker.requestLicense("Unlock chrome tinting") } }
                         .visibleIf(locked)
                     row { cell(enabledToggle) }
-                    checkboxes.forEach { (surface, checkbox) ->
-                        row { cell(checkbox) }
+                    for (surface in checkboxes.keys) {
+                        row { cell(checkboxes.getValue(surface)) }
                         if (surface == AccentElementId.MAIN_TOOLBAR) {
                             toolbarReasonRow = row { cell(toolbarReason) }
                         }
@@ -118,7 +120,8 @@ internal class StudioChromeTintControls(
         canEdit: Boolean,
     ) {
         val unavailable = toolbarSupport().mainToolbarUnavailableComment()
-        checkboxes.forEach { (surface, checkbox) ->
+        for (surface in checkboxes.keys) {
+            val checkbox = checkboxes.getValue(surface)
             val reason = unavailable.takeIf { surface == AccentElementId.MAIN_TOOLBAR }
             checkbox.isSelected = StudioChromeTintEditing.selected(selected.appearance, surface)
             checkbox.isEnabled = canEdit && reason == null

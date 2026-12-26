@@ -60,7 +60,7 @@ internal class IconPillButton(
         isFocusPainted = false
         isOpaque = false
         preferredSize = Dimension(JBUI.scale(PILL_PX), JBUI.scale(PILL_PX))
-        toolTipText = action.templatePresentation.description ?: action.templatePresentation.text ?: ""
+        toolTipText = action.templatePresentation.description ?: action.templatePresentation.text.orEmpty()
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
 
         addMouseListener(

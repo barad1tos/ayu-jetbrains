@@ -117,7 +117,8 @@ internal class WhatsNewImagePanel(
         imgW: Int,
         imgH: Int,
     ): BufferedImage {
-        if (shadowCache != null && shadowCacheW == imgW && shadowCacheH == imgH) return shadowCache!!
+        val cached = shadowCache
+        if (cached != null && shadowCacheW == imgW && shadowCacheH == imgH) return cached
         val fresh = buildBlurredShadow(imgW, imgH)
         shadowCache = fresh
         shadowCacheW = imgW
