@@ -56,7 +56,7 @@ class AccentSwatchPickerRow(
                     ColorPicker.showDialog(
                         topLevelAncestor ?: this,
                         "Choose Accent Color",
-                        selectedHex?.let { RoundedSwatchRenderer.safeDecodeColor(it) },
+                        selectedHex?.let { hex -> RoundedSwatchRenderer.safeDecodeColor(hex) },
                         true,
                         emptyList(),
                         false,

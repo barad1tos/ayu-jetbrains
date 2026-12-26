@@ -48,23 +48,24 @@ private fun removalMessage(
     buildString {
         appendLine("Removing a saved profile keeps its appearance snapshots and linked drafts.")
         appendLine("Apply also saves the selected draft and other staged settings.")
-        for ((profile, targets, drafts) in removals) {
-            appendLine()
-            val label =
-                if (names.getOrDefault(profile.name, 0) > 1) {
-                    "${profile.name} · ${profile.id.shortLabel()}"
-                } else {
-                    profile.name
-                }
-            appendLine(label)
-            for (target in targets) {
-                val label =
-                    when (target) {
-                        StudioTarget.Global -> "Current appearance"
-                        is StudioTarget.Project -> target.key.value
-                    }
-                appendLine("  • $label")
-            }
-            appendLine("Linked drafts to keep (${drafts.size})")
-        }
+        for (impact in removals) appendRemoval(impact, names)
     }.trimEnd()
+
+private fun StringBuilder.appendRemoval(
+    impact: DeleteImpact,
+    names: Map<String, Int>,
+) {
+    appendLine()
+    val name = impact.definition.name
+    val duplicate = names.getOrDefault(name, 0) > 1
+    appendLine(if (duplicate) "$name · ${impact.definition.id.shortLabel()}" else name)
+    for (target in impact.targets) {
+        val targetLabel =
+            when (target) {
+                StudioTarget.Global -> "Current appearance"
+                is StudioTarget.Project -> target.key.value
+            }
+        appendLine("  • $targetLabel")
+    }
+    appendLine("Linked drafts to keep (${impact.drafts.size})")
+}

@@ -30,7 +30,9 @@ internal class StudioRotationControls(
         }
     private val rotate =
         JBCheckBox("Enable accent rotation").apply {
-            addActionListener { if (isEnabled) edit { StudioRotationEditing.setEnabled(it, isSelected) } }
+            addActionListener {
+                if (isEnabled) edit { current -> StudioRotationEditing.setEnabled(current, isSelected) }
+            }
         }
     private val mode = ComboBox(MODES.values.toTypedArray())
     private val interval = ComboBox(INTERVALS.map { if (it == 1) "1 hour" else "$it hours" }.toTypedArray())
@@ -69,13 +71,13 @@ internal class StudioRotationControls(
         mode.addActionListener {
             val selected = MODES.keys.elementAtOrNull(mode.selectedIndex)
             if (!rendering && mode.isEnabled && selected != null) {
-                edit { StudioRotationEditing.setMode(it, selected) }
+                edit { current -> StudioRotationEditing.setMode(current, selected) }
             }
         }
         interval.addActionListener {
             val selected = INTERVALS.getOrNull(interval.selectedIndex)
             if (!rendering && interval.isEnabled && selected != null) {
-                edit { StudioRotationEditing.setInterval(it, selected) }
+                edit { current -> StudioRotationEditing.setInterval(current, selected) }
             }
         }
     }
@@ -89,21 +91,22 @@ internal class StudioRotationControls(
     ) {
         draft = selected
         val preferences = StudioAccentPolicy.rotationPreferences(selected.appearance, policy)
-        val intent = preferences.intent
         rendering = true
         try {
             widget.isSelected = widgetVisible
             widget.isEnabled = editable
             locked.set(!licensed)
-            rotate.isSelected = intent.enabled
-            rotate.isEnabled = editable && licensed
-            mode.selectedItem = MODES.getValue(AccentRotationMode.fromName(intent.modeRaw))
-            interval.selectedIndex = INTERVALS.indexOf(intent.intervalHoursRaw).coerceAtLeast(0)
-            mode.isEnabled = rotate.isEnabled && intent.enabled
-            interval.isEnabled = mode.isEnabled
-            modeRow.visible(intent.enabled || !licensed)
-            intervalRow.visible(intent.enabled || !licensed)
-            pauseRow.visible(intent.enabled && preferences.followsSystem)
+            with(preferences) {
+                rotate.isSelected = intent.enabled
+                rotate.isEnabled = editable && licensed
+                mode.selectedItem = MODES.getValue(AccentRotationMode.fromName(intent.modeRaw))
+                interval.selectedIndex = INTERVALS.indexOf(intent.intervalHoursRaw).coerceAtLeast(0)
+                mode.isEnabled = rotate.isEnabled && intent.enabled
+                interval.isEnabled = mode.isEnabled
+                modeRow.visible(intent.enabled || !licensed)
+                intervalRow.visible(intent.enabled || !licensed)
+                pauseRow.visible(intent.enabled && followsSystem)
+            }
         } finally {
             rendering = false
         }

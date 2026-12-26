@@ -13,8 +13,6 @@ import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.geom.RoundRectangle2D
-import javax.accessibility.AccessibleContext
-import javax.accessibility.AccessibleRole
 import javax.swing.Icon
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -25,8 +23,8 @@ import javax.swing.JComponent
  *
  * Custom `paintComponent` paints a rounded background ONLY on hover / pressed —
  * idle reads as a transparent surface so the parent section card shows through.
- * Tooltip text comes from the action's `templatePresentation.description` (or
- * `text` as fallback).
+ * The tooltip and initial accessible name use the action's description
+ * or its text when there is no description.
  *
  * Click handler dispatches through [ActionManager.tryToExecute] rather than
  * calling the action's perform method directly: IntelliJ 2025.1+ marks
@@ -60,7 +58,8 @@ internal class IconPillButton(
         isFocusPainted = false
         isOpaque = false
         preferredSize = Dimension(JBUI.scale(PILL_PX), JBUI.scale(PILL_PX))
-        toolTipText = action.templatePresentation.description ?: action.templatePresentation.text ?: ""
+        toolTipText = action.templatePresentation.description ?: action.templatePresentation.text.orEmpty()
+        getAccessibleContext().accessibleName = toolTipText
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
 
         addMouseListener(
@@ -90,21 +89,6 @@ internal class IconPillButton(
         )
 
         addActionListener { invokeAction() }
-    }
-
-    override fun getAccessibleContext(): AccessibleContext {
-        val existing = super.getAccessibleContext()
-        if (existing != null) {
-            if (existing.accessibleName == null) existing.accessibleName = toolTipText
-            return existing
-        }
-        val fresh =
-            object : AccessibleJButton() {
-                override fun getAccessibleRole(): AccessibleRole = AccessibleRole.PUSH_BUTTON
-            }
-        fresh.accessibleName = toolTipText
-        accessibleContext = fresh
-        return fresh
     }
 
     override fun paintComponent(g: Graphics) {

@@ -150,8 +150,7 @@ internal class WhatsNewPanel(
     }
 
     private fun buildContent() {
-        val descriptor = pluginDescriptor()
-        val version = descriptor?.version ?: ""
+        val version = pluginDescriptor()?.version.orEmpty()
         val manifest = WhatsNewManifestLoader.load(version)
         if (manifest == null) {
             // Edge case: tab opened (e.g. via menu) but manifest disappeared

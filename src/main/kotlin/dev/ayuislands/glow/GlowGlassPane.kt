@@ -45,7 +45,7 @@ class GlowGlassPane(
 ) : JPanel(null) {
     private val log = logger<GlowGlassPane>()
     private val renderer = GlowRenderer()
-    private var waveformPainter = WaveformPainter(renderer)
+    private val waveformPainter = WaveformPainter(renderer)
     private var fadeAlpha: Float = 0.0f
     private var fadeTimer: Timer? = null
     private var waveformTimer: Timer? = null

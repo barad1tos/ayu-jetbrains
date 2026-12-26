@@ -320,7 +320,7 @@ internal class WaveformSettingsControls(
                         return@addChangeListener
                     }
                     if (spec.snapValues.isNotEmpty()) {
-                        val snappedValue = spec.snapValues.minBy { kotlin.math.abs(it - slider.value) }
+                        val snappedValue = spec.snapValues.minBy { tick -> kotlin.math.abs(tick - slider.value) }
                         if (snappedValue != slider.value) {
                             slider.value = snappedValue
                             return@addChangeListener

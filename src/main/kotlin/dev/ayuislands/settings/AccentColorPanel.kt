@@ -49,8 +49,8 @@ import kotlin.math.sin
 class AccentColorPanel(
     presets: List<AccentColor>,
     private val onPresetSelected: (AccentColor) -> Unit,
-    private val onCustomTrigger: () -> Unit,
-    private val onReset: () -> Unit,
+    onCustomTrigger: () -> Unit,
+    onReset: () -> Unit,
     private val onShuffleTrigger: (() -> Unit)? = null,
     private val onThirteenthSwatchClicked: ((String) -> Unit)? = null,
 ) : JPanel(BorderLayout(COLUMN_GAP, 0)) {
@@ -85,7 +85,6 @@ class AccentColorPanel(
 
     private val presetPanels: List<PresetComponent>
     private val shadeNameLabel: ShadeNameLabel
-    private val customLink: CustomLink
     private val shuffleLink: ShuffleLink?
     private val thirteenthSwatch: ThirteenthSwatch?
     private val presetGrid: JPanel
@@ -95,7 +94,6 @@ class AccentColorPanel(
 
         presetPanels = presets.map { PresetComponent(it) }
         shadeNameLabel = ShadeNameLabel()
-        customLink = CustomLink()
         shuffleLink =
             if (onShuffleTrigger != null) ShuffleLink() else null
         thirteenthSwatch =
@@ -112,12 +110,12 @@ class AccentColorPanel(
         leftColumn.isOpaque = false
         leftColumn.add(shadeNameLabel)
         leftColumn.add(Box.createVerticalStrut(LEFT_COLUMN_GAP))
-        leftColumn.add(customLink)
+        leftColumn.add(LinkLabel("Custom", onCustomTrigger, PIPETTE_ICON))
         leftColumn.add(Box.createVerticalStrut(LEFT_COLUMN_GAP))
         if (shuffleLink != null) {
             leftColumn.add(shuffleLink)
         } else {
-            leftColumn.add(ResetLabel())
+            leftColumn.add(LinkLabel("Reset", onReset))
         }
 
         add(leftColumn, BorderLayout.WEST)
@@ -282,7 +280,7 @@ class AccentColorPanel(
         }
     }
 
-    private abstract inner class LinkLabel(
+    private class LinkLabel(
         private val text: String,
         private val onClick: () -> Unit,
         private val icon: Icon? = null,
@@ -353,10 +351,6 @@ class AccentColorPanel(
             }
         }
     }
-
-    private inner class CustomLink : LinkLabel("Custom", onCustomTrigger, PIPETTE_ICON)
-
-    private inner class ResetLabel : LinkLabel("Reset", onReset)
 
     private inner class ShuffleLink : JComponent() {
         private var bounceOffset = 0f
