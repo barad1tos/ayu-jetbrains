@@ -1,3 +1,4 @@
+import org.jetbrains.intellij.platform.gradle.Constants.Configurations.INTELLIJ_PLATFORM_TEST_DEPENDENCIES
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 import org.jetbrains.intellij.platform.gradle.models.ProductRelease
@@ -7,6 +8,7 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 buildscript {
     repositories { mavenCentral() }
     dependencies {
+        classpath(platform("com.fasterxml.jackson:jackson-bom:${providers.gradleProperty("jacksonVersion").get()}"))
         classpath("com.guardsquare:proguard-gradle:7.10.0")
     }
 }
@@ -247,6 +249,15 @@ repositories {
     }
 }
 
+val jacksonBom = "com.fasterxml.jackson:jackson-bom:${providers.gradleProperty("jacksonVersion").get()}"
+
+// Each testIde target has its own IntelliJ test dependencies, separate from testImplementation.
+configurations.configureEach {
+    if (name.substringBefore('_') == INTELLIJ_PLATFORM_TEST_DEPENDENCIES) {
+        dependencies.add(project.dependencies.platform(jacksonBom))
+    }
+}
+
 dependencies {
     val kotestVersion = providers.gradleProperty("kotestVersion").get()
 
@@ -267,6 +278,7 @@ dependencies {
     testImplementation("junit:junit:${providers.gradleProperty("junitVersion").get()}")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testRuntimeOnly("org.junit.vintage:junit-vintage-engine")
+    testUiRuntimeOnly(platform(jacksonBom))
 
     constraints {
         testImplementation("org.objenesis:objenesis:${providers.gradleProperty("objenesisVersion").get()}") {
