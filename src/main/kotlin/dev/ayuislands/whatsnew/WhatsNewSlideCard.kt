@@ -29,8 +29,7 @@ import javax.swing.JPanel
  * [paintCardChrome] for visual consistency with the onboarding wizard.
  *
  * Body text honors HTML markup (`<b>`, `<i>`) embedded in the manifest and
- * word-wraps within [BODY_WRAP_WIDTH_PX] so paragraphs flow naturally on
- * card resize.
+ * wraps to the measured width of the card, including after a resize.
  *
  * Image is loaded best-effort: a missing or broken file renders the slide
  * without an image and logs a single WARN. Other slides remain unaffected.
@@ -39,28 +38,21 @@ internal object WhatsNewSlideCard {
     private val LOG = logger<WhatsNewSlideCard>()
 
     private const val TITLE_FONT_SIZE = 18
-    private const val BODY_FONT_SIZE = 13
-    private const val PADDING = 24
+    private const val BODY_FONT_SIZE = 14
+    private const val PADDING = 12
     private const val GAP_TITLE_BODY = 12
     private const val GAP_BODY_IMAGE = 16
-    private const val GAP_TITLE_IMAGE = 16
 
-    // Body word-wrap budget in HTML CSS px (logical, NOT device px). The HTML
-    // renderer inside JLabel interprets `width:NNNpx` as logical pixels and
-    // applies its own HiDPI scaling on top, so this value must NOT be passed
-    // through `JBUI.scale()` — that would double-scale the wrap width and the
-    // text would collapse to a single column on Retina. Derived from
-    // [WhatsNewImagePanel.DEFAULT_IMAGE_WIDTH] minus an inset so prose visually
-    // aligns inside the screenshot column rather than overhanging it.
-    private const val BODY_WRAP_INSET_PX = 80
-    private const val BODY_WRAP_WIDTH_PX = WhatsNewImagePanel.DEFAULT_IMAGE_WIDTH - BODY_WRAP_INSET_PX
     private const val IMAGE_MAX_HEIGHT = 360
     private const val PLACEHOLDER_RADIUS = 8
 
-    // Default widthFactor for slides that don't specify imageScale in the
-    // manifest. 1.0 renders at WhatsNewImagePanel.DEFAULT_IMAGE_WIDTH (800 px
-    // logical) before ContentScaler applies its own tab-width multiplier.
     private const val DEFAULT_IMAGE_FACTOR = 1.0f
+
+    fun columnWidth(slides: List<WhatsNewSlide>): Int {
+        val factor = slides.maxOfOrNull { it.imageScale ?: DEFAULT_IMAGE_FACTOR } ?: DEFAULT_IMAGE_FACTOR
+        val margin = PADDING + WhatsNewImagePanel.SHADOW_MARGIN
+        return JBUI.scale(WhatsNewImagePanel.computeMaxLogicalImageWidth(factor) + 2 * margin)
+    }
 
     // Aspect math for the placeholder rectangle shown when a slide's image is
     // missing. 16:9 horizontally, one-third of IMAGE_MAX_HEIGHT vertically —
@@ -91,12 +83,7 @@ internal object WhatsNewSlideCard {
      * @param titleColor color applied to the slide title; caller passes a
      *   per-slide palette entry (lavender/gold/cyan) so the scroll column
      *   reads as a color sequence rather than a uniform block.
-     * @param scaler when non-null, the title label and its surrounding gap
-     *   are registered so the outer [WhatsNewPanel] resizes them
-     *   proportionally on IDE-window resize. The image panel intentionally
-     *   owns its own sizing via [WhatsNewImagePanel.getPreferredSize] and is
-     *   NOT registered (would double-scale). Passing null keeps everything
-     *   at its natural baseline.
+     * @param scaler tracks the labels and gaps. Only the actual card width constrains the screenshot.
      */
     fun build(
         slide: WhatsNewSlide,
@@ -105,8 +92,12 @@ internal object WhatsNewSlideCard {
         titleColor: Color,
         scaler: ContentScaler? = null,
     ): JPanel {
+        val body = slide.body.takeIf { it.isNotBlank() }?.let { JBLabel("<html>$it</html>") }
+        val image = slide.image?.let { loadImageComponent(resourceDir + it, slide.imageScale ?: DEFAULT_IMAGE_FACTOR) }
         val card =
             object : JPanel(BorderLayout()) {
+                override fun getMaximumSize(): Dimension = Dimension(Short.MAX_VALUE.toInt(), preferredSize.height)
+
                 override fun paintComponent(graphics: Graphics) {
                     val g2 = graphics as Graphics2D
                     g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
@@ -122,48 +113,31 @@ internal object WhatsNewSlideCard {
 
         val titleLabel = JBLabel(slide.title)
         titleLabel.font = titleLabel.font.deriveFont(Font.BOLD, JBUI.scale(TITLE_FONT_SIZE).toFloat())
+        titleLabel.border = JBUI.Borders.empty(0, WhatsNewImagePanel.SHADOW_MARGIN)
         titleLabel.foreground = titleColor
         titleLabel.alignmentX = Component.LEFT_ALIGNMENT
+        titleLabel.wrapIn(content)
         content.add(titleLabel)
         scaler?.registerLabel(titleLabel, TITLE_FONT_SIZE, Font.BOLD)
 
-        // Body paragraph — wrapped in <html><body style="width:NNN"> so swing's
-        // JLabel-as-renderer engages its built-in word-wrapper; raw text would
-        // render single-line and clip on the card edge. The width budget is
-        // hand-tuned just under [WhatsNewImagePanel.DEFAULT_IMAGE_WIDTH] (800)
-        // so prose visually aligns with the screenshot below it.
-        if (slide.body.isNotBlank()) {
+        if (body != null) {
             val bodyGap = Box.createVerticalStrut(JBUI.scale(GAP_TITLE_BODY))
             content.add(bodyGap)
             scaler?.registerGap(bodyGap, GAP_TITLE_BODY)
-
-            val bodyLabel =
-                JBLabel("<html><body style='width:${BODY_WRAP_WIDTH_PX}px'>${slide.body}</body></html>")
-            // Force PLAIN style explicitly — JBLabel's default font on Linux
-            // can carry the BOLD bit from the system theme, which would
-            // visually compete with the bolded title above. macOS defaults
-            // to PLAIN, but cross-platform parity matters for tests + UX.
-            bodyLabel.font = bodyLabel.font.deriveFont(Font.PLAIN, JBUI.scale(BODY_FONT_SIZE).toFloat())
-            bodyLabel.alignmentX = Component.LEFT_ALIGNMENT
-            content.add(bodyLabel)
-            scaler?.registerLabel(bodyLabel, BODY_FONT_SIZE, Font.PLAIN)
+            body.font = body.font.deriveFont(Font.PLAIN, JBUI.scale(BODY_FONT_SIZE).toFloat())
+            body.border = titleLabel.border
+            body.alignmentX = Component.LEFT_ALIGNMENT
+            content.add(body)
+            body.wrapIn(content)
+            scaler?.registerLabel(body, BODY_FONT_SIZE, Font.PLAIN)
         }
 
-        if (slide.image != null) {
-            val gapPx = if (slide.body.isNotBlank()) GAP_BODY_IMAGE else GAP_TITLE_IMAGE
-            val imageGap = Box.createVerticalStrut(JBUI.scale(gapPx))
+        if (image != null) {
+            val imageGap = Box.createVerticalStrut(JBUI.scale(GAP_BODY_IMAGE))
             content.add(imageGap)
-            scaler?.registerGap(imageGap, gapPx)
-
-            val effectiveScale = slide.imageScale ?: DEFAULT_IMAGE_FACTOR
-            val imageComponent = loadImageComponent(resourceDir + slide.image, effectiveScale)
-
-            // Image panel owns its sizing via dynamic getPreferredSize() that
-            // reads the parent column width — no ContentScaler registration
-            // needed (would double-scale). LEFT_ALIGNMENT keeps the wrapper
-            // flush with the title above; horizontal glue inside still
-            // centers the image within the wrapper's actual rendered width.
-            content.add(centerInRow(imageComponent, Component.LEFT_ALIGNMENT))
+            scaler?.registerGap(imageGap, GAP_BODY_IMAGE)
+            if (image is WhatsNewImagePanel) content.onResize(image::fitTo)
+            content.add(centerInRow(image, Component.LEFT_ALIGNMENT))
         }
 
         card.add(content, BorderLayout.CENTER)
@@ -229,7 +203,7 @@ internal object WhatsNewSlideCard {
         val placeholderHeight = JBUI.scale(IMAGE_MAX_HEIGHT / PLACEHOLDER_HEIGHT_DIVISOR)
         val size = Dimension(placeholderWidth, placeholderHeight)
         placeholder.preferredSize = size
-        placeholder.minimumSize = size
+        placeholder.minimumSize = Dimension(0, placeholderHeight)
         return placeholder
     }
 }

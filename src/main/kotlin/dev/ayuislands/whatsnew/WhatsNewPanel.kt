@@ -2,17 +2,18 @@ package dev.ayuislands.whatsnew
 
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
-import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
-import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.WrapLayout
 import dev.ayuislands.AyuPlugin
 import dev.ayuislands.accent.AccentContext
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.onboarding.ContentScaler
+import dev.ayuislands.settings.createScrollableTabContent
 import dev.ayuislands.studio.StudioService
 import java.awt.BorderLayout
 import java.awt.Color
@@ -24,6 +25,7 @@ import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JPanel
+import javax.swing.JScrollPane
 import javax.swing.SwingUtilities
 import javax.swing.event.AncestorEvent
 import javax.swing.event.AncestorListener
@@ -46,10 +48,8 @@ internal class WhatsNewPanel(
 ) : JPanel(BorderLayout()) {
     private var loaded = false
 
-    // Shared scaler instance — reused from the onboarding wizard so the What's
-    // New tab responds to IDE-window resize with the same proportional logic
-    // (cards shrink, labels shrink, gaps shrink, all in sync).
     private val scaler = ContentScaler()
+    private var columnWidth = 0
 
     private val ancestorListener =
         object : AncestorListener {
@@ -109,10 +109,12 @@ internal class WhatsNewPanel(
      */
     private fun applyResponsiveScale() {
         val panelWidth = width
-        if (panelWidth <= 0) return
+        if (panelWidth <= 0 || columnWidth == 0) return
         val scale = computeScale(panelWidth, JBUI.scale(DESIGN_WIDTH))
         LOG.debug("What's New: applyResponsiveScale width=$panelWidth scale=$scale")
-        scaler.apply(scale)
+        val margin = maxOf(JBUI.scale((HEADER_PADDING_X * scale).toInt()), (panelWidth - columnWidth) / 2)
+        if (insets.left != margin) border = BorderFactory.createEmptyBorder(0, margin, 0, margin)
+        scaler.apply(scale.coerceAtLeast(MIN_TEXT_SCALE))
         revalidate()
         repaint()
     }
@@ -158,9 +160,10 @@ internal class WhatsNewPanel(
             return
         }
 
+        columnWidth = WhatsNewSlideCard.columnWidth(manifest.slides)
         val accent = resolveAccentColor()
         add(buildHeader(manifest, accent), BorderLayout.NORTH)
-        add(buildScrollableSlides(manifest, accent), BorderLayout.CENTER)
+        add(buildScrollableSlides(manifest, accent, WhatsNewManifestLoader.resourceDir(version)), BorderLayout.CENTER)
         add(buildFooter(manifest, accent), BorderLayout.SOUTH)
     }
 
@@ -171,18 +174,13 @@ internal class WhatsNewPanel(
         val header = JPanel()
         header.layout = BoxLayout(header, BoxLayout.Y_AXIS)
         header.isOpaque = false
-        header.border =
-            JBUI.Borders.empty(
-                HEADER_PADDING_TOP,
-                HEADER_PADDING_X,
-                HEADER_PADDING_BOTTOM,
-                HEADER_PADDING_X,
-            )
+        header.border = JBUI.Borders.empty(HEADER_PADDING_TOP, 0, HEADER_PADDING_BOTTOM, 0)
 
         val titleLabel = JBLabel(manifest.title)
         titleLabel.foreground = accent
         titleLabel.font = titleLabel.font.deriveFont(Font.BOLD, JBUI.scale(TITLE_FONT_SIZE).toFloat())
         titleLabel.alignmentX = LEFT_ALIGNMENT
+        titleLabel.wrapIn(header)
         header.add(titleLabel)
         scaler.registerLabel(titleLabel, TITLE_FONT_SIZE, Font.BOLD)
 
@@ -195,6 +193,7 @@ internal class WhatsNewPanel(
             tagline.foreground = JBColor.foreground()
             tagline.font = tagline.font.deriveFont(JBUI.scale(TAGLINE_FONT_SIZE).toFloat())
             tagline.alignmentX = LEFT_ALIGNMENT
+            tagline.wrapIn(header)
             header.add(tagline)
             scaler.registerLabel(tagline, TAGLINE_FONT_SIZE, Font.PLAIN)
         }
@@ -204,13 +203,12 @@ internal class WhatsNewPanel(
     private fun buildScrollableSlides(
         manifest: WhatsNewManifest,
         accent: Color,
-    ): JBScrollPane {
+        resourceDir: String,
+    ): JScrollPane {
         val column = JPanel()
         column.layout = BoxLayout(column, BoxLayout.Y_AXIS)
         column.isOpaque = false
-        column.border = JBUI.Borders.empty(0, HEADER_PADDING_X, HEADER_PADDING_BOTTOM, HEADER_PADDING_X)
-
-        val resourceDir = pluginDescriptor()?.version?.let { WhatsNewManifestLoader.resourceDir(it) } ?: ""
+        column.border = JBUI.Borders.emptyBottom(HEADER_PADDING_BOTTOM)
 
         var addedCount = 0
         manifest.slides.forEachIndexed { index, slide ->
@@ -229,7 +227,7 @@ internal class WhatsNewPanel(
                 column.add(interSlideGap)
                 scaler.registerGap(interSlideGap, GAP_BETWEEN_SLIDES)
             }
-            column.add(centerInRow(card, CENTER_ALIGNMENT))
+            column.add(card)
             addedCount++
         }
 
@@ -242,10 +240,8 @@ internal class WhatsNewPanel(
             column.add(centerInRow(emptyState(), CENTER_ALIGNMENT))
         }
 
-        val scroll = JBScrollPane(column)
-        scroll.border = BorderFactory.createEmptyBorder()
+        val scroll = createScrollableTabContent(column)
         scroll.viewport.background = background
-        scroll.verticalScrollBar.unitIncrement = JBUI.scale(SCROLL_UNIT)
         return scroll
     }
 
@@ -253,31 +249,23 @@ internal class WhatsNewPanel(
         manifest: WhatsNewManifest,
         accent: Color,
     ): JPanel {
-        val footer = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(BUTTON_GAP), JBUI.scale(BUTTON_PADDING_Y)))
+        val footer = JPanel(WrapLayout(FlowLayout.RIGHT, JBUI.scale(BUTTON_GAP), JBUI.scale(BUTTON_PADDING_Y)))
         footer.isOpaque = false
         footer.border = JBUI.Borders.emptyTop(BUTTON_PADDING_Y)
 
         if (manifest.ctaOpenSettingsLabel != null && manifest.ctaOpenSettingsTargetId != null) {
             footer.add(
-                buildButton(manifest.ctaOpenSettingsLabel, tint = accent, isAccent = true) {
-                    ShowSettingsUtil.getInstance().showSettingsDialog(project, manifest.ctaOpenSettingsTargetId)
+                ShowWhatsNewButton(manifest.ctaOpenSettingsLabel, accent) {
+                    ShowSettingsUtil.getInstance().showSettingsDialog(
+                        project,
+                        { it is SearchableConfigurable && it.id == manifest.ctaOpenSettingsTargetId },
+                        null,
+                    )
                 },
             )
         }
-        footer.add(buildButton("Close", tint = SECONDARY_BUTTON_TINT, isAccent = false) { closeTab() })
+        footer.add(ShowWhatsNewButton("Close", onClick = ::closeTab))
         return footer
-    }
-
-    private fun buildButton(
-        text: String,
-        tint: Color,
-        isAccent: Boolean,
-        onClick: () -> Unit,
-    ): JPanel {
-        // We avoid the onboarding panel's createStyledButton because that variant
-        // requires a ContentScaler and is sized for the wizard's hero overlay.
-        // Here we want a plain editor-tab button matching the rest of the IDE.
-        return ShowWhatsNewButton(text, tint, isAccent, onClick)
     }
 
     private fun closeTab() {
@@ -332,28 +320,21 @@ internal class WhatsNewPanel(
             return raw.coerceIn(MIN_SCALE, MAX_SCALE)
         }
 
-        private const val HEADER_PADDING_TOP = 32
+        private const val HEADER_PADDING_TOP = 20
         private const val HEADER_PADDING_BOTTOM = 16
-        private const val HEADER_PADDING_X = 32
+        private const val HEADER_PADDING_X = 20
         private const val TITLE_FONT_SIZE = 28
         private const val TAGLINE_FONT_SIZE = 14
         private const val GAP_TITLE_TAGLINE = 8
         private const val GAP_BETWEEN_SLIDES = 16
-        private const val SCROLL_UNIT = 16
         private const val BUTTON_GAP = 8
         private const val BUTTON_PADDING_Y = 12
 
-        // Responsive-scale bounds applied on every IDE-window resize. Reference
-        // design width (900 logical px) picks a "medium-column reading width"
-        // target: if the tab is wider, content still reads cleanly (scale=1.0
-        // capped); narrower, content scales down to MIN_SCALE so the hero +
-        // slide cards stay visible rather than overflowing.
+        // Keep text legible even when the outer margins shrink for a split editor.
         private const val DESIGN_WIDTH = 900
         private const val MIN_SCALE = 0.6f
+        private const val MIN_TEXT_SCALE = 0.94f
         private const val MAX_SCALE = 1.0f
-
-        // Alpha for a subtle hairline ghost fill that doesn't compete with the accent CTA.
-        private const val SECONDARY_TINT_ALPHA = 24
 
         // Hex constant for the Ayu Mirage gold accent — used as the last-resort
         // fallback when the plugin's current accent color fails to decode.
@@ -383,12 +364,6 @@ internal class WhatsNewPanel(
                 JBColor(LAVENDER_LIGHT, LAVENDER_DARK),
                 JBColor(GOLD_LIGHT, GOLD_DARK),
                 JBColor(CYAN_LIGHT, CYAN_DARK),
-            )
-
-        private val SECONDARY_BUTTON_TINT: JBColor =
-            JBColor(
-                ColorUtil.toAlpha(JBColor.BLACK, SECONDARY_TINT_ALPHA),
-                ColorUtil.toAlpha(JBColor.WHITE, SECONDARY_TINT_ALPHA),
             )
 
         private val FALLBACK_ACCENT: JBColor =

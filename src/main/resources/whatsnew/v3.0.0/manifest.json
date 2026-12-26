@@ -1,0 +1,26 @@
+{
+  "title": "Ayu Islands 3.0",
+  "tagline": "Preview, save, and switch profiles.",
+  "slides": [
+    {
+      "title": "Preview a profile",
+      "body": "Try <b>Neon</b>. Switch between <b>Current</b> and <b>Draft</b> to compare before you apply.",
+      "image": "slide-preview.png",
+      "imageScale": 0.75
+    },
+    {
+      "title": "Save as a profile",
+      "body": "Choose <b>Create profile…</b> from Profile actions. Enter a name, click <b>OK</b>, then <b>Apply</b>.",
+      "image": "slide-create.png",
+      "imageScale": 0.75
+    },
+    {
+      "title": "Switch from the toolbar",
+      "body": "Click the edge of the accent chip, choose a profile, then click <b>Activate</b>.",
+      "image": "slide-switch.png",
+      "imageScale": 0.75
+    }
+  ],
+  "ctaOpenSettingsLabel": "Open Ayu Islands Settings",
+  "ctaOpenSettingsTargetId": "dev.ayuislands.settings.AyuIslandsConfigurable"
+}

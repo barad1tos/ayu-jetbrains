@@ -105,7 +105,7 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "2e610f83"
+          last_verified_sha: "bd41eb55"
           last_verified_date: "2026-12-25"
           content_sha256: 272912b5e5919269030ef58de6b7b0f2c72e1094c671c475a179ae2e0d3f31c6
 
@@ -128,7 +128,7 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "2e610f83"
+          last_verified_sha: "bd41eb55"
           last_verified_date: "2026-12-25"
           content_sha256: c1d3b9d694e5ce653d9ed5a493e781fccb41ec6a7cb31c2d1f409ed3bd529da9
 
@@ -718,3 +718,9 @@ asset_inventory:
     justification: >
       Release-specific readability controls showcase — in-IDE What's New
       tab only. README's narrower column would downscale the callouts.
+  - path: src/main/resources/whatsnew/v3.0.0/slide-preview.png
+    referenced_by: [src/main/resources/whatsnew/v3.0.0/manifest.json]
+  - path: src/main/resources/whatsnew/v3.0.0/slide-create.png
+    referenced_by: [src/main/resources/whatsnew/v3.0.0/manifest.json]
+  - path: src/main/resources/whatsnew/v3.0.0/slide-switch.png
+    referenced_by: [src/main/resources/whatsnew/v3.0.0/manifest.json]

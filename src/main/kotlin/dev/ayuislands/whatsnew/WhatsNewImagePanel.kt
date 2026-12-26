@@ -20,13 +20,8 @@ import javax.swing.JPanel
 
 /**
  * Paints a slide screenshot with rounded corners and a soft directional drop
- * shadow. Sizing is owned here: [getPreferredSize] reads the parent column's
- * current width and returns the lesser of `(maxLogicalImageWidth + shadow spread)`
- * and the parent — so wider IDE windows let the image grow up to its cap and
- * narrower windows shrink it without overflow. No external scaler registration
- * is needed (would double-scale). `paintComponent` scales the backing [source]
- * bitmap and rebuilds a cached Gaussian-blurred shadow to match the size at
- * each layout pass.
+ * shadow. [fitTo] clips the width budget to the manifest cap and derives the height
+ * from the original aspect ratio. Painting reuses a blurred shadow while the size is stable.
  *
  * Source images are expected to be "clean" — containing only window content,
  * with no gray desktop/IDE background captured around them. We intentionally
@@ -52,93 +47,27 @@ internal class WhatsNewImagePanel(
     private var shadowCacheW: Int = -1
     private var shadowCacheH: Int = -1
 
-    private var lastResolvedParentWidth: Int = -1
-    private var cachedPreferredSize: Dimension? = null
-
     init {
         isOpaque = false
+        fitTo(Int.MAX_VALUE)
     }
 
-    /**
-     * Target logical width is the lesser of:
-     *  - the maximum allowed (manifest imageScale × DEFAULT_IMAGE_WIDTH)
-     *  - the parent column's current width (so the image always fits).
-     *
-     * Height derives from the source aspect ratio so the image never gets
-     * stretched or squished. The shadow spread is added on top so the
-     * rendered drop-shadow halo has room without being clipped.
-     *
-     * Result is cached per (parentWidth) and reused until parent width
-     * changes — without the cache, layout managers can re-query during
-     * the same pass and oscillate when the returned size shrinks the
-     * parent that we just measured.
-     */
-    override fun getPreferredSize(): Dimension {
-        val parentWidth = resolveParentWidth()
-        val cached = cachedPreferredSize
-        if (cached != null && parentWidth == lastResolvedParentWidth) return cached
-        val maxScaledW = JBUI.scale(maxLogicalImageWidth + SHADOW_X_SPREAD)
-        val targetW =
-            if (parentWidth > 0) {
-                minOf(maxScaledW, parentWidth)
-            } else {
-                maxScaledW
-            }
-        val imgW = (targetW - JBUI.scale(SHADOW_X_SPREAD)).coerceAtLeast(1)
-        val imgH = (imgW * aspectRatio).toInt().coerceAtLeast(1)
-        val size = Dimension(targetW, imgH + JBUI.scale(SHADOW_Y_SPREAD))
-        lastResolvedParentWidth = parentWidth
-        cachedPreferredSize = size
-        return size
+    fun fitTo(availableWidth: Int) {
+        val frameWidth = minOf(availableWidth, JBUI.scale(maxLogicalImageWidth + SHADOW_X_SPREAD))
+        val imageWidth = (frameWidth - JBUI.scale(SHADOW_X_SPREAD)).coerceAtLeast(1)
+        val imageHeight = (imageWidth * aspectRatio).toInt().coerceAtLeast(1)
+        setMeasuredSize(Dimension(frameWidth, imageHeight + JBUI.scale(SHADOW_Y_SPREAD)))
     }
 
     override fun getMaximumSize(): Dimension = preferredSize
 
-    override fun getMinimumSize(): Dimension {
-        val minScaledW = JBUI.scale(MIN_IMAGE_WIDTH + SHADOW_X_SPREAD)
-        val imgW = (minScaledW - JBUI.scale(SHADOW_X_SPREAD)).coerceAtLeast(1)
-        val imgH = (imgW * aspectRatio).toInt().coerceAtLeast(1)
-        return Dimension(minScaledW, imgH + JBUI.scale(SHADOW_Y_SPREAD))
-    }
-
-    /**
-     * Walks up the component tree looking for a laid-out ancestor so the
-     * preferredSize calculation can cap the image to what the tab actually
-     * offers. The immediate parent is often a BoxLayout.X_AXIS wrapper that
-     * has zero width before its own pref is computed — so we keep climbing
-     * until we hit something sized, or run out of ancestors.
-     */
-    private fun resolveParentWidth(): Int {
-        var node: java.awt.Container? = parent
-        while (node != null) {
-            val w = node.width
-            if (w > 0) return w
-            node = node.parent
-        }
-        return 0
-    }
+    override fun getMinimumSize(): Dimension = Dimension(0, preferredSize.height)
 
     override fun removeNotify() {
         super.removeNotify()
-        // Drop the bitmap when the panel is unparented (tab close / reparent).
-        // Without this the per-instance shadow + cached preferredSize survive
-        // until GC, holding image memory proportional to the slide count.
         shadowCache = null
         shadowCacheW = -1
         shadowCacheH = -1
-        cachedPreferredSize = null
-        lastResolvedParentWidth = -1
-    }
-
-    override fun invalidate() {
-        // Layout invalidation cascades from any ancestor change (window resize,
-        // viewport scroll, scaler.apply revalidate). Drop the preferredSize
-        // cache so the next layout pass re-measures against the now-current
-        // parent width — without this the cache could stick to a stale value
-        // when the BoxLayout parent width happens to equal a previous result.
-        cachedPreferredSize = null
-        lastResolvedParentWidth = -1
-        super.invalidate()
     }
 
     override fun paintComponent(graphics: Graphics) {
@@ -154,6 +83,7 @@ internal class WhatsNewImagePanel(
             val imgH = (height - spreadY).coerceAtLeast(1)
             val arc = JBUI.scale(CORNER_ARC)
 
+            g2.translate(spreadX / 2, JBUI.scale(SHADOW_BLUR_RADIUS - SHADOW_OFFSET_Y))
             val shadow = shadowFor(imgW, imgH)
             g2.drawImage(
                 shadow,
@@ -207,7 +137,7 @@ internal class WhatsNewImagePanel(
         try {
             sg.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             sg.composite = AlphaComposite.Src
-            sg.color = ColorUtil.toAlpha(JBColor.BLACK, SHADOW_BASE_ALPHA)
+            sg.color = ColorUtil.toAlpha(SHADOW_COLOR, SHADOW_BASE_ALPHA)
             val arc = JBUI.scale(CORNER_ARC)
             sg.fillRoundRect(margin, margin, imgW, imgH, arc, arc)
         } finally {
@@ -217,12 +147,8 @@ internal class WhatsNewImagePanel(
     }
 
     companion object {
-        // Default natural width of a slide image in logical (non-UI-scaled) px.
-        // Manifest widthFactor values scale around this. Exposed as `internal`
-        // so [WhatsNewSlideCard] can derive its body word-wrap budget from the
-        // same constant — keeps prose and screenshot visually aligned even if
-        // this number is tuned in the future.
-        internal const val DEFAULT_IMAGE_WIDTH = 800
+        // Manifest factors scale the screenshot cap in logical pixels.
+        private const val DEFAULT_IMAGE_WIDTH = 800
         private const val MIN_IMAGE_WIDTH = 200
         private const val MIN_WIDTH_FACTOR = 0.3f
         private const val MAX_WIDTH_FACTOR = 2.0f
@@ -240,7 +166,9 @@ internal class WhatsNewImagePanel(
                 .coerceAtLeast(MIN_IMAGE_WIDTH)
 
         // Shadow footprint extends this many logical px past the image edges.
-        private const val SHADOW_X_SPREAD = 24
+        internal const val SHADOW_MARGIN = 12
+        private const val SHADOW_X_SPREAD = 2 * SHADOW_MARGIN
+        private val SHADOW_COLOR = JBColor(0x000000, 0x000000)
         private const val SHADOW_Y_SPREAD = 28
         private const val SHADOW_OFFSET_X = 2
         private const val SHADOW_OFFSET_Y = 8
