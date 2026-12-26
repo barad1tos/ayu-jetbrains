@@ -71,7 +71,7 @@ import javax.swing.JComponent
 internal class StudioService(
     scope: CoroutineScope,
 ) {
-    val application by lazy { StudioApplicationLifetime(scope, StudioPlatformStorage(Dispatchers.IO)) }
+    val application by lazy { StudioApplicationLifetime(scope, StudioPlatformStorage()) }
 }
 
 internal fun logAccentPinFailure(failure: Throwable?) {

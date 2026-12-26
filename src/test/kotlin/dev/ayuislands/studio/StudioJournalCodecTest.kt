@@ -97,6 +97,20 @@ class StudioJournalCodecTest {
     }
 
     @Test
+    fun `a matching digest cannot hide a wrong base revision or a reused transaction`() {
+        val original = journal()
+        val bytes = requireNotNull(original.base).toByteArray()
+        val base = assertIs<DecodeResult.Ready>(StudioStateCodec.decode(bytes)).document
+        val wrongRevision = base.header.copy(revision = original.token.targetRevision)
+        val reusedTransaction = base.header.copy(transactionId = original.token.transactionId)
+        for (header in listOf(wrongRevision, reusedTransaction)) {
+            val changed = StudioStateCodec.encode(base.copy(header = header))
+            val digest = assertIs<DecodeResult.Ready>(StudioStateCodec.decode(changed)).digest
+            assertInvalid(original.copy(base = StudioBytes(changed), token = original.token.copy(baseDigest = digest)))
+        }
+    }
+
+    @Test
     fun `only unique receipts from enrolled owners can become recovery work`() {
         val original = journal()
         assertInvalid(original.copy(receipts = StudioList(original.receipts + original.receipts[0])))

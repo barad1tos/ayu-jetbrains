@@ -32,7 +32,7 @@ internal object StudioRotationXml {
                 "schema" to checkpoint.schemaVersion.toString(),
                 "cursor" to checkpoint.sequenceCursorRaw.toString(),
                 STEP_SERIAL to checkpoint.successfulStepSerial.toString(),
-            ) + (checkpoint.lastSuccessfulStepEpochMillis?.let { mapOf(LAST_STEP to it.toString()) } ?: emptyMap()),
+            ) + checkpoint.lastSuccessfulStepEpochMillis?.let { mapOf(LAST_STEP to it.toString()) }.orEmpty(),
             listOf(writeOwner(checkpoint.owner), writeResume(checkpoint.resume)) +
                 listOfNotNull(
                     checkpoint.output?.let(::writeOutput),
@@ -217,7 +217,7 @@ internal object StudioRotationXml {
         StudioXmlNode(
             "intent",
             mapOf("enabled" to intent.enabled.toString(), INTERVAL_HOURS to intent.intervalHoursRaw.toString()) +
-                (intent.modeRaw?.let { mapOf("mode" to StudioXml.encodeText(it)) } ?: emptyMap()),
+                intent.modeRaw?.let { mapOf("mode" to StudioXml.encodeText(it)) }.orEmpty(),
         )
 
     private fun readIntent(node: StudioXmlNode): RotationIntent {

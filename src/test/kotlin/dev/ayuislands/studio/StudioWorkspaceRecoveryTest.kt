@@ -13,6 +13,7 @@ import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioProcess
 import dev.ayuislands.studio.model.StudioTarget
+import dev.ayuislands.studio.persistence.CommitResolution
 import dev.ayuislands.studio.persistence.CommitResult
 import dev.ayuislands.studio.persistence.JournalResult
 import dev.ayuislands.studio.persistence.NativeFieldIdentity
@@ -100,6 +101,27 @@ class StudioWorkspaceRecoveryTest {
             assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
             assertEquals(dormant, assertIs<StoreLoad.Ready>(store.load()).document.runtime.rootPathMetadata())
         }
+        assertEquals(listOf("TRUE"), native.writes)
+    }
+
+    @Test
+    fun `a stale rollback leaves a newer Registry edit and replacement journal intact`() {
+        val native = RegistryFixture()
+        prepare(listOf(rootReceipt()))
+
+        recover(native) { journal, work, store ->
+            assertEquals(OwnerRollback.Settled, journal.rollback(work))
+            assertEquals(JournalResult.Acknowledged, store.finishRollback(work.journal.token))
+            native.raw = "false"
+            val unknown = OwnerRollback.Decision(CommitResolution.Unknown)
+            assertEquals(unknown, journal.rollback(work))
+
+            val replacement = with(work.journal.candidate) { copy(header = header.copy(transactionId = "next-apply")) }
+            val prepared = assertIs<PrepareResult.Prepared>(store.prepare(0, replacement, work.journal.recovery))
+            assertEquals(unknown, journal.rollback(work))
+            assertEquals(prepared.journal, assertIs<StoreLoad.Recovering>(store.load()).journal)
+        }
+        assertEquals("false", native.raw)
         assertEquals(listOf("TRUE"), native.writes)
     }
 
