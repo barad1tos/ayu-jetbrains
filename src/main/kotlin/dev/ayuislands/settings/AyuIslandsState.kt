@@ -1,6 +1,7 @@
 package dev.ayuislands.settings
 
 import com.intellij.openapi.components.BaseState
+import com.intellij.util.xmlb.annotations.OptionTag
 import dev.ayuislands.accent.AccentElementId
 import dev.ayuislands.accent.AccentGroup
 import dev.ayuislands.accent.AccentHex
@@ -51,6 +52,7 @@ enum class CommitPathDisplayMode {
     }
 }
 
+/** Legacy XML settings. [OptionTag] keeps collection getters visible to XMLB without setters. */
 class AyuIslandsState : BaseState() {
     // Per-variant accent colors
     var mirageAccent by string("#FFCC66")
@@ -82,33 +84,14 @@ class AyuIslandsState : BaseState() {
     var premiumOnboardingShown by property(false)
 
     /**
-     * Last accent hex applied by [dev.ayuislands.accent.AccentApplicator.apply].
-     * Persisted so the next IDE startup can paint the correct color on the very
-     * first frame (before project contexts load), eliminating the "Gold → override"
-     * flicker users see when multiple project windows restore simultaneously with
-     * distinct per-project overrides.
-     *
-     * Written by every `apply()`, read by
-     * [dev.ayuislands.AyuIslandsAppListener.appFrameCreated] for first-frame
-     * anti-flicker and by [dev.ayuislands.glow.GlowOverlayManager] so late-created
-     * glow overlays match the app-global chrome accent that was actually painted.
-     *
-     * Stored as hex string (e.g. `"#5CCFE6"`) for IDE-state simplicity — no color
-     * serialization round-trip. `null` on first launch (pre-plugin-install history).
+     * Last accent hex cached by 2.x for the first frame of the next session.
+     * Keep the raw value for migration, including null on a first launch.
      */
     var lastAppliedAccentHex by string(null)
 
     /**
-     * Whether the most recent [dev.ayuislands.accent.AccentApplicator.apply] call
-     * completed its full step plan cleanly — set `true` only by the penultimate
-     * [dev.ayuislands.accent.AccentApplyStep.MarkApplyClean] step (only the
-     * accent-changed publish follows it). Used by
-     * [dev.ayuislands.AyuIslandsAppListener.appFrameCreated] as a trust gate around
-     * the cached [lastAppliedAccentHex]: persisting the hex BEFORE the EP iteration
-     * makes startup anti-flicker robust to a failed apply, but the cached value is
-     * only reliable when the previous session actually finished painting. If a prior
-     * apply threw mid-EP and left the hex persisted without a matching true here,
-     * the next startup resolves fresh instead of trusting the partial cache.
+     * Whether the previous apply finished painting after caching [lastAppliedAccentHex].
+     * [trustedCachedAccent] rejects a partial write even when the hex itself is valid.
      */
     var lastApplyOk by property(false)
 
@@ -283,14 +266,18 @@ class AyuIslandsState : BaseState() {
     var fontInstallTerminal by string("BUILTIN")
 
     // Per-preset custom settings: key = preset name, value = "size|spacing|ligatures|weight"
-    var fontPresetCustomizations by map<String, String>()
+    @get:OptionTag
+    val fontPresetCustomizations by map<String, String>()
 
     // Versioned per-scheme/editor/console ownership snapshots. Unknown entries remain untouched.
     var fontOwnershipVersion by property(0)
-    var fontOwnershipSnapshots by map<String, String>()
+
+    @get:OptionTag
+    val fontOwnershipSnapshots by map<String, String>()
 
     // Font families installed via the runtime FontInstaller (family name, e.g. "Maple Mono")
-    var installedFonts by stringSet()
+    @get:OptionTag
+    val installedFonts by stringSet()
 
     // One-shot flag: installedFonts has been seeded from a filesystem/GraphicsEnvironment
     // probe so returning users who pre-installed fonts via the Settings panel aren't
@@ -304,12 +291,14 @@ class AyuIslandsState : BaseState() {
     // Map<String, List<String>> on some platform versions).
     // Use [encodeFontPaths] / [decodeFontPaths] for encode/decode — never split/join
     // inline.
-    var installedFontFiles by map<String, String>()
+    @get:OptionTag
+    val installedFontFiles by map<String, String>()
 
     // Families the user has explicitly deleted via the Settings lifecycle UI.
     // seedInstalledFontsFromDiskIfNeeded() must skip any family in this set so the
     // plugin never re-adds a user-deleted font on a subsequent startup.
-    var explicitlyUninstalledFonts by stringSet()
+    @get:OptionTag
+    val explicitlyUninstalledFonts by stringSet()
 
     /**
      * Master visibility toggle for the Ayu Quick Switcher widget in the
@@ -329,8 +318,11 @@ class AyuIslandsState : BaseState() {
     var projectIconAccentEnabled by property(false)
 
     // Settings wayfinding: "New" badge acknowledgment + per-anchor lifetime caps (see SettingsBadges)
-    var acknowledgedSettingsBadges by stringSet()
-    var settingsBadgeDeadlines by map<String, String>()
+    @get:OptionTag
+    val acknowledgedSettingsBadges by stringSet()
+
+    @get:OptionTag
+    val settingsBadgeDeadlines by map<String, String>()
 
     // Compatibility bridge for dogfood builds that persisted one shared deadline.
     var settingsBadgesExpireAtMs by property(0L)
@@ -368,7 +360,8 @@ class AyuIslandsState : BaseState() {
     var accentElementsGroupExpanded by property(false)
 
     // Force overrides for conflicting elements (element ID names)
-    var forceOverrides by stringSet()
+    @get:OptionTag
+    val forceOverrides by stringSet()
 
     // Chrome tinting: a runtime master gate, per-surface opt-in toggles, and a global intensity.
     // WCAG foreground contrast is always-on (no persisted toggle). CHROME-group
@@ -409,18 +402,7 @@ class AyuIslandsState : BaseState() {
      */
     fun effectiveChromeTintIntensity(): TintIntensity = TintIntensity.of(chromeTintIntensity)
 
-    /**
-     * Returns [lastAppliedAccentHex] wrapped in an [AccentHex], or `null` when
-     * the persisted string is absent or corrupted. Mirrors the
-     * [effectiveChromeTintIntensity] pattern: the raw field stays `String?`
-     * for `BaseState` XML serialization, and every read path consults this
-     * helper instead of calling [AccentHex.of] at each site.
-     *
-     * Used by [dev.ayuislands.AyuIslandsAppListener.appFrameCreated] as the
-     * single trust boundary for the first-frame anti-flicker cache; [AccentHex.of]
-     * internally rejects hand-edited XML corruption and truncated writes so the
-     * resolver fallback fires whenever the cache is unusable.
-     */
+    /** Validates the cached hex without changing the original XML value or checking [lastApplyOk]. */
     fun effectiveLastAppliedAccentHex(): AccentHex? = AccentHex.of(lastAppliedAccentHex)
 
     /**
@@ -616,6 +598,21 @@ class AyuIslandsState : BaseState() {
             GlowIsland.SERVICES -> glowServices = enabled
             null -> Unit
         }
+    }
+
+    /** Preserve the delegates and the change notifications of the original collection setters. */
+    internal fun updateBadgeProgress(progress: SettingsBadgeProgress) {
+        if (acknowledgedSettingsBadges != progress.acknowledged) {
+            acknowledgedSettingsBadges.clear()
+            acknowledgedSettingsBadges.addAll(progress.acknowledged)
+            incrementModificationCount()
+        }
+        if (settingsBadgeDeadlines != progress.deadlines) {
+            settingsBadgeDeadlines.clear()
+            settingsBadgeDeadlines.putAll(progress.deadlines)
+            incrementModificationCount()
+        }
+        settingsBadgesExpireAtMs = progress.legacyExpiryMs
     }
 
     fun migrateWidthModes() {

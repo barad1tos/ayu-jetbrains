@@ -42,19 +42,21 @@ class StudioFontDraftTest {
         val source = customizedState()
         val document = migrate(source)
         val appearance = document.currents.global.appearance
-        val font = StudioFontProjection.settings(appearance)
         val legacyRecords = source.fontPresetCustomizations.toMutableMap()
         FontPreset.migrateCustomizations(legacyRecords)
         val legacySettings = FontSettings.decode(legacyRecords.getValue("AMBIENT"), FontPreset.AMBIENT)
 
-        assertEquals("CLEAN", font.presetName)
-        assertEquals(legacySettings.copy(applyToConsole = true), font.resolved)
+        with(StudioFontProjection.settings(appearance)) {
+            assertEquals("CLEAN", presetName)
+            assertEquals(legacySettings.copy(applyToConsole = true), resolved)
+        }
         assertEquals(source.fontPresetCustomizations.toList(), records(appearance))
 
         source.fontPresetCustomizations["AMBIENT"] = "19.5|1.25|false|MEDIUM"
-        val canonical = StudioFontProjection.settings(migrate(source).currents.global.appearance)
-        assertEquals(19.5f, canonical.resolved?.fontSize)
-        assertEquals("CLEAN", canonical.presetName)
+        with(StudioFontProjection.settings(migrate(source).currents.global.appearance)) {
+            assertEquals(19.5f, resolved?.fontSize)
+            assertEquals("CLEAN", presetName)
+        }
     }
 
     @Test
@@ -66,7 +68,7 @@ class StudioFontDraftTest {
         val weight = edit(spacing, StudioFontEdit.Weight(FontWeight.MEDIUM))
         val ligatures = edit(weight, StudioFontEdit.Ligatures(false))
         val written = "17.25|1.45|false|MEDIUM|Historical Font| future "
-        val expected = records(draft.appearance).map { (id, input) -> id to if (id == "CLEAN") written else input }
+        val expected = records(draft.appearance).map { if (it.first == "CLEAN") it.copy(second = written) else it }
         assertEquals(expected, records(ligatures.appearance))
         assertEquals("CLEAN", StudioFontProjection.settings(ligatures.appearance).presetName)
         assertEquals(draft.appearance.copy(font = ligatures.appearance.font), ligatures.appearance)
@@ -104,9 +106,10 @@ class StudioFontDraftTest {
     fun `unavailable presets remain stored and disabled reapply leaves the draft unchanged`() {
         val source = customizedState().apply { fontPresetName = "FUTURE_FONT" }
         val draft = catalogTestWork(migrate(source)).drafts.single()
-        val loaded = StudioFontProjection.settings(draft.appearance)
-        assertEquals("FUTURE_FONT", loaded.presetName)
-        assertNull(loaded.resolved)
+        with(StudioFontProjection.settings(draft.appearance)) {
+            assertEquals("FUTURE_FONT", presetName)
+            assertNull(resolved)
+        }
         assertEquals(draft, edit(draft, StudioFontEdit.Size(20f)))
         assertEquals(draft, edit(draft, StudioFontEdit.Reapply))
         val disabled = edit(draft, StudioFontEdit.Enable(false))
@@ -114,20 +117,23 @@ class StudioFontDraftTest {
         assertEquals(selected, edit(selected, StudioFontEdit.Reapply))
 
         source.fontPresetName = null
-        val unset = StudioFontProjection.settings(migrate(source).currents.global.appearance)
-        assertNull(unset.presetName)
-        assertEquals(FontPreset.AMBIENT, unset.resolved?.preset)
+        with(StudioFontProjection.settings(migrate(source).currents.global.appearance)) {
+            assertNull(presetName)
+            assertEquals(FontPreset.AMBIENT, resolved?.preset)
+        }
     }
 
     @Test
     fun `reset restores the v2 defaults and preserves unavailable entries and extension slots`() {
         val draft = catalogTestWork(migrate(customizedState())).drafts.single()
         val reset = edit(draft, StudioFontEdit.Reset)
-        val state = StudioFontProjection.settings(reset.appearance)
         val original = records(draft.appearance)
         val after = records(reset.appearance)
-        assertEquals("AMBIENT", state.presetName)
-        assertTrue(state.enabled)
+        with(StudioFontProjection.settings(reset.appearance)) {
+            assertEquals("AMBIENT", presetName)
+            assertTrue(enabled)
+            assertEquals(false, resolved?.applyToConsole)
+        }
         assertEquals("13.0|1.3|true|REGULAR|Historical Font| future ", after.toMap().getValue("CLEAN"))
         assertEquals(
             "${FontSettings.fromPreset(FontPreset.CUSTOM).encode()}|custom extension",
@@ -137,7 +143,6 @@ class StudioFontDraftTest {
         for (key in listOf("FUTURE_FONT", "MODERN", "NEON")) {
             assertEquals(original.toMap().getValue(key), after.toMap().getValue(key))
         }
-        assertEquals(false, state.resolved?.applyToConsole)
     }
 
     @Test
@@ -159,7 +164,7 @@ class StudioFontDraftTest {
     private fun records(appearance: AppearanceSnapshot): List<Pair<String, String>> {
         val field = appearance.font.records.single { it.key.name == "fontPresetCustomizations" }
         val records = assertIs<RawValue.OrderedMap>(field.value).entries
-        return records.map { it.key to assertIs<RawValue.Text>(it.value).value }
+        return records.map { with(it) { key to assertIs<RawValue.Text>(value).value } }
     }
 
     private fun migrate(state: AyuIslandsState): StudioDocument {
@@ -184,13 +189,14 @@ class StudioFontDraftTest {
             fontPresetEnabled = true
             fontPresetName = "CLEAN"
             fontApplyToConsole = true
-            fontPresetCustomizations =
-                linkedMapOf(
+            fontPresetCustomizations.putAll(
+                mapOf(
                     "FUTURE_FONT" to "keep exactly",
                     "CLEAN" to "13.75|1.30|true|REGULAR|Historical Font| future ",
                     "MODERN" to "15|1.25|false|THIN",
                     "NEON" to "13|1.20|true|REGULAR",
                     "CUSTOM" to "18|1.15|false|LIGHT|Original Family|custom extension",
-                )
+                ),
+            )
         }
 }

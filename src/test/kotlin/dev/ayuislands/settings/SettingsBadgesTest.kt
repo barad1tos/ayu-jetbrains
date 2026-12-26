@@ -5,6 +5,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -149,6 +150,35 @@ class SettingsBadgesTest {
 
         assertFalse(SettingsBadges.isPending(state, "accent-from-project-icon"))
         assertTrue(refreshed, "panel-side acknowledgement must refresh the badge view live")
+    }
+
+    @Test
+    fun `badge edits keep live collections and mark only real changes`() {
+        val state = updatedState()
+        val acknowledgements = state.acknowledgedSettingsBadges
+        val deadlines = state.settingsBadgeDeadlines
+        val initial = state.modificationCount
+
+        SettingsBadges.acknowledgeAnchor(state, "glow-placement")
+        assertEquals(initial + 1, state.modificationCount)
+        assertTrue("glow-placement" in acknowledgements)
+        SettingsBadges.acknowledgeAnchor(state, "glow-placement")
+        assertEquals(initial + 1, state.modificationCount)
+
+        deadlines["future"] = "  raw  "
+        SettingsBadges.armExpiry(state, nowMs = 100L)
+        val armed = state.modificationCount
+        assertTrue("glow-waveform" in deadlines)
+        SettingsBadges.armExpiry(state, nowMs = 200L)
+        assertEquals(armed, state.modificationCount)
+        SettingsBadges.acknowledgeAnchor(state, "glow-waveform")
+
+        assertTrue(state.modificationCount > armed)
+        assertSame(acknowledgements, state.acknowledgedSettingsBadges)
+        assertSame(deadlines, state.settingsBadgeDeadlines)
+        assertTrue("glow-waveform" in acknowledgements)
+        assertFalse("glow-waveform" in deadlines)
+        assertEquals("  raw  ", deadlines["future"])
     }
 
     @Test
