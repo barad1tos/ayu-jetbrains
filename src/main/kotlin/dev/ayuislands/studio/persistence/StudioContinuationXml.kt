@@ -34,7 +34,7 @@ internal object StudioContinuationXml {
         StudioXmlNode(
             "accent",
             mapOf("source" to accent.resolved.source.name, "hex" to StudioXml.encodeText(accent.resolved.hex)) +
-                (accent.variant?.let { mapOf("variant" to it.name) } ?: emptyMap()),
+                accent.variant?.let { mapOf("variant" to it.name) }.orEmpty(),
             accent.dependencies.map(::writeInput),
         )
 

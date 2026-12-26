@@ -19,7 +19,7 @@ internal object StudioDraftXml {
         StudioXmlNode(
             "draft",
             mapOf("id" to StudioXml.encodeText(draft.id.value)) +
-                (draft.sourceName?.let { mapOf(SOURCE_NAME to StudioXml.encodeText(it)) } ?: emptyMap()),
+                draft.sourceName?.let { mapOf(SOURCE_NAME to StudioXml.encodeText(it)) }.orEmpty(),
             listOf(
                 StudioAppearanceXml.writeAccepted(draft.base),
                 StudioAppearanceXml.writeAppearance(draft.appearance),
@@ -47,7 +47,7 @@ internal object StudioDraftXml {
         StudioXmlNode(
             "tracking",
             mapOf("intent" to tracking.intent.name) +
-                (tracking.rotationOrigin?.let { mapOf(ROTATION_ORIGIN to it.name) } ?: emptyMap()),
+                tracking.rotationOrigin?.let { mapOf(ROTATION_ORIGIN to it.name) }.orEmpty(),
             listOf(
                 StudioAppearanceXml.writeAppearance(tracking.initial),
                 StudioXmlNode("touched", children = tracking.touched.map(::writeAddress)),

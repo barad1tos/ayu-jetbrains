@@ -69,14 +69,18 @@ internal class StudioOwnerJournal(
         expected: CommitResolution,
     ): CommitResolution {
         val token = work.journal.token
-        val (journal, decision) =
+        val observation =
             withContext(ioDispatcher) {
                 val observed = store.load() as? StoreLoad.Recovering ?: return@withContext null
                 if (observed.journal.token != token) return@withContext null
                 observed.journal to store.resolveOutcome(token)
             } ?: return CommitResolution.Unknown
-        if (decision == expected) work.acknowledge(journal)
-        return decision
+        return with(observation) {
+            val journal = first
+            val decision = second
+            if (decision == expected) work.acknowledge(journal)
+            decision
+        }
     }
 
     private suspend fun restoreOwners(work: StudioOwnerWork): OwnerRollback {
@@ -127,7 +131,7 @@ internal class StudioOwnerJournal(
         if (!isQualified(qualifies)) return OwnerApply.LeaseLost
         val operation = capture(owner) ?: return null
         val prepared = StudioList(operation.receipts)
-        require(prepared.isNotEmpty() && prepared.all { it.owner == owner && it.status == RestoreStatus.PENDING })
+        require(prepared.isNotEmpty() && prepared.all { it.isPendingFor(owner) })
         work.retain(owner, operation)
         val previous = work.journal.receipts
         persist(work, previous + prepared)?.let { return OwnerApply.ReceiptFailed(owner, it) }
@@ -194,7 +198,7 @@ internal class StudioOwnerJournal(
                 currentCoroutineContext().ensureActive()
                 return persistRestore(work, owner, operation) ?: OwnerRollback.OwnerFailed(owner, failure)
             }
-            persistRestore(work, owner, operation)?.let { return it }
+            persistRestore(work, owner, operation)?.let { failure -> return failure }
             val continuation =
                 try {
                     operation.restore(blocked)
@@ -204,7 +208,7 @@ internal class StudioOwnerJournal(
                     currentCoroutineContext().ensureActive()
                     return persistRestore(work, owner, operation) ?: OwnerRollback.OwnerFailed(owner, failure)
                 }
-            persistRestore(work, owner, operation)?.let { return it }
+            persistRestore(work, owner, operation)?.let { failure -> return failure }
             when (continuation) {
                 RestoreContinuation.COMPLETE -> return null
                 RestoreContinuation.REQUIRED -> Unit
@@ -254,5 +258,8 @@ internal class StudioOwnerJournal(
         return valid
     }
 }
+
+private fun PortableReceipt.isPendingFor(expectedOwner: EffectOwner): Boolean =
+    owner == expectedOwner && status == RestoreStatus.PENDING
 
 private const val MAX_RESTORE_STEPS = 2

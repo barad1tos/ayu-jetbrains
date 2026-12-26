@@ -17,14 +17,14 @@ internal object StudioJournalXml {
             mapOf(
                 "transaction" to StudioXml.encodeText(journal.token.transactionId),
                 BASE_REVISION to journal.token.baseRevision.toString(),
-                BASE_DIGEST to (journal.token.baseDigest ?: ""),
+                BASE_DIGEST to journal.token.baseDigest.orEmpty(),
                 TARGET_REVISION to journal.token.targetRevision.toString(),
             ),
             listOf(
                 StudioXmlNode(
                     "base",
                     mapOf("presence" to if (journal.base == null) "absent" else "value"),
-                    text = journal.base?.let { StudioXml.encodeBytes(it.toByteArray()) } ?: "",
+                    text = journal.base?.let { StudioXml.encodeBytes(it.toByteArray()) }.orEmpty(),
                 ),
                 StudioXmlNode("candidate", text = StudioXml.encodeBytes(StudioStateCodec.encode(journal.candidate))),
                 StudioRecoveryXml.write(journal.recovery),
@@ -48,7 +48,7 @@ internal object StudioJournalXml {
             }
         val journal = readPrepared(node)
         require(owners.all { it in journal.recovery.owners }) { "Receipt owner is not enrolled" }
-        validateGenerations(journal)
+        journal.validateGenerations()
         return journal
     }
 
@@ -73,7 +73,7 @@ internal object StudioJournalXml {
         val recovery = StudioRecoveryXml.read(node.child("recovery"))
         when (recovery.purpose) {
             RecoveryPurpose.DraftWrite, RecoveryPurpose.Metadata -> {
-                require(base != null) { "Effect-free updates require a base" }
+                requireNotNull(base) { "Effect-free updates require a base" }
             }
             else -> Unit
         }
@@ -92,23 +92,24 @@ internal object StudioJournalXml {
             else -> throw IllegalArgumentException("Invalid base presence")
         }
     }
+}
 
-    private fun validateGenerations(journal: PendingJournal) {
-        val token = journal.token
-        val header = journal.candidate.header
-        require(header.transactionId == token.transactionId && header.revision == token.targetRevision) {
+private fun PendingJournal.validateGenerations() {
+    with(candidate.header) {
+        require(transactionId == token.transactionId && revision == token.targetRevision) {
             "Candidate does not match the prepared token"
         }
-        if (journal.base == null) {
-            require(token.baseRevision == -1L) { "Missing prior generation" }
-            return
-        }
-        val base = StudioStateCodec.decode(journal.base.toByteArray())
-        require(base is DecodeResult.Ready && base.digest == token.baseDigest) { "Base digest does not match" }
-        val previous = base.document.header
-        require(previous.revision == token.baseRevision && previous.transactionId != token.transactionId) {
+    }
+    if (base == null) {
+        require(token.baseRevision == INITIAL_MIGRATION_BASE) { "Missing prior generation" }
+        return
+    }
+    val decoded = StudioStateCodec.decode(base.toByteArray())
+    require(decoded is DecodeResult.Ready && decoded.digest == token.baseDigest) { "Base digest does not match" }
+    with(decoded.document.header) {
+        require(revision == token.baseRevision && transactionId != token.transactionId) {
             "Base does not match the prepared token"
         }
-        require(previous.migration == header.migration) { "Migration archive changed across the transaction" }
+        require(migration == candidate.header.migration) { "Migration archive changed across the transaction" }
     }
 }

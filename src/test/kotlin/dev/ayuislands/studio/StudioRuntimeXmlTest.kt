@@ -63,6 +63,16 @@ class StudioRuntimeXmlTest {
     }
 
     @Test
+    fun `saved rotation distinguishes absent empty and unknown mode names`() {
+        val candidate = requireNotNull(checkpoint().retry).candidate
+        for (mode in listOf(null, "", "future-mode")) {
+            val expected = candidate.copy(intent = candidate.intent.copy(modeRaw = mode))
+            val bytes = StudioXml.write(StudioRotationXml.writeCandidate(expected, "candidate"))
+            assertEquals(expected, StudioRotationXml.readCandidate(StudioXml.parse(bytes)))
+        }
+    }
+
+    @Test
     fun `previous retry XML loads without claiming any earlier restored failures`() {
         val saved = checkpoint()
         val retry = requireNotNull(saved.retry)
