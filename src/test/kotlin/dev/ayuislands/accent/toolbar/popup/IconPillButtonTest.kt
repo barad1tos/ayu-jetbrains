@@ -20,12 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/**
- * Locks the [IconPillButton] click + paint contract.
- * Click dispatch goes through `AnActionEvent.createEvent` (non-deprecated
- * 6-arg form); RuntimeException in the action's `actionPerformed` is caught
- * per Pattern B so the button stays enabled.
- */
+/** Checks icon button size, tooltips, accessible names and dispatch through [ActionManager.tryToExecute]. */
 class IconPillButtonTest {
     private lateinit var actionManager: ActionManager
 
@@ -57,10 +52,27 @@ class IconPillButtonTest {
     }
 
     @Test
-    fun `tooltip text uses action description fallback to text`() {
+    fun `tooltip and accessible name prefer the action description over its text`() {
         val withDescription = stubPinAction(description = "Pin this accent")
         val button = IconPillButton(withDescription, JLabel(), AllIcons.Actions.PinTab)
         assertEquals("Pin this accent", button.toolTipText)
+        assertEquals("Pin this accent", button.accessibleContext.accessibleName)
+    }
+
+    @Test
+    fun `tooltip and accessible name use the action text when the description is absent`() {
+        val button = IconPillButton(stubPinAction(), JLabel(), AllIcons.Actions.PinTab)
+        assertEquals("Pin", button.toolTipText)
+        assertEquals("Pin", button.accessibleContext.accessibleName)
+    }
+
+    @Test
+    fun `tooltip and accessible name are empty when the action has neither description nor text`() {
+        val action = mockk<AnAction>()
+        every { action.templatePresentation } returns Presentation()
+        val button = IconPillButton(action, JLabel(), AllIcons.Actions.PinTab)
+        assertEquals("", button.toolTipText)
+        assertEquals("", button.accessibleContext.accessibleName)
     }
 
     @Test
