@@ -17,6 +17,7 @@ import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.model.AcceptanceBlock
 import dev.ayuislands.studio.model.StudioDocument
+import dev.ayuislands.studio.model.StudioList
 import dev.ayuislands.studio.model.StudioPluginsToggle
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetObservation
@@ -27,7 +28,9 @@ import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.StudioApplyCoordinator.FocusReadback
 import dev.ayuislands.studio.session.StudioFocusProjection
 import dev.ayuislands.studio.session.StudioPluginsEditing
+import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
+import dev.ayuislands.studio.session.awaitsStartupLicense
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -85,11 +88,6 @@ internal class StudioPlatformFocus(
             context.takeIf { belongsToTarget }
         }
     }
-
-    private fun Focus.awaitsStartupLicense(
-        reapply: Boolean,
-        entitlement: LicenseEntitlement,
-    ): Boolean = reapply && accepted == null && entitlement == LicenseEntitlement.UNKNOWN
 
     fun hasPendingStartupAppearance(): Boolean = awaitingAppearance.get() != null && state.get()?.accepted == null
 
@@ -178,7 +176,7 @@ internal class StudioPlatformFocus(
     suspend fun watch(
         activate: suspend () -> Unit,
         refreshRotation: suspend () -> Unit,
-        reapplyAppearance: suspend (String?) -> Unit,
+        reapplyAppearance: suspend () -> Unit,
         syncAppearance: suspend () -> Unit,
     ): Unit =
         coroutineScope {
@@ -195,8 +193,9 @@ internal class StudioPlatformFocus(
                         if (AyuLaf.ownsThemeChange(source)) {
                             refreshRotation
                         } else {
-                            val themeName = AyuLaf.currentThemeName(source)
-                            suspend { reapplyAppearance(themeName) }
+                            // Capture the choice before callbacks can run out of order.
+                            captureAppearanceRefresh(Activation.REAPPLY_APPEARANCE, AyuLaf.currentThemeName(source))
+                            reapplyAppearance
                         }
                     launch { runNotification(action) }
                 }
@@ -220,7 +219,7 @@ internal class StudioPlatformFocus(
                         targets.activeProject()?.let(::requestActivation)
                         !targets.hasOpenProjects()
                     }
-                if (startWithoutProject) runNotification { reapplyAppearance(null) }
+                if (startWithoutProject) runNotification(reapplyAppearance)
                 activations.receiveAsFlow().collect { runNotification(activate) }
             } finally {
                 withContext(NonCancellable + Dispatchers.EDT) {
@@ -238,9 +237,8 @@ internal class StudioPlatformFocus(
         ready: StudioApplicationState.Ready,
         activation: Activation = Activation.FOCUSED_PROJECT,
         reapply: Boolean = shouldReapply(activation),
-        observedTheme: String? = null,
     ): Submission<ApplyExecution> {
-        val refresh = captureAppearanceRefresh(activation, observedTheme)
+        val refresh = captureAppearanceRefresh(activation)
         val pending = observeActivation(activation, reapply) ?: return Submission.NoChanges
         val target =
             targets.observeOpeningTarget(pending.project)?.takeIf { it.presence == TargetPresence.ACTIVE }
@@ -250,8 +248,9 @@ internal class StudioPlatformFocus(
             withContext(Dispatchers.EDT) { observePlatformRotation(document, target, observeEntitlement) }
                 ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
         // The first project can take focus while Welcome is still waiting for Marketplace.
-        if (pending.awaitsStartupLicense(reapply, availability.current.entitlement)) return Submission.NoChanges
         val last = pending.accepted
+        val entitlement = availability.current.entitlement
+        if (awaitsStartupLicense(reapply, hasAcceptedFocus = last != null, entitlement)) return Submission.NoChanges
         val capabilityRevision = (last?.capabilityRevision ?: 0) + if (last?.availability == availability) 0 else 1
         val incoming = RotationReadbackContext(target, capabilityRevision, availability, serviceGeneration)
         val owner = document.runtime.rotation?.owner
@@ -277,17 +276,20 @@ internal class StudioPlatformFocus(
                 }
             }
         val syncAppearance = refresh?.syncAppearance == true
-        val nativeChoice =
-            refresh?.observedTheme?.takeIf { name ->
-                withContext(Dispatchers.EDT) { AyuLaf.currentThemeName() == name }
-            }
         val projection =
             StudioFocusProjection(
                 reapplyAccepted = reapply && (!syncAppearance || refresh.reapplyAccepted),
                 syncAppearance = syncAppearance,
-                observedTheme = nativeChoice,
+                observedThemes = currentSelections(refresh),
             )
         return ready.coordinator.submitFocus(previous, incoming, UUID.randomUUID(), projection, readback)
+    }
+
+    private suspend fun currentSelections(refresh: StudioFocusProjection?): StudioList<String> {
+        val choices = refresh?.observedThemes ?: return StudioList(emptyList())
+        val latest = choices.lastOrNull() ?: return choices
+        val current = withContext(Dispatchers.EDT) { AyuLaf.currentThemeName() }
+        return if (current == latest) choices else StudioList(emptyList())
     }
 
     private fun captureAppearanceRefresh(
@@ -297,10 +299,11 @@ internal class StudioPlatformFocus(
         when (activation) {
             Activation.REAPPLY_APPEARANCE ->
                 awaitingAppearance.updateAndGet { pending ->
-                    StudioFocusProjection(
+                    val previous = pending ?: StudioFocusProjection()
+                    previous.copy(
                         reapplyAccepted = true,
-                        syncAppearance = pending?.syncAppearance == true,
-                        observedTheme = observedTheme ?: pending?.observedTheme,
+                        observedThemes =
+                            StudioThemeEditing.observeNativeSelection(previous.observedThemes, observedTheme),
                     )
                 }
             Activation.SYSTEM_APPEARANCE ->

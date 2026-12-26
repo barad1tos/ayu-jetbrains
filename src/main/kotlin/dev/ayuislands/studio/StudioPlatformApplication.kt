@@ -219,9 +219,7 @@ internal class StudioPlatformApplication(
                             focus.watch(
                                 activate = { applyFocus(StudioPlatformFocus.Activation.WINDOW_EVENT) },
                                 refreshRotation = { studio.retry() },
-                                reapplyAppearance = { theme ->
-                                    applyFocus(StudioPlatformFocus.Activation.REAPPLY_APPEARANCE, theme)
-                                },
+                                reapplyAppearance = { applyFocus(StudioPlatformFocus.Activation.REAPPLY_APPEARANCE) },
                                 syncAppearance = { projectActivated(syncAppearance = true) },
                             )
                         }
@@ -673,19 +671,16 @@ internal class StudioPlatformApplication(
             result
         }
 
-    private suspend fun applyFocus(
-        activation: StudioPlatformFocus.Activation,
-        observedTheme: String? = null,
-    ): Submission<ApplyExecution> {
+    private suspend fun applyFocus(activation: StudioPlatformFocus.Activation): Submission<ApplyExecution> {
         val submission =
             studio.submitWhenReady { ready ->
                 val reapply = focus.shouldReapply(activation)
-                val initial = focus.activate(ready, activation, reapply, observedTheme)
+                val initial = focus.activate(ready, activation, reapply)
                 if (!reapply) return@submitWhenReady initial
 
                 val refreshed =
                     if (initial.canRetryAppearanceRefresh()) {
-                        focus.activate(ready, activation, reapply = true, observedTheme = observedTheme)
+                        focus.activate(ready, activation, reapply = true)
                     } else {
                         initial
                     }
