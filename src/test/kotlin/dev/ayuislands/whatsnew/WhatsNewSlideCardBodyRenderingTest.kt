@@ -5,7 +5,9 @@ import java.awt.Color
 import java.awt.Component
 import java.awt.Container
 import java.awt.Font
+import java.awt.event.ComponentEvent
 import javax.swing.JLabel
+import javax.swing.SwingUtilities
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -20,8 +22,7 @@ import kotlin.test.assertTrue
  * silently dropped; both v2.5.0 and v2.6.0 manifests author meaningful
  * prose that this test guarantees reaches the user.
  *
- * Tests walk the JPanel tree and inspect JBLabels directly - no real Swing
- * paint cycle, so they run cleanly in JUnit without an EDT pump.
+ * The resize test measures HTML on the event thread alongside Swing resize events.
  */
 class WhatsNewSlideCardBodyRenderingTest {
     @BeforeTest
@@ -59,17 +60,24 @@ class WhatsNewSlideCardBodyRenderingTest {
             bodyLabel.text.contains("If you've ever run VS Code with Peacock"),
             "Body label must carry the slide.body text",
         )
-        // Lock the EXACT derived width - not just "some width attribute".
-        // The KDoc on BODY_WRAP_WIDTH_PX warns that wrapping it in
-        // JBUI.scale() would double-scale on Retina and collapse the body
-        // to a single column. A future "fix" applying that wrap would
-        // still pass `contains("width:")` but FAIL this exact-value
-        // assertion - locks the JBUI-scale gotcha against silent regression.
-        val expectedWrapPx = WhatsNewImagePanel.DEFAULT_IMAGE_WIDTH - BODY_WRAP_INSET_PX
-        assertTrue(
-            bodyLabel.text.contains("body style='width:${expectedWrapPx}px'"),
-            "Body wrap width must be exactly ${expectedWrapPx}px (DEFAULT_IMAGE_WIDTH - inset), got: ${bodyLabel.text}",
-        )
+
+        // Exercise the actual HTML layout. A fixed CSS width can be wider than the entire viewport.
+        fun bodyHeight(width: Int): Int {
+            card.setSize(width, 400)
+            card.doLayout()
+            val content = bodyLabel.parent
+            content.dispatchEvent(ComponentEvent(content, ComponentEvent.COMPONENT_RESIZED))
+            content.doLayout()
+            val size = bodyLabel.preferredSize
+            assertTrue(size.width <= width - card.insets.left - card.insets.right)
+            return size.height
+        }
+
+        SwingUtilities.invokeAndWait {
+            val wide = bodyHeight(900)
+            assertTrue(bodyHeight(260) > wide)
+            assertEquals(wide, bodyHeight(900))
+        }
     }
 
     @Test
@@ -247,7 +255,6 @@ class WhatsNewSlideCardBodyRenderingTest {
 
     private companion object {
         const val RESOURCE_DIR = "/whatsnew/test/"
-        const val BODY_WRAP_INSET_PX = 80
         const val SCALE_2X = 2.0f
         val ACCENT: Color = Color(0x5C, 0xCF, 0xE6)
         val TITLE_COLOR: Color = Color(0xCB, 0xCC, 0xC6)

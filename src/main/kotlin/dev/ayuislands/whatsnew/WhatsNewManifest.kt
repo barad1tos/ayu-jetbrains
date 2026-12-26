@@ -9,11 +9,8 @@ import com.intellij.openapi.diagnostic.logger
  *
  * @param title bold heading shown above the screenshot; rendered in a
  *   per-slide palette color (lavender / gold / cyan cycle) by [WhatsNewPanel]
- * @param body paragraph from the manifest, rendered between the title and
- *   the screenshot. Wrapped via JLabel HTML, so inline `<b>` / `<i>` survive
- *   into the displayed text. Word-wrap budget is tuned to align with the
- *   default image width. Empty / blank body skips the prose row, leaving
- *   title + image at the legacy v2.5.0 spacing.
+ * @param body paragraph below the title. The manifest requires nonblank text.
+ *   The card preserves inline HTML when wrapping to the available width.
  * @param image filename relative to the manifest's resource directory
  *   (e.g. `slide-overrides.png`); resolved against `/whatsnew/v$version/`.
  *   Null means "render title without an image".
@@ -43,11 +40,8 @@ data class WhatsNewSlide(
  *   returns null instead.
  * @param ctaOpenSettingsLabel label for the "Open settings" footer button;
  *   if null, the button is hidden.
- * @param ctaOpenSettingsTargetId target id passed to `ShowSettingsUtil.showSettingsDialog`
- *   — must match an `applicationConfigurable` `id` attribute in `plugin.xml`
- *   (currently `dev.ayuislands.settings.AyuIslandsConfigurable`); required when
- *   [ctaOpenSettingsLabel] is set. NOTE: the configurable's `displayName` is
- *   not the id — passing "Ayu Islands" silently no-ops the button.
+ * @param ctaOpenSettingsTargetId registered settings ID from plugin.xml. The footer matches
+ *   it against the IDE settings entry independently of the localized display name.
  */
 data class WhatsNewManifest(
     val title: String,

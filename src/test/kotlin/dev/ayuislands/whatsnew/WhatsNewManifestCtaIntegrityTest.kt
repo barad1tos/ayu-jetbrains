@@ -2,21 +2,11 @@ package dev.ayuislands.whatsnew
 
 import javax.imageio.ImageIO
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
-/**
- * Integrity check between shipped manifests and plugin.xml. The
- * ctaOpenSettingsTargetId in each per-version manifest must match an
- * applicationConfigurable id declared in plugin.xml — otherwise the
- * "Open settings" CTA in the What's New tab silently no-ops
- * (ShowSettingsUtil.showSettingsDialog looks up by id, not by displayName).
- *
- * This test catches the regression: the v2.5.0 manifest originally shipped
- * "Ayu Islands" (the displayName), which renders the CTA button visually
- * but does nothing on click. Future maintainers adding CTAs to new release
- * manifests get a CI failure if they confuse displayName and id again.
- */
+/** Checks shipped images and settings IDs against plugin resources. Opening the selected page needs an IDE test. */
 class WhatsNewManifestCtaIntegrityTest {
     @Test
     fun `all shipped manifest ctaOpenSettingsTargetIds are real applicationConfigurable ids`() {
@@ -38,20 +28,34 @@ class WhatsNewManifestCtaIntegrityTest {
     @Test
     fun `all shipped manifest slide images exist and decode`() {
         forEachShippedManifest { version, manifest ->
-            for (slide in manifest.slides) {
-                val image = slide.image ?: continue
-                val resourcePath = "whatsnew/v$version/$image"
-                val stream = javaClass.classLoader.getResourceAsStream(resourcePath)
-                assertNotNull(stream, "v$version slide '${slide.title}' image must exist at $resourcePath")
-
-                val decoded = stream.use { ImageIO.read(it) }
-                assertNotNull(decoded, "v$version slide '${slide.title}' image must decode as a PNG")
-                assertTrue(
-                    decoded.width > 0 && decoded.height > 0,
-                    "v$version slide '${slide.title}' image must have non-zero dimensions",
-                )
-            }
+            manifest.slides.forEach { assertSlideImageDecodes(version, it) }
         }
+    }
+
+    @Test
+    fun `the release preview shows the full profile workflow in order`() {
+        with(assertNotNull(WhatsNewManifestLoader.load("3.0.0-preview"))) {
+            assertTrue(!ctaOpenSettingsLabel.isNullOrBlank(), "The preview must label the settings button")
+            assertEquals(
+                listOf("slide-preview.png", "slide-create.png", "slide-switch.png"),
+                slides.map { it.image },
+            )
+        }
+    }
+
+    private fun assertSlideImageDecodes(
+        version: String,
+        slide: WhatsNewSlide,
+    ) {
+        val image = slide.image ?: return
+        val slideLabel = "v$version slide '${slide.title}'"
+        val resourcePath = "whatsnew/v$version/$image"
+        val stream = javaClass.classLoader.getResourceAsStream(resourcePath)
+        assertNotNull(stream, "$slideLabel image must exist at $resourcePath")
+
+        val decoded = stream.use(ImageIO::read)
+        assertNotNull(decoded, "$slideLabel image must decode as a PNG")
+        assertTrue(decoded.width > 0 && decoded.height > 0, "$slideLabel image must have non-zero dimensions")
     }
 
     private fun readPluginXml(): String {
@@ -81,6 +85,6 @@ class WhatsNewManifestCtaIntegrityTest {
     }
 
     private companion object {
-        val SHIPPED_MANIFEST_VERSIONS = listOf("2.5.0", "2.6.0", "2.7.0")
+        val SHIPPED_MANIFEST_VERSIONS = listOf("2.5.0", "2.6.0", "2.7.0", "3.0.0")
     }
 }

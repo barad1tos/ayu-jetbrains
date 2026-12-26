@@ -2,9 +2,8 @@ package dev.ayuislands.whatsnew
 
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
-import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
-import java.awt.BorderLayout
+import dev.ayuislands.accent.WcagForeground
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
@@ -12,9 +11,8 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
-import java.awt.event.MouseAdapter
-import java.awt.event.MouseEvent
-import javax.swing.JPanel
+import javax.swing.JButton
+import javax.swing.KeyStroke
 
 /**
  * Plain editor-tab footer button for the What's New panel.
@@ -25,94 +23,57 @@ import javax.swing.JPanel
  */
 internal class ShowWhatsNewButton(
     text: String,
-    private val tint: Color,
-    private val isAccent: Boolean,
-    private val onClick: () -> Unit,
-) : JPanel(BorderLayout()) {
-    private var hovered = false
-    private var pressed = false
-
+    private val accent: Color? = null,
+    onClick: () -> Unit,
+) : JButton(text) {
     init {
         isOpaque = false
+        isContentAreaFilled = false
+        isBorderPainted = false
+        isFocusPainted = false
+        isFocusable = true
+        isRolloverEnabled = true
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         border = JBUI.Borders.empty(PADDING_Y, PADDING_X)
+        font = font.deriveFont(if (accent != null) Font.BOLD else Font.PLAIN, JBUI.scale(FONT_SIZE).toFloat())
+        foreground =
+            if (accent != null) {
+                WcagForeground.pickForeground(accent, WcagForeground.TextTarget.PRIMARY_TEXT)
+            } else {
+                JBColor.foreground()
+            }
 
-        val label = JBLabel(text)
-        label.horizontalAlignment = JBLabel.CENTER
-        label.font =
-            label.font.deriveFont(
-                if (isAccent) Font.BOLD else Font.PLAIN,
-                JBUI.scale(FONT_SIZE).toFloat(),
-            )
-        label.foreground = if (isAccent) ACCENT_INK else JBColor.foreground()
-        add(label, BorderLayout.CENTER)
+        val metrics = getFontMetrics(font)
+        val width = computeButtonWidth(metrics.stringWidth(text), JBUI.scale(MIN_WIDTH), JBUI.scale(PADDING_X) * 2)
+        preferredSize = Dimension(width, maxOf(JBUI.scale(HEIGHT), metrics.height + insets.top + insets.bottom))
+        minimumSize = preferredSize
 
-        // Width is the larger of MIN_WIDTH (so short labels like "Close" don't
-        // collapse and the two footer buttons read as a pair) and the label's
-        // own preferred size + horizontal padding (so a longer label like
-        // "Open Accent Overrides" — or a future longer string — can grow
-        // without truncation).
-        val width =
-            computeButtonWidth(
-                labelWidth = label.preferredSize.width,
-                scaledMinWidth = JBUI.scale(MIN_WIDTH),
-                scaledHorizontalPadding = JBUI.scale(PADDING_X) * 2,
-            )
-        val size = Dimension(width, JBUI.scale(HEIGHT))
-        preferredSize = size
-        minimumSize = size
-
-        addMouseListener(
-            object : MouseAdapter() {
-                override fun mouseEntered(event: MouseEvent) {
-                    hovered = true
-                    repaint()
-                }
-
-                override fun mouseExited(event: MouseEvent) {
-                    hovered = false
-                    pressed = false
-                    repaint()
-                }
-
-                override fun mousePressed(event: MouseEvent) {
-                    pressed = true
-                    repaint()
-                }
-
-                override fun mouseReleased(event: MouseEvent) {
-                    val wasPressed = pressed
-                    pressed = false
-                    repaint()
-                    if (wasPressed && hovered) onClick()
-                }
-            },
-        )
+        addActionListener { onClick() }
+        // Reuse the button model so focus loss and key repeat behave like Space.
+        inputMap.put(KeyStroke.getKeyStroke("ENTER"), inputMap.get(KeyStroke.getKeyStroke("SPACE")))
+        inputMap.put(KeyStroke.getKeyStroke("released ENTER"), inputMap.get(KeyStroke.getKeyStroke("released SPACE")))
     }
 
     override fun paintComponent(graphics: Graphics) {
-        val g2 = graphics as Graphics2D
-        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        val arc = JBUI.scale(ARC)
-        val fillColor =
-            when {
-                pressed -> shade(tint, PRESSED_ALPHA)
-                hovered -> shade(tint, HOVER_ALPHA)
-                isAccent -> tint
-                else -> SECONDARY_FILL
-            }
-        g2.color = fillColor
-        g2.fillRoundRect(0, 0, width, height, arc, arc)
-        if (!isAccent) {
-            g2.color = SECONDARY_BORDER
-            g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+        val g2 = graphics.create() as Graphics2D
+        try {
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            val arc = JBUI.scale(ARC)
+            g2.color = accent ?: SECONDARY_FILL
+            g2.fillRoundRect(0, 0, width, height, arc, arc)
+            g2.color =
+                when {
+                    hasFocus() || model.isPressed -> foreground
+                    model.isRollover -> ColorUtil.toAlpha(foreground, HOVER_ALPHA)
+                    else -> SECONDARY_BORDER
+                }
+            val inset = if (hasFocus() || model.isPressed) JBUI.scale(FOCUS_INSET) else 0
+            g2.drawRoundRect(inset, inset, width - 1 - inset * 2, height - 1 - inset * 2, arc, arc)
+        } finally {
+            g2.dispose()
         }
+        super.paintComponent(graphics)
     }
-
-    private fun shade(
-        color: Color,
-        alpha: Int,
-    ): Color = ColorUtil.toAlpha(color, alpha)
 
     companion object {
         /**
@@ -127,21 +88,14 @@ internal class ShowWhatsNewButton(
             scaledHorizontalPadding: Int,
         ): Int = maxOf(scaledMinWidth, labelWidth + scaledHorizontalPadding)
 
-        private const val MIN_WIDTH = 160
+        private const val MIN_WIDTH = 84
         private const val HEIGHT = 32
         private const val PADDING_Y = 6
         private const val PADDING_X = 14
         private const val FONT_SIZE = 13
         private const val ARC = 6
-        private const val HOVER_ALPHA = 220
-        private const val PRESSED_ALPHA = 180
-
-        // Near-black ink used on top of the accent fill so the label reads
-        // cleanly on golds / oranges / pastels alike. Same color in both themes
-        // because the button uses the accent fill directly — it's light-on-dark
-        // on its own, regardless of the surrounding IDE theme.
-        private const val ACCENT_INK_RGB = 0x1F1F28
-        private val ACCENT_INK: JBColor = JBColor(ACCENT_INK_RGB, ACCENT_INK_RGB)
+        private const val HOVER_ALPHA = 130
+        private const val FOCUS_INSET = 2
 
         // Secondary (close) button fill + border — translucent tint that adapts
         // to light/dark mode ink. Named constants rather than inline numbers so
