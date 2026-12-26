@@ -525,6 +525,11 @@ internal class StudioPlatformApplication(
         observe: () -> StudioEntitlementObservation?,
     ): Submission<ApplyExecution> =
         lifecycle.withLock {
+            // The license observer requires an accepted target, even on the Welcome screen.
+            if (focus.hasPendingStartupAppearance()) {
+                val startup = applyFocus(StudioPlatformFocus.Activation.FOCUSED_PROJECT)
+                if (!startup.isAccepted()) return@withLock startup
+            }
             withContext(NonCancellable) {
                 val result =
                     studio.submitWhenReady { authority ->

@@ -61,36 +61,37 @@ internal class StudioPlatformFocus(
         val accepted: RotationReadbackContext? = null,
     )
 
-    private class AppearanceRefresh(
-        val syncAppearance: Boolean,
-        val reapplyAccepted: Boolean,
-    )
-
     private val serviceGeneration = nextGeneration.incrementAndGet()
     private val state = AtomicReference<Focus?>(null)
     private val pendingActivations = AtomicReference<Channel<Unit>?>(null)
-    private val awaitingAppearance = AtomicReference<AppearanceRefresh?>()
+    private val awaitingAppearance = AtomicReference<StudioFocusProjection?>()
 
     fun readContext(): RotationReadbackContext? = state.get()?.observed
 
     fun acceptedContext(project: Project?): RotationReadbackContext? {
-        val current = state.get() ?: return null
-        val observed = current.observed ?: return null
-        if (current.project !== project ||
-            observed != current.accepted ||
-            observed.target.presence != TargetPresence.ACTIVE
-        ) {
-            return null
-        }
-        val target = observed.target
-        val belongsToTarget =
-            if (project == null) {
-                target.target == StudioTarget.Global && !targets.hasOpenProjects()
-            } else {
-                targets.matchesLifetime(project, target.generation)
+        val context =
+            with(state.get() ?: return null) {
+                if (this.project !== project || observed != accepted) return null
+                accepted ?: return null
             }
-        return observed.takeIf { belongsToTarget }
+        return with(context.target) {
+            if (presence != TargetPresence.ACTIVE) return null
+            val belongsToTarget =
+                if (project == null) {
+                    target == StudioTarget.Global && !targets.hasOpenProjects()
+                } else {
+                    targets.matchesLifetime(project, generation)
+                }
+            context.takeIf { belongsToTarget }
+        }
     }
+
+    private fun Focus.awaitsStartupLicense(
+        reapply: Boolean,
+        entitlement: LicenseEntitlement,
+    ): Boolean = reapply && accepted == null && entitlement == LicenseEntitlement.UNKNOWN
+
+    fun hasPendingStartupAppearance(): Boolean = awaitingAppearance.get() != null && state.get()?.accepted == null
 
     fun shouldReapply(activation: Activation): Boolean =
         activation == Activation.REAPPLY_APPEARANCE ||
@@ -110,7 +111,7 @@ internal class StudioPlatformFocus(
                     previous.copy(observed = global)
                 }
             } ?: return null
-        return listOfNotNull(current.accepted?.target, current.observed?.target)
+        return with(current) { listOfNotNull(accepted?.target, observed?.target) }
             .firstOrNull { targets.matchesLifetime(project, it.generation) }
     }
 
@@ -154,12 +155,7 @@ internal class StudioPlatformFocus(
     ) {
         val activations = pendingActivations.get() ?: return
         recordActivation(project)
-        if (reapplyAppearance) {
-            // A completed Apply may clear only the request it processed.
-            awaitingAppearance.updateAndGet { pending ->
-                AppearanceRefresh(syncAppearance = pending?.syncAppearance == true, reapplyAccepted = true)
-            }
-        }
+        if (reapplyAppearance) captureAppearanceRefresh(Activation.REAPPLY_APPEARANCE)
         activations.trySend(Unit)
     }
 
@@ -244,28 +240,17 @@ internal class StudioPlatformFocus(
         reapply: Boolean = shouldReapply(activation),
         observedTheme: String? = null,
     ): Submission<ApplyExecution> {
-        val refresh = captureAppearanceRefresh(activation)
-        val pending = observeActivation(activation, reapply)
-        if (pending == null) {
-            if (reapply) {
-                val systemNotification = activation == Activation.SYSTEM_APPEARANCE
-                awaitingAppearance.compareAndSet(
-                    null,
-                    AppearanceRefresh(syncAppearance = systemNotification, reapplyAccepted = !systemNotification),
-                )
-            }
-            return Submission.NoChanges
-        }
+        val refresh = captureAppearanceRefresh(activation, observedTheme)
+        val pending = observeActivation(activation, reapply) ?: return Submission.NoChanges
         val target =
-            if (pending.project == null) {
-                targets.observe(StudioTarget.Global).takeIf { it.presence == TargetPresence.ACTIVE }
-            } else {
-                targets.observeFocusedProject(pending.project)
-            } ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            targets.observeOpeningTarget(pending.project)?.takeIf { it.presence == TargetPresence.ACTIVE }
+                ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
         val document = ready.document ?: return Submission.Blocked(AcceptanceBlock.READ_ONLY)
         val availability =
             withContext(Dispatchers.EDT) { observePlatformRotation(document, target, observeEntitlement) }
                 ?: return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+        // The first project can take focus while Welcome is still waiting for Marketplace.
+        if (pending.awaitsStartupLicense(reapply, availability.current.entitlement)) return Submission.NoChanges
         val last = pending.accepted
         val capabilityRevision = (last?.capabilityRevision ?: 0) + if (last?.availability == availability) 0 else 1
         val incoming = RotationReadbackContext(target, capabilityRevision, availability, serviceGeneration)
@@ -286,13 +271,14 @@ internal class StudioPlatformFocus(
                     val execution = (submission as? Submission.Admitted)?.result
                     if (submission == Submission.NoChanges || execution?.settlement is ApplySettlement.Accepted) {
                         state.updateAndGet { it?.copy(accepted = incoming) }
+                        // Clear only the request processed by this Apply.
                         if (reapply) awaitingAppearance.compareAndSet(refresh, null)
                     }
                 }
             }
         val syncAppearance = refresh?.syncAppearance == true
         val nativeChoice =
-            observedTheme?.takeIf { name ->
+            refresh?.observedTheme?.takeIf { name ->
                 withContext(Dispatchers.EDT) { AyuLaf.currentThemeName() == name }
             }
         val projection =
@@ -304,13 +290,24 @@ internal class StudioPlatformFocus(
         return ready.coordinator.submitFocus(previous, incoming, UUID.randomUUID(), projection, readback)
     }
 
-    private fun captureAppearanceRefresh(activation: Activation): AppearanceRefresh? =
-        if (activation == Activation.SYSTEM_APPEARANCE) {
-            awaitingAppearance.updateAndGet { pending ->
-                AppearanceRefresh(syncAppearance = true, reapplyAccepted = pending?.reapplyAccepted == true)
-            }
-        } else {
-            awaitingAppearance.get()
+    private fun captureAppearanceRefresh(
+        activation: Activation,
+        observedTheme: String? = null,
+    ): StudioFocusProjection? =
+        when (activation) {
+            Activation.REAPPLY_APPEARANCE ->
+                awaitingAppearance.updateAndGet { pending ->
+                    StudioFocusProjection(
+                        reapplyAccepted = true,
+                        syncAppearance = pending?.syncAppearance == true,
+                        observedTheme = observedTheme ?: pending?.observedTheme,
+                    )
+                }
+            Activation.SYSTEM_APPEARANCE ->
+                awaitingAppearance.updateAndGet { pending ->
+                    (pending ?: StudioFocusProjection()).copy(syncAppearance = true)
+                }
+            Activation.WINDOW_EVENT, Activation.FOCUSED_PROJECT -> awaitingAppearance.get()
         }
 
     private suspend fun observeActivation(
