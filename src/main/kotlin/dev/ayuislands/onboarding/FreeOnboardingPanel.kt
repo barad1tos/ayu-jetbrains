@@ -122,12 +122,12 @@ internal class FreeOnboardingPanel(
     private fun createVariantCard(spec: VariantCardSpec): JPanel {
         val outerPanel = this
 
+        val content = CardLabelContent(spec.title, spec.subtitle, spec.footnote)
         val cardPanel =
-            object : JPanel() {
+            object : WelcomeCard(content, WelcomeCardStyle.CHOICE, choiceTitleInset) {
                 private var hovered = false
 
                 init {
-                    configureCardPanel(this, OnboardingCardChrome.CARD_PADDING)
                     addMouseListener(
                         object : MouseAdapter() {
                             override fun mouseEntered(event: MouseEvent) {
@@ -161,18 +161,6 @@ internal class FreeOnboardingPanel(
                 }
             }
 
-        attachCardLabels(
-            card = cardPanel,
-            content =
-                CardLabelContent(
-                    title = spec.title,
-                    subtitle = spec.subtitle,
-                    footnote = spec.footnote,
-                ),
-            style = VARIANT_CARD_LABEL_STYLE,
-            titleInset = choiceTitleInset,
-        )
-
         variantCards.add(cardPanel)
         return cardPanel
     }
@@ -205,12 +193,14 @@ internal class FreeOnboardingPanel(
     /** A preview is not an accent destination. Reserve the same space until a theme is active. */
     private inner class AccentStrip(
         private val cards: CardLayout = CardLayout(),
-    ) : JPanel(cards) {
+    ) : JPanel(cards),
+        WelcomeItem {
         private val hint =
             JBLabel().apply {
                 horizontalAlignment = JBLabel.CENTER
                 foreground = OnboardingColors.MUTED
             }
+        private val hintFont = hint.font
         private val swatches = AYU_ACCENT_PRESETS.map(::AccentSwatch)
         val palette = WelcomeGrid(swatches)
 
@@ -220,6 +210,15 @@ internal class FreeOnboardingPanel(
             add(palette, "palette")
             getAccessibleContext().accessibleName = "Accent color"
             refresh()
+        }
+
+        override fun applySize(size: WelcomeSize) {
+            hint.font =
+                if (size == WelcomeSize.SPACIOUS) {
+                    hintFont.deriveFont(JBUI.scale(LARGE_HINT).toFloat())
+                } else {
+                    hintFont
+                }
         }
 
         fun refresh() {
@@ -245,7 +244,9 @@ internal class FreeOnboardingPanel(
 
     private inner class AccentSwatch(
         preset: AccentColor,
-    ) : JButton() {
+    ) : JButton(),
+        WelcomeItem {
+        private var circleSize = SWATCH_DIAMETER
         private val swatchColor: Color = Color.decode(preset.hex)
         private val focusColor = WcagForeground.pickForeground(swatchColor, WcagForeground.TextTarget.PRIMARY_TEXT)
 
@@ -254,12 +255,16 @@ internal class FreeOnboardingPanel(
             isContentAreaFilled = false
             isBorderPainted = false
             isRolloverEnabled = true
-            val target = JBUI.scale(SWATCH_DIAMETER + 2 * (SWATCH_HOVER_LIFT + SWATCH_RING_EXPAND))
-            preferredSize = Dimension(target, target)
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
             toolTipText = preset.name
             getAccessibleContext().accessibleName = preset.name
             addActionListener { applyAccentPreset(preset) }
+        }
+
+        override fun applySize(size: WelcomeSize) {
+            circleSize = if (size == WelcomeSize.SPACIOUS) LARGE_SWATCH_DIAMETER else SWATCH_DIAMETER
+            val target = JBUI.scale(circleSize + 2 * (SWATCH_HOVER_LIFT + SWATCH_RING_EXPAND))
+            preferredSize = Dimension(target, target)
         }
 
         override fun paintComponent(graphics: Graphics) {
@@ -268,7 +273,7 @@ internal class FreeOnboardingPanel(
 
             val hovered = model.isRollover || hasFocus()
             val liftSpace = JBUI.scale(SWATCH_HOVER_LIFT)
-            val diameter = minOf(JBUI.scale(SWATCH_DIAMETER), width, height - 2 * liftSpace)
+            val diameter = minOf(JBUI.scale(circleSize), width, height - 2 * liftSpace)
             val lift = if (hovered) liftSpace else 0
             val cx = width / 2
             val cy = height / 2 - lift
@@ -374,24 +379,10 @@ internal class FreeOnboardingPanel(
     companion object {
         private val LOG = logger<FreeOnboardingPanel>()
 
-        // Typography
-        private const val CARD_NAME_SIZE = 14
-        private const val CARD_DESC_SIZE = 11
-
-        private const val GAP_TINY = 8
-        private const val GAP_MICRO = 2
-
-        private val VARIANT_CARD_LABEL_STYLE =
-            CardLabelStyle(
-                titleSizePx = CARD_NAME_SIZE,
-                descSizePx = CARD_DESC_SIZE,
-                descColor = OnboardingColors.MUTED,
-                titleSubtitleGapPx = GAP_TINY,
-                subtitleFootnoteGapPx = GAP_MICRO,
-            )
-
         private const val TRIAL_DAYS_LEFT_LABEL = "30 days left"
 
+        private const val LARGE_HINT = 15
+        private const val LARGE_SWATCH_DIAMETER = 34
         private const val SWATCH_DIAMETER = 28
         private const val SWATCH_HOVER_LIFT = 2
         private const val SWATCH_RING_EXPAND = 3

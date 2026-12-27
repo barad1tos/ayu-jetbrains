@@ -1,10 +1,8 @@
 package dev.ayuislands.onboarding
 
-import com.intellij.ui.JBColor
 import dev.ayuislands.accent.WcagForeground
 import java.awt.Color
 import java.awt.image.BufferedImage
-import javax.swing.JPanel
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -13,24 +11,15 @@ import kotlin.test.assertTrue
 
 class OnboardingComponentsTest {
     @Test
-    fun `attachCardLabels keeps onboarding title readable on the fixed card surface`() {
-        val card = JPanel()
+    fun `welcome card keeps the title readable on the fixed card surface`() {
         val content =
             CardLabelContent(
                 title = "Ayu Islands Mirage",
                 subtitle = "Balanced contrast",
                 footnote = "Includes syntax tuning",
             )
-        val style =
-            CardLabelStyle(
-                titleSizePx = 18,
-                descSizePx = 12,
-                descColor = JBColor(0xB0B8C4, 0xB0B8C4),
-                titleSubtitleGapPx = 6,
-                subtitleFootnoteGapPx = 4,
-            )
-
-        attachCardLabels(card, content, style)
+        val card = WelcomeCard(content, WelcomeCardStyle.CHOICE)
+        card.applySize(WelcomeSize.SPACIOUS)
 
         val titleLabel = assertIs<com.intellij.ui.components.JBLabel>(card.components[0])
         assertEquals("Ayu Islands Mirage", titleLabel.text)
@@ -39,7 +28,7 @@ class OnboardingComponentsTest {
 
         val subtitleLabel = assertIs<com.intellij.ui.components.JBLabel>(card.components[2])
         assertEquals("Balanced contrast", subtitleLabel.text)
-        assertEquals(style.descColor, subtitleLabel.foreground)
+        assertEquals(OnboardingColors.MUTED, subtitleLabel.foreground)
     }
 
     @Test

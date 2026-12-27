@@ -4,6 +4,7 @@ import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.JBColor
 import com.intellij.ui.SimpleColoredComponent
+import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.onboarding.FreeOnboardingPanel
 import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
@@ -11,6 +12,9 @@ import dev.ayuislands.onboarding.OnboardingFontActions
 import dev.ayuislands.onboarding.OnboardingVirtualFile
 import dev.ayuislands.onboarding.PremiumOnboardingPanel
 import dev.ayuislands.onboarding.WelcomeGrid
+import io.mockk.every
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.ComponentOrientation
@@ -21,6 +25,7 @@ import java.awt.Rectangle
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import javax.swing.BorderFactory
+import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
@@ -60,9 +65,79 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
         }
     }
 
+    fun testSpaciousFormUsesTheAvailableAreaWithoutReplacingChoices() {
+        forEachWindow { panel, host ->
+            host.settle(1302, 1241)
+            val children = panel.descendants()
+            val labels = children.filterIsInstance<JLabel>().filter { it.isShowing }
+            val page = children.filterIsInstance<JScrollPane>().single()
+            val counts = if (panel is FreeOnboardingPanel) listOf(3, 6, 2) else listOf(4, 4, 6, 2)
+            val actions = labels.filter { it.text in ACTIONS }
+            for (size in listOf(Dimension(1302, 1241), Dimension(1080, 900))) {
+                host.settle(size.width, size.height)
+                val rows = panel.cardRows(labels)
+                assertEquals(counts, rows.map { it.size })
+                for (row in rows) {
+                    assertEquals("Form width at $size", 960, row.last().x + row.last().width - row.first().x)
+                    assertEquals((size.width - 960) / 2, row.first().x)
+                    assertEquals(1, row.map { it.size }.distinct().size)
+                    assertTrue(row.zipWithNext { left, right -> right.x - left.x - left.width }.all { it == 12 })
+                }
+                assertEquals(24, rows.last().first().y - rows[rows.lastIndex - 1].first().maxY.toInt())
+                assertTrue(actions.all { it.font.size == 15 && it.parent.height >= 46 })
+                assertFalse(page.verticalScrollBar.isVisible)
+                assertTrue(rows.last().last().maxY <= size.height)
+            }
+            for (size in listOf(Dimension(1079, 900), Dimension(1080, 899), Dimension(1330, 695))) {
+                host.settle(size.width, size.height)
+                val first = panel.cardRows(labels).first()
+                assertEquals("Compact form at $size", 760, first.last().x + first.last().width - first.first().x)
+                assertTrue(actions.all { it.font.size == 13 })
+            }
+            host.settle(402, 360)
+            assertTrue(page.verticalScrollBar.isVisible)
+            host.settle(1080, 900)
+            assertFalse(page.verticalScrollBar.isVisible)
+            assertEquals(labels, panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing })
+            assertTrue(actions.all { it.font.size == 15 })
+        }
+    }
+
+    fun testChoosingAThemeRevealsLargerSwatchesWithoutMovingTheActions() {
+        var theme = "Darcula"
+        mockkObject(AyuLaf)
+        try {
+            every { AyuLaf.currentThemeName(any()) } answers { theme }
+            forEachWindow { panel, host ->
+                if (panel !is FreeOnboardingPanel) return@forEachWindow
+                host.settle(1302, 1241)
+                val labels = panel.descendants().filterIsInstance<JLabel>()
+                val hint = labels.single { it.text == "Choose an Ayu theme to enable accents." }
+                assertTrue(hint.isShowing)
+                val initial = panel.cardRows(labels)
+                theme = "Ayu Dark"
+                panel.updateUI()
+                host.settle(1302, 1241)
+                assertFalse(hint.isShowing)
+                val swatches = panel.descendants().filterIsInstance<JButton>().filter { it.isShowing }
+                assertEquals(12, swatches.size)
+                assertTrue(swatches.all { it.height == 44 && it.isEnabled })
+                assertEquals(initial, panel.cardRows(labels))
+                host.settle(402, 360)
+                assertTrue(swatches.all { it.height == 38 })
+                host.settle(1302, 1241)
+                assertTrue(swatches.all { it.isShowing && it.height == 44 && it.isEnabled })
+                assertEquals(initial, panel.cardRows(labels))
+            }
+        } finally {
+            unmockkObject(AyuLaf)
+        }
+    }
+
     fun testShorteningAWideEditorCropsTheLandscapeBeforeScrolling() {
         forEachWindow { panel, host ->
-            host.settle(1330, 1072)
+            // Stay in the compact layout while the space for the illustration changes.
+            host.settle(1330, 899)
             val labels = panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing }
             val original = panel.cardRows(labels)
             val page = panel.descendants().filterIsInstance<JScrollPane>().single()
@@ -72,7 +147,7 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
             assertEquals(original.flatten().map { it.size }, compact.flatten().map { it.size })
             assertTrue("Bottom row below $height", compact.last().last().maxY <= height)
             assertFalse(page.verticalScrollBar.isVisible)
-            host.settle(1330, 1072)
+            host.settle(1330, 899)
             assertEquals(original, panel.cardRows(labels))
         }
     }
@@ -129,10 +204,18 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
             val page = panel.descendants().filterIsInstance<JScrollPane>().single()
             // Some IntelliJ scrollbars reserve the trailing edge inside the view.
             host.settle(680, 1080)
+            val labels = panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing }
+            val original = panel.cardRows(labels)
             val view = page.viewport.view as JComponent
             view.border = BorderFactory.createEmptyBorder(0, 0, 0, 14)
+            // The cards keep 680 pixels, but the landscape spans the full editor.
+            host.settle(694, 1080)
+            val expanded = panel.cardRows(labels)
+            assertEquals(original.first().first().width, expanded.first().first().width)
+            val previousTop = original.first().first().y
+            assertTrue("Landscape height did not follow the editor", expanded.first().first().y > previousTop)
             host.settle(680, 1080)
-            val rows = panel.cardRows(panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing })
+            val rows = panel.cardRows(labels)
             assertEquals(1, rows.map { it.first().x }.distinct().size)
             assertEquals(1, rows.map { it.last().maxX }.distinct().size)
         }
@@ -158,6 +241,28 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
             host.settle(1330, height)
             assertFalse("New font row displaced the buttons", page.verticalScrollBar.isVisible)
             assertTrue(page.viewport.view.preferredSize.height <= height)
+        }
+    }
+
+    fun testTallFontRowRestoresCompactSpacingUntilItFitsAgain() {
+        forEachWindow { panel, host ->
+            if (panel !is PremiumOnboardingPanel) return@forEachWindow
+            host.settle(1080, 900)
+            val children = panel.descendants()
+            val page = children.filterIsInstance<JScrollPane>().single()
+            val title = children.filterIsInstance<JLabel>().last { it.text == "Monaspace Xenon" }
+            val fonts = SwingUtilities.getAncestorOfClass(WelcomeGrid::class.java, title) as WelcomeGrid
+            val original = fonts.components.filterIsInstance<JComponent>()
+            assertEquals(960, fonts.width)
+            fonts.replaceCells(original.map { JPanel().apply { preferredSize = Dimension(120, 265) } })
+            host.settle(1080, 900)
+            assertEquals(760, fonts.width)
+            assertFalse(page.verticalScrollBar.isVisible)
+            fonts.replaceCells(original)
+            host.settle(1080, 900)
+            assertEquals(960, fonts.width)
+            assertEquals(15, title.font.size)
+            assertFalse(page.verticalScrollBar.isVisible)
         }
     }
 
@@ -229,7 +334,10 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
 
             fun bounds() = panel.cardRows(panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing })
 
+            fun fontTitle() = panel.descendants().filterIsInstance<JLabel>().lastOrNull { it.text == "Monaspace Xenon" }
+
             val expected = bounds()
+            val original = fontTitle()
             host.settle(402, 360)
             host.settle(1330, 1072)
             assertEquals("Wide after narrow", expected, bounds())
@@ -240,6 +348,11 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
             attach(panel)
             host.settle(1330, 1072)
             assertEquals("After reattaching", expected, bounds())
+            if (panel is PremiumOnboardingPanel) {
+                val refreshed = requireNotNull(fontTitle())
+                assertNotSame(original, refreshed)
+                assertEquals(15, refreshed.font.size)
+            }
         }
     }
 

@@ -123,8 +123,7 @@ internal fun JComponent.paintChoiceCard(
     graphics.paintCardChrome(width, height, hovered, tintColor, baseFill)
     graphics.color = dotColor
     val diameter = JBUI.scale(DOT_SIZE)
-    val margin = JBUI.scale(OnboardingCardChrome.CARD_PADDING)
-    graphics.fillOval(width - margin - diameter, margin, diameter, diameter)
+    graphics.fillOval(width - insets.right - diameter, insets.top, diameter, diameter)
 }
 
 /**
@@ -232,6 +231,10 @@ private const val BTN_ARC = 10
 private const val BTN_PADDING_V = 10
 private const val BTN_PADDING_H = 20
 private const val BTN_FONT_SIZE = 13
+private const val LARGE_BTN_FONT_SIZE = 15
+private const val LARGE_BTN_PADDING_V = 13
+private const val LARGE_BTN_PADDING_H = 14
+private const val LARGE_BTN_HEIGHT = 46
 private const val HIGHLIGHT_INSET = 1
 
 /** Visual palette for one styled-button variant — drives fill, border, highlight colors. */
@@ -277,7 +280,9 @@ internal fun createStyledButton(
     onClick: () -> Unit,
 ): JPanel {
     val button =
-        object : JPanel() {
+        object : JPanel(), WelcomeItem {
+            private val label = JBLabel(text)
+            private var minHeight = 0
             private val palette = if (isAccent) ACCENT_PALETTE else SECONDARY_PALETTE
             private var hovered = false
             private var pressed = false
@@ -286,15 +291,8 @@ internal fun createStyledButton(
                 layout = BorderLayout()
                 isOpaque = false
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-                border = JBUI.Borders.empty(BTN_PADDING_V, BTN_PADDING_H)
-                val label = JBLabel(text)
                 label.horizontalAlignment = JBLabel.CENTER
                 label.foreground = palette.textColor
-                label.font =
-                    label.font.deriveFont(
-                        palette.textWeight,
-                        JBUI.scale(BTN_FONT_SIZE).toFloat(),
-                    )
                 add(label, BorderLayout.CENTER)
 
                 addMouseListener(
@@ -326,6 +324,24 @@ internal fun createStyledButton(
                     },
                 )
             }
+
+            override fun applySize(size: WelcomeSize) {
+                val spacious = size == WelcomeSize.SPACIOUS
+                val points = if (spacious) LARGE_BTN_FONT_SIZE else BTN_FONT_SIZE
+                label.font = label.font.deriveFont(palette.textWeight, JBUI.scale(points).toFloat())
+                minHeight = if (spacious) JBUI.scale(LARGE_BTN_HEIGHT) else 0
+                border =
+                    if (spacious) {
+                        JBUI.Borders.empty(LARGE_BTN_PADDING_V, LARGE_BTN_PADDING_H)
+                    } else {
+                        JBUI.Borders.empty(BTN_PADDING_V, BTN_PADDING_H)
+                    }
+            }
+
+            override fun getPreferredSize(): Dimension =
+                super.getPreferredSize().apply {
+                    height = maxOf(height, minHeight)
+                }
 
             override fun paintComponent(graphics: Graphics) {
                 val g2 = graphics as Graphics2D
@@ -363,80 +379,91 @@ internal fun createStyledButton(
     return button
 }
 
-/** Let a row measure each card at its natural size before choosing the column count. */
-internal fun configureCardPanel(
-    panel: JComponent,
-    paddingPx: Int,
-) {
-    panel.layout = BoxLayout(panel, BoxLayout.Y_AXIS)
-    panel.border = JBUI.Borders.empty(paddingPx)
-    panel.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-    panel.isOpaque = false
-}
-
-/**
- * Text content for a card's label stack. [footnote] is optional — null means the
- * card has only title + subtitle. [subtitleColor] overrides the default description
- * color when non-null (used for amber trial cues on rail cards).
- */
+/** Keep the installed font family and status colors independent of the editor dimensions. */
 internal data class CardLabelContent(
     val title: String,
     val subtitle: String,
     val footnote: String? = null,
-    val subtitleColor: Color? = null,
+    val subtitleColor: Color = OnboardingColors.MUTED,
+    val titleColor: Color = OnboardingColors.TEXT,
+    val fontFamily: String? = null,
 )
 
-/**
- * Typography and spacing for a card's label stack. [subtitleFootnoteGapPx] is only
- * consulted when the corresponding content has a non-null footnote.
- */
-internal data class CardLabelStyle(
-    val titleSizePx: Int,
-    val descSizePx: Int,
-    val descColor: Color,
-    val titleSubtitleGapPx: Int,
-    val subtitleFootnoteGapPx: Int = 0,
-)
+private const val CHOICE_TITLE_SIZE = 14
+private const val LARGE_CHOICE_TITLE_SIZE = 17
+private const val FONT_TITLE_SIZE = 11
+private const val LARGE_FONT_TITLE_SIZE = 15
+private const val FOOTER_TITLE_SIZE = 12
+private const val LARGE_FOOTER_TITLE_SIZE = 14
+private const val CARD_PADDING_V = 14
+private const val FOOTER_PADDING_V = 12
+private const val CARD_TITLE_GAP = 8
+private const val FOOTER_TITLE_GAP = 2
 
-/**
- * Attach a title + subtitle (+ optional footnote) label stack to a wizard [card]:
- * bold title, normal subtitle (in `content.subtitleColor` or `style.descColor`),
- * italic footnote in description color. Trailing vertical glue lets the card's
- * tallest sibling set the row height without shifting the labels.
- */
-internal fun attachCardLabels(
-    card: JPanel,
-    content: CardLabelContent,
-    style: CardLabelStyle,
-    titleInset: Int = 0,
+internal enum class WelcomeCardStyle(
+    val compactTitle: Int,
+    val spaciousTitle: Int,
+    val spaciousPadding: Int,
+    val titleGap: Int,
 ) {
-    val titleLabel = JBLabel(content.title)
-    titleLabel.font = titleLabel.font.deriveFont(Font.BOLD, JBUI.scale(style.titleSizePx).toFloat())
-    titleLabel.foreground = OnboardingColors.TEXT
-    titleLabel.border = BorderFactory.createEmptyBorder(0, 0, 0, titleInset)
-    titleLabel.alignmentX = Component.LEFT_ALIGNMENT
-    card.add(titleLabel)
+    CHOICE(CHOICE_TITLE_SIZE, LARGE_CHOICE_TITLE_SIZE, CARD_PADDING_V, CARD_TITLE_GAP),
+    FONT(FONT_TITLE_SIZE, LARGE_FONT_TITLE_SIZE, CARD_PADDING_V, CARD_TITLE_GAP),
+    FOOTER(FOOTER_TITLE_SIZE, LARGE_FOOTER_TITLE_SIZE, FOOTER_PADDING_V, FOOTER_TITLE_GAP),
+}
 
-    val gap1 = Box.createVerticalStrut(JBUI.scale(style.titleSubtitleGapPx))
-    card.add(gap1)
+/** Measure the real labels, including installed fonts, before the grid chooses its column count. */
+internal open class WelcomeCard(
+    content: CardLabelContent,
+    private val style: WelcomeCardStyle,
+    titleInset: Int = 0,
+) : JPanel(),
+    WelcomeItem {
+    private val title = JBLabel(content.title)
+    private val description = JBLabel(content.subtitle)
+    private val note = content.footnote?.let { JBLabel(it) }
 
-    val subtitleLabel = JBLabel(content.subtitle)
-    subtitleLabel.font = subtitleLabel.font.deriveFont(JBUI.scale(style.descSizePx).toFloat())
-    subtitleLabel.foreground = content.subtitleColor ?: style.descColor
-    subtitleLabel.alignmentX = Component.LEFT_ALIGNMENT
-    card.add(subtitleLabel)
-
-    content.footnote?.let { footnote ->
-        val gap2 = Box.createVerticalStrut(JBUI.scale(style.subtitleFootnoteGapPx))
-        card.add(gap2)
-
-        val footnoteLabel = JBLabel(footnote)
-        footnoteLabel.font =
-            footnoteLabel.font.deriveFont(Font.ITALIC, JBUI.scale(style.descSizePx).toFloat())
-        footnoteLabel.foreground = style.descColor
-        footnoteLabel.alignmentX = Component.LEFT_ALIGNMENT
-        card.add(footnoteLabel)
+    init {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        isOpaque = false
+        val family = content.fontFamily
+        title.font = if (family == null) title.font.deriveFont(Font.BOLD) else Font(family, Font.PLAIN, title.font.size)
+        title.foreground = content.titleColor
+        title.border = BorderFactory.createEmptyBorder(0, 0, 0, titleInset)
+        title.alignmentX = LEFT_ALIGNMENT
+        add(title)
+        add(Box.createVerticalStrut(JBUI.scale(style.titleGap)))
+        description.foreground = content.subtitleColor
+        description.alignmentX = LEFT_ALIGNMENT
+        add(description)
+        if (note != null) {
+            add(Box.createVerticalStrut(JBUI.scale(NOTE_GAP)))
+            note.foreground = OnboardingColors.MUTED
+            note.alignmentX = LEFT_ALIGNMENT
+            add(note)
+        }
+        add(Box.createVerticalGlue())
     }
 
-    card.add(Box.createVerticalGlue())
+    override fun applySize(size: WelcomeSize) {
+        val spacious = size == WelcomeSize.SPACIOUS
+        val titleSize = if (spacious) style.spaciousTitle else style.compactTitle
+        val textSize = JBUI.scale(if (spacious) LARGE_DESCRIPTION else COMPACT_DESCRIPTION).toFloat()
+        title.font = title.font.deriveFont(JBUI.scale(titleSize).toFloat())
+        description.font = description.font.deriveFont(textSize)
+        note?.let { it.font = it.font.deriveFont(Font.ITALIC, textSize) }
+        border =
+            if (spacious) {
+                JBUI.Borders.empty(style.spaciousPadding, LARGE_HORIZONTAL_PADDING)
+            } else {
+                JBUI.Borders.empty(OnboardingCardChrome.CARD_PADDING)
+            }
+    }
+
+    private companion object {
+        const val NOTE_GAP = 2
+        const val COMPACT_DESCRIPTION = 11
+        const val LARGE_DESCRIPTION = 13
+        const val LARGE_HORIZONTAL_PADDING = 14
+    }
 }
