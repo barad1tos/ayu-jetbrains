@@ -221,16 +221,16 @@ class StudioApplyCoordinatorTest {
         exercise { fixture ->
             fixture.loseApplyCleanup = true
             val first = ApplyRequest(editedJournalRecord(fixture.initial), 1)
-            val execution = assertIs<Submission.Admitted<ApplyExecution>>(fixture.coordinator.submit(first, APPLY))
-            assertIs<ApplySettlement.AcceptedCleanupPending>(execution.result.settlement)
+            val admitted = assertIs<Submission.Admitted<ApplyExecution>>(fixture.coordinator.submit(first, APPLY))
+            assertIs<ApplySettlement.AcceptedCleanupPending>(admitted.result.settlement)
             assertFalse(fixture.coordinator.acknowledge(APPLY))
             val committed = assertIs<StoreLoad.Ready>(fixture.store.load()).document
             val next = ApplyRequest(committed.sessions.single(), 1)
             val settledEvents = fixture.events.toList()
             fixture.failNextCleanupRead()
-            val retained = assertIs<Submission.Retained>(fixture.coordinator.submit(next, NEXT))
-            assertEquals(APPLY, retained.operation)
-            assertIs<ApplySettlement.AcceptedCleanupPending>(retained.execution.settlement)
+            val (operation, execution) = assertIs<Submission.Retained>(fixture.coordinator.submit(next, NEXT))
+            assertEquals(APPLY, operation)
+            assertIs<ApplySettlement.AcceptedCleanupPending>(execution.settlement)
             assertEquals(settledEvents, fixture.events)
             assertNull(fixture.coordinator.outcome(NEXT))
             fixture.expectPriorSettledOnFlush = true
@@ -246,9 +246,9 @@ class StudioApplyCoordinatorTest {
         exercise { fixture ->
             fixture.loseApplyPrepare = true
             val edit = editedJournalRecord(fixture.initial)
-            val execution = fixture.applyDraft(edit)
-            assertEquals(ApplySettlement.NotAccepted, execution.settlement)
-            assertIs<ApplyFailure.Prepare>(execution.failure)
+            val (settlement, failure) = fixture.applyDraft(edit)
+            assertEquals(ApplySettlement.NotAccepted, settlement)
+            assertIs<ApplyFailure.Prepare>(failure)
             assertEquals(listOf("flush", "acquire", "release"), fixture.events)
             fixture.assertUnchanged(edit)
         }
@@ -306,18 +306,21 @@ class StudioApplyCoordinatorTest {
 
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
             val frozen = requireNotNull(fixture.preparedRotation) { "The Accent write had no frozen candidate" }
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
-            val owner = RuntimeOwner(edit.target, accepted.currents.global.revision)
-            assertEquals(APPLY, frozen.operationId)
-            assertEquals(owner, frozen.owner)
-            assertEquals(owner, checkpoint.owner)
-            assertEquals(frozen.hex, checkpoint.output?.hex)
-            assertEquals(frozen.hex, fixture.nativeAccentHex)
-            assertEquals(frozen.nextCursor, checkpoint.sequenceCursorRaw)
-            assertEquals(1L, checkpoint.successfulStepSerial)
-            val schedule = requireNotNull(checkpoint.schedule)
-            assertEquals(ROTATION_COMPLETED_AT, schedule.scheduledAtEpochMillis)
-            assertEquals(schedule.scheduledAtEpochMillis + 21_600_000, schedule.deadlineEpochMillis)
+            val expectedOwner = RuntimeOwner(edit.target, accepted.currents.global.revision)
+            with(frozen) {
+                assertEquals(APPLY, operationId)
+                assertEquals(expectedOwner, owner)
+            }
+            with(accepted.requireRotation()) {
+                assertEquals(expectedOwner, owner)
+                assertEquals(frozen.hex, output?.hex)
+                assertEquals(frozen.hex, fixture.nativeAccentHex)
+                assertEquals(frozen.nextCursor, sequenceCursorRaw)
+                assertEquals(1L, successfulStepSerial)
+                val (scheduledAtEpochMillis, deadlineEpochMillis) = requireNotNull(schedule)
+                assertEquals(ROTATION_COMPLETED_AT, scheduledAtEpochMillis)
+                assertEquals(scheduledAtEpochMillis + 21_600_000, deadlineEpochMillis)
+            }
             val draft = edit.work.drafts.single()
             assertEquals(draft.appearance, accepted.currents.global.appearance)
             val continuation = requireNotNull(fixture.initial.runtime.effectiveContinuation)
@@ -336,11 +339,12 @@ class StudioApplyCoordinatorTest {
             val execution = fixture.applyDraft(edit)
 
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
-            val owner = RuntimeOwner(edit.target, accepted.currents.global.revision)
-            assertEquals(owner, checkpoint.owner)
-            assertEquals(1L, checkpoint.successfulStepSerial)
-            assertEquals(requireNotNull(fixture.preparedRotation).hex, checkpoint.output?.hex)
+            val expectedOwner = RuntimeOwner(edit.target, accepted.currents.global.revision)
+            with(accepted.requireRotation()) {
+                assertEquals(expectedOwner, owner)
+                assertEquals(1L, successfulStepSerial)
+                assertEquals(requireNotNull(fixture.preparedRotation).hex, output?.hex)
+            }
             assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
         }
     }
@@ -365,10 +369,11 @@ class StudioApplyCoordinatorTest {
             val execution = fixture.applyDraft(request)
 
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
-            assertNull(fixture.preparedRotation)
-            assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), checkpoint.resume)
-            assertEquals(RuntimeOwner(StudioTarget.Global, accepted.currents.global.revision), checkpoint.owner)
+            with(accepted.requireRotation()) {
+                assertNull(fixture.preparedRotation)
+                assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), resume)
+                assertEquals(RuntimeOwner(StudioTarget.Global, accepted.currents.global.revision), owner)
+            }
         }
     }
 
@@ -395,22 +400,23 @@ class StudioApplyCoordinatorTest {
             val enabled = fixture.applyDraft(fixture.enableRotation())
             val previous = assertIs<ApplySettlement.Accepted>(enabled.settlement).document
             val session = previous.sessions.single()
-            val mode = editRotation(session, "accentRotationMode", RawValue.Text("RANDOM"))
-            val edit = editRotation(mode, "accentRotationIntervalHours", RawValue.Integer(1))
+            val randomMode = editRotation(session, "accentRotationMode", RawValue.Text("RANDOM"))
+            val edit = editRotation(randomMode, "accentRotationIntervalHours", RawValue.Integer(1))
 
             val execution = fixture.applyDraft(edit, NEXT)
 
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
-            val frozen = requireNotNull(fixture.preparedRotation)
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
-            val expectedCursor = requireNotNull(previous.runtime.rotation).sequenceCursorRaw
-            assertEquals(NEXT, frozen.operationId)
-            assertEquals(AccentRotationMode.RANDOM, frozen.mode)
+            with(requireNotNull(fixture.preparedRotation)) {
+                assertEquals(NEXT, operationId)
+                assertEquals(AccentRotationMode.RANDOM, mode)
+            }
             assertEquals(FIXTURE_ROTATION_COLOR, fixture.nativeAccentHex)
-            assertEquals(FIXTURE_ROTATION_COLOR, checkpoint.output?.hex)
-            assertEquals(expectedCursor, checkpoint.sequenceCursorRaw)
-            assertEquals(2L, checkpoint.successfulStepSerial)
-            assertEquals(ROTATION_COMPLETED_AT + 3_600_000, checkpoint.schedule?.deadlineEpochMillis)
+            with(accepted.requireRotation()) {
+                assertEquals(FIXTURE_ROTATION_COLOR, output?.hex)
+                assertEquals(previous.requireRotation().sequenceCursorRaw, sequenceCursorRaw)
+                assertEquals(2L, successfulStepSerial)
+                assertEquals(ROTATION_COMPLETED_AT + 3_600_000, schedule?.deadlineEpochMillis)
+            }
             assertEquals(execution, fixture.applyDraft(edit, NEXT))
             assertEquals(1, fixture.colorDraws)
         }
@@ -428,9 +434,10 @@ class StudioApplyCoordinatorTest {
             val follow = accent.records.single { it.key.name == "followSystemAccent" }
             assertEquals(RawValue.BooleanValue(true), follow.value)
             assertNull(fixture.preparedRotation)
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
-            assertNull(checkpoint.output)
-            assertEquals(RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM), checkpoint.resume)
+            with(accepted.requireRotation()) {
+                assertNull(output)
+                assertEquals(RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM), resume)
+            }
             assertEquals(0, fixture.colorDraws)
         }
 
@@ -439,16 +446,17 @@ class StudioApplyCoordinatorTest {
         exercise { fixture ->
             val edit = fixture.enableRotation(entitlement = LicenseEntitlement.UNLICENSED)
             val accepted = fixture.acceptDraft(edit)
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
-            assertEquals(RotationResume.ImmediateEnable, checkpoint.resume)
-            assertEquals(RuntimeOwner(edit.target, accepted.currents.global.revision), checkpoint.owner)
+            with(accepted.requireRotation()) {
+                assertEquals(RotationResume.ImmediateEnable, resume)
+                assertEquals(RuntimeOwner(edit.target, accepted.currents.global.revision), owner)
+            }
             assertNull(fixture.preparedRotation)
             assertEquals(0, fixture.colorDraws)
         }
 
         StudioAppearanceStore(openStudioFiles(directory)).use { reopened ->
             val document = assertIs<StoreLoad.Ready>(reopened.load()).document
-            val checkpoint = requireNotNull(document.runtime.rotation)
+            val checkpoint = document.requireRotation()
             assertEquals(RotationResume.ImmediateEnable, checkpoint.resume)
             assertEquals(RotationTimingPlan.StepDue, planRotationTiming(checkpoint, 6, ROTATION_COMPLETED_AT))
         }
@@ -458,31 +466,36 @@ class StudioApplyCoordinatorTest {
     fun `enabled profile handoff retains the appointment and discards the outgoing color`() =
         exercise(document = rotationProfilesDocument()) { fixture ->
             val before = fixture.acceptDraft(fixture.enableRotation())
-            val previous = requireNotNull(before.runtime.rotation)
+            val previous = before.requireRotation()
             requireNotNull(previous.output)
 
             val incoming = fixture.acceptDraft(selectRotationProfile(before, ENABLED_PROFILE), NEXT)
 
-            val checkpoint = requireNotNull(incoming.runtime.rotation)
-            assertEquals(previous.schedule, checkpoint.schedule)
-            assertEquals(previous.sequenceCursorRaw, checkpoint.sequenceCursorRaw)
-            assertEquals(previous.successfulStepSerial, checkpoint.successfulStepSerial)
-            assertEquals(RuntimeOwner(StudioTarget.Global, incoming.currents.global.revision), checkpoint.owner)
-            assertNull(checkpoint.output)
+            with(incoming.requireRotation()) {
+                assertEquals(previous.schedule, schedule)
+                assertRotationPosition(previous, this)
+                assertEquals(RuntimeOwner(StudioTarget.Global, incoming.currents.global.revision), owner)
+                assertNull(output)
+            }
             assertNull(fixture.preparedRotation)
         }
 
     @Test
     fun `profile Off then On switches to a full interval without an immediate step`() =
-        exercise(document = rotationProfilesDocument()) { fixture ->
-            val before = fixture.acceptDraft(fixture.enableRotation())
-            val off = fixture.acceptDraft(selectRotationProfile(before, DISABLED_PROFILE), NEXT)
-            val on = fixture.acceptDraft(selectRotationProfile(off, ENABLED_PROFILE), AFTER)
+        withApplyFixture(rotationProfilesDocument()) { fixture ->
+            val before = withTimeout(APPLY_TIMEOUT) { fixture.acceptDraft(fixture.enableRotation()) }
+            val off =
+                withTimeout(APPLY_TIMEOUT) {
+                    fixture.acceptDraft(selectRotationProfile(before, DISABLED_PROFILE), NEXT)
+                }
+            val on =
+                withTimeout(APPLY_TIMEOUT) {
+                    fixture.acceptDraft(selectRotationProfile(off, ENABLED_PROFILE), AFTER)
+                }
 
-            val checkpoint = requireNotNull(on.runtime.rotation)
-            val previous = requireNotNull(before.runtime.rotation)
-            assertEquals(previous.sequenceCursorRaw, checkpoint.sequenceCursorRaw)
-            assertEquals(previous.successfulStepSerial, checkpoint.successfulStepSerial)
+            val checkpoint = on.requireRotation()
+            val previous = before.requireRotation()
+            assertRotationPosition(previous, checkpoint)
             assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), checkpoint.resume)
             assertNull(fixture.preparedRotation)
             val resumed = assertIs<RotationTimingPlan.Persist>(planRotationTiming(checkpoint, 1, ROTATION_COMPLETED_AT))
@@ -500,7 +513,7 @@ class StudioApplyCoordinatorTest {
 
             val accepted = fixture.acceptDraft(edit, NEXT)
 
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            val checkpoint = accepted.requireRotation()
             assertEquals(RotationResume.FullInterval(FullIntervalReason.FOLLOW_SYSTEM), checkpoint.resume)
             assertNull(fixture.preparedRotation)
             assertEquals(0L, checkpoint.successfulStepSerial)
@@ -514,11 +527,12 @@ class StudioApplyCoordinatorTest {
             val edit = fixture.enableRotation(variant = null)
             val accepted = fixture.acceptDraft(edit)
 
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
-            assertEquals(RotationResume.ExternalCadence, checkpoint.resume)
-            val schedule = requireNotNull(checkpoint.schedule)
-            assertEquals(ROTATION_COMPLETED_AT, schedule.scheduledAtEpochMillis)
-            assertEquals(ROTATION_COMPLETED_AT + 21_600_000, schedule.deadlineEpochMillis)
+            with(accepted.requireRotation()) {
+                assertEquals(RotationResume.ExternalCadence, resume)
+                val (scheduledAtEpochMillis, deadlineEpochMillis) = requireNotNull(schedule)
+                assertEquals(ROTATION_COMPLETED_AT, scheduledAtEpochMillis)
+                assertEquals(ROTATION_COMPLETED_AT + 21_600_000, deadlineEpochMillis)
+            }
             assertNull(fixture.preparedRotation)
             assertEquals(0, fixture.colorDraws)
         }
@@ -534,9 +548,10 @@ class StudioApplyCoordinatorTest {
 
             val accepted = fixture.acceptDraft(opened.copy(work = work))
 
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
-            assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), checkpoint.resume)
-            assertNull(checkpoint.schedule)
+            with(accepted.requireRotation()) {
+                assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), resume)
+                assertNull(schedule)
+            }
             assertNull(fixture.preparedRotation)
             assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
         }
@@ -545,7 +560,7 @@ class StudioApplyCoordinatorTest {
     fun `disabling rotation after a manual accent keeps the last appointment and color preference`() =
         exercise { fixture ->
             val rotating = fixture.acceptDraft(fixture.enableRotation())
-            val checkpoint = requireNotNull(rotating.runtime.rotation)
+            val checkpoint = rotating.requireRotation()
             val color = AccentHex.unsafeOf("#5CCFE6")
             val edited = chooseAccent(rotating.sessions.single(), AyuVariant.MIRAGE, color)
             val recolored = fixture.acceptDraft(edited, NEXT)
@@ -554,15 +569,16 @@ class StudioApplyCoordinatorTest {
 
             val disabled = fixture.acceptDraft(disable, AFTER)
 
-            val updated = requireNotNull(disabled.runtime.rotation)
-            val manualCheckpoint = requireNotNull(recolored.runtime.rotation)
-            assertNull(manualCheckpoint.output)
-            assertEquals(RuntimeOwner(StudioTarget.Global, recolored.currents.global.revision), manualCheckpoint.owner)
-            assertEquals(RuntimeOwner(StudioTarget.Global, disabled.currents.global.revision), updated.owner)
-            assertEquals(checkpoint.schedule, updated.schedule)
-            assertEquals(checkpoint.sequenceCursorRaw, updated.sequenceCursorRaw)
-            assertEquals(checkpoint.successfulStepSerial, updated.successfulStepSerial)
-            assertNull(updated.output)
+            with(recolored.requireRotation()) {
+                assertNull(output)
+                assertEquals(RuntimeOwner(StudioTarget.Global, recolored.currents.global.revision), owner)
+            }
+            with(disabled.requireRotation()) {
+                assertEquals(RuntimeOwner(StudioTarget.Global, disabled.currents.global.revision), owner)
+                assertEquals(checkpoint.schedule, schedule)
+                assertRotationPosition(checkpoint, this)
+                assertNull(output)
+            }
             assertEquals(color, StudioAccentEditing.sample(disabled.currents.global.appearance, AyuVariant.MIRAGE))
             assertEquals(StoreLoad.Ready(disabled), fixture.store.load())
         }
@@ -571,14 +587,14 @@ class StudioApplyCoordinatorTest {
     fun `editing another variant keeps the generated accent bound to the accepted appearance`() =
         exercise { fixture ->
             val rotating = fixture.acceptDraft(fixture.enableRotation())
-            val checkpoint = requireNotNull(rotating.runtime.rotation)
+            val checkpoint = rotating.requireRotation()
             val previous = requireNotNull(checkpoint.output)
             val color = AccentHex.unsafeOf("#DFBFFF")
             val edited = chooseAccent(rotating.sessions.single(), AyuVariant.DARK, color)
 
             val accepted = fixture.acceptDraft(edited, NEXT)
 
-            val updated = requireNotNull(accepted.runtime.rotation)
+            val updated = accepted.requireRotation()
             val owner = RuntimeOwner(StudioTarget.Global, accepted.currents.global.revision)
             assertEquals(checkpoint.copy(owner = owner, output = previous.copy(owner = owner)), updated)
             assertEquals(color, StudioAccentEditing.sample(accepted.currents.global.appearance, AyuVariant.DARK))
@@ -590,7 +606,7 @@ class StudioApplyCoordinatorTest {
         val initial = rotationDocument()
         val project = StudioProjectRecord(StudioProjectKey("previous"), "Previous", initial.currents.global)
         val owner = RuntimeOwner(StudioTarget.Project(project.key), project.current.revision)
-        val checkpoint = requireNotNull(initial.runtime.rotation).copy(owner = owner)
+        val checkpoint = initial.requireRotation().copy(owner = owner)
         val document =
             initial.copy(
                 currents = initial.currents.copy(projects = StudioList(listOf(project))),
@@ -622,13 +638,16 @@ class StudioApplyCoordinatorTest {
             val execution = fixture.applyRotation(prepared)
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
             assertNull(execution.failure)
-            val rotation = requireNotNull(accepted.runtime.rotation)
-            val candidate = prepared.phase.work.candidate
-            assertEquals(candidate.hex, rotation.output?.hex)
-            assertEquals(candidate.nextCursor, rotation.sequenceCursorRaw)
-            assertEquals(1L, rotation.successfulStepSerial)
-            assertEquals(ROTATION_COMPLETED_AT, rotation.lastSuccessfulStepEpochMillis)
-            assertEquals(ROTATION_COMPLETED_AT, rotation.schedule?.scheduledAtEpochMillis)
+            val checkpoint = accepted.requireRotation()
+            with(prepared.phase.work.candidate) {
+                assertEquals(hex, checkpoint.output?.hex)
+                assertEquals(nextCursor, checkpoint.sequenceCursorRaw)
+            }
+            with(checkpoint) {
+                assertEquals(1L, successfulStepSerial)
+                assertEquals(ROTATION_COMPLETED_AT, lastSuccessfulStepEpochMillis)
+                assertEquals(ROTATION_COMPLETED_AT, schedule?.scheduledAtEpochMillis)
+            }
             assertEquals(
                 fixture.initial,
                 accepted.copy(header = fixture.initial.header, runtime = fixture.initial.runtime),
@@ -656,7 +675,7 @@ class StudioApplyCoordinatorTest {
             fixture.failApply = restoreStep
             val step = fixture.applyRotation(fixture.prepareRotation())
             val before = assertIs<ApplySettlement.Accepted>(step.settlement).document
-            val previous = requireNotNull(before.runtime.rotation)
+            val previous = before.requireRotation()
             if (restoreStep) {
                 requireNotNull(previous.retry)
                 requireNotNull(before.runtime.effectiveContinuation?.accent)
@@ -689,8 +708,8 @@ class StudioApplyCoordinatorTest {
 
             val execution = fixture.applyRotation(prepared)
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
-            val rotation = requireNotNull(accepted.runtime.rotation)
-            val previous = requireNotNull(fixture.initial.runtime.rotation)
+            val rotation = accepted.requireRotation()
+            val previous = fixture.initial.requireRotation()
             assertEquals(
                 previous,
                 rotation.copy(schedule = previous.schedule, resume = previous.resume, retry = previous.retry),
@@ -713,11 +732,11 @@ class StudioApplyCoordinatorTest {
             val execution = fixture.applyRotation(prepared)
 
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
-            val before = requireNotNull(fixture.initial.runtime.rotation)
-            val after = requireNotNull(accepted.runtime.rotation)
-            assertEquals(prepared.phase.work.candidate, after.retry?.candidate)
-            assertEquals(before.successfulStepSerial, after.successfulStepSerial)
-            assertEquals(before.output, after.output)
+            assertPendingRetry(
+                prepared.phase.work.candidate,
+                fixture.initial.requireRotation(),
+                accepted.requireRotation(),
+            )
             assertFalse(fixture.native)
             assertEquals(listOf("acquire", "apply", "restore", "release"), fixture.events)
         }
@@ -787,13 +806,11 @@ class StudioApplyCoordinatorTest {
 
             val execution = fixture.applyRotation(prepared)
             val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
-            val before = requireNotNull(fixture.initial.runtime.rotation)
-            val restored = requireNotNull(accepted.runtime.rotation)
-            assertEquals(prepared.phase.work.candidate, restored.retry?.candidate)
-            assertEquals(before.sequenceCursorRaw, restored.sequenceCursorRaw)
-            assertEquals(before.successfulStepSerial, restored.successfulStepSerial)
-            assertEquals(before.lastSuccessfulStepEpochMillis, restored.lastSuccessfulStepEpochMillis)
-            assertEquals(before.output, restored.output)
+            val previous = fixture.initial.requireRotation()
+            val restored = accepted.requireRotation()
+            assertPendingRetry(prepared.phase.work.candidate, previous, restored)
+            assertEquals(previous.sequenceCursorRaw, restored.sequenceCursorRaw)
+            assertEquals(previous.lastSuccessfulStepEpochMillis, restored.lastSuccessfulStepEpochMillis)
             assertEquals(fixture.initial.runtime.effectiveContinuation, accepted.runtime.effectiveContinuation)
             assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
             assertFalse(fixture.native)
@@ -882,16 +899,16 @@ class StudioApplyCoordinatorTest {
     fun `failure to capture an Accent lease rolls back the untouched journal`() =
         exercise(document = rotationDocument()) { fixture ->
             val prepared = fixture.prepareRotation()
-            val failure = IllegalStateException("The captured window closed before acquiring the lease")
-            val execution =
+            val captureFailure = IllegalStateException("The captured window closed before acquiring the lease")
+            val (settlement, failure) =
                 fixture.coordinator.submitPreparedRotation(
                     prepared,
-                    acquire = { throw failure },
+                    acquire = { throw captureFailure },
                     completedAt = { error("An unstarted step cannot complete") },
                 )
-            assertEquals(ApplySettlement.NotAccepted, execution.settlement)
-            val reported = assertIs<ApplyFailure.Native>(execution.failure).cause
-            assertEquals(failure.message, assertIs<IllegalStateException>(reported).message)
+            assertEquals(ApplySettlement.NotAccepted, settlement)
+            val reported = assertIs<ApplyFailure.Native>(failure).cause
+            assertEquals(captureFailure.message, assertIs<IllegalStateException>(reported).message)
             assertEquals(StoreLoad.Ready(fixture.initial), fixture.store.load())
             assertEquals(emptyList(), fixture.events)
         }
@@ -914,9 +931,9 @@ class StudioApplyCoordinatorTest {
         exercise { fixture ->
             fixture.expireLeaseBeforePrepare = true
             val edit = editedJournalRecord(fixture.initial)
-            val first = fixture.applyDraft(edit)
-            assertIs<SettlementProblem.Journal>(assertIs<ApplySettlement.RecoveryRequired>(first.settlement).problem)
-            assertEquals(ApplyFailure.LeaseLost, first.failure)
+            val (settlement, failure) = fixture.applyDraft(edit)
+            assertIs<SettlementProblem.Journal>(assertIs<ApplySettlement.RecoveryRequired>(settlement).problem)
+            assertEquals(ApplyFailure.LeaseLost, failure)
             assertFalse(fixture.coordinator.acknowledge(APPLY))
             assertEquals(ApplySettlement.NotAccepted, fixture.applyDraft(edit).settlement)
             assertEquals(listOf("flush", "acquire", "release"), fixture.events)
@@ -934,9 +951,9 @@ class StudioApplyCoordinatorTest {
             val command = assertIs<RotationRuntimeCommand.PersistCheckpoint>(fixture.issueRotation(mode))
             val commands = fixture.rotationCommands(observe = { fixture.observeRotation(mode) })
 
-            val result = assertIs<RotationCommandOutcome.Executed>(commands.execute(command))
-            assertNull(result.step)
-            val accepted = assertIs<ApplySettlement.Accepted>(result.execution.settlement).document
+            val (execution, step) = assertIs<RotationCommandOutcome.Executed>(commands.execute(command))
+            assertNull(step)
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
             assertEquals(command.proposed.checkpoint, accepted.runtime.rotation)
             assertEquals(StoreLoad.Ready(accepted), fixture.store.load())
             assertEquals(emptyList(), fixture.events)
@@ -958,9 +975,9 @@ class StudioApplyCoordinatorTest {
                     },
                 )
 
-            val result = assertIs<RotationCommandOutcome.Executed>(commands.execute(command))
-            assertEquals("#AABBCC", result.step?.candidate?.hex)
-            val accepted = assertIs<ApplySettlement.Accepted>(result.execution.settlement).document
+            val (execution, step) = assertIs<RotationCommandOutcome.Executed>(commands.execute(command))
+            assertEquals("#AABBCC", step?.candidate?.hex)
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
             assertEquals(
                 "#AABBCC",
                 accepted.runtime.rotation
@@ -992,14 +1009,16 @@ class StudioApplyCoordinatorTest {
             fixture.failApply = true
             val due = assertIs<RotationRuntimeCommand.StepDue>(fixture.issueRotation(mode))
 
-            val restored = assertIs<RotationCommandOutcome.Executed>(commands.execute(due))
-            val accepted = assertIs<ApplySettlement.Accepted>(restored.execution.settlement).document
-            val rotation = requireNotNull(accepted.runtime.rotation)
-            val retry = requireNotNull(rotation.retry)
-            assertEquals(restored.step?.candidate, retry.candidate)
-            assertEquals(APPLY, retry.restoredAttempt)
-            assertEquals(due.source.checkpoint.sequenceCursorRaw, rotation.sequenceCursorRaw)
-            assertEquals(due.source.checkpoint.output, rotation.output)
+            val (execution, step) = assertIs<RotationCommandOutcome.Executed>(commands.execute(due))
+            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement).document
+            val rotation = accepted.requireRotation()
+            val (candidate, restoredAttempt) = requireNotNull(rotation.retry)
+            assertEquals(step?.candidate, candidate)
+            assertEquals(APPLY, restoredAttempt)
+            with(rotation) {
+                assertEquals(due.source.checkpoint.sequenceCursorRaw, sequenceCursorRaw)
+                assertEquals(due.source.checkpoint.output, output)
+            }
             assertEquals(fixture.initial.currents, accepted.currents)
             assertEquals(fixture.initial.runtime.effectiveContinuation, accepted.runtime.effectiveContinuation)
             assertFalse(fixture.native)
@@ -1011,9 +1030,12 @@ class StudioApplyCoordinatorTest {
             val appointment = requireNotNull(rotation.schedule)
             val next =
                 assertIs<RotationRuntimeCommand.StepDue>(fixture.issueRotation(mode, appointment.deadlineEpochMillis))
-            val completed = assertIs<RotationCommandOutcome.Executed>(commands.execute(next))
-            val saved = assertIs<ApplySettlement.Accepted>(completed.execution.settlement).document
-            assertEquals(retry.candidate, completed.step?.candidate)
+            val saved =
+                with(assertIs<RotationCommandOutcome.Executed>(commands.execute(next))) {
+                    val committed = assertIs<ApplySettlement.Accepted>(this.execution.settlement).document
+                    assertEquals(candidate, this.step?.candidate)
+                    committed
+                }
             assertEquals(
                 "#AABBCC",
                 saved.runtime.rotation
@@ -1138,13 +1160,13 @@ class StudioApplyCoordinatorTest {
                     randomColor = { "#AABBCC" },
                 )
 
-            val attempted = assertIs<RotationCommandOutcome.Executed>(commands.execute(due))
-            assertIs<ApplySettlement.RecoveryRequired>(attempted.execution.settlement)
-            val pending = assertIs<StoreLoad.Recovering>(fixture.store.load())
-            assertEquals(fixture.initial, pending.document)
-            val expected = pending.journal.candidate
+            val (execution, step) = assertIs<RotationCommandOutcome.Executed>(commands.execute(due))
+            assertIs<ApplySettlement.RecoveryRequired>(execution.settlement)
+            val (document, journal) = assertIs<StoreLoad.Recovering>(fixture.store.load())
+            assertEquals(fixture.initial, document)
+            val expected = journal.candidate
             assertEquals(
-                attempted.step?.candidate,
+                step?.candidate,
                 expected.runtime.rotation
                     ?.retry
                     ?.candidate,
@@ -1191,9 +1213,10 @@ class StudioApplyCoordinatorTest {
                     runtime.refreshRotation()
                     assertEquals(TimeUnit.HOURS.toMillis(5), armed.await())
                     val accepted = assertIs<StoreLoad.Ready>(fixture.store.load()).document
-                    val rotation = requireNotNull(accepted.runtime.rotation)
-                    assertEquals(1L, rotation.successfulStepSerial)
-                    assertEquals(ROTATION_COMPLETED_AT, rotation.schedule?.scheduledAtEpochMillis)
+                    with(accepted.requireRotation()) {
+                        assertEquals(1L, successfulStepSerial)
+                        assertEquals(ROTATION_COMPLETED_AT, schedule?.scheduledAtEpochMillis)
+                    }
                     assertEquals(fixture.initial.currents, accepted.currents)
                     assertEquals(listOf("acquire", "apply", "accept", "release"), fixture.events)
                 } finally {
@@ -1285,9 +1308,10 @@ class StudioApplyCoordinatorTest {
             val earlierEvents = fixture.events.toList()
 
             val result = assertIs<RotationCommandOutcome.Executed>(commands.execute(command))
-            val accepted = assertIs<ApplySettlement.Accepted>(result.execution.settlement).document
-            assertEquals(command.proposed.checkpoint, accepted.runtime.rotation)
-            assertEquals(pending.document.currents, accepted.currents)
+            with(assertIs<ApplySettlement.Accepted>(result.execution.settlement).document) {
+                assertEquals(command.proposed.checkpoint, runtime.rotation)
+                assertEquals(pending.document.currents, currents)
+            }
             assertEquals(ApplySettlement.Accepted(pending.document), fixture.coordinator.outcome(APPLY)?.settlement)
             assertEquals(earlierEvents, fixture.events)
         }
@@ -1385,18 +1409,19 @@ class StudioApplyCoordinatorTest {
             assertFalse(initial.snapshot.intent.enabled)
 
             val accepted = fixture.acceptDraft(edited)
-            val observed = requireNotNull(readback.observe())
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
-            assertEquals(checkpoint, observed.snapshot.checkpoint)
-            assertEquals(RotationIntent(true, "PRESET", 1), observed.snapshot.intent)
-            assertEquals(AcceptanceLease(accepted.header.revision, 1, 4), observed.lease)
+            val (snapshot, lease) = requireNotNull(readback.observe())
+            val checkpoint = accepted.requireRotation()
+            assertEquals(checkpoint, snapshot.checkpoint)
+            assertEquals(RotationIntent(true, "PRESET", 1), snapshot.intent)
+            assertEquals(AcceptanceLease(accepted.header.revision, 1, 4), lease)
 
             val due = requireNotNull(checkpoint.schedule).deadlineEpochMillis
             val result = assertIs<RotationCommandOutcome.Executed>(fixture.runDueRotation(readback, due))
             val settled = assertIs<ApplySettlement.Accepted>(result.execution.settlement).document
-            val readAfterStep = requireNotNull(readback.observe())
-            assertEquals(checkpoint.successfulStepSerial + 1, readAfterStep.snapshot.checkpoint.successfulStepSerial)
-            assertEquals(settled.header.revision, readAfterStep.lease.documentRevision)
+            with(requireNotNull(readback.observe())) {
+                assertEquals(checkpoint.successfulStepSerial + 1, this.snapshot.checkpoint.successfulStepSerial)
+                assertEquals(settled.header.revision, this.lease.documentRevision)
+            }
             assertEquals(StoreLoad.Ready(settled), fixture.store.load())
         }
 
@@ -1472,15 +1497,15 @@ class StudioApplyCoordinatorTest {
 
             assertNull(readback.observe())
 
-            val stable = requireNotNull(readback.observe())
-            assertEquals(accepted.runtime.rotation, stable.snapshot.checkpoint)
-            assertEquals(RotationTimerGeneration(service = 1, target = 2), stable.snapshot.generation)
-            assertEquals(2L, stable.lease.targetGeneration)
+            val (snapshot, lease) = requireNotNull(readback.observe())
+            assertEquals(accepted.runtime.rotation, snapshot.checkpoint)
+            assertEquals(RotationTimerGeneration(service = 1, target = 2), snapshot.generation)
+            assertEquals(2L, lease.targetGeneration)
 
             val unavailable = moved.copy(target = moved.target.copy(presence = TargetPresence.UNAVAILABLE))
             val paused = requireNotNull(fixture.rotationReadback { unavailable }.observe())
             assertFalse(paused.snapshot.availability.targetValid)
-            assertEquals(stable.snapshot.checkpoint, paused.snapshot.checkpoint)
+            assertEquals(snapshot.checkpoint, paused.snapshot.checkpoint)
         }
 
     @Test
@@ -1508,11 +1533,11 @@ class StudioApplyCoordinatorTest {
     fun `licensed startup initializes absent defaults even when the license stamp is unchanged`() {
         val (document, target) = licensedProject()
         val workspace = document.shared.workspace
-        val fixedWidth =
+        val (before, after) =
             StudioWorkspaceEditing
                 .edits(workspace, WorkspacePanelEvent.Mode(WorkspaceSurface.PROJECT, PanelWidthMode.FIXED))
                 .single()
-        val records = workspace.records.map { if (it == fixedWidth.before) fixedWidth.after else it }
+        val records = workspace.records.map { if (it == before) after else it }
         val savedWorkspace = workspace.copy(records = StudioList(records))
         val project = document.currents.projects.single()
         val appearance = project.current.appearance
@@ -1546,7 +1571,7 @@ class StudioApplyCoordinatorTest {
             assertEquals(PanelWidthMode.AUTO_FIT.name, settings.commitPanelWidthMode)
             assertEquals(PanelWidthMode.AUTO_FIT.name, settings.gitPanelWidthMode)
             val workspaceFields = accepted.shared.workspace.records
-            assertEquals(fixedWidth.after, workspaceFields.single { it.key == fixedWidth.after.key })
+            assertEquals(after, workspaceFields.single { it.key == after.key })
             assertTrue(settings.glowSettings().enabled)
             assertEquals(GlowShape.WAVEFORM, settings.glowSettings().shape)
             assertEquals(GlowStyle.SHARP_NEON, settings.glowSettings().style)
@@ -1634,11 +1659,11 @@ class StudioApplyCoordinatorTest {
     fun `confirmed entitlement changes reconcile an enabled Workspace effect without rewriting preferences`() {
         val (document, target) = licensedProject(hasSeenPremiumWizard = true)
         val workspace = document.shared.workspace
-        val edit =
+        val (before, after) =
             StudioWorkspaceEditing
                 .edits(workspace, WorkspacePanelEvent.Toggle(WorkspaceToggle.EDITOR_VERTICAL_SCROLLBAR, true))
                 .single()
-        val records = workspace.records.map { if (it == edit.before) edit.after else it }
+        val records = workspace.records.map { if (it == before) after else it }
         val configured = workspace.copy(records = StudioList(records))
         val configuredDocument = document.copy(shared = document.shared.copy(workspace = configured))
 
@@ -1789,8 +1814,8 @@ class StudioApplyCoordinatorTest {
 
     @Test
     fun `system appearance schedules the native owner for an already active target without editing preferences`() {
-        val document = focusDocument().document
-        exercise(document) { fixture ->
+        val initial = focusDocument().document
+        exercise(initial) { fixture ->
             val accepted = fixture.acceptDraft(fixture.enableRotation())
             val active = fixture.rotationContext()
             val projection = StudioFocusProjection(syncAppearance = true)
@@ -1802,10 +1827,11 @@ class StudioApplyCoordinatorTest {
             val records = system.records.map { if (it.key == field.after.key) field.after else it }
             val shared = accepted.shared.copy(system = system.copy(records = StudioList(records)))
             val following = accepted.copy(shared = shared)
-            val plan = assertIs<AcceptancePlan.Commit>(planFocusHandoff(following, active, active, NEXT, projection))
-            assertEquals(EffectOwner.SYSTEM, plan.route.owners.first())
-            assertTrue(plan.route.syncAppearance)
-            assertEquals(following.copy(header = plan.document.header), plan.document)
+            with(assertIs<AcceptancePlan.Commit>(planFocusHandoff(following, active, active, NEXT, projection))) {
+                assertEquals(EffectOwner.SYSTEM, route.owners.first())
+                assertTrue(route.syncAppearance)
+                assertEquals(following.copy(header = document.header), document)
+            }
 
             val choice = "Ayu Dark (Islands UI)"
             val previous = StudioList(listOf("Ayu Mirage", "Ayu Light"))
@@ -1816,11 +1842,13 @@ class StudioApplyCoordinatorTest {
             val disabled = assertIs<AcceptancePlan.Commit>(planFocusHandoff(accepted, active, active, AFTER, manual))
             assertEquals(accepted.shared, disabled.document.shared)
             val confirmed = assertIs<AcceptancePlan.Commit>(planFocusHandoff(following, active, active, AFTER, manual))
-            assertFalse(confirmed.route.syncAppearance)
-            val projected = requireNotNull(StudioLegacyProjection.project(confirmed.document, StudioTarget.Global))
-            assertEquals(choice, projected.settings.lastDarkAppearanceTheme)
-            assertEquals("Ayu Light", projected.settings.lastLightAppearanceTheme)
-            assertEquals(following.currents, confirmed.document.currents)
+            with(confirmed) {
+                assertFalse(route.syncAppearance)
+                val projected = requireNotNull(StudioLegacyProjection.project(document, StudioTarget.Global))
+                assertEquals(choice, projected.settings.lastDarkAppearanceTheme)
+                assertEquals("Ayu Light", projected.settings.lastLightAppearanceTheme)
+                assertEquals(following.currents, document.currents)
+            }
 
             val external = StudioThemeEditing.observeNativeSelection(observed, "External theme")
             assertEquals(listOf("Ayu Light", choice, "External theme"), external)
@@ -1835,7 +1863,7 @@ class StudioApplyCoordinatorTest {
         val (document, target) = focusDocument()
         exercise(document) { fixture ->
             val accepted = fixture.acceptDraft(fixture.enableRotation())
-            val checkpoint = requireNotNull(accepted.runtime.rotation)
+            val checkpoint = accepted.requireRotation()
             requireNotNull(checkpoint.output)
             val previous = fixture.rotationContext()
             val focused = previous.copy(target = TargetObservation(target, 2, TargetPresence.ACTIVE))
@@ -1862,9 +1890,11 @@ class StudioApplyCoordinatorTest {
                 current.checkpoint,
             )
             assertEquals(1, current.intent.intervalHoursRaw)
-            assertEquals(accepted.currents, handedOff.currents)
-            assertEquals(accepted.sessions, handedOff.sessions)
-            assertEquals(accepted.shared, handedOff.shared)
+            with(accepted) {
+                assertEquals(currents, handedOff.currents)
+                assertEquals(sessions, handedOff.sessions)
+                assertEquals(shared, handedOff.shared)
+            }
             assertEquals(StoreLoad.Ready(handedOff), fixture.store.load())
             assertNull(fixture.preparedRotation)
             assertEquals(Submission.NoChanges, fixture.coordinator.submitFocus(previous, focused, AFTER) { focused })
@@ -1873,9 +1903,11 @@ class StudioApplyCoordinatorTest {
                 assertIs<AcceptancePlan.Commit>(
                     planFocusHandoff(handedOff, focused, focused, AFTER, StudioFocusProjection(reapplyAccepted = true)),
                 )
-            assertEquals(handedOff.copy(header = reapply.document.header), reapply.document)
-            assertTrue(EffectOwner.ACCENT in reapply.route.owners)
-            assertNull(reapply.rotation)
+            with(reapply) {
+                assertEquals(handedOff.copy(header = this.document.header), this.document)
+                assertTrue(EffectOwner.ACCENT in route.owners)
+                assertNull(rotation)
+            }
 
             val deadline = requireNotNull(checkpoint.schedule).deadlineEpochMillis
             val due =
@@ -1893,10 +1925,11 @@ class StudioApplyCoordinatorTest {
                 )
             val step = assertIs<RotationCommandOutcome.Executed>(commands.execute(command))
             val stepped = assertIs<ApplySettlement.Accepted>(step.execution.settlement).document
-            val next = requireNotNull(stepped.runtime.rotation)
-            assertEquals(current.checkpoint.owner, next.owner)
-            assertEquals(checkpoint.successfulStepSerial + 1, next.successfulStepSerial)
-            assertEquals(deadline + 3_600_000, next.schedule?.deadlineEpochMillis)
+            with(stepped.requireRotation()) {
+                assertEquals(current.checkpoint.owner, owner)
+                assertEquals(checkpoint.successfulStepSerial + 1, successfulStepSerial)
+                assertEquals(deadline + 3_600_000, schedule?.deadlineEpochMillis)
+            }
             assertEquals(handedOff.currents, stepped.currents)
         }
     }
@@ -1923,7 +1956,7 @@ class StudioApplyCoordinatorTest {
                 ).result
 
             val handedOff = assertIs<ApplySettlement.Accepted>(result.settlement).document
-            val checkpoint = requireNotNull(handedOff.runtime.rotation)
+            val checkpoint = handedOff.requireRotation()
             assertEquals(RotationResume.FullInterval(FullIntervalReason.INTERRUPTED_HANDOFF), checkpoint.resume)
             assertEquals(accepted.runtime.rotation?.successfulStepSerial, checkpoint.successfulStepSerial)
             assertNull(checkpoint.output)
@@ -2002,7 +2035,7 @@ class StudioApplyCoordinatorTest {
                 ).result
 
             val handedOff = assertIs<ApplySettlement.Accepted>(result.settlement).document
-            assertEquals(accepted.runtime.rotation?.schedule, handedOff.runtime.rotation?.schedule)
+            assertRotationSchedule(accepted, handedOff)
         }
     }
 
@@ -2020,10 +2053,11 @@ class StudioApplyCoordinatorTest {
                 ).result
 
             val handedOff = assertIs<ApplySettlement.Accepted>(result.settlement).document
-            val checkpoint = requireNotNull(handedOff.runtime.rotation)
-            assertEquals(accepted.runtime.rotation?.schedule, checkpoint.schedule)
-            assertEquals(accepted.runtime.rotation?.successfulStepSerial, checkpoint.successfulStepSerial)
-            assertNull(checkpoint.output)
+            with(handedOff.requireRotation()) {
+                assertRotationSchedule(accepted, handedOff)
+                assertEquals(accepted.runtime.rotation?.successfulStepSerial, successfulStepSerial)
+                assertNull(output)
+            }
             assertNull(fixture.preparedRotation)
             val readback = requireNotNull(fixture.rotationReadback { focused }.observe())
             assertFalse(readback.snapshot.intent.enabled)
@@ -2060,7 +2094,7 @@ class StudioApplyCoordinatorTest {
 
             val accepted = assertIs<ApplySettlement.Accepted>(result.settlement).document
             assertEquals(before.currents, accepted.currents)
-            assertEquals(before.runtime.rotation?.schedule, accepted.runtime.rotation?.schedule)
+            assertRotationSchedule(before, accepted)
             assertEquals(listOf("acquire", "apply", "accept", "release"), fixture.events)
         }
     }
@@ -2113,12 +2147,12 @@ class StudioApplyCoordinatorTest {
         exercise(document) { fixture ->
             fixture.acceptDraft(fixture.enableRotation())
             val reader = fixture.rotationReadback(context = fixture::rotationContext)
-            val observed = requireNotNull(reader.observe())
-            val due = requireNotNull(observed.snapshot.checkpoint.schedule).deadlineEpochMillis
+            val (snapshot, lease) = requireNotNull(reader.observe())
+            val due = requireNotNull(snapshot.checkpoint.schedule).deadlineEpochMillis
             val transition =
                 transitionRotationRuntime(
                     RotationRuntimeState.Loading,
-                    RotationRuntimeEvent.Reconcile(observed.snapshot),
+                    RotationRuntimeEvent.Reconcile(snapshot),
                     ClockSample(due, 0),
                 )
             val command = assertIs<RotationRuntimeCommand.StepDue>(transition.commands.single())
@@ -2126,8 +2160,8 @@ class StudioApplyCoordinatorTest {
                 prepareRotationStep(
                     fixture.store,
                     command,
-                    observed.snapshot,
-                    observed.lease,
+                    snapshot,
+                    lease,
                     RotationStepAttempt(NEXT),
                 )
             val pending = assertIs<RotationStepAdmission.Prepared>(prepared).journal
@@ -2243,17 +2277,18 @@ class StudioApplyCoordinatorTest {
 
     private suspend fun Fixture.applyAndAssertRollback(): ApplyFailure? {
         val edit = editedJournalRecord(initial)
-        val execution = applyDraft(edit)
-        assertEquals(ApplySettlement.NotAccepted, execution.settlement)
+        val (settlement, failure) = applyDraft(edit)
+        assertEquals(ApplySettlement.NotAccepted, settlement)
         assertEquals(listOf("flush", "acquire", "apply", "restore", "release"), events)
         assertUnchanged(edit)
-        return execution.failure
+        return failure
     }
 
     private fun Fixture.assertUnchanged(edit: StudioSessionRecord) {
-        val stored = assertIs<StoreLoad.Ready>(store.load()).document
-        assertEquals(initial.currents, stored.currents)
-        assertEquals(listOf(edit), stored.sessions)
+        with(assertIs<StoreLoad.Ready>(store.load()).document) {
+            assertEquals(initial.currents, currents)
+            assertEquals(listOf(edit), sessions)
+        }
         assertFalse(native)
     }
 
@@ -2275,26 +2310,35 @@ class StudioApplyCoordinatorTest {
         assertEquals(initial.catalog, stored.catalog)
         assertEquals(initial.shared, stored.shared)
         assertEquals(initial.auxiliary, stored.auxiliary)
-        val saved = stored.sessions.single()
-        assertEquals(edit.id, saved.id)
-        assertEquals(edit.target, saved.target)
-        assertEquals(edit.generation + 1, saved.generation)
-        assertEquals(stored.header.revision, saved.baseDocumentRevision)
-        assertEquals(edit.work.selected, saved.work.selected)
-        assertEquals(
-            draft.copy(base = stored.currents.global, appearance = expected, tracking = DraftTracking(expected)),
-            saved.work.drafts.single(),
-        )
+        with(stored.sessions.single()) {
+            assertEquals(edit.id, id)
+            assertEquals(edit.target, target)
+            assertEquals(edit.generation + 1, generation)
+            assertEquals(stored.header.revision, baseDocumentRevision)
+            assertEquals(edit.work.selected, work.selected)
+            assertEquals(
+                draft.copy(base = stored.currents.global, appearance = expected, tracking = DraftTracking(expected)),
+                work.drafts.single(),
+            )
+        }
     }
 
     private fun exercise(
         document: StudioDocument = catalogTestDocument(),
-        cancelSettlementTimeout: Duration = 5.seconds,
+        cancelSettlementTimeout: Duration = DEFAULT_SETTLEMENT_TIMEOUT,
+        block: suspend (Fixture) -> Unit,
+    ) = withApplyFixture(document, cancelSettlementTimeout) { fixture ->
+        withTimeout(APPLY_TIMEOUT) { block(fixture) }
+    }
+
+    private fun withApplyFixture(
+        document: StudioDocument,
+        cancelSettlementTimeout: Duration = DEFAULT_SETTLEMENT_TIMEOUT,
         block: suspend (Fixture) -> Unit,
     ) {
         Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { dispatcher ->
             Fixture(directory, dispatcher, document, cancelSettlementTimeout).use { fixture ->
-                runBlocking { withTimeout(5.seconds) { block(fixture) } }
+                runBlocking { block(fixture) }
             }
         }
     }
@@ -2457,14 +2501,14 @@ class StudioApplyCoordinatorTest {
         }
 
         fun prepareRotation(): RotationStepAdmission.Prepared {
-            val observation = requireNotNull(observeRotation(AccentRotationMode.PRESET))
+            val (snapshot, lease) = requireNotNull(observeRotation(AccentRotationMode.PRESET))
             val request = assertIs<RotationRuntimeCommand.StepDue>(issueRotation(AccentRotationMode.PRESET))
             return assertIs<RotationStepAdmission.Prepared>(
                 prepareRotationStep(
                     store,
                     request,
-                    observation.snapshot,
-                    observation.lease,
+                    snapshot,
+                    lease,
                     RotationStepAttempt(APPLY),
                 ),
             )
@@ -2477,7 +2521,7 @@ class StudioApplyCoordinatorTest {
             val accepted = (store.load() as? StoreLoad.Ready)?.document ?: return null
             val snapshot =
                 RotationRuntimeSnapshot(
-                    checkpoint = requireNotNull(accepted.runtime.rotation),
+                    checkpoint = accepted.requireRotation(),
                     intent = RotationIntent(true, mode.name, 6),
                     availability =
                         RotationAvailability(
@@ -2664,8 +2708,8 @@ class StudioApplyCoordinatorTest {
                 }
 
                 override suspend fun accept() {
-                    val pending = assertIs<StoreLoad.Recovering>(store.load())
-                    assertEquals(pending.journal.candidate, pending.document)
+                    val (document, journal) = assertIs<StoreLoad.Recovering>(store.load())
+                    assertEquals(journal.candidate, document)
                     if (cancelAcceptance) {
                         cancelAcceptance = false
                         throw CancellationException("Host closed after commit")
@@ -2780,11 +2824,38 @@ class StudioApplyCoordinatorTest {
     private companion object {
         const val FIXTURE_ROTATION_COLOR = "#7D9AE8"
         const val ROTATION_COMPLETED_AT = 2_000L
+        val APPLY_TIMEOUT = 5.seconds
+        val DEFAULT_SETTLEMENT_TIMEOUT = 5.seconds
         val APPLY: UUID = UUID.fromString("0b4677ae-29f5-4c0d-993d-63e0122c2839")
         val NEXT: UUID = UUID.fromString("1b4677ae-29f5-4c0d-993d-63e0122c2839")
         val AFTER: UUID = UUID.fromString("2b4677ae-29f5-4c0d-993d-63e0122c2839")
         val ENABLED_PROFILE = ProfileId("enabled-rotation")
         val DISABLED_PROFILE = ProfileId("disabled-rotation")
+
+        fun assertPendingRetry(
+            candidate: RotationCandidate,
+            previous: RotationRuntimeCheckpoint,
+            restored: RotationRuntimeCheckpoint,
+        ) {
+            assertEquals(candidate, restored.retry?.candidate)
+            assertEquals(previous.successfulStepSerial, restored.successfulStepSerial)
+            assertEquals(previous.output, restored.output)
+        }
+
+        fun assertRotationPosition(
+            expected: RotationRuntimeCheckpoint,
+            actual: RotationRuntimeCheckpoint,
+        ) {
+            assertEquals(expected.sequenceCursorRaw, actual.sequenceCursorRaw)
+            assertEquals(expected.successfulStepSerial, actual.successfulStepSerial)
+        }
+
+        fun assertRotationSchedule(
+            before: StudioDocument,
+            after: StudioDocument,
+        ) {
+            assertEquals(before.runtime.rotation?.schedule, after.runtime.rotation?.schedule)
+        }
 
         fun rotationDocument(
             retainAccent: Boolean = false,
@@ -2816,3 +2887,5 @@ class StudioApplyCoordinatorTest {
         }
     }
 }
+
+private fun StudioDocument.requireRotation(): RotationRuntimeCheckpoint = requireNotNull(runtime.rotation)
