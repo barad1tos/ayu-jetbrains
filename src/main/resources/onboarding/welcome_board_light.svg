@@ -150,11 +150,4 @@
   <circle cx="1153" cy="243" r="3.1" fill="#FFFFFF" opacity="0.3"/>
   <circle cx="906" cy="267" r="1.9" fill="#FFFFFF" opacity="0.2"/>
   <circle cx="635" cy="235" r="2.4" fill="#FFEECC" opacity="0.2"/>
-
-  <!-- TEXT -->
-  <text x="800" y="460" text-anchor="middle" font-family="sans-serif" font-size="20" font-weight="normal" fill="#8A9199" letter-spacing="8">WELCOME TO</text>
-  <text x="800" y="580" text-anchor="middle" font-family="sans-serif" font-size="110" font-weight="700">
-    <tspan fill="#FA8D3E">Ayu</tspan><tspan fill="#3A3327"> Islands</tspan>
-  </text>
-  <text x="800" y="650" text-anchor="middle" font-family="sans-serif" font-size="26" font-weight="normal" fill="#5C6370">Unified <tspan font-style="italic" fill="#FA8D3E">aesthetic</tspan> engine for every JetBrains IDE</text>
 </svg>

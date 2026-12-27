@@ -22,7 +22,6 @@ import dev.ayuislands.glow.GlowPreset
 import dev.ayuislands.licensing.LicenseChecker
 import java.awt.BorderLayout
 import java.awt.Color
-import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.Font
@@ -43,8 +42,7 @@ import javax.swing.event.AncestorEvent
 import javax.swing.event.AncestorListener
 
 /**
- * Onboarding wizard panel with full-tab SVG background, preset cards, and
- * action buttons on a frosted glass backdrop.
+ * First-visit preset and font choices under the shared welcome header.
  *
  * Constructor is intentionally lightweight — content loads via an
  * AncestorListener attach hook that fires when the panel joins a showing
@@ -62,13 +60,7 @@ internal class PremiumOnboardingPanel(
     private var activeGlowWidth: Int = 0
     private var activeGlowAlpha: Float = 0f
 
-    /** Hero SVG classpath — resolved from current variant at init. */
-    private val heroPath: String? = resolveHeroPath()
-
-    private var heroCache: Pair<Triple<String?, Int, Int>?, java.awt.Image?> = null to null
-
-    private var topStrut: Component? = null
-    private var contentWrapper: JPanel? = null
+    private var wizard: WizardContentHandle? = null
     private var trialHeadlineLabel: JBLabel? = null
     private var fontRowContainer: JPanel? = null
     private val installingFonts: MutableSet<FontPreset> = mutableSetOf()
@@ -76,13 +68,14 @@ internal class PremiumOnboardingPanel(
     private val scaler = ContentScaler()
 
     init {
-        isOpaque = false
+        background = OnboardingColors.SURFACE
         addAncestorListener(
             object : AncestorListener {
                 override fun ancestorAdded(event: AncestorEvent) {
                     SwingUtilities.invokeLater {
                         if (project.isDisposed) return@invokeLater
-                        loadContent()
+                        if (wizard == null) loadContent() else refreshFontRow()
+                        updateDynamicLayout()
                         revalidate()
                         repaint()
                     }
@@ -95,54 +88,16 @@ internal class PremiumOnboardingPanel(
         )
     }
 
-    override fun paintComponent(graphics: Graphics) {
-        val g2 = graphics as Graphics2D
-        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-
-        paintBackground(g2)
-        paintScrim(g2)
-
-        val glowColor = activeGlowColor
-        if (glowColor != null) {
-            paintGlowBorder(g2, glowColor)
+    override fun paintChildren(graphics: Graphics) {
+        super.paintChildren(graphics)
+        val glow = activeGlowColor ?: return
+        val canvas = graphics.create() as Graphics2D
+        try {
+            canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            paintGlowBorder(canvas, glow)
+        } finally {
+            canvas.dispose()
         }
-
-        super.paintComponent(graphics)
-    }
-
-    @Suppress("DuplicatedCode") // cache key = path (single hero); Free uses variant as key
-    private fun paintBackground(g2: Graphics2D) {
-        val path = heroPath ?: return
-        if (width <= 0 || height <= 0) return
-        val coverSize = computeCoverDimensions(width, height, SVG_VIEW_BOX_WIDTH, SVG_VIEW_BOX_HEIGHT)
-        val key = Triple(path, coverSize.first, coverSize.second)
-        if (heroCache.first != key) {
-            heroCache = key to loadScaledHero(path, coverSize.first, coverSize.second)
-        }
-        val image = heroCache.second ?: return
-        drawCoveredImage(g2, image, width, height, coverSize)
-    }
-
-    private fun resolveHeroPath(): String? {
-        val variant = AyuVariant.detect() ?: AyuVariant.MIRAGE
-        val path =
-            when (variant) {
-                AyuVariant.MIRAGE -> "/onboarding/welcome_board_mirage.svg"
-                AyuVariant.DARK -> "/onboarding/welcome_board_dark.svg"
-                AyuVariant.LIGHT -> "/onboarding/welcome_board_light.svg"
-            }
-        return if (PremiumOnboardingPanel::class.java.getResource(path) != null) path else null
-    }
-
-    private fun loadScaledHero(
-        path: String,
-        targetW: Int,
-        targetH: Int,
-    ): java.awt.Image? = loadScaledHero(path, targetW, targetH, PremiumOnboardingPanel::class.java)
-
-    /** Bottom gradient scrim for text readability over the image. */
-    private fun paintScrim(g2: Graphics2D) {
-        paintScrim(g2, width, height, SCRIM_CONFIG)
     }
 
     private fun paintGlowBorder(
@@ -203,9 +158,8 @@ internal class PremiumOnboardingPanel(
                 scaler = scaler,
             )
 
-        val handle = installWizardContent(this, content, BOTTOM_MARGIN)
-        topStrut = handle.topStrut
-        contentWrapper = handle.wrapper
+        val header = WelcomeHeader(AyuVariant.detect() ?: AyuVariant.MIRAGE)
+        wizard = installWizardContent(this, header, content, BOTTOM_MARGIN)
 
         addComponentListener(
             object : ComponentAdapter() {
@@ -214,29 +168,18 @@ internal class PremiumOnboardingPanel(
                 }
             },
         )
-        updateDynamicLayout()
     }
 
-    /**
-     * Recompute the top strut so content sits just below the SVG tagline,
-     * and rescale the trial headline font to match the tagline's on-screen size.
-     * Mirrors FreeOnboardingPanel.updateDynamicLayout.
-     */
     private fun updateDynamicLayout() {
-        val strut = topStrut ?: return
-        val wrapper = contentWrapper ?: return
+        val handle = wizard ?: return
         updateWizardDynamicLayout(
             panelWidth = width,
             panelHeight = height,
-            handle = WizardContentHandle(strut, wrapper),
+            handle = handle,
             geometry = SVG_GEOMETRY,
             onTrialFontChange = ::updateTrialHeadline,
         )
-        updateContentScale()
-    }
-
-    private fun updateContentScale() {
-        updateContentScale(width, height, topStrut?.preferredSize?.height ?: 0, SCALE_CONFIG, scaler)
+        updateContentScale(width, height, handle.header.preferredSize.height, SCALE_CONFIG, scaler)
     }
 
     private fun updateTrialHeadline(fontPx: Float) {
@@ -453,7 +396,7 @@ internal class PremiumOnboardingPanel(
         row.removeAll()
         row.add(Box.createHorizontalGlue())
         FONT_PRESETS.forEachIndexed { index, preset ->
-            row.add(createFontCard(preset))
+            row.add(createFontCard(FontCatalog.requirePreset(preset)))
             if (index < FONT_PRESETS.lastIndex) {
                 row.add(Box.createHorizontalStrut(JBUI.scale(CARD_GAP)))
             }
@@ -469,11 +412,8 @@ internal class PremiumOnboardingPanel(
     }
 
     @Suppress("LongMethod")
-    private fun createFontCard(preset: FontPreset): JPanel {
-        // FONT_PRESETS hard-codes the four curated installable presets — CUSTOM
-        // is never passed in here. requirePreset encodes that invariant in the
-        // type and fails fast if someone ever adds CUSTOM to the curated list.
-        val entry = FontCatalog.requirePreset(preset)
+    private fun createFontCard(entry: FontCatalog.Entry): JPanel {
+        val preset = entry.preset
         val installed = fontActions.isInstalled(preset)
         val installing = installingFonts.contains(preset)
         val tint = FONT_CARD_TINT
@@ -534,7 +474,7 @@ internal class PremiumOnboardingPanel(
                 titleLabel.font.deriveFont(Font.BOLD, JBUI.scale(FONT_TITLE_SIZE).toFloat())
             }
         titleLabel.font = titleBaseFont
-        titleLabel.foreground = if (installing) CARD_DESC_COLOR else JBColor.WHITE
+        titleLabel.foreground = if (installing) OnboardingColors.MUTED else OnboardingColors.TEXT
         titleLabel.alignmentX = LEFT_ALIGNMENT
         cardPanel.add(titleLabel)
 
@@ -545,7 +485,7 @@ internal class PremiumOnboardingPanel(
         when {
             installing -> {
                 subtitleText = "Installing…"
-                subtitleColor = CARD_DESC_COLOR
+                subtitleColor = OnboardingColors.MUTED
             }
             installed -> {
                 subtitleText = "✓ Installed"
@@ -553,7 +493,7 @@ internal class PremiumOnboardingPanel(
             }
             else -> {
                 subtitleText = "~${entry.approxSizeMb} MB"
-                subtitleColor = CARD_DESC_COLOR
+                subtitleColor = OnboardingColors.MUTED
             }
         }
         val subtitleLabel = JBLabel(subtitleText)
@@ -664,14 +604,6 @@ internal class PremiumOnboardingPanel(
         // Button row
         private const val BTN_GAP = 16
 
-        // Scrim
-        private val SCRIM_CONFIG =
-            ScrimConfig(
-                fraction = 0.65,
-                topColor = ColorUtil.toAlpha(JBColor(0x0B0E14, 0x0B0E14), 0),
-                bottomColor = ColorUtil.toAlpha(JBColor(0x0B0E14, 0x0B0E14), 220),
-            )
-
         // Gaps
         private const val BOTTOM_MARGIN = 26
         private const val GAP_SECTION = 36
@@ -681,7 +613,7 @@ internal class PremiumOnboardingPanel(
         private const val GAP_TINY = 8
         private const val GAP_MICRO = 2
 
-        // SVG geometry for dynamic tagline tracking (mirrors FreeOnboardingPanel)
+        // Preserve the original 1600 × 1000 composition and the start of the controls.
         private const val SVG_VIEW_BOX_WIDTH = 1600.0
         private const val SVG_VIEW_BOX_HEIGHT = 1000.0
         private const val SVG_TAGLINE_BOTTOM_Y = 660.0
@@ -691,15 +623,12 @@ internal class PremiumOnboardingPanel(
         private const val TRIAL_HEADLINE_SIZE = 15
         private const val TRIAL_FONT_MIN = 14
         private const val TRIAL_FONT_MAX = 34
-        private const val TRIAL_TEXT_COLOR = "#9fa9ba"
-        private const val TRIAL_UNLOCKED_HEX = "#886428"
+        private const val TRIAL_TEXT_COLOR = "#ADB8CB"
+        private const val TRIAL_UNLOCKED_HEX = "#FFCC66"
         private const val TRIAL_HEADLINE_HTML =
             "<html><body style='margin:0;padding:0;font-family:sans-serif;color:$TRIAL_TEXT_COLOR'>" +
                 "All features <i><span style='color:$TRIAL_UNLOCKED_HEX'>unlocked</span></i> for 30 days" +
                 "</body></html>"
-
-        // Card description text color (panel-local)
-        private val CARD_DESC_COLOR = JBColor(0x707680, 0x707680)
 
         private val SVG_GEOMETRY =
             WizardSvgGeometry(
@@ -716,7 +645,7 @@ internal class PremiumOnboardingPanel(
             CardLabelStyle(
                 titleSizePx = CARD_NAME_SIZE,
                 descSizePx = CARD_DESC_SIZE,
-                descColor = CARD_DESC_COLOR,
+                descColor = OnboardingColors.MUTED,
                 titleSubtitleGapPx = GAP_TINY,
                 subtitleFootnoteGapPx = GAP_MICRO,
             )
@@ -725,7 +654,7 @@ internal class PremiumOnboardingPanel(
             CardLabelStyle(
                 titleSizePx = RAIL_TITLE_SIZE,
                 descSizePx = CARD_DESC_SIZE,
-                descColor = CARD_DESC_COLOR,
+                descColor = OnboardingColors.MUTED,
                 titleSubtitleGapPx = GAP_MICRO,
             )
 

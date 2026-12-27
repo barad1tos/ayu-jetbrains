@@ -102,35 +102,37 @@ internal class ContentScaler {
         forceHideCompact: Boolean = false,
     ) {
         currentScale = scale
-        for (entry in cards) {
-            val w = JBUI.scale((entry.baseWidth * scale).toInt())
-            val h = JBUI.scale((entry.baseHeight * scale).toInt())
-            val dim = Dimension(w, h)
-            entry.component.preferredSize = dim
-            entry.component.minimumSize = dim
-            entry.component.maximumSize = dim
-        }
-        for (entry in labels) {
-            val px = (entry.baseFontPx * scale).toInt().coerceAtLeast(MIN_FONT_PX)
-            entry.label.font = entry.label.font.deriveFont(entry.fontStyle, JBUI.scale(px).toFloat())
-        }
-        for (entry in gaps) {
-            val px = JBUI.scale((entry.basePx * scale).toInt())
-            if (entry.horizontal) {
-                val dim = Dimension(px, 0)
-                entry.strut.preferredSize = dim
-                entry.strut.minimumSize = dim
-                entry.strut.maximumSize = Dimension(px, Short.MAX_VALUE.toInt())
-            } else {
-                val dim = Dimension(0, px)
-                entry.strut.preferredSize = dim
-                entry.strut.minimumSize = dim
-                entry.strut.maximumSize = Dimension(Short.MAX_VALUE.toInt(), px)
+        cards.forEach { it.resize(scale) }
+        labels.forEach { it.resize(scale) }
+        gaps.forEach { it.resize(scale) }
+        for (item in hideables) {
+            with(item) {
+                component.isVisible = !forceHideCompact && scale >= hideBelow
             }
         }
-        for (entry in hideables) {
-            entry.component.isVisible = !forceHideCompact && scale >= entry.hideBelow
-        }
+    }
+
+    private fun CardEntry.resize(scale: Float) {
+        val width = JBUI.scale((baseWidth * scale).toInt())
+        val height = JBUI.scale((baseHeight * scale).toInt())
+        val size = Dimension(width, height)
+        component.preferredSize = size
+        component.minimumSize = size
+        component.maximumSize = size
+    }
+
+    private fun LabelEntry.resize(scale: Float) {
+        val pixels = (baseFontPx * scale).toInt().coerceAtLeast(MIN_FONT_PX)
+        label.font = label.font.deriveFont(fontStyle, JBUI.scale(pixels).toFloat())
+    }
+
+    private fun GapEntry.resize(scale: Float) {
+        val pixels = JBUI.scale((basePx * scale).toInt())
+        val size = if (horizontal) Dimension(pixels, 0) else Dimension(0, pixels)
+        strut.preferredSize = size
+        strut.minimumSize = size
+        val limit = Short.MAX_VALUE.toInt()
+        strut.maximumSize = if (horizontal) Dimension(pixels, limit) else Dimension(limit, pixels)
     }
 
     fun clear() {
@@ -196,7 +198,8 @@ internal object OnboardingCardChrome {
     const val HIGHLIGHT_HEIGHT = 3
     const val CARD_HOVER_TOP_ALPHA = 40
     const val CARD_HOVER_BOTTOM_ALPHA = 10
-    const val CARD_BORDER_HOVER_ALPHA = 100
+    const val CARD_BORDER_HOVER_ALPHA = 192
+    val HOVER_SHADOW: Color = JBColor(0x000000, 0x000000)
     val CARD_BG_COLOR: Color = JBColor(0x171B24, 0x171B24)
     val CARD_BORDER_COLOR: Color = JBColor(0x2A2F3A, 0x2A2F3A)
     val HIGHLIGHT_TOP_COLOR: Color = ColorUtil.toAlpha(JBColor.WHITE, 8)
@@ -220,10 +223,11 @@ internal fun paintCardChrome(
 ) {
     val arc = JBUI.scale((OnboardingCardChrome.CARD_ARC * contentScale).toInt().coerceAtLeast(1))
 
-    // Drop shadow
+    // JBColor.BLACK follows Label.foreground, which can shine through the transparent hover tint.
+    val shadow = if (hovered) OnboardingCardChrome.HOVER_SHADOW else JBColor.BLACK
     val shadowOffset = JBUI.scale((OnboardingCardChrome.SHADOW_OFFSET_Y * contentScale).toInt().coerceAtLeast(1))
     for (i in OnboardingCardChrome.SHADOW_LAYERS downTo 1) {
-        g2.color = ColorUtil.toAlpha(JBColor.BLACK, OnboardingCardChrome.SHADOW_BASE_ALPHA * i)
+        g2.color = ColorUtil.toAlpha(shadow, OnboardingCardChrome.SHADOW_BASE_ALPHA * i)
         g2.fillRoundRect(
             i,
             i + shadowOffset,
@@ -297,6 +301,11 @@ internal fun clampLabelToPreferred(label: JBLabel) {
 
 @Suppress("MagicNumber")
 internal object OnboardingColors {
+    // Both wizards use the same dark surfaces even on a light IDE theme.
+    val SURFACE: Color = JBColor(0x10141D, 0x10141D)
+    val TEXT: Color = JBColor(0xE6E9EF, 0xE6E9EF)
+    val MUTED: Color = JBColor(0xADB8CB, 0xADB8CB)
+
     // Accent (Ayu Mirage palette)
     val ACCENT: Color = JBColor(0xFFCC66, 0xFFCC66)
     val ACCENT_HOVER: Color = JBColor(0xFFD880, 0xFFD880)
@@ -312,7 +321,7 @@ internal object OnboardingColors {
     val SECONDARY_HOVER: Color = JBColor(0x1E232E, 0x1E232E)
     val SECONDARY_PRESSED: Color = JBColor(0x141820, 0x141820)
     val SECONDARY_BORDER: Color = JBColor(0x3A404C, 0x3A404C)
-    val SECONDARY_HIGHLIGHT: Color = ColorUtil.toAlpha(JBColor.WHITE, 10)
+    val SECONDARY_HIGHLIGHT: Color = ColorUtil.toAlpha(TEXT, 10)
     val SECONDARY_TEXT: Color = JBColor(0xB0B8C4, 0xB0B8C4)
 }
 
@@ -367,10 +376,9 @@ internal fun createStyledButton(
     onClick: () -> Unit,
     scaler: ContentScaler? = null,
 ): JPanel {
-    val palette = if (isAccent) ACCENT_PALETTE else SECONDARY_PALETTE
-
     val button =
         object : JPanel() {
+            private val palette = if (isAccent) ACCENT_PALETTE else SECONDARY_PALETTE
             private var hovered = false
             private var pressed = false
 
@@ -463,23 +471,15 @@ internal fun createStyledButton(
 
 // Wizard layout scaffolding — shared between free and premium onboarding panels.
 
-/** Handle returned by [installWizardContent] — holds references needed by updateDynamicLayout. */
 internal data class WizardContentHandle(
-    val topStrut: Component,
+    val header: WelcomeHeader,
     val wrapper: JPanel,
 )
 
-/**
- * Wraps [content] in the standard wizard layout scaffolding:
- *  - A centered row (glue + content + glue) so the column sits in the middle horizontally.
- *  - A wrapper column: dynamic top strut + centered row + vertical glue + fixed bottom strut.
- *  - Installs the wrapper at [BorderLayout.CENTER] of [host].
- *
- * Returns a [WizardContentHandle] whose `topStrut` should be resized on component resize to
- * track the SVG tagline position, and whose `wrapper` needs `revalidate()` after strut updates.
- */
+/** Share the same landscape and centered content column in both editors. */
 internal fun installWizardContent(
     host: Container,
+    header: WelcomeHeader,
     content: JPanel,
     bottomMarginPx: Int,
 ): WizardContentHandle {
@@ -494,14 +494,13 @@ internal fun installWizardContent(
     val wrapper = JPanel()
     wrapper.layout = BoxLayout(wrapper, BoxLayout.Y_AXIS)
     wrapper.isOpaque = false
-    val strut = Box.createVerticalStrut(0)
-    wrapper.add(strut)
+    wrapper.add(header)
     wrapper.add(centeredRow)
     wrapper.add(Box.createVerticalGlue())
     wrapper.add(Box.createVerticalStrut(JBUI.scale(bottomMarginPx)))
 
     host.add(wrapper, BorderLayout.CENTER)
-    return WizardContentHandle(strut, wrapper)
+    return WizardContentHandle(header, wrapper)
 }
 
 /**
@@ -518,14 +517,7 @@ internal data class WizardSvgGeometry(
     val trialFontMax: Int,
 )
 
-/**
- * Shared dynamic layout math for the free and premium wizards.
- *
- * Computes the top strut padding so content sits just below the SVG hero tagline,
- * and derives a scale-matched font size for the trial headline from the same cover
- * scale factor the hero SVG uses. Calls [onTrialFontChange] with the final font size
- * so the caller can push it into its trial headline label.
- */
+/** Keep the original content start and trial type scale as the editor resizes. */
 internal fun updateWizardDynamicLayout(
     panelWidth: Int,
     panelHeight: Int,
@@ -545,9 +537,9 @@ internal fun updateWizardDynamicLayout(
         (taglineBottomScreenY + JBUI.scale(geometry.topGapPx)).toInt().coerceAtLeast(0)
 
     val size = Dimension(0, topPadding)
-    handle.topStrut.preferredSize = size
-    handle.topStrut.maximumSize = Dimension(Int.MAX_VALUE, topPadding)
-    handle.topStrut.minimumSize = size
+    handle.header.preferredSize = size
+    handle.header.maximumSize = Dimension(Int.MAX_VALUE, topPadding)
+    handle.header.minimumSize = size
 
     val trialFontPx =
         (geometry.taglineFontPx * scale)
@@ -620,7 +612,7 @@ internal data class CardLabelStyle(
 
 /**
  * Attach a title + subtitle (+ optional footnote) label stack to a wizard [card]:
- * bold white title, normal subtitle (in `content.subtitleColor` or `style.descColor`),
+ * bold title, normal subtitle (in `content.subtitleColor` or `style.descColor`),
  * italic footnote in description color. Trailing vertical glue lets the card's
  * fixed height push extras to the top.
  */
@@ -632,7 +624,7 @@ internal fun attachCardLabels(
 ) {
     val titleLabel = JBLabel(content.title)
     titleLabel.font = titleLabel.font.deriveFont(Font.BOLD, JBUI.scale(style.titleSizePx).toFloat())
-    titleLabel.foreground = JBColor.WHITE
+    titleLabel.foreground = OnboardingColors.TEXT
     titleLabel.alignmentX = Component.LEFT_ALIGNMENT
     card.add(titleLabel)
     scaler?.registerLabel(titleLabel, style.titleSizePx, Font.BOLD)
@@ -689,18 +681,16 @@ internal fun buildWizardSection(
     content.layout = BoxLayout(content, BoxLayout.Y_AXIS)
     content.isOpaque = false
     for (entry in entries) {
-        if (entry.gapBeforePx > 0) {
-            val strut = Box.createVerticalStrut(JBUI.scale(entry.gapBeforePx))
-            scaler?.registerGap(strut, entry.gapBeforePx)
-            if (entry.hideBelow > 0f) {
-                scaler?.registerHideable(strut as JComponent, entry.hideBelow)
+        with(entry) {
+            if (gapBeforePx > 0) {
+                val gap = Box.createVerticalStrut(JBUI.scale(gapBeforePx))
+                scaler?.registerGap(gap, gapBeforePx)
+                if (hideBelow > 0f) scaler?.registerHideable(gap as JComponent, hideBelow)
+                content.add(gap)
             }
-            content.add(strut)
+            if (hideBelow > 0f) scaler?.registerHideable(component, hideBelow)
+            content.add(component)
         }
-        if (entry.hideBelow > 0f) {
-            scaler?.registerHideable(entry.component, entry.hideBelow)
-        }
-        content.add(entry.component)
     }
     content.alignmentX = Component.CENTER_ALIGNMENT
     return content

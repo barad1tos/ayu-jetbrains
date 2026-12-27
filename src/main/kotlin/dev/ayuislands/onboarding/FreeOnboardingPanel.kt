@@ -21,7 +21,6 @@ import dev.ayuislands.onboarding.OnboardingCardChrome.CARD_BORDER_COLOR
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Color
-import java.awt.Component
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.Font
@@ -42,8 +41,7 @@ import javax.swing.event.AncestorEvent
 import javax.swing.event.AncestorListener
 
 /**
- * Free onboarding wizard panel mirroring the premium wizard's visual language:
- * full-tab SVG hero background with frosted glass cards anchored at the bottom.
+ * First-visit theme and accent choices under the shared welcome header.
  *
  * Content slots differ from premium — three theme variants, an accent swatch
  * strip, and a footer rail with premium teasers + community links — but the
@@ -66,31 +64,19 @@ internal class FreeOnboardingPanel(
     /** Variant cards kept in sync with [selectedAccentHex] and committed variant. */
     private val variantCards = mutableListOf<JComponent>()
 
-    /** Hero SVG resource path per variant — loaded on demand via ImageLoader. */
-    private val variantHeroPaths: Map<AyuVariant, String> =
-        AyuVariant.entries
-            .mapNotNull { variant -> variantHeroPath(variant)?.let { variant to it } }
-            .toMap()
-
-    /** Variant whose hero is currently displayed. Tracks hover/commit independently of LAF. */
-    private var currentHeroVariant: AyuVariant = committedVariant ?: AyuVariant.MIRAGE
-
-    private var heroCache: Pair<Triple<AyuVariant, Int, Int>?, java.awt.Image?> = null to null
-
-    private var topStrut: Component? = null
-    private var contentWrapper: JPanel? = null
+    private var wizard: WizardContentHandle? = null
     private var trialHeadlineLabel: JBLabel? = null
     private var accentStrip: AccentStrip? = null
     private val scaler = ContentScaler()
 
     init {
-        isOpaque = false
+        background = OnboardingColors.SURFACE
         addAncestorListener(
             object : AncestorListener {
                 override fun ancestorAdded(event: AncestorEvent) {
                     SwingUtilities.invokeLater {
                         if (project.isDisposed) return@invokeLater
-                        if (contentWrapper == null) loadContent() else refreshAccents()
+                        if (wizard == null) loadContent() else refreshAccents()
                         updateDynamicLayout()
                         revalidate()
                         repaint()
@@ -112,55 +98,6 @@ internal class FreeOnboardingPanel(
     private fun refreshAccents() {
         // A native theme refresh can precede the result of our own Apply.
         if (!applyingAppearance) accentStrip?.refresh()
-    }
-
-    override fun paintComponent(graphics: Graphics) {
-        val g2 = graphics as Graphics2D
-        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-
-        paintBackground(g2)
-        paintScrim(g2)
-
-        super.paintComponent(graphics)
-    }
-
-    /** Resolve the hero SVG classpath for a variant, or null if the resource is missing. */
-    private fun variantHeroPath(variant: AyuVariant): String? {
-        val path =
-            when (variant) {
-                AyuVariant.MIRAGE -> "/onboarding/welcome_board_mirage.svg"
-                AyuVariant.DARK -> "/onboarding/welcome_board_dark.svg"
-                AyuVariant.LIGHT -> "/onboarding/welcome_board_light.svg"
-            }
-        if (FreeOnboardingPanel::class.java.getResource(path) == null) {
-            LOG.info("Variant hero $path not present — variant will use fallback")
-            return null
-        }
-        return path
-    }
-
-    @Suppress("DuplicatedCode") // cache key = variant (swappable heroes); Premium uses path as key
-    private fun paintBackground(g2: Graphics2D) {
-        val path = variantHeroPaths[currentHeroVariant] ?: variantHeroPaths.values.firstOrNull() ?: return
-        if (width <= 0 || height <= 0) return
-        val coverSize = computeCoverDimensions(width, height, SVG_VIEW_BOX_WIDTH, SVG_VIEW_BOX_HEIGHT)
-        val key = Triple(currentHeroVariant, coverSize.first, coverSize.second)
-        if (heroCache.first != key) {
-            heroCache = key to loadScaledHero(path, coverSize.first, coverSize.second)
-        }
-        val image = heroCache.second ?: return
-        drawCoveredImage(g2, image, width, height, coverSize)
-    }
-
-    private fun loadScaledHero(
-        path: String,
-        targetW: Int,
-        targetH: Int,
-    ): java.awt.Image? = loadScaledHero(path, targetW, targetH, FreeOnboardingPanel::class.java)
-
-    /** Bottom gradient scrim for text readability over the image. */
-    private fun paintScrim(g2: Graphics2D) {
-        paintScrim(g2, width, height, SCRIM_CONFIG)
     }
 
     private fun loadContent() {
@@ -187,10 +124,8 @@ internal class FreeOnboardingPanel(
                 scaler = scaler,
             )
 
-        with(installWizardContent(this, content, BOTTOM_MARGIN)) {
-            this@FreeOnboardingPanel.topStrut = topStrut
-            contentWrapper = wrapper
-        }
+        val header = WelcomeHeader(committedVariant ?: AyuVariant.MIRAGE)
+        wizard = installWizardContent(this, header, content, BOTTOM_MARGIN)
 
         addComponentListener(
             object : ComponentAdapter() {
@@ -201,31 +136,16 @@ internal class FreeOnboardingPanel(
         )
     }
 
-    /**
-     * Recompute dynamic layout values that depend on the current tab size:
-     * - Top strut height so content sits just below the SVG tagline.
-     * - Trial headline font size so it visually matches the SVG tagline on any tab size.
-     *
-     * The SVG uses "cover" scaling (see [paintBackground]): scale = `max(w/1600, h/1000)`.
-     * The tagline "Unified aesthetic engine..." lives at `SVG_TAGLINE_BOTTOM_Y` in
-     * viewBox coordinates and is rendered at 13 SVG units, so screen size and screen-y
-     * of the tagline are both derivable from the cover scale factor.
-     */
     private fun updateDynamicLayout() {
-        val strut = topStrut ?: return
-        val wrapper = contentWrapper ?: return
+        val handle = wizard ?: return
         updateWizardDynamicLayout(
             panelWidth = width,
             panelHeight = height,
-            handle = WizardContentHandle(strut, wrapper),
+            handle = handle,
             geometry = SVG_GEOMETRY,
             onTrialFontChange = ::updateTrialHeadline,
         )
-        updateContentScale()
-    }
-
-    private fun updateContentScale() {
-        updateContentScale(width, height, topStrut?.preferredSize?.height ?: 0, SCALE_CONFIG, scaler)
+        updateContentScale(width, height, handle.header.preferredSize.height, SCALE_CONFIG, scaler)
     }
 
     /** Rebuild the trial headline HTML with the current accent color and font size. */
@@ -338,29 +258,17 @@ internal class FreeOnboardingPanel(
         return cardPanel
     }
 
-    /** Hero-only preview — swaps the wizard background SVG but never touches IDE theme state. */
     private fun previewVariant(variant: AyuVariant) {
-        currentHeroVariant = variant
-        refreshTrialHeadlineForVariant()
-        repaint()
+        wizard?.header?.variant = variant
     }
 
-    /** Revert the hero preview to the committed variant. Does not touch IDE theme state. */
     private fun revertVariantPreview() {
-        currentHeroVariant = committedVariant ?: AyuVariant.MIRAGE
-        refreshTrialHeadlineForVariant()
-        repaint()
+        previewVariant(committedVariant ?: AyuVariant.MIRAGE)
     }
 
     /** The hero keeps the confirmed variant when Apply is rejected. */
     private fun commitVariant(variant: AyuVariant) {
         queueChoice(FreeOnboardingChoice.Theme(variant))
-    }
-
-    /** Rebuild the trial headline HTML so it picks up the per-variant text color. */
-    private fun refreshTrialHeadlineForVariant() {
-        val label = trialHeadlineLabel ?: return
-        updateTrialHeadline(label.font.size2D)
     }
 
     /** Color shown as the variant card's accent dot. Selected swatch takes priority. */
@@ -382,7 +290,7 @@ internal class FreeOnboardingPanel(
         private val hint =
             JBLabel().apply {
                 horizontalAlignment = JBLabel.CENTER
-                foreground = Color.decode(TRIAL_TEXT_BASE)
+                foreground = OnboardingColors.MUTED
             }
         private val swatches = AYU_ACCENT_PRESETS.map(::AccentSwatch)
 
@@ -538,7 +446,6 @@ internal class FreeOnboardingPanel(
                 if (accepted) {
                     selectedAccentHex = choice.color.value
                     variantCards.forEach { it.repaint() }
-                    refreshTrialHeadlineForVariant()
                 }
         }
     }
@@ -626,19 +533,8 @@ internal class FreeOnboardingPanel(
         private const val CARD_DOT_SIZE = 8
         private const val CARD_DOT_MARGIN = 12
 
-        // Card description text color (kept per-panel — font/text styling)
-        private val CARD_DESC_COLOR = JBColor(0x707680, 0x707680)
-
         // Button row (reused)
         private const val BTN_GAP = 16
-
-        // Scrim
-        private val SCRIM_CONFIG =
-            ScrimConfig(
-                fraction = 0.65,
-                topColor = ColorUtil.toAlpha(JBColor(0x0B0E14, 0x0B0E14), 0),
-                bottomColor = ColorUtil.toAlpha(JBColor(0x0B0E14, 0x0B0E14), 220),
-            )
 
         // Gaps (reused)
         private const val BOTTOM_MARGIN = 26
@@ -653,9 +549,7 @@ internal class FreeOnboardingPanel(
         private const val GAP_TINY = 8
         private const val GAP_MICRO = 2
 
-        // SVG geometry — used to position content below the tagline at any tab size.
-        // welcome_board SVGs share a viewBox of 1600x1000. Tagline baseline at y=650
-        // with a ~10px descender, so y=660 is the safe visual bottom.
+        // Preserve the original 1600 × 1000 composition and the start of the controls.
         private const val SVG_VIEW_BOX_WIDTH = 1600.0
         private const val SVG_VIEW_BOX_HEIGHT = 1000.0
         private const val SVG_TAGLINE_BOTTOM_Y = 660.0
@@ -683,7 +577,7 @@ internal class FreeOnboardingPanel(
             CardLabelStyle(
                 titleSizePx = CARD_NAME_SIZE,
                 descSizePx = CARD_DESC_SIZE,
-                descColor = CARD_DESC_COLOR,
+                descColor = OnboardingColors.MUTED,
                 titleSubtitleGapPx = GAP_TINY,
                 subtitleFootnoteGapPx = GAP_MICRO,
             )
@@ -692,7 +586,7 @@ internal class FreeOnboardingPanel(
             CardLabelStyle(
                 titleSizePx = RAIL_TITLE_SIZE,
                 descSizePx = CARD_DESC_SIZE,
-                descColor = CARD_DESC_COLOR,
+                descColor = OnboardingColors.MUTED,
                 titleSubtitleGapPx = GAP_MICRO,
             )
 
@@ -707,8 +601,8 @@ internal class FreeOnboardingPanel(
 
         // Trial headline: single muted slate base color readable on every hero SVG,
         // plus the shared warm amber "unlocked" highlight used across all variants.
-        private const val TRIAL_TEXT_BASE = "#9fa9ba"
-        private const val TRIAL_UNLOCKED_HEX = "#886428"
+        private const val TRIAL_TEXT_BASE = "#ADB8CB"
+        private const val TRIAL_UNLOCKED_HEX = "#FFCC66"
         private const val TRIAL_DAYS_LEFT_LABEL = "30 days left"
 
         // Content scaling (compact hides rail + trial)
