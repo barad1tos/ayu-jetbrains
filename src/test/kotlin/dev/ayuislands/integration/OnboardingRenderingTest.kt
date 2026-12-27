@@ -3,23 +3,28 @@ package dev.ayuislands.integration
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.JBColor
+import com.intellij.ui.SimpleColoredComponent
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.onboarding.FreeOnboardingPanel
 import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
 import dev.ayuislands.onboarding.OnboardingFontActions
 import dev.ayuislands.onboarding.OnboardingVirtualFile
 import dev.ayuislands.onboarding.PremiumOnboardingPanel
+import dev.ayuislands.onboarding.WelcomeGrid
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Container
 import java.awt.Dimension
+import java.awt.Point
 import java.awt.Rectangle
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
+import javax.swing.BorderFactory
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JRootPane
+import javax.swing.JScrollPane
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import javax.swing.event.AncestorEvent
@@ -39,28 +44,224 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
     }
 
     fun testRestoredEditorShowsTheEntireButtonRow() {
-        for (panel in editors()) {
+        forEachWindow { panel, host ->
+            host.settle(1330, 1072)
+            host.settle(402, 360)
+            host.settle(1330, 1072)
+            val actions = panel.descendants().filterIsInstance<JLabel>().filter { it.text in ACTIONS }
+            assertEquals(ACTIONS.size, actions.size)
+            for (label in actions) {
+                val button = label.parent as JComponent
+                assertEquals(panel.javaClass.simpleName, Rectangle(button.size), button.visibleRect)
+            }
+        }
+    }
+
+    fun testShorteningAWideEditorCropsTheLandscapeBeforeScrolling() {
+        forEachWindow { panel, host ->
+            host.settle(1330, 1072)
+            val labels = panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing }
+            val original = panel.cardRows(labels)
+            val page = panel.descendants().filterIsInstance<JScrollPane>().single()
+            val height = page.viewport.view.preferredSize.height - 96
+            host.settle(1330, height)
+            val compact = panel.cardRows(labels)
+            assertEquals(original.flatten().map { it.size }, compact.flatten().map { it.size })
+            assertTrue("Bottom row below $height", compact.last().last().maxY <= height)
+            assertFalse(page.verticalScrollBar.isVisible)
+            host.settle(1330, 1072)
+            assertEquals(original, panel.cardRows(labels))
+        }
+    }
+
+    fun testScrollBarKeepsItsSpaceAtTheCompactLandscapeLimit() {
+        forEachWindow { panel, host ->
+            val page = panel.descendants().filterIsInstance<JScrollPane>().single()
+            page.verticalScrollBar.isOpaque = true
+            page.verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_NEVER
+            host.settle(1330, 360)
+            // Leave one pixel too little for the smallest landscape at the full width.
+            val height = page.viewport.view.preferredSize.height - 1
+            page.verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            host.setSize(1330, height)
+            val widths =
+                List(8) {
+                    host.validate()
+                    layoutTree(host)
+                    page.viewport.width
+                }
+            assertEquals("Scrollbar kept changing the width $widths", 1, widths.takeLast(4).distinct().size)
+            assertTrue(page.verticalScrollBar.isVisible)
+            assertTrue(page.viewport.width < page.width)
+        }
+    }
+
+    fun testViewportInsetsDoNotOffsetTheCardEdges() {
+        forEachWindow { panel, host ->
+            val page = panel.descendants().filterIsInstance<JScrollPane>().single()
+            // Some IntelliJ scrollbars reserve the trailing edge inside the view.
+            host.settle(680, 1080)
+            val view = page.viewport.view as JComponent
+            view.border = BorderFactory.createEmptyBorder(0, 0, 0, 14)
+            host.settle(680, 1080)
+            val rows = panel.cardRows(panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing })
+            assertEquals(1, rows.map { it.first().x }.distinct().size)
+            assertEquals(1, rows.map { it.last().maxX }.distinct().size)
+        }
+    }
+
+    fun testNewFontMetricsRefitTheLandscapeWithoutResizingTheEditor() {
+        forEachWindow { panel, host ->
+            if (panel !is PremiumOnboardingPanel) return@forEachWindow
+            host.settle(1330, 1072)
+            val children = panel.descendants()
+            val page = children.filterIsInstance<JScrollPane>().single()
+            val title = children.filterIsInstance<JLabel>().last { it.text == "Monaspace Xenon" }
+            val fonts = SwingUtilities.getAncestorOfClass(WelcomeGrid::class.java, title) as WelcomeGrid
+            val height = page.viewport.view.preferredSize.height - 40
+            host.settle(1330, height)
+            assertFalse(page.verticalScrollBar.isVisible)
+            val taller =
+                fonts.components.map { cell ->
+                    val size = cell.preferredSize
+                    JPanel().apply { preferredSize = Dimension(size.width, size.height + 24) }
+                }
+            fonts.replaceCells(taller)
+            host.settle(1330, height)
+            assertFalse("New font row displaced the buttons", page.verticalScrollBar.isVisible)
+            assertTrue(page.viewport.view.preferredSize.height <= height)
+        }
+    }
+
+    fun testWholeRowsShareEdgesAndKeepTheirTextAcrossWidths() {
+        forEachWindow { panel, host ->
+            for (width in listOf(1330, 680, 402, 1330)) {
+                host.settle(width, 1072)
+                val labels = panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing }
+                val trial =
+                    panel.descendants().filterIsInstance<SimpleColoredComponent>().single {
+                        it.accessibleContext.accessibleName == "All features unlocked for 30 days"
+                    }
+                assertTrue(trial.isShowing)
+                assertEquals(trial.accessibleContext.accessibleName, trial.getCharSequence(false).toString())
+                assertTrue(Rectangle(trial.parent.size).contains(trial.bounds))
+                val rows = panel.cardRows(labels)
+                assertTrue("Multiple rows at $width", rows.size > 2)
+                val left = rows.first().first().x
+                val right = rows.first().last().maxX
+                for (row in rows) {
+                    assertEquals("Left edge at $width", left, row.first().x)
+                    assertEquals("Right edge at $width", right, row.last().maxX, 0.0)
+                    assertEquals("Cell sizes at $width", 1, row.map { it.size }.distinct().size)
+                    assertTrue("Overlapping cells at $width", row.zipWithNext { a, b -> a.maxX < b.x }.all { it })
+                }
+                for (label in labels.filter { !it.text.isNullOrBlank() }) {
+                    val fits = label.width >= label.preferredSize.width && label.height >= label.preferredSize.height
+                    assertTrue("${label.text} clipped at $width", fits)
+                }
+            }
+        }
+    }
+
+    fun testShortWindowScrollsToFullSizeActionsWithoutDroppingCards() {
+        forEachWindow { panel, host ->
+            host.settle(402, 360)
+            val visible = panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing }
+            assertTrue("Feedback is still available", visible.any { it.text == "Feedback" })
+            val page = panel.descendants().filterIsInstance<JScrollPane>().single()
+            assertFalse(page.horizontalScrollBar.isVisible)
+            val viewport = page.viewport
+            assertEquals(viewport.width, viewport.view.width)
+            assertTrue(viewport.view.height > viewport.height)
+            viewport.viewPosition = Point(0, viewport.view.height - viewport.height)
+            host.settle(402, 360)
+            val actions = visible.filter { it.text in ACTIONS }
+            assertEquals(ACTIONS.toList(), actions.map { it.text })
+            for (action in actions) {
+                val button = action.parent as JComponent
+                assertEquals(action.text, Rectangle(button.size), button.visibleRect)
+                assertTrue(action.text, button.height >= 36 && action.font.size >= 12)
+            }
+        }
+    }
+
+    fun testBothMonaspaceNamesFitTheirFontCards() {
+        val premium = editors().last()
+        val labels = premium.descendants().filterIsInstance<JLabel>()
+        for (name in listOf("Monaspace Neon", "Monaspace Xenon")) {
+            val title = labels.last { it.text == name }
+            val required = title.preferredSize.width
+            assertTrue("$name needs $required, got ${title.width}", title.width >= required)
+        }
+    }
+
+    fun testReattachingDoesNotChangeCardBounds() {
+        forEachWindow { panel, host ->
+            host.settle(1330, 1072)
+
+            fun bounds() = panel.cardRows(panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing })
+
+            val expected = bounds()
+            host.settle(402, 360)
+            host.settle(1330, 1072)
+            assertEquals("Wide after narrow", expected, bounds())
+            val parent = panel.parent
+            parent.remove(panel)
+            assertFalse(panel.isShowing)
+            parent.add(panel)
+            attach(panel)
+            host.settle(1330, 1072)
+            assertEquals("After reattaching", expected, bounds())
+        }
+    }
+
+    private fun JPanel.cardRows(labels: List<JLabel>): List<List<Rectangle>> {
+        val titles =
+            buildList {
+                if (this@cardRows is FreeOnboardingPanel) {
+                    addAll(listOf("Mirage", "Dark", "Light"))
+                    addAll(listOf("Glow", "Fonts", "Auto-Rotate", "Plugin Sync"))
+                } else {
+                    addAll(listOf("Whisper", "Ambient", "Neon", "Cyberpunk"))
+                    addAll(listOf("Victor Mono", "Maple Mono", "Monaspace Neon", "Monaspace Xenon"))
+                    addAll(listOf("Auto-Rotate", "Plugin Sync", "Tab Glow", "Workspace"))
+                }
+                add("Share setup")
+                add("Feedback")
+                addAll(ACTIONS)
+            }
+        val cards =
+            titles.map { title ->
+                val card = requireNotNull(labels.lastOrNull { it.text == title }) { "Missing $title" }.parent
+                SwingUtilities.convertRectangle(card.parent, card.bounds, this)
+            }
+        return cards.groupBy { it.y }.values.toList()
+    }
+
+    private fun forEachWindow(check: (JPanel, JPanel) -> Unit) {
+        for (panel in createEditors()) {
             val root = JRootPane().apply { contentPane.add(panel) }
             val host = JPanel(BorderLayout()).apply { add(root) }
             try {
+                host.setSize(1330, 1072)
                 host.addNotify()
-                for (size in listOf(Dimension(1330, 1072), Dimension(402, 360), Dimension(1330, 1072))) {
-                    host.size = size
-                    repeat(3) {
-                        host.validate()
-                        layoutTree(host)
-                        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
-                    }
-                }
-                val actions = panel.descendants().filterIsInstance<JLabel>().filter { it.text in ACTIONS }
-                assertEquals(ACTIONS.size, actions.size)
-                for (label in actions) {
-                    val button = label.parent as JComponent
-                    assertEquals(panel.javaClass.simpleName, Rectangle(button.size), button.visibleRect)
-                }
+                attach(panel)
+                check(panel, host)
             } finally {
                 host.removeNotify()
             }
+        }
+    }
+
+    private fun JPanel.settle(
+        width: Int,
+        height: Int,
+    ) {
+        setSize(width, height)
+        repeat(3) {
+            validate()
+            layoutTree(this)
+            PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
         }
     }
 
@@ -94,6 +295,7 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
     ) {
         val card = label.parent
         val point = SwingUtilities.convertPoint(card, 6, card.height / 2, panel)
+        assertTrue("${label.text} at $point outside ${panel.size}", panel.contains(point))
         val fill = Color(paint(panel, 1).getRGB(point.x, point.y))
         val ratio = WcagForeground.contrastRatio(label.foreground, fill)
         val minimum = WcagForeground.TextTarget.PRIMARY_TEXT.minRatio
@@ -121,8 +323,31 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
         assertEquals(3, previews.distinct().size)
     }
 
+    fun testHoveringAPresetLightsTheViewportBorderUntilExit() {
+        forEachWindow { panel, host ->
+            if (panel !is PremiumOnboardingPanel) return@forEachWindow
+            host.settle(402, 360)
+            val titles = panel.descendants().filterIsInstance<JLabel>()
+            val card = titles.single { it.text == "Whisper" }.parent
+
+            fun edge() = paint(panel, 1).getRGB(6, panel.height / 2)
+
+            val idle = edge()
+            card.dispatchEvent(MouseEvent(card, MouseEvent.MOUSE_ENTERED, 0L, 0, 5, 5, 1, 1, 0, false, 0))
+            assertTrue("Expected Glow on the viewport", idle != edge())
+            card.dispatchEvent(MouseEvent(card, MouseEvent.MOUSE_EXITED, 1L, 0, -1, -1, 1, 1, 0, false, 0))
+            assertEquals(idle, edge())
+        }
+    }
+
     fun testLandscapeKeepsSharpEdgesAtBothDisplayScales() {
-        val panel = editors().first()
+        forEachWindow { panel, host ->
+            host.settle(1330, 1072)
+            assertSharpLandscape(panel)
+        }
+    }
+
+    private fun assertSharpLandscape(panel: JPanel) {
         for (scale in 1..2) {
             val image = paint(panel, scale)
             // At thumbnail resolution the island and sun merge into a smooth gradient.
@@ -139,7 +364,7 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
         }
     }
 
-    private fun editors(): List<JPanel> =
+    private fun createEditors(): List<JPanel> =
         listOf(
             FreeOnboardingPanel(project, FreeOnboardingVirtualFile()) { _, _ -> error("Unexpected choice") },
             PremiumOnboardingPanel(
@@ -148,13 +373,20 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
                 OnboardingFontActions({ false }, {}, { _, _, _ -> error("Unexpected install") }),
                 { _, _, _ -> error("Unexpected preset") },
             ) { true },
-        ).onEach { panel ->
+        )
+
+    private fun editors(): List<JPanel> =
+        createEditors().onEach { panel ->
             panel.setSize(1330, 1072)
-            val event = AncestorEvent(panel, AncestorEvent.ANCESTOR_ADDED, panel, panel)
-            panel.ancestorListeners.forEach { it.ancestorAdded(event) }
-            PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+            attach(panel)
             layoutTree(panel)
         }
+
+    private fun attach(panel: JPanel) {
+        val event = AncestorEvent(panel, AncestorEvent.ANCESTOR_ADDED, panel, panel)
+        panel.ancestorListeners.forEach { it.ancestorAdded(event) }
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+    }
 
     private fun layoutTree(container: Container) {
         container.doLayout()

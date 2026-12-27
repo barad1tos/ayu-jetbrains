@@ -23,16 +23,11 @@ import java.awt.CardLayout
 import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
-import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
-import java.awt.event.ComponentAdapter
-import java.awt.event.ComponentEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import javax.swing.Box
-import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -64,10 +59,8 @@ internal class FreeOnboardingPanel(
     /** Variant cards kept in sync with [selectedAccentHex] and committed variant. */
     private val variantCards = mutableListOf<JComponent>()
 
-    private var wizard: WizardContentHandle? = null
-    private var trialHeadlineLabel: JBLabel? = null
+    private var header: WelcomeHeader? = null
     private var accentStrip: AccentStrip? = null
-    private val scaler = ContentScaler()
 
     init {
         background = OnboardingColors.SURFACE
@@ -76,8 +69,7 @@ internal class FreeOnboardingPanel(
                 override fun ancestorAdded(event: AncestorEvent) {
                     SwingUtilities.invokeLater {
                         if (project.isDisposed) return@invokeLater
-                        if (wizard == null) loadContent() else refreshAccents()
-                        updateDynamicLayout()
+                        if (header == null) loadContent() else refreshAccents()
                         revalidate()
                         repaint()
                     }
@@ -101,86 +93,29 @@ internal class FreeOnboardingPanel(
     }
 
     private fun loadContent() {
-        // Section A: variant cards + accent swatches (tight cluster)
-        // Section B: trial headline (standalone)
-        // Section C: feature rail + action buttons
-        val content =
-            buildWizardSection(
-                listOf(
-                    SectionEntry(buildVariantCardsRow(), gapBeforePx = 0),
-                    SectionEntry(AccentStrip().also { accentStrip = it }, gapBeforePx = GAP_SMALL),
-                    SectionEntry(
-                        buildTrialMessage(),
-                        gapBeforePx = GAP_SECTION_ABOVE_TRIAL,
-                        hideBelow = COMPACT_THRESHOLD,
+        val welcomeHeader = WelcomeHeader(committedVariant ?: AyuVariant.MIRAGE)
+        header = welcomeHeader
+        val form = WelcomeForm(welcomeHeader)
+        form.addRow(WelcomeGrid(VARIANT_CARDS.map(::createVariantCard)))
+        val accents = AccentStrip()
+        accentStrip = accents
+        form.addRow(accents.palette, accents)
+        add(
+            form.build(
+                footer =
+                    listOf(
+                        railGlowTeaser(),
+                        railFontTeaser(),
+                        railRotateTeaser(),
+                        railPluginsTeaser(),
+                        railShareLink(),
+                        railFeatureLink(),
                     ),
-                    SectionEntry(
-                        buildFooterRail(),
-                        gapBeforePx = GAP_SECTION,
-                        hideBelow = COMPACT_THRESHOLD,
-                    ),
-                    SectionEntry(buildBottomButtons(), gapBeforePx = GAP_MEDIUM),
-                ),
-                scaler = scaler,
-            )
-
-        val header = WelcomeHeader(committedVariant ?: AyuVariant.MIRAGE)
-        wizard = installWizardContent(this, header, content, BOTTOM_MARGIN)
-
-        addComponentListener(
-            object : ComponentAdapter() {
-                override fun componentResized(event: ComponentEvent) {
-                    updateDynamicLayout()
-                }
-            },
+                onKeepDefaults = ::closeWizard,
+                onOpenSettings = ::openSettings,
+            ),
+            BorderLayout.CENTER,
         )
-    }
-
-    private fun updateDynamicLayout() {
-        val handle = wizard ?: return
-        updateWizardDynamicLayout(
-            panelWidth = width,
-            panelHeight = height,
-            handle = handle,
-            geometry = SVG_GEOMETRY,
-            onTrialFontChange = ::updateTrialHeadline,
-        )
-        updateContentScale(width, height, handle.header.preferredSize.height, SCALE_CONFIG, scaler)
-    }
-
-    /** Rebuild the trial headline HTML with the current accent color and font size. */
-    private fun updateTrialHeadline(fontPx: Float) {
-        val label = trialHeadlineLabel ?: return
-        // Clear size constraints BEFORE resizing so JLabel recomputes preferredSize.
-        label.maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
-        label.minimumSize = Dimension(0, 0)
-        label.font = label.font.deriveFont(Font.PLAIN, fontPx)
-        label.text = buildTrialHeadlineHtml()
-        clampLabelToPreferred(label)
-    }
-
-    private fun buildTrialHeadlineHtml(): String =
-        "<html><body style='margin:0;padding:0;font-family:sans-serif;color:$TRIAL_TEXT_BASE'>" +
-            "All features <i><span style='color:$TRIAL_UNLOCKED_HEX'>unlocked</span></i> for 30 days" +
-            "</body></html>"
-
-    // -- Row A: Variant Cards --
-
-    private fun buildVariantCardsRow(): JPanel {
-        val row = JPanel()
-        row.layout = BoxLayout(row, BoxLayout.X_AXIS)
-        row.isOpaque = false
-        row.alignmentX = CENTER_ALIGNMENT
-
-        row.add(Box.createHorizontalGlue())
-        VARIANT_CARDS.forEachIndexed { index, spec ->
-            row.add(createVariantCard(spec))
-            if (index < VARIANT_CARDS.lastIndex) {
-                row.add(Box.createHorizontalStrut(JBUI.scale(CARD_GAP)))
-            }
-        }
-        row.add(Box.createHorizontalGlue())
-        return row
     }
 
     @Suppress("LongMethod")
@@ -192,7 +127,7 @@ internal class FreeOnboardingPanel(
                 private var hovered = false
 
                 init {
-                    configureCardPanel(this, CARD_PADDING, CARD_WIDTH, CARD_HEIGHT, scaler)
+                    configureCardPanel(this, OnboardingCardChrome.CARD_PADDING)
                     addMouseListener(
                         object : MouseAdapter() {
                             override fun mouseEntered(event: MouseEvent) {
@@ -215,32 +150,16 @@ internal class FreeOnboardingPanel(
                 }
 
                 override fun paintComponent(graphics: Graphics) {
-                    val g2 = graphics as Graphics2D
-                    g2.setRenderingHint(
-                        RenderingHints.KEY_ANTIALIASING,
-                        RenderingHints.VALUE_ANTIALIAS_ON,
-                    )
-                    paintCardChrome(
-                        g2,
-                        width,
-                        height,
+                    paintChoiceCard(
+                        graphics as Graphics2D,
                         hovered,
                         spec.tintColor,
-                        baseFill = spec.baseFill,
-                        contentScale = scaler.currentScale,
+                        outerPanel.resolveDotColor(spec.variant),
+                        spec.baseFill,
                     )
-
-                    // Color dot indicator — follows selected accent or variant default
-                    val dotColor = outerPanel.resolveDotColor(spec.variant)
-                    g2.color = dotColor
-                    val dotSize = JBUI.scale(CARD_DOT_SIZE)
-                    val dotMargin = JBUI.scale(CARD_DOT_MARGIN)
-                    g2.fillOval(width - dotMargin - dotSize, dotMargin, dotSize, dotSize)
-
                     super.paintComponent(graphics)
                 }
             }
-        cardPanel.isOpaque = false
 
         attachCardLabels(
             card = cardPanel,
@@ -251,7 +170,7 @@ internal class FreeOnboardingPanel(
                     footnote = spec.footnote,
                 ),
             style = VARIANT_CARD_LABEL_STYLE,
-            scaler = scaler,
+            titleInset = choiceTitleInset,
         )
 
         variantCards.add(cardPanel)
@@ -259,7 +178,7 @@ internal class FreeOnboardingPanel(
     }
 
     private fun previewVariant(variant: AyuVariant) {
-        wizard?.header?.variant = variant
+        header?.variant = variant
     }
 
     private fun revertVariantPreview() {
@@ -293,24 +212,15 @@ internal class FreeOnboardingPanel(
                 foreground = OnboardingColors.MUTED
             }
         private val swatches = AYU_ACCENT_PRESETS.map(::AccentSwatch)
+        val palette = WelcomeGrid(swatches)
 
         init {
             isOpaque = false
-            alignmentX = CENTER_ALIGNMENT
-            val palette = JPanel()
-            palette.isOpaque = false
-            palette.layout = BoxLayout(palette, BoxLayout.X_AXIS)
-            swatches.forEachIndexed { index, swatch ->
-                if (index > 0) palette.add(Box.createHorizontalStrut(JBUI.scale(SWATCH_GAP)))
-                palette.add(swatch)
-            }
             add(hint, "hint")
             add(palette, "palette")
             getAccessibleContext().accessibleName = "Accent color"
             refresh()
         }
-
-        override fun getMaximumSize(): Dimension = preferredSize
 
         fun refresh() {
             val available = AyuVariant.isAyuActive()
@@ -344,16 +254,11 @@ internal class FreeOnboardingPanel(
             isContentAreaFilled = false
             isBorderPainted = false
             isRolloverEnabled = true
-            val totalDiameter = SWATCH_DIAMETER + SWATCH_HOVER_LIFT * 2
-            val diameter = JBUI.scale(totalDiameter)
-            val size = Dimension(diameter, diameter)
-            preferredSize = size
-            minimumSize = size
-            maximumSize = size
+            val target = JBUI.scale(SWATCH_DIAMETER + 2 * (SWATCH_HOVER_LIFT + SWATCH_RING_EXPAND))
+            preferredSize = Dimension(target, target)
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
             toolTipText = preset.name
             getAccessibleContext().accessibleName = preset.name
-            scaler.registerCard(this, totalDiameter, totalDiameter)
             addActionListener { applyAccentPreset(preset) }
         }
 
@@ -442,66 +347,15 @@ internal class FreeOnboardingPanel(
                 if (accepted) committedVariant = choice.variant
                 revertVariantPreview()
             }
-            is FreeOnboardingChoice.Accent ->
+
+            is FreeOnboardingChoice.Accent -> {
                 if (accepted) {
                     selectedAccentHex = choice.color.value
                     variantCards.forEach { it.repaint() }
                 }
+            }
         }
     }
-
-    // -- Row C: Footer Rail --
-
-    private fun buildFooterRail(): JPanel {
-        val row = JPanel()
-        row.layout = BoxLayout(row, BoxLayout.X_AXIS)
-        row.isOpaque = false
-        row.alignmentX = CENTER_ALIGNMENT
-
-        row.add(Box.createHorizontalGlue())
-        row.add(createRailCard(railGlowTeaser()))
-        row.add(Box.createHorizontalStrut(JBUI.scale(CARD_GAP)))
-        row.add(createRailCard(railFontTeaser()))
-        row.add(Box.createHorizontalStrut(JBUI.scale(CARD_GAP)))
-        row.add(createRailCard(railRotateTeaser()))
-        row.add(Box.createHorizontalStrut(JBUI.scale(CARD_GAP)))
-        row.add(createRailCard(railPluginsTeaser()))
-        row.add(Box.createHorizontalStrut(JBUI.scale(RAIL_DIVIDER_GAP)))
-        row.add(createRailDivider())
-        row.add(Box.createHorizontalStrut(JBUI.scale(RAIL_DIVIDER_GAP)))
-        row.add(createRailCard(railShareLink()))
-        row.add(Box.createHorizontalStrut(JBUI.scale(CARD_GAP)))
-        row.add(createRailCard(railFeatureLink()))
-        row.add(Box.createHorizontalGlue())
-        return row
-    }
-
-    private fun createRailDivider(): JComponent = createRailDivider(RAIL_DIVIDER_HEIGHT, RAIL_CARD_HEIGHT)
-
-    private fun createRailCard(spec: RailCardSpec): JPanel = createRailCard(spec, RAIL_CARD_LAYOUT, scaler)
-
-    // -- Trial messaging --
-
-    private fun buildTrialMessage(): JPanel {
-        val headline = JBLabel(buildTrialHeadlineHtml())
-        headline.font = headline.font.deriveFont(Font.PLAIN, JBUI.scale(TRIAL_HEADLINE_SIZE).toFloat())
-        clampLabelToPreferred(headline)
-        trialHeadlineLabel = headline
-        return centeredHorizontalRow(headline)
-    }
-
-    // -- Row D: Bottom buttons --
-
-    private fun buildBottomButtons(): JPanel =
-        buildWizardBottomButtons(
-            gapPx = BTN_GAP,
-            onKeepDefaults = { closeWizard() },
-            onOpenSettings = {
-                ShowSettingsUtil.getInstance().showSettingsDialog(project, "Ayu Islands")
-                closeWizard()
-            },
-            scaler = scaler,
-        )
 
     private fun closeWizard() {
         if (project.isDisposed) return
@@ -521,57 +375,11 @@ internal class FreeOnboardingPanel(
         private val LOG = logger<FreeOnboardingPanel>()
 
         // Typography
-        private const val CARD_NAME_SIZE = 15
+        private const val CARD_NAME_SIZE = 14
         private const val CARD_DESC_SIZE = 11
-        private const val RAIL_TITLE_SIZE = 12
 
-        // Variant cards (reused from premium)
-        private const val CARD_PADDING = 12
-        private const val CARD_WIDTH = 140
-        private const val CARD_HEIGHT = 96
-        private const val CARD_GAP = 10
-        private const val CARD_DOT_SIZE = 8
-        private const val CARD_DOT_MARGIN = 12
-
-        // Button row (reused)
-        private const val BTN_GAP = 16
-
-        // Gaps (reused)
-        private const val BOTTOM_MARGIN = 26
-        private const val GAP_SECTION = 36
-
-        // Slightly tighter gap above the trial headline to compensate for the
-        // ~10px font-metric leading that JLabel includes at the top of HTML text.
-        // Visually this makes the space above/below the trial text equal.
-        private const val GAP_SECTION_ABOVE_TRIAL = 26
-        private const val GAP_MEDIUM = 14
-        private const val GAP_SMALL = 10
         private const val GAP_TINY = 8
         private const val GAP_MICRO = 2
-
-        // Preserve the original 1600 × 1000 composition and the start of the controls.
-        private const val SVG_VIEW_BOX_WIDTH = 1600.0
-        private const val SVG_VIEW_BOX_HEIGHT = 1000.0
-        private const val SVG_TAGLINE_BOTTOM_Y = 660.0
-        private const val SVG_TAGLINE_FONT_PX = 26.0
-
-        // Fallback font size used at construction time before updateDynamicLayout runs.
-        private const val TRIAL_HEADLINE_SIZE = 15
-
-        // Trial headline dynamic font clamp to avoid extremes at very small/large tabs.
-        private const val TRIAL_FONT_MIN = 14
-        private const val TRIAL_FONT_MAX = 34
-
-        private val SVG_GEOMETRY =
-            WizardSvgGeometry(
-                viewBoxWidth = SVG_VIEW_BOX_WIDTH,
-                viewBoxHeight = SVG_VIEW_BOX_HEIGHT,
-                taglineBottomY = SVG_TAGLINE_BOTTOM_Y,
-                taglineFontPx = SVG_TAGLINE_FONT_PX,
-                topGapPx = GAP_SMALL,
-                trialFontMin = TRIAL_FONT_MIN,
-                trialFontMax = TRIAL_FONT_MAX,
-            )
 
         private val VARIANT_CARD_LABEL_STYLE =
             CardLabelStyle(
@@ -582,55 +390,12 @@ internal class FreeOnboardingPanel(
                 subtitleFootnoteGapPx = GAP_MICRO,
             )
 
-        private val RAIL_CARD_LABEL_STYLE =
-            CardLabelStyle(
-                titleSizePx = RAIL_TITLE_SIZE,
-                descSizePx = CARD_DESC_SIZE,
-                descColor = OnboardingColors.MUTED,
-                titleSubtitleGapPx = GAP_MICRO,
-            )
-
-        private val RAIL_CARD_LAYOUT =
-            RailCardLayout(
-                paddingPx = RAIL_CARD_PADDING,
-                widthPx = RAIL_CARD_WIDTH,
-                heightPx = RAIL_CARD_HEIGHT,
-                dotMarginPx = CARD_DOT_MARGIN,
-                labelStyle = RAIL_CARD_LABEL_STYLE,
-            )
-
-        // Trial headline: single muted slate base color readable on every hero SVG,
-        // plus the shared warm amber "unlocked" highlight used across all variants.
-        private const val TRIAL_TEXT_BASE = "#ADB8CB"
-        private const val TRIAL_UNLOCKED_HEX = "#FFCC66"
         private const val TRIAL_DAYS_LEFT_LABEL = "30 days left"
 
-        // Content scaling (compact hides rail + trial)
-        private val SCALE_CONFIG =
-            ContentScaleConfig(
-                bottomMarginPx = BOTTOM_MARGIN,
-                designWidth = 750,
-                designContentHeight = 360,
-                designContentHeightCompact = 188,
-                compactThreshold = 0.75f,
-                minScale = 0.5f,
-                maxScale = 1.0f,
-            )
-        private const val COMPACT_THRESHOLD = 0.75f
-
-        // Accent swatch strip (new)
         private const val SWATCH_DIAMETER = 28
-        private const val SWATCH_GAP = 10
         private const val SWATCH_HOVER_LIFT = 2
         private const val SWATCH_RING_EXPAND = 3
         private const val SWATCH_RING_ALPHA = 160
-
-        // Footer rail (new)
-        private const val RAIL_CARD_WIDTH = 112
-        private const val RAIL_CARD_HEIGHT = 54
-        private const val RAIL_CARD_PADDING = 10
-        private const val RAIL_DIVIDER_HEIGHT = 40
-        private const val RAIL_DIVIDER_GAP = 12
 
         // Trial cue color for Glow/Fonts subtitle — warm amber (Ayu)
         private val TRIAL_CUE_COLOR = JBColor(0xFFCC66, 0xFFCC66)

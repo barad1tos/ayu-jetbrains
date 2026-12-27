@@ -101,12 +101,7 @@ internal class WhatsNewPanel(
         scaler.clear()
     }
 
-    /**
-     * Recomputes the content scale based on the tab's current width and applies
-     * it to every registered card/label/gap via [ContentScaler]. We use width
-     * (not area) because the tab is vertically scrollable — users can always
-     * scroll to see more vertical content, but horizontal overflow is ugly.
-     */
+    /** Fit labels and gaps to the tab width. The slide column scrolls vertically. */
     private fun applyResponsiveScale() {
         val panelWidth = width
         if (panelWidth <= 0 || columnWidth == 0) return
