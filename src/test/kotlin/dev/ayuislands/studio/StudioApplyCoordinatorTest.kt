@@ -104,6 +104,7 @@ import dev.ayuislands.studio.session.ApplyExecution
 import dev.ayuislands.studio.session.ApplyFailure
 import dev.ayuislands.studio.session.ApplyInputs
 import dev.ayuislands.studio.session.ApplySettlement
+import dev.ayuislands.studio.session.OwnerApply
 import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.SettlementProblem
 import dev.ayuislands.studio.session.StudioAccentContextChanged
@@ -122,7 +123,7 @@ import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.appearanceRefreshProblem
 import dev.ayuislands.studio.session.applyRecoveryId
-import dev.ayuislands.studio.session.awaitsStartupLicense
+import dev.ayuislands.studio.session.awaitsStartupAppearance
 import dev.ayuislands.studio.session.canRetryAppearanceRefresh
 import dev.ayuislands.studio.session.planFocusHandoff
 import kotlinx.coroutines.CancellationException
@@ -1771,13 +1772,14 @@ class StudioApplyCoordinatorTest {
         )
 
     @Test
-    fun `only the first appearance refresh waits for a definitive license`() {
-        val unknown = LicenseEntitlement.UNKNOWN
-        assertTrue(awaitsStartupLicense(reapply = true, hasAcceptedFocus = false, unknown))
-        assertFalse(awaitsStartupLicense(reapply = false, hasAcceptedFocus = false, unknown))
-        assertFalse(awaitsStartupLicense(reapply = true, hasAcceptedFocus = true, unknown))
-        assertFalse(awaitsStartupLicense(reapply = true, hasAcceptedFocus = false, LicenseEntitlement.LICENSED))
-        assertFalse(awaitsStartupLicense(reapply = true, hasAcceptedFocus = false, LicenseEntitlement.UNLICENSED))
+    fun `only the first appearance refresh waits for registration and a definitive license`() {
+        for (pending in listOf(null, LicenseEntitlement.UNKNOWN)) {
+            assertTrue(awaitsStartupAppearance(reapply = true, hasAcceptedFocus = false, pending))
+            assertFalse(awaitsStartupAppearance(reapply = false, hasAcceptedFocus = false, pending))
+            assertFalse(awaitsStartupAppearance(reapply = true, hasAcceptedFocus = true, pending))
+        }
+        assertFalse(awaitsStartupAppearance(reapply = true, hasAcceptedFocus = false, LicenseEntitlement.LICENSED))
+        assertFalse(awaitsStartupAppearance(reapply = true, hasAcceptedFocus = false, LicenseEntitlement.UNLICENSED))
     }
 
     @Test
@@ -1793,6 +1795,22 @@ class StudioApplyCoordinatorTest {
         assertFalse(Submission.Admitted(rejected.copy(failure = ApplyFailure.Cancelled)).canRetryAppearanceRefresh())
         val unsettled = rejected.copy(settlement = ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed))
         assertFalse(Submission.Admitted(unsettled).canRetryAppearanceRefresh())
+    }
+
+    @Test
+    fun `appearance refresh retries only a lost owner lease after rollback`() {
+        val lost = ApplyExecution(ApplySettlement.NotAccepted, ApplyFailure.Effects(OwnerApply.LeaseLost))
+        val recovery = ApplySettlement.RecoveryRequired(SettlementProblem.Unconfirmed)
+        assertTrue(Submission.Admitted(lost).canRetryAppearanceRefresh())
+        assertFalse(Submission.Admitted(lost.copy(settlement = recovery)).canRetryAppearanceRefresh())
+
+        val write = OwnerApply.OwnerFailed(EffectOwner.ACCENT, IllegalStateException("Failed native write"))
+        val receipt = OwnerApply.ReceiptFailed(EffectOwner.ACCENT, StoreIssue.IO)
+        for (problem in listOf(write, receipt)) {
+            val rejected = Submission.Admitted(lost.copy(failure = ApplyFailure.Effects(problem)))
+            assertFalse(rejected.canRetryAppearanceRefresh())
+            assertEquals("Effects", rejected.appearanceRefreshProblem())
+        }
     }
 
     @Test

@@ -30,19 +30,22 @@ internal data class StudioFocusProjection(
     val observedThemes: StudioList<String> = StudioList(emptyList()),
 )
 
-internal fun awaitsStartupLicense(
+internal fun awaitsStartupAppearance(
     reapply: Boolean,
     hasAcceptedFocus: Boolean,
-    entitlement: LicenseEntitlement,
-): Boolean = reapply && !hasAcceptedFocus && entitlement == LicenseEntitlement.UNKNOWN
+    entitlement: LicenseEntitlement?,
+): Boolean = reapply && !hasAcceptedFocus && (entitlement == null || entitlement == LicenseEntitlement.UNKNOWN)
 
 internal fun Submission<ApplyExecution>.canRetryAppearanceRefresh(): Boolean =
     when (this) {
         is Submission.Blocked ->
             reason == AcceptanceBlock.TARGET_UNAVAILABLE || reason == AcceptanceBlock.TARGET_REPLACED
         is Submission.StoreUnavailable -> issue == StoreIssue.IO
-        is Submission.Admitted ->
-            result.settlement == ApplySettlement.NotAccepted && result.failure == ApplyFailure.LeaseLost
+        is Submission.Admitted -> {
+            val failure = result.failure
+            val lostDuringEffects = (failure as? ApplyFailure.Effects)?.result == OwnerApply.LeaseLost
+            result.settlement == ApplySettlement.NotAccepted && (failure == ApplyFailure.LeaseLost || lostDuringEffects)
+        }
         else -> false
     }
 

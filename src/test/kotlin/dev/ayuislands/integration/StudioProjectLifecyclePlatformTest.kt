@@ -1719,6 +1719,47 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
     private fun savedTab(document: StudioDocument): Int =
         requireNotNull(StudioLegacyProjection.project(document, StudioTarget.Global)).settings.settingsSelectedTab
 
+    fun testStartupAppearanceWaitsForFirstProjectAdmission(): Unit =
+        runBlocking {
+            val config = createTempDirectory("ayu-studio-first-focus")
+            try {
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    val targets = StudioPlatformTargets(ioDispatcher = io, focusedProject = { project })
+                    val entitlement = LicenseEntitlement.UNLICENSED
+                    val focus = StudioPlatformFocus(targets) { entitlement }
+                    val platform =
+                        createStudioPlatformApplication(
+                            storage = StudioPlatformStorage(io, config),
+                            observeEntitlement = { entitlement },
+                            applyLeases = targets.createApplyLeases(),
+                        )
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                        val before = checkNotNull(ready.document)
+                        val refresh = StudioPlatformFocus.Activation.REAPPLY_APPEARANCE
+                        assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), focus.activate(ready))
+                        assertEquals(Submission.NoChanges, focus.activate(ready, refresh))
+                        assertEquals(before, ready.document)
+                        assertTrue(focus.hasPendingStartupAppearance())
+                        assertNull(focus.acceptedContext(project))
+
+                        val opened = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(project))
+                        val resumed = focus.activate(ready, StudioPlatformFocus.Activation.WINDOW_EVENT)
+                        val execution = assertIs<Submission.Admitted<ApplyExecution>>(resumed)
+                        val accepted = assertIs<ApplySettlement.Accepted>(execution.result.settlement)
+                        assertEquals(opened.result.currents, accepted.document.currents)
+                        assertNotNull(focus.acceptedContext(project))
+                        assertFalse(focus.hasPendingStartupAppearance())
+                    } finally {
+                        platform.close()
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.managed) }
+                config.toFile().deleteRecursively()
+            }
+        }
+
     fun testProjectOpenUsesTheRetainedApplicationStore(): Unit =
         runBlocking {
             val config = createTempDirectory("ayu-studio-project")
