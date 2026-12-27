@@ -166,13 +166,12 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         val rejectNextApply = AtomicBoolean(false)
         val nextFocusRelease = AtomicReference<(suspend () -> Unit)?>(null)
 
-        fun observeEntitlement(): LicenseEntitlement {
+        fun onEntitlementRead() {
             observationFailure.getAndSet(null)?.let {
                 it.complete(Unit)
                 error("Transient native observation failure")
             }
             nextEntitlementRead.getAndSet(null)?.complete(Unit)
-            return LicenseEntitlement.LICENSED
         }
     }
 
@@ -921,7 +920,10 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         createStudioPlatformApplication(
             storage = storage,
             observeEffects = { _, _ -> EffectObservation(capabilityRevision = 0) },
-            observeEntitlement = peer::observeEntitlement,
+            observeEntitlement = {
+                peer.onEntitlementRead()
+                LicenseEntitlement.LICENSED
+            },
             applyLeases =
                 StudioApplyLeases(
                     acquire = { plan ->
@@ -1744,12 +1746,14 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         assertNull(focus.acceptedContext(project))
 
                         val opened = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(project))
-                        val resumed = focus.activate(ready, StudioPlatformFocus.Activation.WINDOW_EVENT)
+                        val windowEvent = StudioPlatformFocus.Activation.WINDOW_EVENT
+                        assertTrue(focus.shouldReapply(windowEvent))
+                        val resumed = focus.activate(ready, windowEvent)
                         val execution = assertIs<Submission.Admitted<ApplyExecution>>(resumed)
                         val accepted = assertIs<ApplySettlement.Accepted>(execution.result.settlement)
                         assertEquals(opened.result.currents, accepted.document.currents)
                         assertNotNull(focus.acceptedContext(project))
-                        assertFalse(focus.hasPendingStartupAppearance())
+                        assertFalse(focus.shouldReapply(windowEvent))
                     } finally {
                         platform.close()
                     }
