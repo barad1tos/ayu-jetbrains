@@ -47,8 +47,7 @@ class OnboardingComponentsTest {
         val image = BufferedImage(CARD_WIDTH, CARD_HEIGHT, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
         try {
-            paintCardChrome(
-                graphics,
+            graphics.paintCardChrome(
                 CARD_WIDTH,
                 CARD_HEIGHT,
                 hovered = false,
@@ -72,8 +71,7 @@ class OnboardingComponentsTest {
         val image = BufferedImage(CARD_WIDTH, CARD_HEIGHT, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
         try {
-            paintCardChrome(
-                graphics,
+            graphics.paintCardChrome(
                 CARD_WIDTH,
                 CARD_HEIGHT,
                 hovered = true,

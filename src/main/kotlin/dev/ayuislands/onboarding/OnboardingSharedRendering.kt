@@ -19,8 +19,6 @@ import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import javax.swing.Box
-import javax.swing.BoxLayout
 import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -31,6 +29,7 @@ internal class WelcomeHeader(
     initialVariant: AyuVariant,
 ) : JPanel(BorderLayout()) {
     private var landscape = loadLandscape(initialVariant)
+    private val labels = JPanel(BorderLayout(0, JBUI.scale(TITLE_GAP)))
 
     var variant: AyuVariant = initialVariant
         set(value) {
@@ -40,10 +39,16 @@ internal class WelcomeHeader(
             repaint()
         }
 
+    private val horizon =
+        object : JComponent() {
+            override fun paintComponent(graphics: Graphics) {
+                paintHorizon(graphics as Graphics2D, width, height)
+            }
+        }
+
     init {
         isOpaque = false
         alignmentX = CENTER_ALIGNMENT
-        val labels = JPanel(BorderLayout(0, JBUI.scale(TITLE_GAP)))
         labels.isOpaque = false
         labels.border = JBUI.Borders.empty(TITLE_PADDING, 0)
         labels.add(label("WELCOME TO", EYEBROW_SIZE), BorderLayout.NORTH)
@@ -61,14 +66,22 @@ internal class WelcomeHeader(
         labels.add(title, BorderLayout.CENTER)
         labels.add(label("Unified aesthetic engine for every JetBrains IDE", TAGLINE_SIZE), BorderLayout.SOUTH)
         add(labels, BorderLayout.SOUTH)
-        add(
-            object : JComponent() {
-                override fun paintComponent(graphics: Graphics) {
-                    paintHorizon(graphics as Graphics2D, width, height)
-                }
-            },
-            BorderLayout.CENTER,
-        )
+        add(horizon, BorderLayout.CENTER)
+    }
+
+    /** Crop only the illustration in short editors. Keep enough of the landscape to show the islands. */
+    fun fit(
+        availableWidth: Int,
+        availableHeight: Int,
+    ) {
+        val natural = (availableWidth * HORIZON_RATIO).toInt()
+        val compact = (availableWidth * MIN_HORIZON_RATIO).toInt()
+        val room = availableHeight - labels.preferredSize.height
+        val height = room.coerceIn(compact, natural).coerceAtLeast(JBUI.scale(MIN_HORIZON_HEIGHT))
+        if (height != horizon.preferredSize.height) {
+            horizon.preferredSize = Dimension(0, height)
+            horizon.revalidate()
+        }
     }
 
     private fun label(
@@ -104,6 +117,9 @@ internal class WelcomeHeader(
         // The top 40 units of the 160 × 100 board contain the islands and their reflection.
         const val BOARD_WIDTH = 160
         const val LANDSCAPE_HEIGHT = 40.0
+        const val HORIZON_RATIO = 0.27
+        const val MIN_HORIZON_RATIO = 0.17
+        const val MIN_HORIZON_HEIGHT = 120
         const val FADE_START = 0.75
         const val TITLE_PADDING = 18
         const val TITLE_GAP = 5
@@ -128,31 +144,6 @@ internal fun computeCoverDimensions(
 }
 
 /**
- * Create the thin vertical divider used between rail card groups in both wizards.
- */
-internal fun createRailDivider(
-    dividerHeightPx: Int,
-    cardHeightPx: Int,
-    borderColor: Color = OnboardingCardChrome.CARD_BORDER_COLOR,
-): JComponent {
-    val divider =
-        object : JPanel() {
-            override fun paintComponent(graphics: Graphics) {
-                val g2 = graphics as Graphics2D
-                g2.color = borderColor
-                val margin = (height - JBUI.scale(dividerHeightPx)) / 2
-                g2.fillRect(0, margin, 1, JBUI.scale(dividerHeightPx))
-            }
-        }
-    divider.isOpaque = false
-    val size = Dimension(1, JBUI.scale(cardHeightPx))
-    divider.preferredSize = size
-    divider.minimumSize = size
-    divider.maximumSize = size
-    return divider
-}
-
-/**
  * Text and behavior spec for a footer rail card. Both wizard panels use the same
  * visual structure -- the [onClick] callback captures panel-specific context.
  */
@@ -166,31 +157,27 @@ internal data class RailCardSpec(
     val onClick: () -> Unit,
 )
 
-/** Pixel dimensions and styling parameters for a rail card. */
-internal data class RailCardLayout(
-    val paddingPx: Int,
-    val widthPx: Int,
-    val heightPx: Int,
-    val dotMarginPx: Int,
-    val labelStyle: CardLabelStyle,
-)
+private const val FOOTER_INSET = 8
+private const val ICON_GAP = 4
+private const val FOOTER_TITLE_SIZE = 12
+private const val FOOTER_TEXT_SIZE = 11
+private const val FOOTER_TEXT_GAP = 2
 
-/**
- * Create a footer rail card from a [RailCardSpec]. Used by both wizard panels
- * for feature teaser and community link cards in the bottom rail.
- */
-@Suppress("LongMethod")
-internal fun createRailCard(
-    spec: RailCardSpec,
-    layout: RailCardLayout,
-    scaler: ContentScaler,
-): JPanel {
+private val footerLabels =
+    CardLabelStyle(
+        titleSizePx = FOOTER_TITLE_SIZE,
+        descSizePx = FOOTER_TEXT_SIZE,
+        descColor = OnboardingColors.MUTED,
+        titleSubtitleGapPx = FOOTER_TEXT_GAP,
+    )
+
+internal fun createRailCard(spec: RailCardSpec): JPanel {
     val cardPanel =
         object : JPanel() {
             private var hovered = false
 
             init {
-                configureCardPanel(this, layout.paddingPx, layout.widthPx, layout.heightPx, scaler)
+                configureCardPanel(this, FOOTER_INSET)
                 toolTipText = spec.tooltip
 
                 addMouseListener(
@@ -218,24 +205,15 @@ internal fun createRailCard(
                     RenderingHints.KEY_ANTIALIASING,
                     RenderingHints.VALUE_ANTIALIAS_ON,
                 )
-                paintCardChrome(
-                    g2,
-                    width,
-                    height,
-                    hovered,
-                    spec.hoverColor,
-                    contentScale = scaler.currentScale,
-                )
-
+                g2.paintCardChrome(width, height, hovered, spec.hoverColor)
                 spec.cornerIcon?.let { icon ->
-                    val iconMargin = JBUI.scale(layout.dotMarginPx)
+                    val iconMargin = JBUI.scale(FOOTER_INSET)
                     icon.paintIcon(this, g2, width - iconMargin - icon.iconWidth, iconMargin)
                 }
 
                 super.paintComponent(graphics)
             }
         }
-    cardPanel.isOpaque = false
 
     attachCardLabels(
         card = cardPanel,
@@ -245,34 +223,9 @@ internal fun createRailCard(
                 subtitle = spec.subtitle,
                 subtitleColor = spec.subtitleColor,
             ),
-        style = layout.labelStyle,
-        scaler = scaler,
+        style = footerLabels,
+        titleInset = spec.cornerIcon?.let { it.iconWidth + JBUI.scale(ICON_GAP) } ?: 0,
     )
 
     return cardPanel
-}
-
-/**
- * Build the standard bottom button row for both wizards: centered pair of
- * "Keep defaults" (secondary) and "Open Settings" (accent) buttons with a gap.
- */
-internal fun buildWizardBottomButtons(
-    gapPx: Int,
-    onKeepDefaults: () -> Unit,
-    onOpenSettings: () -> Unit,
-    scaler: ContentScaler? = null,
-): JPanel {
-    val row = JPanel()
-    row.layout = BoxLayout(row, BoxLayout.X_AXIS)
-    row.isOpaque = false
-    row.alignmentX = java.awt.Component.CENTER_ALIGNMENT
-
-    row.add(Box.createHorizontalGlue())
-    row.add(createStyledButton("Keep defaults", isAccent = false, onClick = onKeepDefaults, scaler = scaler))
-    val gap = Box.createHorizontalStrut(JBUI.scale(gapPx))
-    scaler?.registerGap(gap, gapPx, horizontal = true)
-    row.add(gap)
-    row.add(createStyledButton("Open Settings", isAccent = true, onClick = onOpenSettings, scaler = scaler))
-    row.add(Box.createHorizontalGlue())
-    return row
 }

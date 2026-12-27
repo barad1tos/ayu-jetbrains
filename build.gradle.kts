@@ -474,10 +474,7 @@ intellijPlatform {
                     "A" -> setOf("A1", "A2")
                     "C" -> setOf("C")
                     in verifiedIdeGroups.keys -> setOf(group)
-                    else ->
-                        error(
-                            "Unknown verifyGroup '$group' — expected A1, A2, A, B, C, or unset",
-                        )
+                    else -> error("Unknown verifyGroup '$group' — expected A1, A2, A, B, C, or unset")
                 }
             wanted
                 .filter { it in verifiedIdeGroups }
@@ -594,9 +591,7 @@ kover {
                     "dev.ayuislands.whatsnew.WhatsNewLauncher",
                     "dev.ayuislands.whatsnew.WhatsNewLauncher$*",
                     // Onboarding data-class holders (generated constructors + getters only)
-                    "dev.ayuislands.onboarding.WizardSvgGeometry",
                     "dev.ayuislands.onboarding.RailCardSpec",
-                    "dev.ayuislands.onboarding.RailCardLayout",
                     // IR plugin integration: reflection into 3rd-party plugin internals
                     "dev.ayuislands.indent.IndentRainbowSync*",
                     // Swing TreeCellRenderer (paintComponent, JTree integration)

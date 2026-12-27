@@ -14,13 +14,7 @@ import java.awt.RenderingHints
 import javax.swing.JButton
 import javax.swing.KeyStroke
 
-/**
- * Plain editor-tab footer button for the What's New panel.
- *
- * Distinct from `OnboardingComponents.createStyledButton`, which is sized for
- * the wizard's hero overlay and depends on a `ContentScaler`. Here we want a
- * smaller, IDE-native-feeling button suitable for an editor tab footer.
- */
+/** Compact footer button for What's New. The welcome editor uses full-width actions. */
 internal class ShowWhatsNewButton(
     text: String,
     private val accent: Color? = null,

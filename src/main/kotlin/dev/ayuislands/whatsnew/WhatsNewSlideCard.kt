@@ -101,7 +101,7 @@ internal object WhatsNewSlideCard {
                 override fun paintComponent(graphics: Graphics) {
                     val g2 = graphics as Graphics2D
                     g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                    paintCardChrome(g2, width, height, hovered = false, tintColor = accentTint)
+                    g2.paintCardChrome(width, height, hovered = false, tintColor = accentTint)
                 }
             }
         card.isOpaque = false
