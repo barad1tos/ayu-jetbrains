@@ -166,13 +166,12 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         val rejectNextApply = AtomicBoolean(false)
         val nextFocusRelease = AtomicReference<(suspend () -> Unit)?>(null)
 
-        fun observeEntitlement(): LicenseEntitlement {
+        fun onEntitlementRead() {
             observationFailure.getAndSet(null)?.let {
                 it.complete(Unit)
                 error("Transient native observation failure")
             }
             nextEntitlementRead.getAndSet(null)?.complete(Unit)
-            return LicenseEntitlement.LICENSED
         }
     }
 
@@ -921,7 +920,10 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         createStudioPlatformApplication(
             storage = storage,
             observeEffects = { _, _ -> EffectObservation(capabilityRevision = 0) },
-            observeEntitlement = peer::observeEntitlement,
+            observeEntitlement = {
+                peer.onEntitlementRead()
+                LicenseEntitlement.LICENSED
+            },
             applyLeases =
                 StudioApplyLeases(
                     acquire = { plan ->
@@ -1718,6 +1720,49 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
 
     private fun savedTab(document: StudioDocument): Int =
         requireNotNull(StudioLegacyProjection.project(document, StudioTarget.Global)).settings.settingsSelectedTab
+
+    fun testStartupAppearanceWaitsForFirstProjectAdmission(): Unit =
+        runBlocking {
+            val config = createTempDirectory("ayu-studio-first-focus")
+            try {
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    val targets = StudioPlatformTargets(ioDispatcher = io, focusedProject = { project })
+                    val entitlement = LicenseEntitlement.UNLICENSED
+                    val focus = StudioPlatformFocus(targets) { entitlement }
+                    val platform =
+                        createStudioPlatformApplication(
+                            storage = StudioPlatformStorage(io, config),
+                            observeEntitlement = { entitlement },
+                            applyLeases = targets.createApplyLeases(),
+                        )
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                        val before = checkNotNull(ready.document)
+                        val refresh = StudioPlatformFocus.Activation.REAPPLY_APPEARANCE
+                        assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), focus.activate(ready))
+                        assertEquals(Submission.NoChanges, focus.activate(ready, refresh))
+                        assertEquals(before, ready.document)
+                        assertTrue(focus.hasPendingStartupAppearance())
+                        assertNull(focus.acceptedContext(project))
+
+                        val opened = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(project))
+                        val windowEvent = StudioPlatformFocus.Activation.WINDOW_EVENT
+                        assertTrue(focus.shouldReapply(windowEvent))
+                        val resumed = focus.activate(ready, windowEvent)
+                        val execution = assertIs<Submission.Admitted<ApplyExecution>>(resumed)
+                        val accepted = assertIs<ApplySettlement.Accepted>(execution.result.settlement)
+                        assertEquals(opened.result.currents, accepted.document.currents)
+                        assertNotNull(focus.acceptedContext(project))
+                        assertFalse(focus.shouldReapply(windowEvent))
+                    } finally {
+                        platform.close()
+                    }
+                }
+            } finally {
+                withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.managed) }
+                config.toFile().deleteRecursively()
+            }
+        }
 
     fun testProjectOpenUsesTheRetainedApplicationStore(): Unit =
         runBlocking {
