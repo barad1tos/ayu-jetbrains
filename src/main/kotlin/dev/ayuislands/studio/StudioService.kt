@@ -29,6 +29,7 @@ import dev.ayuislands.licensing.LicenseRecheckSlot
 import dev.ayuislands.licensing.resolveEntitlement
 import dev.ayuislands.onboarding.FreeOnboardingEditor
 import dev.ayuislands.onboarding.OnboardingEditor
+import dev.ayuislands.onboarding.OnboardingOrchestrator
 import dev.ayuislands.projectview.ProjectViewScrollbarManager
 import dev.ayuislands.rotation.ClockSample
 import dev.ayuislands.settings.SettingsOpenContext
@@ -292,7 +293,19 @@ internal class StudioApplicationLifetime(
     }
 
     suspend fun finishProjectStartup(project: Project) {
-        if (project.isDisposed || AyuVariant.detect() == null) return
+        if (project.isDisposed) return
+        if (!AyuVariant.isAyuActive()) {
+            val ready = platform.studio.readyAuthority() ?: return
+            val settings = acceptedLegacyView()?.settings ?: return
+            val welcome =
+                OnboardingOrchestrator.resolveWelcome(
+                    freeOnboardingShown = settings.freeOnboardingShown,
+                    isReturningUser = ready.returningUserAtStartup,
+                ) ?: return
+            if (project.isDisposed) return
+            platform.scheduleOnboardingWizard(welcome, project, StartupLicenseHandler.computeAdaptiveDelay(), scope)
+            return
+        }
         withContext(Dispatchers.EDT) {
             if (!project.isDisposed) {
                 EditorScrollbarManager.getInstance(project)

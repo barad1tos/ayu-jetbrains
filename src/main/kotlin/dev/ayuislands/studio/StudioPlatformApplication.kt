@@ -33,6 +33,7 @@ import dev.ayuislands.onboarding.FreeOnboardingAppearance
 import dev.ayuislands.onboarding.FreeOnboardingChoice
 import dev.ayuislands.onboarding.OnboardingAppearance
 import dev.ayuislands.onboarding.OnboardingFontActions
+import dev.ayuislands.onboarding.OnboardingSchedulerService
 import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.rotation.RotationAvailability
 import dev.ayuislands.settings.SettingsOpenContext
@@ -361,14 +362,15 @@ internal class StudioPlatformApplication(
         val wizard = studio.prepareStartupWizard(confirmedEntitlement) ?: return false
         if (project.isDisposed) return false
 
+        fun StudioEntitlementObservation.entitlementFor(runtime: StudioRuntimeState): LicenseEntitlement =
+            runtime.resolveEntitlement(rawLicense, observedAtMs).entitlement
+
         val licensed = confirmedEntitlement == LicenseEntitlement.LICENSED
         val applied =
             refreshEntitlement(initializeLicensedStartup = licensed) {
                 if (project.isDisposed) return@refreshEntitlement null
                 val runtime = authority.document?.runtime ?: return@refreshEntitlement null
-                observe()?.takeIf {
-                    runtime.resolveEntitlement(it.rawLicense, it.observedAtMs).entitlement == confirmedEntitlement
-                }
+                observe()?.takeIf { it.entitlementFor(runtime) == confirmedEntitlement }
             }
         if (!applied.isAccepted()) {
             LOG.warn("Could not confirm Ayu Islands startup entitlement (${applied.javaClass.simpleName})")
@@ -377,9 +379,7 @@ internal class StudioPlatformApplication(
         if (!licensed) {
             val acknowledged =
                 showTrialEndNotice(project) { runtime ->
-                    observe()?.let { latest ->
-                        runtime.resolveEntitlement(latest.rawLicense, latest.observedAtMs).entitlement
-                    } ?: LicenseEntitlement.UNKNOWN
+                    observe()?.entitlementFor(runtime) ?: LicenseEntitlement.UNKNOWN
                 }
             if (!acknowledged) return false
         }
@@ -437,7 +437,8 @@ internal class StudioPlatformApplication(
         applicationScope: CoroutineScope,
     ) {
         val version = AyuPlugin.findLoadedPlugin(AyuPlugin.ID)?.version ?: return
-        if (project.isDisposed) return
+        // Recording a version without a window would skip the first interactive welcome.
+        if (OnboardingSchedulerService.forInteractiveProject(project) == null) return
         val update = studio.submitWhenReady { it.settings.recordStartupVersion(version, UUID.randomUUID()) }
         if (update !is Submission.Admitted) {
             LOG.warn("Could not confirm the installed Ayu Islands version $version: $update")
@@ -740,12 +741,14 @@ internal class StudioPlatformApplication(
 
 private suspend fun StudioApplication.prepareStartupWizard(confirmed: LicenseEntitlement): WizardAction? {
     val prepared =
-        submitWhenReady { authority ->
-            authority.settings.prepareStartupOnboarding(
-                isReturningUser = authority.returningUserAtStartup,
-                isLicensedOrGrace = confirmed == LicenseEntitlement.LICENSED,
-                operation = UUID.randomUUID(),
-            )
+        submitWhenReady {
+            with(it) {
+                settings.prepareStartupOnboarding(
+                    isReturningUser = returningUserAtStartup,
+                    isLicensedOrGrace = confirmed == LicenseEntitlement.LICENSED,
+                    operation = UUID.randomUUID(),
+                )
+            }
         }
     if (prepared is Submission.Admitted) return prepared.result
     LOG.warn("Could not confirm Ayu Islands startup onboarding: $prepared")

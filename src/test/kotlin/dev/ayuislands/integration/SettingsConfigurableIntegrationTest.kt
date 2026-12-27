@@ -5,6 +5,7 @@ import com.intellij.ide.BrowserUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.PersistentStateComponent
 import com.intellij.openapi.options.Configurable
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.TaskCancellation
@@ -16,6 +17,7 @@ import com.intellij.testFramework.replaceService
 import com.intellij.ui.ColorPicker
 import com.intellij.ui.LicensingFacade
 import com.intellij.ui.components.ActionLink
+import dev.ayuislands.StartupLicenseHandler
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
@@ -34,6 +36,7 @@ import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.licensing.LicenseRecheckScheduler
 import dev.ayuislands.licensing.LicenseRecheckSlot
 import dev.ayuislands.onboarding.OnboardingUrls
+import dev.ayuislands.onboarding.WizardAction
 import dev.ayuislands.rotation.ContrastAwareColorGenerator
 import dev.ayuislands.settings.AyuIslandsSettings
 import dev.ayuislands.settings.mappings.AccentMappingsSettings
@@ -135,9 +138,9 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                 val afterPreview = requireNotNull(studio.platform.studio.confirmedDocument())
                 assertEquals(accepted.currents, afterPreview.currents)
             }
-            for ((file, original) in originals) {
-                val saved = Files.readAllBytes(file)
-                assertTrue("Opening Studio must preserve ${file.fileName}", original.contentEquals(saved))
+            originals.forEach {
+                val saved = Files.readAllBytes(it.key)
+                assertTrue("Opening Studio must preserve ${it.key.fileName}", it.value.contentEquals(saved))
             }
         }
     }
@@ -221,6 +224,108 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                 }
             } finally {
                 unmockkStatic(::resolveActiveProject, ::resolveFocusedProject)
+            }
+        }
+    }
+
+    fun testFirstProjectOnExternalThemeWelcomesBeforeLicenseIsKnown() {
+        val licensed = AtomicBoolean(false)
+        withStudioService(readLicense = { if (licensed.get()) true else null }) { studio, _ ->
+            val onOpened = slot<(WizardAction.Open) -> Unit>()
+            val initialTheme = UIManager.getLookAndFeel()
+            mockkObject(StartupLicenseHandler) {
+                justRun { StartupLicenseHandler.handleWizardAction(any(), project, any(), capture(onOpened)) }
+                withLicensedProject(studio, licensed, variant = null) {
+                    verify(exactly = 1) {
+                        StartupLicenseHandler.handleWizardAction(WizardAction.ShowFreeWizard, project, any(), any())
+                    }
+                    assertFalse(requireNotNull(studio.acceptedLegacyView()).settings.freeOnboardingShown)
+                    onOpened.captured(WizardAction.ShowFreeWizard)
+                    PlatformTestUtil.waitWithEventsDispatching(
+                        "Only an opened welcome editor should be recorded",
+                        { studio.acceptedLegacyView()?.settings?.freeOnboardingShown == true },
+                        SETTINGS_TIMEOUT_SECONDS,
+                    )
+                    val settings = requireNotNull(studio.acceptedLegacyView()).settings
+                    assertFalse(settings.premiumOnboardingShown)
+                    assertFalse(settings.proDefaultsApplied)
+                    assertNull(settings.lastSeenVersion)
+                    assertSame(initialTheme, UIManager.getLookAndFeel())
+                }
+            }
+        }
+    }
+
+    fun testExternalThemeSkipsWelcomeForReturningUsers() = verifyExternalOnboardingHistory(lastSeenVersion = "2.8.9")
+
+    fun testExternalThemeDoesNotFollowWelcomeWithPremiumWizard() =
+        verifyExternalOnboardingHistory(freeOnboardingShown = true)
+
+    fun testExternalWelcomeIgnoresAnAlreadyClosedProject() =
+        verifyInterruptedWelcome { studio ->
+            val closedProject = mockk<Project>()
+            every { closedProject.isDisposed } returns true
+            studio.finishProjectStartup(closedProject)
+        }
+
+    fun testExternalWelcomeStopsIfTheProjectClosesBeforeScheduling() =
+        verifyInterruptedWelcome { studio ->
+            val closingProject = mockk<Project>()
+            every { closingProject.isDisposed } returnsMany listOf(false, true)
+            studio.finishProjectStartup(closingProject)
+        }
+
+    fun testExternalWelcomeDoesNotReopenStudioAfterShutdown() =
+        verifyInterruptedWelcome { studio ->
+            studio.platform.close()
+            studio.finishProjectStartup(project)
+            assertSame(StudioApplicationState.Closed, studio.platform.studio.publishedState())
+        }
+
+    private fun verifyInterruptedWelcome(finishStartup: suspend (StudioApplicationLifetime) -> Unit) {
+        withStudioService(readLicense = { null }) { studio, _ ->
+            mockkObject(AyuVariant.Companion, StartupLicenseHandler) {
+                every { AyuVariant.detect() } returns null
+                justRun { StartupLicenseHandler.handleWizardAction(any(), any(), any(), any()) }
+                PlatformTestUtil.callOnBgtSynchronously({
+                    runBlocking {
+                        assertTrue(studio.open() is StudioApplicationState.Ready)
+                        assertFalse(requireNotNull(studio.acceptedLegacyView()).settings.freeOnboardingShown)
+                        finishStartup(studio)
+                    }
+                }, SETTINGS_TIMEOUT_SECONDS)
+                verify(exactly = 0) { StartupLicenseHandler.handleWizardAction(any(), any(), any(), any()) }
+            }
+        }
+    }
+
+    private fun verifyExternalOnboardingHistory(
+        lastSeenVersion: String? = null,
+        freeOnboardingShown: Boolean = false,
+    ) {
+        val licensed = AtomicBoolean(true)
+        withStudioService(readLicense = licensed::get) { studio, configDir ->
+            val options = Files.createDirectory(configDir.resolve("options"))
+            val version = lastSeenVersion?.let { """<option name="lastSeenVersion" value="$it" />""" }.orEmpty()
+            Files.writeString(
+                options.resolve("ayuIslands.xml"),
+                """
+                <application><component name="AyuIslandsSettings">
+                    $version
+                    <option name="freeOnboardingShown" value="$freeOnboardingShown" />
+                </component></application>
+                """.trimIndent(),
+            )
+            mockkObject(StartupLicenseHandler) {
+                justRun { StartupLicenseHandler.handleWizardAction(any(), any(), any(), any()) }
+                withLicensedProject(studio, licensed, variant = null) {
+                    verify(exactly = 0) { StartupLicenseHandler.handleWizardAction(any(), any(), any(), any()) }
+                    val settings = requireNotNull(studio.acceptedLegacyView()).settings
+                    assertEquals(freeOnboardingShown, settings.freeOnboardingShown)
+                    assertEquals(lastSeenVersion, settings.lastSeenVersion)
+                    assertFalse(settings.premiumOnboardingShown)
+                    assertFalse(settings.proDefaultsApplied)
+                }
             }
         }
     }
@@ -391,9 +496,10 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                         SETTINGS_TIMEOUT_SECONDS,
                     )
                     assertEquals(fallback, studio.quickSwitcherAccent())
-                    val after = requireNotNull(studio.platform.studio.confirmedDocument())
-                    assertEquals(accepted.currents, after.currents)
-                    assertEquals(accepted.shared.mappings, after.shared.mappings)
+                    with(requireNotNull(studio.platform.studio.confirmedDocument())) {
+                        assertEquals(accepted.currents, currents)
+                        assertEquals(accepted.shared.mappings, shared.mappings)
+                    }
                 }
             }
             assertEquals(original, Files.readString(mappingsFile))
@@ -505,9 +611,9 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                     </component></application>
                     """.trimIndent(),
             )
-        return files.entries.associate { (name, xml) ->
-            val bytes = xml.encodeToByteArray()
-            Files.write(options.resolve(name), bytes) to bytes
+        return files.entries.associate {
+            val bytes = it.value.encodeToByteArray()
+            Files.write(options.resolve(it.key), bytes) to bytes
         }
     }
 

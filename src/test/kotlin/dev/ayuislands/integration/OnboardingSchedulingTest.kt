@@ -109,7 +109,9 @@ class OnboardingSchedulingTest {
     @Before
     fun setUp() {
         OnboardingOrchestrator.gate.resetForTesting()
-        val scheduler = OnboardingSchedulerService(target, scope)
+        val scheduler = mockk<OnboardingSchedulerService>()
+        every { scheduler.scope() } returns scope
+        every { scheduler.canShowUi } returns true
         every { target.getService(OnboardingSchedulerService::class.java) } returns scheduler
         every { target.getService(FileEditorManager::class.java) } returns editors
         every { target.isDisposed } answers { isDisposed }
@@ -132,6 +134,31 @@ class OnboardingSchedulingTest {
             OnboardingOrchestrator.gate.resetForTesting()
             unmockkAll()
         }
+    }
+
+    @Test
+    fun `closing a project before dispatch does not request its scheduler`() {
+        isDisposed = true
+        schedule()
+        schedulePremiumWizard()
+
+        verify(exactly = 0) { target.getService(OnboardingSchedulerService::class.java) }
+        assertTrue(lifetime.children.none())
+    }
+
+    @Test
+    fun `headless startup leaves both wizards available for the next interactive visit`() {
+        val headlessScheduler = OnboardingSchedulerService(target, scope)
+        every { target.getService(OnboardingSchedulerService::class.java) } returns headlessScheduler
+        schedule()
+        schedulePremiumWizard()
+        assertTrue(lifetime.children.none())
+        drain()
+
+        assertTrue(openedFiles.isEmpty())
+        assertFalse(state.freeOnboardingShown)
+        assertFalse(state.premiumOnboardingShown)
+        verify(exactly = 0) { editors.openFile(any(), any<Boolean>()) }
     }
 
     @Test
@@ -501,10 +528,12 @@ class OnboardingSchedulingTest {
                     val settings = assertNotNull(StudioLegacyProjection.project(accepted, StudioTarget.Global)).settings
                     assertFalse(settings.trialExpiredNotified)
                     assertFalse(settings.premiumOnboardingShown)
-                    assertEquals(initial.currents, accepted.currents)
-                    assertEquals(initial.shared, accepted.shared)
-                    assertEquals(initial.catalog, accepted.catalog)
-                    assertEquals(initial.sessions, accepted.sessions)
+                    with(initial) {
+                        assertEquals(currents, accepted.currents)
+                        assertEquals(shared, accepted.shared)
+                        assertEquals(catalog, accepted.catalog)
+                        assertEquals(sessions, accepted.sessions)
+                    }
                 } finally {
                     platform.studio.close()
                 }
@@ -837,6 +866,45 @@ class OnboardingSchedulingTest {
             "premiumOnboardingShown",
             OnboardingVirtualFile::class.java,
         )
+
+    @Test
+    fun `the first interactive project still gets a welcome after a headless restart`() {
+        val descriptor = mockk<IdeaPluginDescriptor>()
+        every { descriptor.version } returns "3.0.0"
+        mockkObject(AyuPlugin)
+        every { AyuPlugin.findLoadedPlugin(any<PluginId>()) } returns descriptor
+
+        val interactive = OnboardingSchedulerService.getInstance(target)
+        val headless = OnboardingSchedulerService(target, scope)
+        val directory = config.newFolder().toPath()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+            runBlocking {
+                every { target.getService(OnboardingSchedulerService::class.java) } returns headless
+                val first = platformApplication(io, directory)
+                try {
+                    assertIs<StudioApplicationState.Ready>(first.studio.start())
+                    first.scheduleStartupOnboarding(LicenseEntitlement.UNLICENSED, target, 0, scope)
+                    first.showIfUpdated(target, scope)
+                    drain()
+                    assertTrue(openedFiles.isEmpty())
+                } finally {
+                    first.studio.close()
+                }
+
+                every { target.getService(OnboardingSchedulerService::class.java) } returns interactive
+                val restarted = platformApplication(io, directory)
+                try {
+                    val ready = assertIs<StudioApplicationState.Ready>(restarted.studio.start())
+                    assertFalse(ready.returningUserAtStartup)
+                    restarted.scheduleStartupOnboarding(LicenseEntitlement.UNLICENSED, target, 0, scope)
+                    drain()
+                    assertIs<FreeOnboardingVirtualFile>(openedFiles.single())
+                } finally {
+                    restarted.studio.close()
+                }
+            }
+        }
+    }
 
     @Test
     fun `a fresh Studio startup still opens the free wizard after recognizing the installed version`() {
