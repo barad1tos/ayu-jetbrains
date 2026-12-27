@@ -203,15 +203,4 @@
   <circle cx="1153" cy="243" r="3.1" fill="#C8D8E8" opacity="0.2"/>
   <circle cx="906" cy="267" r="1.9" fill="#BAE67A" opacity="0.15"/>
   <circle cx="635" cy="235" r="2.4" fill="#D4BFFF" opacity="0.15"/>
-
-  <!-- TEXT ZONE (y=520..670) — bg already covered by full bleed rect -->
-
-  <!-- Text elements per spec -->
-  <text x="800" y="460" text-anchor="middle" font-family="sans-serif" font-size="20" font-weight="normal" fill="#565B66" letter-spacing="8">WELCOME TO</text>
-  <text x="800" y="580" text-anchor="middle" font-family="sans-serif" font-size="110" font-weight="700">
-    <tspan fill="#FFCC66">Ayu</tspan><tspan fill="#BFBDB6"> Islands</tspan>
-  </text>
-  <text x="800" y="650" text-anchor="middle" font-family="sans-serif" font-size="26" font-weight="normal" fill="#707380">Unified <tspan font-style="italic" fill="#FFCC66">aesthetic</tspan> engine for every JetBrains IDE</text>
-
-  <!-- UI OVERLAY ZONE (y=670..1000) — clean, only bg rect already present -->
 </svg>

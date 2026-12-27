@@ -1,6 +1,7 @@
 package dev.ayuislands.onboarding
 
 import com.intellij.ui.JBColor
+import dev.ayuislands.accent.WcagForeground
 import java.awt.Color
 import java.awt.image.BufferedImage
 import javax.swing.JPanel
@@ -8,12 +9,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class OnboardingComponentsTest {
     @Test
-    fun `attachCardLabels keeps onboarding title theme-aware and readable`() {
+    fun `attachCardLabels keeps onboarding title readable on the fixed card surface`() {
         val card = JPanel()
         val content =
             CardLabelContent(
@@ -34,11 +34,8 @@ class OnboardingComponentsTest {
 
         val titleLabel = assertIs<com.intellij.ui.components.JBLabel>(card.components[0])
         assertEquals("Ayu Islands Mirage", titleLabel.text)
-        assertSame(
-            JBColor.WHITE,
-            titleLabel.foreground,
-            "Onboarding card titles must keep the theme-aware JBColor foreground.",
-        )
+        val contrast = WcagForeground.contrastRatio(titleLabel.foreground, OnboardingCardChrome.CARD_BG_COLOR)
+        assertTrue(contrast >= WcagForeground.TextTarget.PRIMARY_TEXT.minRatio)
 
         val subtitleLabel = assertIs<com.intellij.ui.components.JBLabel>(card.components[2])
         assertEquals("Balanced contrast", subtitleLabel.text)

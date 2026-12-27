@@ -1,70 +1,116 @@
 package dev.ayuislands.onboarding
 
-import com.intellij.openapi.diagnostic.logger
-import com.intellij.util.ImageLoader
+import com.intellij.openapi.util.IconLoader
+import com.intellij.ui.ColorUtil
+import com.intellij.ui.SimpleColoredComponent
+import com.intellij.ui.SimpleTextAttributes
+import com.intellij.ui.components.JBLabel
+import com.intellij.util.IconUtil
 import com.intellij.util.ui.JBUI
+import dev.ayuislands.accent.AyuVariant
+import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.Font
 import java.awt.GradientPaint
 import java.awt.Graphics
 import java.awt.Graphics2D
-import java.awt.Image
 import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import java.io.IOException
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.SwingConstants
 
-private val LOG = logger<OnboardingSharedRenderingLog>()
+/** The landscape can change on hover without changing the IDE theme or the labels below it. */
+internal class WelcomeHeader(
+    initialVariant: AyuVariant,
+) : JPanel(BorderLayout()) {
+    private var landscape = loadLandscape(initialVariant)
 
-// Shared hero background, scrim, and footer rail helpers extracted from
-// FreeOnboardingPanel and PremiumOnboardingPanel to eliminate duplication.
+    var variant: AyuVariant = initialVariant
+        set(value) {
+            if (field == value) return
+            landscape = loadLandscape(value)
+            field = value
+            repaint()
+        }
 
-internal class OnboardingSharedRenderingLog
-
-/**
- * Load and scale an SVG hero image from plugin resources.
- *
- * @param resourceAnchor the class whose classloader resolves the resource path —
- *   pass the panel's own class so the resource lookup stays correct across both
- *   [FreeOnboardingPanel] and [PremiumOnboardingPanel]
- */
-internal fun loadScaledHero(
-    path: String,
-    targetWidth: Int,
-    targetHeight: Int,
-    resourceAnchor: Class<*>,
-): Image? =
-    try {
-        val raw = ImageLoader.loadFromResource(path, resourceAnchor)
-        raw?.let { ImageLoader.scaleImage(it, targetWidth, targetHeight) }
-    } catch (exception: IOException) {
-        LOG.warn("Failed to load hero SVG $path", exception)
-        null
-    } catch (exception: IllegalArgumentException) {
-        LOG.warn("Failed to load hero SVG $path", exception)
-        null
+    init {
+        isOpaque = false
+        alignmentX = CENTER_ALIGNMENT
+        val labels = JPanel(BorderLayout(0, JBUI.scale(TITLE_GAP)))
+        labels.isOpaque = false
+        labels.border = JBUI.Borders.empty(TITLE_PADDING, 0)
+        labels.add(label("WELCOME TO", EYEBROW_SIZE), BorderLayout.NORTH)
+        val wordmark =
+            SimpleColoredComponent().apply {
+                isOpaque = false
+                font = JBUI.Fonts.label().deriveFont(Font.BOLD, JBUI.scale(TITLE_SIZE).toFloat())
+                append("Ayu", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, OnboardingColors.ACCENT))
+                append(" Islands", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, OnboardingColors.TEXT))
+                accessibleContext.accessibleName = "Ayu Islands"
+            }
+        val title = JPanel(FlowLayout(FlowLayout.CENTER, 0, 0))
+        title.isOpaque = false
+        title.add(wordmark)
+        labels.add(title, BorderLayout.CENTER)
+        labels.add(label("Unified aesthetic engine for every JetBrains IDE", TAGLINE_SIZE), BorderLayout.SOUTH)
+        add(labels, BorderLayout.SOUTH)
+        add(
+            object : JComponent() {
+                override fun paintComponent(graphics: Graphics) {
+                    paintHorizon(graphics as Graphics2D, width, height)
+                }
+            },
+            BorderLayout.CENTER,
+        )
     }
 
-/**
- * Draw [image] centered on a [panelWidth]x[panelHeight] surface at the
- * pre-computed cover dimensions.
- */
-internal fun drawCoveredImage(
-    g2: Graphics2D,
-    image: Image,
-    panelWidth: Int,
-    panelHeight: Int,
-    coverSize: Pair<Int, Int>,
-) {
-    val (scaledW, scaledH) = coverSize
-    val drawX = (panelWidth - scaledW) / 2
-    val drawY = (panelHeight - scaledH) / 2
-    g2.drawImage(image, drawX, drawY, scaledW, scaledH, null)
+    private fun label(
+        text: String,
+        size: Int,
+    ): JBLabel =
+        JBLabel(text).apply {
+            horizontalAlignment = SwingConstants.CENTER
+            font = font.deriveFont(JBUI.scale(size).toFloat())
+            foreground = OnboardingColors.MUTED
+        }
+
+    private fun loadLandscape(theme: AyuVariant): Icon =
+        IconLoader.getIcon("/onboarding/welcome_board_${theme.name.lowercase()}.svg", javaClass)
+
+    private fun paintHorizon(
+        canvas: Graphics2D,
+        areaWidth: Int,
+        areaHeight: Int,
+    ) {
+        if (areaWidth <= 0 || areaHeight <= 0) return
+        with(computeCoverDimensions(areaWidth, areaHeight, BOARD_WIDTH.toDouble(), LANDSCAPE_HEIGHT)) {
+            val icon = IconUtil.scale(landscape, this@WelcomeHeader, first.toFloat() / JBUI.scale(BOARD_WIDTH))
+            icon.paintIcon(this@WelcomeHeader, canvas, (areaWidth - first) / 2, (areaHeight - second) / 2)
+        }
+        val fade = (areaHeight * FADE_START).toFloat()
+        val surface = OnboardingColors.SURFACE
+        canvas.paint = GradientPaint(0f, fade, ColorUtil.toAlpha(surface, 0), 0f, areaHeight.toFloat(), surface)
+        canvas.fillRect(0, fade.toInt(), areaWidth, areaHeight - fade.toInt())
+    }
+
+    private companion object {
+        // The top 40 units of the 160 × 100 board contain the islands and their reflection.
+        const val BOARD_WIDTH = 160
+        const val LANDSCAPE_HEIGHT = 40.0
+        const val FADE_START = 0.75
+        const val TITLE_PADDING = 18
+        const val TITLE_GAP = 5
+        const val EYEBROW_SIZE = 11
+        const val TITLE_SIZE = 42
+        const val TAGLINE_SIZE = 14
+    }
 }
 
 /**
@@ -79,36 +125,6 @@ internal fun computeCoverDimensions(
 ): Pair<Int, Int> {
     val scale = maxOf(panelWidth / viewBoxWidth, panelHeight / viewBoxHeight)
     return Pair((viewBoxWidth * scale).toInt(), (viewBoxHeight * scale).toInt())
-}
-
-/** Scrim gradient configuration for the hero SVG overlay. */
-internal data class ScrimConfig(
-    val fraction: Double,
-    val topColor: Color,
-    val bottomColor: Color,
-)
-
-/**
- * Paint a bottom gradient scrim for text readability over the hero SVG.
- * Both wizard panels use identical scrim parameters.
- */
-internal fun paintScrim(
-    g2: Graphics2D,
-    panelWidth: Int,
-    panelHeight: Int,
-    config: ScrimConfig,
-) {
-    val scrimHeight = (panelHeight * config.fraction).toInt()
-    g2.paint =
-        GradientPaint(
-            0f,
-            (panelHeight - scrimHeight).toFloat(),
-            config.topColor,
-            0f,
-            panelHeight.toFloat(),
-            config.bottomColor,
-        )
-    g2.fillRect(0, panelHeight - scrimHeight, panelWidth, scrimHeight)
 }
 
 /**
