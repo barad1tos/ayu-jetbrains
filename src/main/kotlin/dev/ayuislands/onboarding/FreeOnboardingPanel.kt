@@ -15,9 +15,11 @@ import dev.ayuislands.accent.AYU_ACCENT_PRESETS
 import dev.ayuislands.accent.AccentColor
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.accent.rethrowIfCancelled
 import dev.ayuislands.onboarding.OnboardingCardChrome.CARD_BORDER_COLOR
 import java.awt.BorderLayout
+import java.awt.CardLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Cursor
@@ -32,6 +34,7 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.Box
 import javax.swing.BoxLayout
+import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
@@ -77,6 +80,7 @@ internal class FreeOnboardingPanel(
     private var topStrut: Component? = null
     private var contentWrapper: JPanel? = null
     private var trialHeadlineLabel: JBLabel? = null
+    private var accentStrip: AccentStrip? = null
     private val scaler = ContentScaler()
 
     init {
@@ -86,7 +90,8 @@ internal class FreeOnboardingPanel(
                 override fun ancestorAdded(event: AncestorEvent) {
                     SwingUtilities.invokeLater {
                         if (project.isDisposed) return@invokeLater
-                        loadContent()
+                        if (contentWrapper == null) loadContent() else refreshAccents()
+                        updateDynamicLayout()
                         revalidate()
                         repaint()
                     }
@@ -97,6 +102,16 @@ internal class FreeOnboardingPanel(
                 override fun ancestorMoved(event: AncestorEvent) = Unit
             },
         )
+    }
+
+    override fun updateUI() {
+        super.updateUI()
+        refreshAccents()
+    }
+
+    private fun refreshAccents() {
+        // A native theme refresh can precede the result of our own Apply.
+        if (!applyingAppearance) accentStrip?.refresh()
     }
 
     override fun paintComponent(graphics: Graphics) {
@@ -156,7 +171,7 @@ internal class FreeOnboardingPanel(
             buildWizardSection(
                 listOf(
                     SectionEntry(buildVariantCardsRow(), gapBeforePx = 0),
-                    SectionEntry(buildAccentStrip(), gapBeforePx = GAP_SMALL),
+                    SectionEntry(AccentStrip().also { accentStrip = it }, gapBeforePx = GAP_SMALL),
                     SectionEntry(
                         buildTrialMessage(),
                         gapBeforePx = GAP_SECTION_ABOVE_TRIAL,
@@ -172,9 +187,10 @@ internal class FreeOnboardingPanel(
                 scaler = scaler,
             )
 
-        val handle = installWizardContent(this, content, BOTTOM_MARGIN)
-        topStrut = handle.topStrut
-        contentWrapper = handle.wrapper
+        with(installWizardContent(this, content, BOTTOM_MARGIN)) {
+            this@FreeOnboardingPanel.topStrut = topStrut
+            contentWrapper = wrapper
+        }
 
         addComponentListener(
             object : ComponentAdapter() {
@@ -183,7 +199,6 @@ internal class FreeOnboardingPanel(
                 }
             },
         )
-        updateDynamicLayout()
     }
 
     /**
@@ -360,30 +375,67 @@ internal class FreeOnboardingPanel(
 
     // -- Row B: Accent Strip --
 
-    private fun buildAccentStrip(): JPanel {
-        val strip = JPanel()
-        strip.layout = BoxLayout(strip, BoxLayout.X_AXIS)
-        strip.isOpaque = false
-        strip.alignmentX = CENTER_ALIGNMENT
-
-        AYU_ACCENT_PRESETS.forEachIndexed { index, preset ->
-            strip.add(AccentSwatch(preset))
-            if (index < AYU_ACCENT_PRESETS.lastIndex) {
-                strip.add(Box.createHorizontalStrut(JBUI.scale(SWATCH_GAP)))
+    /** A preview is not an accent destination. Reserve the same space until a theme is active. */
+    private inner class AccentStrip(
+        private val cards: CardLayout = CardLayout(),
+    ) : JPanel(cards) {
+        private val hint =
+            JBLabel().apply {
+                horizontalAlignment = JBLabel.CENTER
+                foreground = Color.decode(TRIAL_TEXT_BASE)
             }
-        }
-
-        return strip
-    }
-
-    private inner class AccentSwatch(
-        private val preset: AccentColor,
-    ) : JPanel() {
-        private var hovered = false
-        private val swatchColor: Color = Color.decode(preset.hex)
+        private val swatches = AYU_ACCENT_PRESETS.map(::AccentSwatch)
 
         init {
             isOpaque = false
+            alignmentX = CENTER_ALIGNMENT
+            val palette = JPanel()
+            palette.isOpaque = false
+            palette.layout = BoxLayout(palette, BoxLayout.X_AXIS)
+            swatches.forEachIndexed { index, swatch ->
+                if (index > 0) palette.add(Box.createHorizontalStrut(JBUI.scale(SWATCH_GAP)))
+                palette.add(swatch)
+            }
+            add(hint, "hint")
+            add(palette, "palette")
+            getAccessibleContext().accessibleName = "Accent color"
+            refresh()
+        }
+
+        override fun getMaximumSize(): Dimension = preferredSize
+
+        fun refresh() {
+            val available = AyuVariant.isAyuActive()
+            swatches.forEach { it.isEnabled = available }
+            if (available) {
+                getAccessibleContext().accessibleDescription = null
+            } else {
+                showHint("Choose an Ayu theme to enable accents.")
+            }
+            cards.show(this, if (available) "palette" else "hint")
+        }
+
+        fun applyingTheme() {
+            if (hint.isVisible) showHint("Applying Ayu theme…")
+        }
+
+        private fun showHint(message: String) {
+            hint.text = message
+            getAccessibleContext().accessibleDescription = message
+        }
+    }
+
+    private inner class AccentSwatch(
+        preset: AccentColor,
+    ) : JButton() {
+        private val swatchColor: Color = Color.decode(preset.hex)
+        private val focusColor = WcagForeground.pickForeground(swatchColor, WcagForeground.TextTarget.PRIMARY_TEXT)
+
+        init {
+            isOpaque = false
+            isContentAreaFilled = false
+            isBorderPainted = false
+            isRolloverEnabled = true
             val totalDiameter = SWATCH_DIAMETER + SWATCH_HOVER_LIFT * 2
             val diameter = JBUI.scale(totalDiameter)
             val size = Dimension(diameter, diameter)
@@ -392,33 +444,19 @@ internal class FreeOnboardingPanel(
             maximumSize = size
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
             toolTipText = preset.name
+            getAccessibleContext().accessibleName = preset.name
             scaler.registerCard(this, totalDiameter, totalDiameter)
-
-            addMouseListener(
-                object : MouseAdapter() {
-                    override fun mouseEntered(event: MouseEvent) {
-                        hovered = true
-                        repaint()
-                    }
-
-                    override fun mouseExited(event: MouseEvent) {
-                        hovered = false
-                        repaint()
-                    }
-
-                    override fun mouseClicked(event: MouseEvent) {
-                        applyAccentPreset(preset)
-                    }
-                },
-            )
+            addActionListener { applyAccentPreset(preset) }
         }
 
         override fun paintComponent(graphics: Graphics) {
             val g2 = graphics as Graphics2D
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
 
-            val diameter = JBUI.scale(SWATCH_DIAMETER)
-            val lift = if (hovered) JBUI.scale(SWATCH_HOVER_LIFT) else 0
+            val hovered = model.isRollover || hasFocus()
+            val liftSpace = JBUI.scale(SWATCH_HOVER_LIFT)
+            val diameter = minOf(JBUI.scale(SWATCH_DIAMETER), width, height - 2 * liftSpace)
+            val lift = if (hovered) liftSpace else 0
             val cx = width / 2
             val cy = height / 2 - lift
 
@@ -440,14 +478,16 @@ internal class FreeOnboardingPanel(
             g2.fillOval(cx - diameter / 2, cy - diameter / 2, diameter, diameter)
 
             // Border
-            g2.color = CARD_BORDER_COLOR
+            g2.color = if (hasFocus()) focusColor else CARD_BORDER_COLOR
             g2.drawOval(cx - diameter / 2, cy - diameter / 2, diameter - 1, diameter - 1)
-
-            super.paintComponent(graphics)
         }
     }
 
     private fun applyAccentPreset(preset: AccentColor) {
+        if (!AyuVariant.isAyuActive()) {
+            accentStrip?.refresh()
+            return
+        }
         queueChoice(FreeOnboardingChoice.Accent(AccentHex.unsafeOf(preset.hex)))
     }
 
@@ -461,6 +501,7 @@ internal class FreeOnboardingPanel(
         if (applyingAppearance || project.isDisposed) return
         val choice = pendingChoices.removeFirstOrNull() ?: return
         applyingAppearance = true
+        if (choice is FreeOnboardingChoice.Theme) accentStrip?.applyingTheme()
         var completed = false
 
         fun complete(accepted: Boolean) {
@@ -472,6 +513,7 @@ internal class FreeOnboardingPanel(
                 return
             }
             showChoice(choice, accepted)
+            accentStrip?.refresh()
             if (pendingChoices.isNotEmpty()) SwingUtilities.invokeLater(::applyNextChoice)
         }
         try {

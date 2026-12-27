@@ -10,6 +10,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.ApplicationRule
 import com.intellij.testFramework.replaceService
 import dev.ayuislands.AyuLaf
+import dev.ayuislands.accent.AYU_ACCENT_PRESETS
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentUiKeys
 import dev.ayuislands.accent.AyuVariant
@@ -95,8 +96,10 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import javax.swing.JButton
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import javax.swing.event.AncestorEvent
 import kotlin.coroutines.ContinuationInterceptor
@@ -147,17 +150,12 @@ class StudioSystemSettingsTest {
                     val archive = location.resolve("source-backup/${migrated.header.migration.id}/settings.xml")
                     assertContentEquals(original, Files.readAllBytes(archive))
                 }
-                val appearance = migrated.currents.global.appearance
-                val glow =
-                    appearance.glow.records
-                        .single { it.key.name == "glowShape" }
-                        .value
-                val rotation =
-                    appearance.accent.records
-                        .single { it.key.name == "accentRotationEnabled" }
-                        .value
-                assertEquals(RawValue.Text("WAVEFORM"), glow)
-                assertEquals(RawValue.BooleanValue(true), rotation)
+                with(migrated.currents.global.appearance) {
+                    val shape = glow.records.single { it.key.name == "glowShape" }
+                    val rotating = accent.records.single { it.key.name == "accentRotationEnabled" }
+                    assertEquals(RawValue.Text("WAVEFORM"), shape.value)
+                    assertEquals(RawValue.BooleanValue(true), rotating.value)
+                }
                 applyNewProfile(ready, migrated)
             } finally {
                 application.close()
@@ -496,9 +494,10 @@ class StudioSystemSettingsTest {
                     platformApplication(directory, io, { entitlement }) {
                         if (failBeforeCommit) {
                             withContext(Dispatchers.EDT) {
-                                val written = nativeTheme.observe()
-                                assertEquals(themes.light, written.theme)
-                                assertTrue(AyuEditorSchemeBinder.matchesVariant(written.scheme.name, AyuVariant.LIGHT))
+                                with(nativeTheme.observe()) {
+                                    assertEquals(themes.light, theme)
+                                    assertTrue(AyuEditorSchemeBinder.matchesVariant(scheme.name, AyuVariant.LIGHT))
+                                }
                             }
                             error("Test fault")
                         }
@@ -526,18 +525,24 @@ class StudioSystemSettingsTest {
                     StudioAccentSettingsScenarios.useApplicationStorage(ready, target)
                     val accepted = verifyQueuedFreeChoices(application, ready, themes.dark.name)
                     val after = withContext(Dispatchers.EDT) { nativeTheme.observe() }
-                    assertEquals(themes.dark, after.theme)
-                    assertTrue(AyuEditorSchemeBinder.matchesVariant(after.scheme.name, AyuVariant.DARK))
+                    with(after) {
+                        assertEquals(themes.dark, theme)
+                        assertTrue(AyuEditorSchemeBinder.matchesVariant(scheme.name, AyuVariant.DARK))
+                    }
 
                     val popup = StudioQuickSwitcherSession(accepted, target, ready.coordinator) { _, _, _ -> null }
                     failBeforeCommit = true
                     val rollback = popup.chooseTheme(StudioThemeChoice(themes.dark.name, themes.light.name))
-                    val failed = assertIs<Submission.Admitted<ApplyExecution>>(rollback).result
-                    assertIs<ApplySettlement.NotAccepted>(failed.settlement)
-                    assertEquals("Test fault", assertIs<ApplyFailure.Native>(failed.failure).cause.message)
-                    val restored = withContext(Dispatchers.EDT) { nativeTheme.observe() }
-                    assertEquals(after.theme, restored.theme)
-                    assertSame(after.scheme, restored.scheme)
+                    with(assertIs<Submission.Admitted<ApplyExecution>>(rollback).result) {
+                        assertIs<ApplySettlement.NotAccepted>(settlement)
+                        assertEquals("Test fault", assertIs<ApplyFailure.Native>(failure).cause.message)
+                    }
+                    withContext(Dispatchers.EDT) {
+                        with(nativeTheme.observe()) {
+                            assertEquals(after.theme, theme)
+                            assertSame(after.scheme, scheme)
+                        }
+                    }
                     assertEquals(accepted, ready.document)
                     clickFreeOnboarding(application, "Light", accepted = false)
                     assertEquals(accepted, ready.document)
@@ -604,8 +609,10 @@ class StudioSystemSettingsTest {
             val cyan = AccentHex.unsafeOf("#5CCFE6")
             assertEquals(darkTheme, settings.lastDarkAppearanceTheme)
             assertEquals(cyan.value, settings.darkAccent)
-            assertEquals(before.catalog, document.catalog)
-            assertEquals(before.sessions, document.sessions)
+            with(before) {
+                assertEquals(catalog, document.catalog)
+                assertEquals(sessions, document.sessions)
+            }
             withContext(Dispatchers.EDT) {
                 assertEquals(cyan.toColor(), UIManager.getColor("Button.default.startBackground"))
             }
@@ -619,23 +626,101 @@ class StudioSystemSettingsTest {
     }
 
     @Test
+    fun `external theme waits for a confirmed Ayu variant before accepting an accent`() =
+        runBlocking {
+            mockkObject(AyuLaf)
+            try {
+                var theme = "External theme"
+                every { AyuLaf.currentThemeName(any()) } answers { theme }
+                withContext(Dispatchers.EDT) {
+                    val choices = mutableListOf<FreeOnboardingChoice>()
+                    lateinit var complete: (Boolean) -> Unit
+                    val panel =
+                        renderFreeOnboarding { choice, done ->
+                            choices.add(choice)
+                            complete = done
+                        }
+                    val hint = "Choose an Ayu theme to enable accents."
+                    panel.verifyAccentStrip(hint)
+                    val card =
+                        panel
+                            .components()
+                            .filterIsInstance<JLabel>()
+                            .single { it.text == "Dark" }
+                            .parent
+                    val hover = MouseEvent(card, MouseEvent.MOUSE_ENTERED, 0, 0, 1, 1, 0, false)
+                    card.mouseListeners.forEach { it.mouseEntered(hover) }
+                    panel.verifyAccentStrip(hint)
+                    panel.clickChoice("Cyan")
+                    assertTrue(choices.isEmpty(), "An external theme has no accent destination")
+                    val dark: FreeOnboardingChoice = FreeOnboardingChoice.Theme(AyuVariant.DARK)
+                    panel.clickChoice("Dark")
+                    panel.verifyAccentStrip("Applying Ayu theme…")
+                    panel.clickChoice("Cyan")
+                    complete(false)
+                    panel.verifyAccentStrip(hint)
+                    panel.clickChoice("Cyan")
+                    assertEquals(listOf(dark), choices)
+
+                    panel.clickChoice("Dark")
+                    theme = "Ayu Dark (Islands UI)"
+                    panel.updateUI()
+                    panel.verifyAccentStrip("Applying Ayu theme…")
+                    val controls = panel.components
+                    attachWelcome(panel)
+                    assertContentEquals(controls, panel.components, "Reattaching must keep the existing controls")
+                    panel.verifyAccentStrip("Applying Ayu theme…")
+                    panel.clickChoice("Cyan")
+                    complete(true)
+                    panel.verifyAccentStrip(null)
+                    assertEquals(listOf(dark, dark), choices)
+                    panel.clickChoice("Cyan")
+                    val cyan = FreeOnboardingChoice.Accent(AccentHex.unsafeOf("#5CCFE6"))
+                    assertEquals(listOf(dark, dark, cyan), choices)
+                    complete(true)
+
+                    theme = "External theme"
+                    panel.updateUI()
+                    panel.verifyAccentStrip(hint)
+                    panel.clickChoice("Coral")
+                    assertEquals(listOf(dark, dark, cyan), choices)
+                    theme = "Ayu Light"
+                    attachWelcome(panel)
+                    panel.verifyAccentStrip(null)
+                    theme = "External theme"
+                    panel.clickChoice("Coral")
+                    panel.verifyAccentStrip(hint)
+                    assertEquals(listOf(dark, dark, cyan), choices)
+                }
+            } finally {
+                unmockkObject(AyuLaf)
+            }
+        }
+
+    @Test
     fun `free onboarding allows another choice after synchronous rejection`() =
         runBlocking {
-            val choices = mutableListOf<FreeOnboardingChoice>()
-            val panel =
+            mockkObject(AyuLaf)
+            try {
+                every { AyuLaf.currentThemeName(any()) } returns "Ayu Mirage"
                 withContext(Dispatchers.EDT) {
-                    renderFreeOnboarding { choice, completed ->
-                        choices.add(choice)
-                        if (choice is FreeOnboardingChoice.Theme) error("Theme rejected")
-                        completed(true)
-                    }
+                    val choices = mutableListOf<FreeOnboardingChoice>()
+                    val panel =
+                        renderFreeOnboarding { choice, completed ->
+                            choices.add(choice)
+                            if (choice is FreeOnboardingChoice.Theme) error("Theme rejected")
+                            completed(true)
+                        }
+                    panel.verifyAccentStrip(null)
+                    panel.clickChoice("Dark")
+                    panel.verifyAccentStrip(null)
+                    panel.clickChoice("Cyan")
+                    val theme = FreeOnboardingChoice.Theme(AyuVariant.DARK)
+                    val accent = FreeOnboardingChoice.Accent(AccentHex.unsafeOf("#5CCFE6"))
+                    assertEquals(listOf(theme, accent), choices)
                 }
-            withContext(Dispatchers.EDT) {
-                panel.clickChoice("Dark")
-                panel.clickChoice("Cyan")
-                val theme = FreeOnboardingChoice.Theme(AyuVariant.DARK)
-                val accent = FreeOnboardingChoice.Accent(AccentHex.unsafeOf("#5CCFE6"))
-                assertEquals(listOf(theme, accent), choices)
+            } finally {
+                unmockkObject(AyuLaf)
             }
         }
 
@@ -667,31 +752,17 @@ class StudioSystemSettingsTest {
         val project = mockk<Project>(relaxed = true)
         val editor = FreeOnboardingEditor(project, FreeOnboardingVirtualFile(), appearance)
         val content = assertIs<FreeOnboardingPanel>(editor.component)
-        val attached = AncestorEvent(content, AncestorEvent.ANCESTOR_ADDED, content, content)
-        content.ancestorListeners.forEach { it.ancestorAdded(attached) }
-        return withTimeout(10.seconds) {
-            while (content.componentCount == 0) delay(10.milliseconds)
-            content
-        }
+        attachWelcome(content)
+        return content
     }
 
-    private fun FreeOnboardingPanel.clickChoice(label: String) {
-        val card =
-            components().firstNotNullOf { child ->
-                when (child) {
-                    is JLabel -> child.parent.takeIf { child.text == label }
-                    is JPanel -> child.takeIf { it.toolTipText == label }
-                    else -> null
-                }
-            }
-        val click = MouseEvent(card, MouseEvent.MOUSE_CLICKED, 0, 0, 1, 1, 1, false)
-        card.mouseListeners.forEach { it.mouseClicked(click) }
+    private suspend fun attachWelcome(panel: FreeOnboardingPanel) {
+        val attached = AncestorEvent(panel, AncestorEvent.ANCESTOR_ADDED, panel, panel)
+        panel.ancestorListeners.forEach { it.ancestorAdded(attached) }
+        val nextEvent = CompletableDeferred<Unit>()
+        SwingUtilities.invokeLater { nextEvent.complete(Unit) }
+        withTimeout(10.seconds) { nextEvent.await() }
     }
-
-    private fun Container.components(): Sequence<Component> =
-        components.asSequence().flatMap { child ->
-            sequenceOf(child) + if (child is Container) child.components() else emptySequence()
-        }
 
     private suspend fun verifySystemThemeRotation(
         ready: StudioApplicationState.Ready,
@@ -715,16 +786,22 @@ class StudioSystemSettingsTest {
             }
         try {
             val submission = ready.coordinator.submit(request, UUID.randomUUID())
-            val execution = assertIs<Submission.Admitted<ApplyExecution>>(submission).result
-            val accepted = assertIs<ApplySettlement.Accepted>(execution.settlement, execution.failure.toString())
-            val checkpoint = assertNotNull(accepted.document.runtime.rotation)
-            val output = assertNotNull(checkpoint.output)
-            assertEquals(1L, checkpoint.successfulStepSerial)
-            assertEquals(AyuVariant.LIGHT, output.variant)
+            val accepted =
+                with(assertIs<Submission.Admitted<ApplyExecution>>(submission).result) {
+                    assertIs<ApplySettlement.Accepted>(settlement, failure.toString())
+                }
+            val expectedColor =
+                with(assertNotNull(accepted.document.runtime.rotation)) {
+                    assertEquals(1L, successfulStepSerial)
+                    with(assertNotNull(output)) {
+                        assertEquals(AyuVariant.LIGHT, variant)
+                        AccentHex.unsafeOf(hex).toColor()
+                    }
+                }
             withContext(Dispatchers.EDT) {
                 assertEquals(themes.light, nativeTheme.observe().theme)
                 assertEquals(
-                    expected = AccentHex.unsafeOf(output.hex).toColor(),
+                    expected = expectedColor,
                     actual = UIManager.getColor("Button.default.startBackground"),
                 )
             }
@@ -809,3 +886,37 @@ class StudioSystemSettingsTest {
     fun `System disclosure reports failed or unconfirmed saves and preserves the appearance draft`() =
         StudioAccentSettingsScenarios.reportUnconfirmedSystemDisclosure()
 }
+
+private fun FreeOnboardingPanel.verifyAccentStrip(hint: String?) {
+    val strip =
+        components().filterIsInstance<JPanel>().single { it.accessibleContext.accessibleName == "Accent color" }
+    assertEquals(hint, strip.accessibleContext.accessibleDescription)
+    val message = strip.components.filterIsInstance<JLabel>().single()
+    assertEquals(hint != null, message.isVisible)
+    if (hint != null) assertEquals(hint, message.text)
+    val swatches = strip.components().filterIsInstance<JButton>().toList()
+    assertEquals(AYU_ACCENT_PRESETS.map { it.name }, swatches.map { it.accessibleContext.accessibleName })
+    for (swatch in swatches) {
+        assertEquals(hint == null, swatch.isEnabled)
+        assertEquals(hint == null, swatch.parent.isVisible)
+    }
+}
+
+private fun FreeOnboardingPanel.clickChoice(label: String) {
+    val card =
+        components().firstNotNullOf { child ->
+            when (child) {
+                is JLabel -> child.parent.takeIf { child.text == label }
+                is JButton -> child.takeIf { it.accessibleContext.accessibleName == label }
+                else -> null
+            }
+        }
+    if (card is JButton) return card.doClick(0)
+    val click = MouseEvent(card, MouseEvent.MOUSE_CLICKED, 0, 0, 1, 1, 1, false)
+    card.mouseListeners.forEach { it.mouseClicked(click) }
+}
+
+private fun Container.components(): Sequence<Component> =
+    components.asSequence().flatMap { child ->
+        sequenceOf(child) + if (child is Container) child.components() else emptySequence()
+    }

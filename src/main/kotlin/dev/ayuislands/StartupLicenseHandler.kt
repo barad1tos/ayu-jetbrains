@@ -56,7 +56,7 @@ internal object StartupLicenseHandler {
         )
 
     /**
-     * Schedule a wizard display. Every project running the startup activity schedules
+     * Schedule a wizard display. Every interactive project running the startup activity schedules
      * its own coroutine. When the coroutines fire after the delay, only the project
      * whose frame is currently active will actually open the wizard — the focus-aware
      * claim logic lives in [FocusWinningTabOpener].
@@ -68,9 +68,9 @@ internal object StartupLicenseHandler {
         onOpened: (WizardAction.Open) -> Unit,
     ) {
         val wizard = action as? WizardAction.Open ?: return
+        val scheduler = OnboardingSchedulerService.forInteractiveProject(project) ?: return
         LOG.info("Ayu onboarding: scheduling $wizard (delay: ${delayMs}ms)")
-        val scope = OnboardingSchedulerService.getInstance(project).scope()
-        scope.launch {
+        scheduler.scope().launch {
             delay(delayMs.milliseconds)
             if (project.isDisposed) return@launch
             wizardOpener.open(

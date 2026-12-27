@@ -27,6 +27,12 @@ internal object OnboardingOrchestrator {
     /** In-session one-shot claim for the onboarding wizard — see [SessionOneShot]. */
     val gate: SessionOneShot = SessionOneShot()
 
+    /** A first visit can introduce Ayu before the user selects a theme or a license is known. */
+    fun resolveWelcome(
+        freeOnboardingShown: Boolean,
+        isReturningUser: Boolean,
+    ): WizardAction.Open? = if (freeOnboardingShown || isReturningUser) null else WizardAction.ShowFreeWizard
+
     /**
      * Resolves which wizard action to take based on license and onboarding state.
      *
@@ -39,9 +45,9 @@ internal object OnboardingOrchestrator {
         premiumOnboardingShown: Boolean,
         isReturningUser: Boolean,
     ): WizardAction {
-        val effectiveFreeShown = freeOnboardingShown || isReturningUser
+        val welcome = resolveWelcome(freeOnboardingShown, isReturningUser)
         return when {
-            !effectiveFreeShown -> WizardAction.ShowFreeWizard
+            welcome != null -> welcome
             isLicensedOrGrace && !premiumOnboardingShown -> WizardAction.ShowPremiumWizard
             else -> WizardAction.NoWizard
         }
