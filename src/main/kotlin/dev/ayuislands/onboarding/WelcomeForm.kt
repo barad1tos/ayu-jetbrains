@@ -5,6 +5,7 @@ import com.intellij.ui.SimpleTextAttributes
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.settings.createScrollableTabContent
 import java.awt.BorderLayout
+import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.GridLayout
 import java.awt.event.ComponentAdapter
@@ -37,7 +38,9 @@ internal class WelcomeGrid(
     cells: List<JComponent>,
 ) : JPanel() {
     private val grid = GridLayout(0, 1, JBUI.scale(CELL_GAP), JBUI.scale(CELL_GAP))
-    private var columnWidth = 0
+
+    // The scroll pane asks for a preferred height before it assigns the first viewport width.
+    private var columnWidth = JBUI.scale(MAX_WIDTH)
 
     init {
         layout = grid
@@ -115,18 +118,28 @@ internal class WelcomeForm(
         val viewport = scroll.viewport
         viewport.background = OnboardingColors.SURFACE
         val content = page.parent
-        var measuredWidth = 0
+        var measured = Dimension()
+
+        // Keep the landscape width stable while the scrollbar opens or closes.
+        fun fitHeader() = header.fit(scroll.width, viewport.height - column.preferredSize.height)
 
         fun fitContent() {
             val insets = content.insets
-            val width = viewport.width - insets.left - insets.right
-            if (width <= 0 || viewport.height <= 0) return
-            if (width != measuredWidth) {
-                measuredWidth = width
-                fitRows(width)
+            val available = viewport.extentSize
+            available.width -= insets.left + insets.right
+            if (available.width <= 0 || available.height <= 0) return
+            if (available != measured) {
+                measured = available
+                // An extra row can keep the bar open. It may consume width or add a view inset.
+                val bar = scroll.verticalScrollBar
+                if (bar.isVisible && available.width < scroll.width) {
+                    fitRows(minOf(scroll.width, available.width + bar.width))
+                    fitHeader()
+                    if (page.preferredSize.height <= available.height) return
+                }
+                fitRows(available.width)
             }
-            // Opening the scrollbar must not shrink the landscape and immediately hide the bar.
-            header.fit(scroll.width, viewport.height - column.preferredSize.height)
+            fitHeader()
         }
 
         viewport.addChangeListener { fitContent() }

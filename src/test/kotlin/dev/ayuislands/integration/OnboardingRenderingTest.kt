@@ -13,6 +13,7 @@ import dev.ayuislands.onboarding.PremiumOnboardingPanel
 import dev.ayuislands.onboarding.WelcomeGrid
 import java.awt.BorderLayout
 import java.awt.Color
+import java.awt.ComponentOrientation
 import java.awt.Container
 import java.awt.Dimension
 import java.awt.Point
@@ -38,6 +39,8 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
             val left = SwingUtilities.convertPoint(title, 0, 0, panel).x
             val right = panel.width - left - title.preferredSize.width
             assertTrue("Wordmark margins are $left and $right", abs(left - right) <= 1)
+            val page = children.filterIsInstance<JScrollPane>().single()
+            assertFalse("Unneeded scrollbar on first layout", page.verticalScrollBar.isVisible)
             val labels = children.filterIsInstance<JLabel>()
             assertTrue(labels.any { it.text == "Unified aesthetic engine for every JetBrains IDE" })
         }
@@ -93,6 +96,31 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
             assertEquals("Scrollbar kept changing the width $widths", 1, widths.takeLast(4).distinct().size)
             assertTrue(page.verticalScrollBar.isVisible)
             assertTrue(page.viewport.width < page.width)
+        }
+    }
+
+    fun testRestoringHeightReleasesTheScrollBar() {
+        forEachWindow { panel, host ->
+            if (panel !is FreeOnboardingPanel) return@forEachWindow
+            val page = panel.descendants().filterIsInstance<JScrollPane>().single()
+            // A left overlay reserves a view inset on macOS too. Leave the cards in their original order.
+            page.componentOrientation = ComponentOrientation.RIGHT_TO_LEFT
+            for (opaque in listOf(true, false)) {
+                page.verticalScrollBar.isOpaque = opaque
+                // All twelve swatches fit until the scrollbar takes part of the row.
+                host.settle(568, 1080)
+                val height = page.viewport.view.preferredSize.height
+                host.settle(568, height)
+                assertFalse(page.verticalScrollBar.isVisible)
+                val labels = panel.descendants().filterIsInstance<JLabel>().filter { it.isShowing }
+                val rows = panel.cardRows(labels)
+                host.settle(568, 360)
+                assertTrue(page.verticalScrollBar.isVisible)
+                host.settle(568, height)
+                assertEquals("Restored height, opaque=$opaque", height, page.viewport.view.preferredSize.height)
+                assertFalse(page.verticalScrollBar.isVisible)
+                assertEquals(rows, panel.cardRows(labels))
+            }
         }
     }
 
