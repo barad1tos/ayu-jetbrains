@@ -114,6 +114,7 @@ internal class WelcomeForm(
     private val header: WelcomeHeader,
 ) {
     private var currentSize = WelcomeSize.COMPACT
+    private val colors = header.colors
     private val trial = SimpleColoredComponent()
     private val grids = mutableListOf<WelcomeGrid>()
     private val column =
@@ -142,22 +143,22 @@ internal class WelcomeForm(
         onOpenSettings: () -> Unit,
     ): JScrollPane {
         addSection(trialMessage())
-        addRow(WelcomeGrid(footer.map(::createRailCard)))
+        addRow(WelcomeGrid(footer.map { createRailCard(it, colors) }))
         addRow(
             WelcomeGrid(
                 listOf(
-                    createStyledButton("Keep defaults", isAccent = false, onClick = onKeepDefaults),
-                    createStyledButton("Open Settings", isAccent = true, onClick = onOpenSettings),
+                    createStyledButton("Keep defaults", isAccent = false, colors = colors, onClick = onKeepDefaults),
+                    createStyledButton("Open Settings", isAccent = true, colors = colors, onClick = onOpenSettings),
                 ),
             ),
         )
         val page = JPanel(BorderLayout())
-        page.background = OnboardingColors.SURFACE
+        page.background = colors.surface
         page.add(header, BorderLayout.NORTH)
         page.add(column, BorderLayout.CENTER)
         val scroll = createScrollableTabContent(page)
         val viewport = scroll.viewport
-        viewport.background = OnboardingColors.SURFACE
+        viewport.background = colors.surface
         val content = page.parent
         var measured: ViewportSpace? = null
         var columnHeight = 0
@@ -232,9 +233,9 @@ internal class WelcomeForm(
         trial.apply {
             isOpaque = false
             font = JBUI.Fonts.label().deriveFont(JBUI.scale(currentSize.trialSize).toFloat())
-            val muted = SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, OnboardingColors.MUTED)
+            val muted = SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, colors.muted)
             append("All features ", muted)
-            append("unlocked", SimpleTextAttributes(SimpleTextAttributes.STYLE_ITALIC, OnboardingColors.ACCENT))
+            append("unlocked", SimpleTextAttributes(SimpleTextAttributes.STYLE_ITALIC, colors.emphasis))
             append(" for 30 days", muted)
         }
         return JPanel(FlowLayout(FlowLayout.CENTER, 0, 0)).apply {

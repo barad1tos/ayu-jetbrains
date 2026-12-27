@@ -17,7 +17,6 @@ import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.accent.rethrowIfCancelled
-import dev.ayuislands.onboarding.OnboardingCardChrome.CARD_BORDER_COLOR
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Color
@@ -26,12 +25,19 @@ import java.awt.Dimension
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
+import java.awt.event.ActionEvent
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.AbstractAction
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 import javax.swing.event.AncestorEvent
 import javax.swing.event.AncestorListener
 
@@ -46,24 +52,36 @@ import javax.swing.event.AncestorListener
 internal class FreeOnboardingPanel(
     private val project: Project,
     private val virtualFile: VirtualFile,
+    delay: Timer = Timer(0, null),
     private val appearance: FreeOnboardingAppearance,
 ) : JPanel(BorderLayout()) {
-    /** Variant committed via click. Falls back to the variant active when the wizard opened. */
-    private var committedVariant: AyuVariant? = AyuVariant.detect()
+    private val colors = WelcomePalette(AyuVariant.detect())
+    private val preview = WelcomePreview(colors.variant, delay, ::displayVariant)
 
     /** Accent chosen via swatch click, or null = use variant default accent for card dots. */
     private var selectedAccentHex: String? = null
     private val pendingChoices = ArrayDeque<FreeOnboardingChoice>()
     private var applyingAppearance = false
 
-    /** Variant cards kept in sync with [selectedAccentHex] and committed variant. */
+    /** Repaint the dots together after a confirmed accent choice. */
     private val variantCards = mutableListOf<JComponent>()
 
     private var header: WelcomeHeader? = null
     private var accentStrip: AccentStrip? = null
 
     init {
-        background = OnboardingColors.SURFACE
+        background = colors.surface
+        val escape = KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0)
+        inputMap.put(escape, escape)
+        getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(escape, escape)
+        actionMap.put(
+            escape,
+            object : AbstractAction() {
+                override fun isEnabled(): Boolean = preview.active
+
+                override fun actionPerformed(event: ActionEvent) = cancelPreview()
+            },
+        )
         addAncestorListener(
             object : AncestorListener {
                 override fun ancestorAdded(event: AncestorEvent) {
@@ -75,7 +93,7 @@ internal class FreeOnboardingPanel(
                     }
                 }
 
-                override fun ancestorRemoved(event: AncestorEvent) = Unit
+                override fun ancestorRemoved(event: AncestorEvent) = cancelPreview()
 
                 override fun ancestorMoved(event: AncestorEvent) = Unit
             },
@@ -89,11 +107,14 @@ internal class FreeOnboardingPanel(
 
     private fun refreshAccents() {
         // A native theme refresh can precede the result of our own Apply.
-        if (!applyingAppearance) accentStrip?.refresh()
+        if (applyingAppearance || header == null) return
+        preview.refresh(AyuVariant.detect())
+        accentStrip?.refresh()
     }
 
     private fun loadContent() {
-        val welcomeHeader = WelcomeHeader(committedVariant ?: AyuVariant.MIRAGE)
+        preview.refresh(AyuVariant.detect())
+        val welcomeHeader = WelcomeHeader(colors.variant ?: AyuVariant.MIRAGE, colors)
         header = welcomeHeader
         val form = WelcomeForm(welcomeHeader)
         form.addRow(WelcomeGrid(VARIANT_CARDS.map(::createVariantCard)))
@@ -120,30 +141,47 @@ internal class FreeOnboardingPanel(
 
     @Suppress("LongMethod")
     private fun createVariantCard(spec: VariantCardSpec): JPanel {
-        val outerPanel = this
-
-        val content = CardLabelContent(spec.title, spec.subtitle, spec.footnote)
+        val content = CardLabelContent(spec.title, spec.subtitle, spec.footnote, colors.muted, colors.text)
+        val surface = CardSurface(colors, spec.baseFill)
         val cardPanel =
             object : WelcomeCard(content, WelcomeCardStyle.CHOICE, choiceTitleInset) {
                 private var hovered = false
 
                 init {
+                    isFocusable = true
+                    getAccessibleContext().accessibleName = spec.title
+                    for (key in listOf(KeyEvent.VK_ENTER, KeyEvent.VK_SPACE)) {
+                        val stroke = KeyStroke.getKeyStroke(key, 0)
+                        registerKeyboardAction({ commitVariant(spec.variant) }, stroke, WHEN_FOCUSED)
+                    }
+                    addFocusListener(
+                        object : FocusAdapter() {
+                            override fun focusGained(event: FocusEvent) {
+                                preview.focus(spec.variant)
+                            }
+
+                            override fun focusLost(event: FocusEvent) {
+                                preview.blur(spec.variant)
+                                repaint()
+                            }
+                        },
+                    )
                     addMouseListener(
                         object : MouseAdapter() {
                             override fun mouseEntered(event: MouseEvent) {
                                 hovered = true
-                                outerPanel.previewVariant(spec.variant)
+                                preview.enter(spec.variant)
                                 repaint()
                             }
 
                             override fun mouseExited(event: MouseEvent) {
                                 hovered = false
-                                outerPanel.revertVariantPreview()
+                                preview.exit(spec.variant)
                                 repaint()
                             }
 
                             override fun mouseClicked(event: MouseEvent) {
-                                outerPanel.commitVariant(spec.variant)
+                                commitVariant(spec.variant)
                             }
                         },
                     )
@@ -152,11 +190,17 @@ internal class FreeOnboardingPanel(
                 override fun paintComponent(graphics: Graphics) {
                     paintChoiceCard(
                         graphics as Graphics2D,
-                        hovered,
+                        hovered || hasFocus(),
                         spec.tintColor,
-                        outerPanel.resolveDotColor(spec.variant),
-                        spec.baseFill,
+                        resolveDotColor(spec.variant),
+                        surface,
                     )
+                    if (hasFocus()) {
+                        val gap = JBUI.scale(FOCUS_INSET)
+                        val arc = JBUI.scale(OnboardingCardChrome.CARD_ARC)
+                        graphics.color = colors.emphasis
+                        graphics.drawRoundRect(gap, gap, width - 2 * gap - 1, height - 2 * gap - 1, arc, arc)
+                    }
                     super.paintComponent(graphics)
                 }
             }
@@ -165,17 +209,18 @@ internal class FreeOnboardingPanel(
         return cardPanel
     }
 
-    private fun previewVariant(variant: AyuVariant) {
-        header?.variant = variant
+    fun cancelPreview() = preview.cancel()
+
+    private fun displayVariant(variant: AyuVariant?) {
+        colors.variant = variant
+        header?.variant = variant ?: AyuVariant.MIRAGE
+        repaint()
     }
 
-    private fun revertVariantPreview() {
-        previewVariant(committedVariant ?: AyuVariant.MIRAGE)
-    }
-
-    /** The hero keeps the confirmed variant when Apply is rejected. */
     private fun commitVariant(variant: AyuVariant) {
-        queueChoice(FreeOnboardingChoice.Theme(variant))
+        val choice = FreeOnboardingChoice.Theme(variant)
+        preview.activate(choice)
+        queueChoice(choice)
     }
 
     /** Color shown as the variant card's accent dot. Selected swatch takes priority. */
@@ -198,7 +243,7 @@ internal class FreeOnboardingPanel(
         private val hint =
             JBLabel().apply {
                 horizontalAlignment = JBLabel.CENTER
-                foreground = OnboardingColors.MUTED
+                foreground = colors.muted
             }
         private val hintFont = hint.font
         private val swatches = AYU_ACCENT_PRESETS.map(::AccentSwatch)
@@ -296,7 +341,7 @@ internal class FreeOnboardingPanel(
             g2.fillOval(cx - diameter / 2, cy - diameter / 2, diameter, diameter)
 
             // Border
-            g2.color = if (hasFocus()) focusColor else CARD_BORDER_COLOR
+            g2.color = if (hasFocus()) focusColor else colors.border
             g2.drawOval(cx - diameter / 2, cy - diameter / 2, diameter - 1, diameter - 1)
         }
     }
@@ -348,10 +393,7 @@ internal class FreeOnboardingPanel(
         accepted: Boolean,
     ) {
         when (choice) {
-            is FreeOnboardingChoice.Theme -> {
-                if (accepted) committedVariant = choice.variant
-                revertVariantPreview()
-            }
+            is FreeOnboardingChoice.Theme -> preview.complete(choice, accepted)
 
             is FreeOnboardingChoice.Accent -> {
                 if (accepted) {
@@ -381,15 +423,13 @@ internal class FreeOnboardingPanel(
 
         private const val TRIAL_DAYS_LEFT_LABEL = "30 days left"
 
+        private const val FOCUS_INSET = 3
         private const val LARGE_HINT = 15
         private const val LARGE_SWATCH_DIAMETER = 34
         private const val SWATCH_DIAMETER = 28
         private const val SWATCH_HOVER_LIFT = 2
         private const val SWATCH_RING_EXPAND = 3
         private const val SWATCH_RING_ALPHA = 160
-
-        // Trial cue color for Glow/Fonts subtitle — warm amber (Ayu)
-        private val TRIAL_CUE_COLOR = JBColor(0xFFCC66, 0xFFCC66)
 
         // Variant card base fills — each variant gets its own tonal background
         private val MIRAGE_BASE_FILL = JBColor(0x1F2430, 0x1F2430)
@@ -444,7 +484,7 @@ internal class FreeOnboardingPanel(
             tooltip = "Included in your 30-day trial",
             hoverColor = GLOW_TEASER_TINT,
             cornerIcon = null,
-            subtitleColor = TRIAL_CUE_COLOR,
+            subtitleColor = colors.emphasis,
             onClick = { openSettings() },
         )
 
@@ -455,7 +495,7 @@ internal class FreeOnboardingPanel(
             tooltip = "Included in your 30-day trial",
             hoverColor = FONT_TEASER_TINT,
             cornerIcon = null,
-            subtitleColor = TRIAL_CUE_COLOR,
+            subtitleColor = colors.emphasis,
             onClick = { openSettings() },
         )
 
@@ -466,7 +506,7 @@ internal class FreeOnboardingPanel(
             tooltip = "Rotate accent colors on a schedule — included in your 30-day trial",
             hoverColor = ROTATE_TEASER_TINT,
             cornerIcon = null,
-            subtitleColor = TRIAL_CUE_COLOR,
+            subtitleColor = colors.emphasis,
             onClick = { openSettings() },
         )
 
@@ -477,7 +517,7 @@ internal class FreeOnboardingPanel(
             tooltip = "Propagate accent to CodeGlance Pro and Indent Rainbow — included in your 30-day trial",
             hoverColor = PLUGINS_TEASER_TINT,
             cornerIcon = null,
-            subtitleColor = TRIAL_CUE_COLOR,
+            subtitleColor = colors.emphasis,
             onClick = { openSettings() },
         )
 

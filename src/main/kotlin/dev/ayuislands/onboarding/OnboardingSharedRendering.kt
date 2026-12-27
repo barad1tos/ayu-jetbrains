@@ -25,11 +25,12 @@ import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.SwingConstants
 
-/** The landscape can change on hover without changing the IDE theme or the labels below it. */
+/** The landscape fades into this editor's surface, independent of the IDE theme. */
 internal class WelcomeHeader(
     initialVariant: AyuVariant,
+    val colors: WelcomePalette = WelcomePalette(),
 ) : JPanel(BorderLayout()) {
-    private var landscape = loadLandscape(initialVariant)
+    private val landscapes = AyuVariant.entries.associateWith(::loadLandscape)
     private val labels = JPanel(BorderLayout(0, JBUI.scale(TITLE_GAP)))
 
     private val eyebrow = label("WELCOME TO", EYEBROW_SIZE)
@@ -40,7 +41,6 @@ internal class WelcomeHeader(
     var variant: AyuVariant = initialVariant
         set(value) {
             if (field == value) return
-            landscape = loadLandscape(value)
             field = value
             repaint()
         }
@@ -61,8 +61,8 @@ internal class WelcomeHeader(
         wordmark.apply {
             isOpaque = false
             font = JBUI.Fonts.label().deriveFont(Font.BOLD, JBUI.scale(TITLE_SIZE).toFloat())
-            append("Ayu", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, OnboardingColors.ACCENT))
-            append(" Islands", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, OnboardingColors.TEXT))
+            append("Ayu", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, colors.emphasis))
+            append(" Islands", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, colors.text))
             accessibleContext.accessibleName = "Ayu Islands"
         }
         val title = JPanel(FlowLayout(FlowLayout.CENTER, 0, 0))
@@ -111,7 +111,7 @@ internal class WelcomeHeader(
         JBLabel(text).apply {
             horizontalAlignment = SwingConstants.CENTER
             font = font.deriveFont(JBUI.scale(size).toFloat())
-            foreground = OnboardingColors.MUTED
+            foreground = colors.muted
         }
 
     private fun loadLandscape(theme: AyuVariant): Icon =
@@ -124,11 +124,12 @@ internal class WelcomeHeader(
     ) {
         if (areaWidth <= 0 || areaHeight <= 0) return
         with(computeCoverDimensions(areaWidth, areaHeight, BOARD_WIDTH.toDouble(), LANDSCAPE_HEIGHT)) {
+            val landscape = landscapes.getValue(variant)
             val icon = IconUtil.scale(landscape, this@WelcomeHeader, first.toFloat() / JBUI.scale(BOARD_WIDTH))
             icon.paintIcon(this@WelcomeHeader, canvas, (areaWidth - first) / 2, (areaHeight - second) / 2)
         }
         val fade = (areaHeight * FADE_START).toFloat()
-        val surface = OnboardingColors.SURFACE
+        val surface = colors.surface
         canvas.paint = GradientPaint(0f, fade, ColorUtil.toAlpha(surface, 0), 0f, areaHeight.toFloat(), surface)
         canvas.fillRect(0, fade.toInt(), areaWidth, areaHeight - fade.toInt())
     }
@@ -184,10 +185,14 @@ internal data class RailCardSpec(
 
 private const val ICON_GAP = 4
 
-internal fun createRailCard(spec: RailCardSpec): JPanel {
-    val subtitleColor = spec.subtitleColor ?: OnboardingColors.MUTED
-    val content = CardLabelContent(spec.title, spec.subtitle, subtitleColor = subtitleColor)
+internal fun createRailCard(
+    spec: RailCardSpec,
+    colors: WelcomePalette,
+): JPanel {
+    val subtitleColor = spec.subtitleColor ?: colors.muted
+    val content = CardLabelContent(spec.title, spec.subtitle, subtitleColor = subtitleColor, titleColor = colors.text)
     val titleInset = spec.cornerIcon?.let { it.iconWidth + JBUI.scale(ICON_GAP) } ?: 0
+    val surface = CardSurface(colors)
     val cardPanel =
         object : WelcomeCard(content, WelcomeCardStyle.FOOTER, titleInset) {
             private var hovered = false
@@ -220,7 +225,7 @@ internal fun createRailCard(spec: RailCardSpec): JPanel {
                     RenderingHints.KEY_ANTIALIASING,
                     RenderingHints.VALUE_ANTIALIAS_ON,
                 )
-                g2.paintCardChrome(width, height, hovered, spec.hoverColor)
+                g2.paintCardChrome(width, height, hovered, spec.hoverColor, surface)
                 spec.cornerIcon?.let { icon ->
                     icon.paintIcon(this, g2, width - insets.right - icon.iconWidth, insets.top)
                 }
