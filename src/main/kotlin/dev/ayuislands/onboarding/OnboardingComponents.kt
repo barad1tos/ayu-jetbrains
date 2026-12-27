@@ -450,7 +450,7 @@ internal open class WelcomeCard(
         val titleSize = if (spacious) style.spaciousTitle else style.compactTitle
         val textSize = JBUI.scale(if (spacious) LARGE_DESCRIPTION else COMPACT_DESCRIPTION).toFloat()
         title.font = title.font.deriveFont(JBUI.scale(titleSize).toFloat())
-        description.font = description.font.deriveFont(textSize)
+        description.font = description.font.deriveFont(Font.PLAIN, textSize)
         note?.let { it.font = it.font.deriveFont(Font.ITALIC, textSize) }
         border =
             if (spacious) {

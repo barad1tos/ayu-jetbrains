@@ -2,6 +2,7 @@ package dev.ayuislands.onboarding
 
 import dev.ayuislands.accent.WcagForeground
 import java.awt.Color
+import java.awt.Font
 import java.awt.image.BufferedImage
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -29,6 +30,22 @@ class OnboardingComponentsTest {
         val subtitleLabel = assertIs<com.intellij.ui.components.JBLabel>(card.components[2])
         assertEquals("Balanced contrast", subtitleLabel.text)
         assertEquals(OnboardingColors.MUTED, subtitleLabel.foreground)
+    }
+
+    @Test
+    fun `footer descriptions keep regular weight when the platform supplies bold labels`() {
+        val card = WelcomeCard(CardLabelContent("Plugin Sync", "CodeGlance + IR"), WelcomeCardStyle.FOOTER)
+        val title = assertIs<com.intellij.ui.components.JBLabel>(card.components[0])
+        val description = assertIs<com.intellij.ui.components.JBLabel>(card.components[2])
+        description.font = description.font.deriveFont(Font.BOLD)
+        val family = description.font.family
+
+        for (size in listOf(WelcomeSize.SPACIOUS, WelcomeSize.COMPACT, WelcomeSize.SPACIOUS)) {
+            card.applySize(size)
+            assertTrue(title.font.isBold)
+            assertEquals(Font.PLAIN, description.font.style)
+            assertEquals(family, description.font.family)
+        }
     }
 
     @Test
