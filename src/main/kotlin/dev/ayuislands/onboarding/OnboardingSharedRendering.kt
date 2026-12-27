@@ -19,6 +19,7 @@ import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.BorderFactory
 import javax.swing.Icon
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -30,6 +31,11 @@ internal class WelcomeHeader(
 ) : JPanel(BorderLayout()) {
     private var landscape = loadLandscape(initialVariant)
     private val labels = JPanel(BorderLayout(0, JBUI.scale(TITLE_GAP)))
+
+    private val eyebrow = label("WELCOME TO", EYEBROW_SIZE)
+    private val tagline = label("Unified aesthetic engine for every JetBrains IDE", TAGLINE_SIZE)
+    private val wordmark = SimpleColoredComponent()
+    private var currentSize = WelcomeSize.COMPACT
 
     var variant: AyuVariant = initialVariant
         set(value) {
@@ -51,20 +57,19 @@ internal class WelcomeHeader(
         alignmentX = CENTER_ALIGNMENT
         labels.isOpaque = false
         labels.border = JBUI.Borders.empty(TITLE_PADDING, 0)
-        labels.add(label("WELCOME TO", EYEBROW_SIZE), BorderLayout.NORTH)
-        val wordmark =
-            SimpleColoredComponent().apply {
-                isOpaque = false
-                font = JBUI.Fonts.label().deriveFont(Font.BOLD, JBUI.scale(TITLE_SIZE).toFloat())
-                append("Ayu", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, OnboardingColors.ACCENT))
-                append(" Islands", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, OnboardingColors.TEXT))
-                accessibleContext.accessibleName = "Ayu Islands"
-            }
+        labels.add(eyebrow, BorderLayout.NORTH)
+        wordmark.apply {
+            isOpaque = false
+            font = JBUI.Fonts.label().deriveFont(Font.BOLD, JBUI.scale(TITLE_SIZE).toFloat())
+            append("Ayu", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, OnboardingColors.ACCENT))
+            append(" Islands", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, OnboardingColors.TEXT))
+            accessibleContext.accessibleName = "Ayu Islands"
+        }
         val title = JPanel(FlowLayout(FlowLayout.CENTER, 0, 0))
         title.isOpaque = false
         title.add(wordmark)
         labels.add(title, BorderLayout.CENTER)
-        labels.add(label("Unified aesthetic engine for every JetBrains IDE", TAGLINE_SIZE), BorderLayout.SOUTH)
+        labels.add(tagline, BorderLayout.SOUTH)
         add(labels, BorderLayout.SOUTH)
         add(horizon, BorderLayout.CENTER)
     }
@@ -73,10 +78,25 @@ internal class WelcomeHeader(
     fun fit(
         availableWidth: Int,
         availableHeight: Int,
+        size: WelcomeSize,
     ) {
+        val spacious = size == WelcomeSize.SPACIOUS
+        if (currentSize != size) {
+            currentSize = size
+            eyebrow.font = eyebrow.font.deriveFont(JBUI.scale(if (spacious) LARGE_EYEBROW else EYEBROW_SIZE).toFloat())
+            wordmark.font = wordmark.font.deriveFont(JBUI.scale(if (spacious) LARGE_TITLE else TITLE_SIZE).toFloat())
+            tagline.font = tagline.font.deriveFont(JBUI.scale(if (spacious) LARGE_TAGLINE else TAGLINE_SIZE).toFloat())
+        }
         val natural = (availableWidth * HORIZON_RATIO).toInt()
         val compact = (availableWidth * MIN_HORIZON_RATIO).toInt()
-        val room = availableHeight - labels.preferredSize.height
+        val padding = JBUI.scale(if (spacious) size.sectionGap else TITLE_PADDING)
+        val insets = labels.insets
+        val labelHeight = labels.preferredSize.height - insets.top - insets.bottom
+        val room = availableHeight - labelHeight - 2 * padding
+        val extra = if (spacious) ((room - natural) / SPARE_DIVISOR).coerceIn(0, JBUI.scale(MAX_EXTRA)) else 0
+        if (insets.top != padding + extra || insets.bottom != padding) {
+            labels.border = BorderFactory.createEmptyBorder(padding + extra, 0, padding, 0)
+        }
         val height = room.coerceIn(compact, natural).coerceAtLeast(JBUI.scale(MIN_HORIZON_HEIGHT))
         if (height != horizon.preferredSize.height) {
             horizon.preferredSize = Dimension(0, height)
@@ -126,6 +146,11 @@ internal class WelcomeHeader(
         const val EYEBROW_SIZE = 11
         const val TITLE_SIZE = 42
         const val TAGLINE_SIZE = 14
+        const val LARGE_EYEBROW = 13
+        const val LARGE_TITLE = 50
+        const val LARGE_TAGLINE = 16
+        const val SPARE_DIVISOR = 3
+        const val MAX_EXTRA = 56
     }
 }
 
@@ -157,27 +182,17 @@ internal data class RailCardSpec(
     val onClick: () -> Unit,
 )
 
-private const val FOOTER_INSET = 8
 private const val ICON_GAP = 4
-private const val FOOTER_TITLE_SIZE = 12
-private const val FOOTER_TEXT_SIZE = 11
-private const val FOOTER_TEXT_GAP = 2
-
-private val footerLabels =
-    CardLabelStyle(
-        titleSizePx = FOOTER_TITLE_SIZE,
-        descSizePx = FOOTER_TEXT_SIZE,
-        descColor = OnboardingColors.MUTED,
-        titleSubtitleGapPx = FOOTER_TEXT_GAP,
-    )
 
 internal fun createRailCard(spec: RailCardSpec): JPanel {
+    val subtitleColor = spec.subtitleColor ?: OnboardingColors.MUTED
+    val content = CardLabelContent(spec.title, spec.subtitle, subtitleColor = subtitleColor)
+    val titleInset = spec.cornerIcon?.let { it.iconWidth + JBUI.scale(ICON_GAP) } ?: 0
     val cardPanel =
-        object : JPanel() {
+        object : WelcomeCard(content, WelcomeCardStyle.FOOTER, titleInset) {
             private var hovered = false
 
             init {
-                configureCardPanel(this, FOOTER_INSET)
                 toolTipText = spec.tooltip
 
                 addMouseListener(
@@ -207,25 +222,11 @@ internal fun createRailCard(spec: RailCardSpec): JPanel {
                 )
                 g2.paintCardChrome(width, height, hovered, spec.hoverColor)
                 spec.cornerIcon?.let { icon ->
-                    val iconMargin = JBUI.scale(FOOTER_INSET)
-                    icon.paintIcon(this, g2, width - iconMargin - icon.iconWidth, iconMargin)
+                    icon.paintIcon(this, g2, width - insets.right - icon.iconWidth, insets.top)
                 }
 
                 super.paintComponent(graphics)
             }
         }
-
-    attachCardLabels(
-        card = cardPanel,
-        content =
-            CardLabelContent(
-                title = spec.title,
-                subtitle = spec.subtitle,
-                subtitleColor = spec.subtitleColor,
-            ),
-        style = footerLabels,
-        titleInset = spec.cornerIcon?.let { it.iconWidth + JBUI.scale(ICON_GAP) } ?: 0,
-    )
-
     return cardPanel
 }

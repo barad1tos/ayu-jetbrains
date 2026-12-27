@@ -1,4 +1,4 @@
-@file:Suppress("DialogTitleCapitalization", "TooManyFunctions")
+@file:Suppress("TooManyFunctions")
 
 package dev.ayuislands.onboarding
 
@@ -12,7 +12,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
-import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.font.FontCatalog
@@ -23,14 +22,12 @@ import dev.ayuislands.licensing.LicenseChecker
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Cursor
-import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.geom.RoundRectangle2D
-import javax.swing.Box
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.event.AncestorEvent
@@ -226,15 +223,15 @@ internal class PremiumOnboardingPanel(
 
     @Suppress("LongMethod")
     private fun createCardPanel(card: PresetCard): JPanel {
+        val content = CardLabelContent(card.name, card.glowDescription, card.fontName)
         val glowColor = PRESET_GLOW_COLORS[card.glowPreset] ?: OnboardingColors.ACCENT
         val outerPanel = this
 
         val cardPanel =
-            object : JPanel() {
+            object : WelcomeCard(content, WelcomeCardStyle.CHOICE, choiceTitleInset) {
                 private var hovered = false
 
                 init {
-                    configureCardPanel(this, OnboardingCardChrome.CARD_PADDING)
                     addMouseListener(
                         object : MouseAdapter() {
                             override fun mouseEntered(event: MouseEvent) {
@@ -262,18 +259,6 @@ internal class PremiumOnboardingPanel(
                 }
             }
 
-        attachCardLabels(
-            card = cardPanel,
-            content =
-                CardLabelContent(
-                    title = card.name,
-                    subtitle = card.glowDescription,
-                    footnote = card.fontName,
-                ),
-            style = PRESET_CARD_LABEL_STYLE,
-            titleInset = choiceTitleInset,
-        )
-
         return cardPanel
     }
 
@@ -291,13 +276,13 @@ internal class PremiumOnboardingPanel(
         val installed = fontActions.isInstalled(preset)
         val installing = installingFonts.contains(preset)
         val tint = FONT_CARD_TINT
+        val content = fontCardContent(entry, installed, installing)
 
         val cardPanel =
-            object : JPanel() {
+            object : WelcomeCard(content, WelcomeCardStyle.FONT) {
                 private var hovered = false
 
                 init {
-                    configureCardPanel(this, OnboardingCardChrome.CARD_PADDING)
                     if (installing) {
                         cursor = Cursor.getPredefinedCursor(Cursor.DEFAULT_CURSOR)
                     }
@@ -339,46 +324,27 @@ internal class PremiumOnboardingPanel(
                 }
             }
 
-        val titleLabel = JBLabel(entry.displayName)
-        val titleBaseFont =
-            if (installed) {
-                Font(entry.familyName, Font.PLAIN, JBUI.scale(FONT_TITLE_SIZE))
-            } else {
-                titleLabel.font.deriveFont(Font.BOLD, JBUI.scale(FONT_TITLE_SIZE).toFloat())
-            }
-        titleLabel.font = titleBaseFont
-        titleLabel.foreground = if (installing) OnboardingColors.MUTED else OnboardingColors.TEXT
-        titleLabel.alignmentX = LEFT_ALIGNMENT
-        cardPanel.add(titleLabel)
-
-        cardPanel.add(Box.createVerticalStrut(JBUI.scale(GAP_TINY)))
-
-        val subtitleText: String
-        val subtitleColor: Color
-        when {
-            installing -> {
-                subtitleText = "Installing…"
-                subtitleColor = OnboardingColors.MUTED
-            }
-
-            installed -> {
-                subtitleText = "✓ Installed"
-                subtitleColor = TRIAL_CUE_COLOR
-            }
-
-            else -> {
-                subtitleText = "~${entry.approxSizeMb} MB"
-                subtitleColor = OnboardingColors.MUTED
-            }
-        }
-        val subtitleLabel = JBLabel(subtitleText)
-        subtitleLabel.font = subtitleLabel.font.deriveFont(JBUI.scale(CARD_DESC_SIZE).toFloat())
-        subtitleLabel.foreground = subtitleColor
-        subtitleLabel.alignmentX = LEFT_ALIGNMENT
-        cardPanel.add(subtitleLabel)
-
-        cardPanel.add(Box.createVerticalGlue())
         return cardPanel
+    }
+
+    private fun fontCardContent(
+        entry: FontCatalog.Entry,
+        installed: Boolean,
+        installing: Boolean,
+    ): CardLabelContent {
+        val status =
+            when {
+                installing -> "Installing…"
+                installed -> "✓ Installed"
+                else -> "~${entry.approxSizeMb} MB"
+            }
+        return CardLabelContent(
+            title = entry.displayName,
+            subtitle = status,
+            subtitleColor = if (installed && !installing) TRIAL_CUE_COLOR else OnboardingColors.MUTED,
+            titleColor = if (installing) OnboardingColors.MUTED else OnboardingColors.TEXT,
+            fontFamily = entry.familyName.takeIf { installed },
+        )
     }
 
     private fun handleFontCardClick(preset: FontPreset) {
@@ -434,27 +400,9 @@ internal class PremiumOnboardingPanel(
     companion object {
         private val LOG = logger<PremiumOnboardingPanel>()
 
-        // Typography
-        private const val CARD_NAME_SIZE = 14
-        private const val CARD_DESC_SIZE = 11
-
-        // Cards
-        private const val FONT_TITLE_SIZE = 11
         private val FONT_CARD_TINT = JBColor(0x95E6CB, 0x95E6CB)
         private val FONT_PRESETS =
             listOf(FontPreset.WHISPER, FontPreset.AMBIENT, FontPreset.NEON, FontPreset.CYBERPUNK)
-
-        private const val GAP_TINY = 8
-        private const val GAP_MICRO = 2
-
-        private val PRESET_CARD_LABEL_STYLE =
-            CardLabelStyle(
-                titleSizePx = CARD_NAME_SIZE,
-                descSizePx = CARD_DESC_SIZE,
-                descColor = OnboardingColors.MUTED,
-                titleSubtitleGapPx = GAP_TINY,
-                subtitleFootnoteGapPx = GAP_MICRO,
-            )
 
         // Glow border
         private const val GLOW_INSET = 4
