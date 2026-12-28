@@ -24,7 +24,6 @@ import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Rectangle
 import java.awt.RenderingHints
-import java.util.function.LongSupplier
 import javax.swing.JPanel
 import javax.swing.Timer
 import javax.swing.UIManager
@@ -71,13 +70,12 @@ class GlowGlassPane(
         }
     internal var topSpansProvider: (() -> List<IntRange>)? = null
     internal var timeSource: () -> Long = System::currentTimeMillis
-    internal var frameClock: LongSupplier = LongSupplier(System::nanoTime)
+    internal val frameTiming = WaveformFrameTiming { log.warn(it) }
     private var topSpansRefreshAtMs = 0L
     private var waveformConfig = WaveformConfig()
     private var glowShape = GlowShape.SOLID
     private var waveformFailed = false
     private var waveformFailureLogged = false
-    private var slowWaveformLogged = false
     private var topSpansFailureLogged = false
 
     internal val isWaveform: Boolean
@@ -144,8 +142,6 @@ class GlowGlassPane(
         private const val FADE_TIMER_INTERVAL_MS = 16
         private const val WAVEFORM_TIMER_INTERVAL_MS = 16
         private const val FADE_STEP = 0.08f
-        private const val FRAME_BUDGET_MS = 16.0
-        private const val NANOS_PER_MILLISECOND = 1_000_000.0
         private const val TOP_SPANS_REFRESH_MS = 250L
     }
 
@@ -320,38 +316,33 @@ class GlowGlassPane(
         bounds: Rectangle,
         arcWidth: Int,
     ) {
-        val startNanos = frameClock.asLong
-        val nowMs = timeSource()
-        if (nowMs >= topSpansRefreshAtMs) {
-            try {
-                topSpansProvider?.invoke()?.let { waveformTopSpans = it }
-            } catch (exception: RuntimeException) {
-                if (!topSpansFailureLogged) {
-                    topSpansFailureLogged = true
-                    log.warn("Waveform top-span refresh failed; keeping the last geometry", exception)
-                } else {
-                    log.debug("Waveform top-span refresh still unavailable", exception)
+        frameTiming.measure(WaveformFrameTiming.Stage.PAINT) {
+            val nowMs = timeSource()
+            if (nowMs >= topSpansRefreshAtMs) {
+                try {
+                    topSpansProvider?.invoke()?.let { waveformTopSpans = it }
+                } catch (exception: RuntimeException) {
+                    if (!topSpansFailureLogged) {
+                        topSpansFailureLogged = true
+                        log.warn("Waveform top-span refresh failed; keeping the last geometry", exception)
+                    } else {
+                        log.debug("Waveform top-span refresh still unavailable", exception)
+                    }
                 }
+                topSpansRefreshAtMs = nowMs + TOP_SPANS_REFRESH_MS
             }
-            topSpansRefreshAtMs = nowMs + TOP_SPANS_REFRESH_MS
-        }
-        try {
-            val request = waveformPaintState.request(bounds, arcWidth)
-            val plan =
-                waveformPlan
-                    ?.takeIf { it.request == request }
-                    ?: waveformPainter.prepare(request).also { waveformPlan = it }
-            waveformPainter.paint(graphics, plan)
-        } catch (exception: RuntimeException) {
-            reportWaveformFailure(exception)
-            renderer.paintSolid(graphics, bounds, arcWidth, solidPaintStyle)
-            return
-        }
-
-        val elapsedMs = (frameClock.asLong - startNanos) / NANOS_PER_MILLISECOND
-        if (elapsedMs > FRAME_BUDGET_MS && !slowWaveformLogged) {
-            slowWaveformLogged = true
-            log.warn("Waveform glow frame work exceeded 16ms: %.2fms".format(elapsedMs))
+            try {
+                val request = waveformPaintState.request(bounds, arcWidth)
+                val plan =
+                    waveformPlan
+                        ?.takeIf { it.request == request }
+                        ?: waveformPainter.prepare(request).also { waveformPlan = it }
+                waveformPainter.paint(graphics, plan)
+            } catch (exception: RuntimeException) {
+                reportWaveformFailure(exception)
+                renderer.paintSolid(graphics, bounds, arcWidth, solidPaintStyle)
+                return
+            }
         }
     }
 
@@ -383,13 +374,10 @@ class GlowGlassPane(
         try {
             val bounds = Rectangle(0, 0, width, height)
             val arcWidth = UIManager.getInt(ISLAND_ARC_KEY).let { if (it > 0) it else DEFAULT_ARC_FALLBACK }
-            val startNanos = frameClock.asLong
-            val nextPlan = waveformPainter.prepare(waveformPaintState.request(bounds, arcWidth))
-            val elapsedMs = (frameClock.asLong - startNanos) / NANOS_PER_MILLISECOND
-            if (elapsedMs > FRAME_BUDGET_MS && !slowWaveformLogged) {
-                slowWaveformLogged = true
-                log.warn("Waveform glow frame work exceeded 16ms: %.2fms".format(elapsedMs))
-            }
+            val nextPlan =
+                frameTiming.measure(WaveformFrameTiming.Stage.PREPARE) {
+                    waveformPainter.prepare(waveformPaintState.request(bounds, arcWidth))
+                }
             waveformPlan = nextPlan
             repaintPlanChange(this, previousPlan, nextPlan)
         } catch (exception: RuntimeException) {

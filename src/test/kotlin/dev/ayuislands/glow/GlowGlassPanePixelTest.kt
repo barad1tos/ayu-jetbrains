@@ -1,6 +1,7 @@
 package dev.ayuislands.glow
 
 import com.intellij.testFramework.LoggedErrorProcessor
+import dev.ayuislands.glow.WaveformFrameTiming.Stage
 import dev.ayuislands.glow.waveform.BeatMorphology
 import dev.ayuislands.glow.waveform.FrameTrace
 import dev.ayuislands.glow.waveform.TravelDirection
@@ -77,17 +78,28 @@ class GlowGlassPanePixelTest {
         (0 until width).any { x -> (getRGB(x, y) ushr 24) and 0xFF > ALPHA_FLOOR }
 
     @Test
-    fun `waveform painting and preparation share one warning for work over the frame budget`() {
-        val config = WaveformConfig()
-        val frame = WaveformFrame(direction = TravelDirection.CLOCKWISE, config = config)
-        val paintFrame: (GlowGlassPane) -> Unit = { paint(it) }
-        val prepareFrame: (GlowGlassPane) -> Unit = { it.showWaveformFrame(frame) }
+    fun `slow waveform paint names the stage and shares one warning with preparation`() {
+        verifyFrameWarning(Stage.PAINT, "paint")
+    }
 
-        for ((firstPath, otherPath) in listOf(paintFrame to prepareFrame, prepareFrame to paintFrame)) {
+    @Test
+    fun `slow waveform preparation names the stage and shares one warning with paint`() {
+        verifyFrameWarning(Stage.PREPARE, "prepare")
+    }
+
+    private fun verifyFrameWarning(
+        firstStage: Stage,
+        expectedStage: String,
+    ) {
+        SwingUtilities.invokeAndWait {
+            val config = WaveformConfig()
+            val frame = WaveformFrame(direction = TravelDirection.CLOCKWISE, config = config)
             val pane = waveformPane(config)
             var nowNanos = 0L
             var elapsedNanos = 16_000_000L
-            pane.frameClock = LongSupplier { nowNanos.also { nowNanos += elapsedNanos } }
+            var cpuReads = 0
+            pane.frameTiming.wallClock = LongSupplier { nowNanos.also { nowNanos += elapsedNanos } }
+            pane.frameTiming.cpuClock = LongSupplier { ++cpuReads * 400_000L }
             val warnings = mutableListOf<String>()
             val processor =
                 object : LoggedErrorProcessor() {
@@ -101,15 +113,60 @@ class GlowGlassPanePixelTest {
                         return false
                     }
                 }
-            LoggedErrorProcessor.executeWith<RuntimeException>(processor) {
-                firstPath(pane)
-                assertTrue(warnings.isEmpty(), "A frame at exactly 16 ms is within budget")
-                elapsedNanos = 17_000_000L
-                firstPath(pane)
-                assertEquals(1, warnings.size, "The first over-budget frame must warn")
-                otherPath(pane)
-                assertEquals(1, warnings.size, "The other rendering path must share the warning limit")
+
+            fun render(stage: Stage) {
+                when (stage) {
+                    Stage.PAINT -> paint(pane)
+                    Stage.PREPARE -> pane.showWaveformFrame(frame)
+                }
             }
+
+            LoggedErrorProcessor.executeWith<RuntimeException>(processor) {
+                render(firstStage)
+                assertTrue(warnings.isEmpty(), "A frame at exactly 16 ms is within budget")
+                assertEquals(1, cpuReads)
+                // A paint that rebuilds an invalidated plan still belongs to the paint stage.
+                pane.waveformTopSpans = listOf(12..48)
+                elapsedNanos = 17_000_000L
+                render(firstStage)
+                assertEquals(
+                    "Waveform glow frame work exceeded 16ms: 17.00ms stage=$expectedStage cpu=0.40ms",
+                    warnings.single(),
+                )
+                assertEquals(3, cpuReads)
+                render(Stage.entries.single { it != firstStage })
+                assertEquals(1, warnings.size, "The other rendering path must share the warning limit")
+                assertEquals(3, cpuReads, "A reported pane must stop sampling CPU time")
+                assertFalse(pane.hasWaveformFailure)
+            }
+        }
+    }
+
+    @Test
+    fun `missing or regressing CPU samples do not mask slow frames or discard their results`() {
+        fun verify(
+            expectedCpu: String,
+            clock: LongSupplier,
+        ) {
+            val warnings = mutableListOf<String>()
+            val timing = WaveformFrameTiming(warnings::add)
+            val times = longArrayOf(0L, 17_000_000L).iterator()
+            timing.wallClock = LongSupplier(times::nextLong)
+            timing.cpuClock = clock
+
+            assertEquals(42, timing.measure(Stage.PREPARE) { 42 })
+            assertEquals(
+                "Waveform glow frame work exceeded 16ms: 17.00ms stage=prepare cpu=$expectedCpu",
+                warnings.single(),
+            )
+            assertEquals(43, timing.measure(Stage.PAINT) { 43 })
+        }
+
+        verify("0.00ms") { 100L }
+        verify("unavailable") { throw UnsupportedOperationException() }
+        verify("unavailable") { throw SecurityException() }
+        for (samples in listOf(longArrayOf(-1L), longArrayOf(10L, -1L), longArrayOf(10L, 9L))) {
+            verify("unavailable", LongSupplier(samples.iterator()::nextLong))
         }
     }
 

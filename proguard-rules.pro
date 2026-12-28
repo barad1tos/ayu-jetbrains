@@ -4,7 +4,8 @@
 -dontoptimize
 -dontshrink
 
-# JDK StAX classes used by Studio XML transport.
+# JDK modules for Waveform CPU timing and Studio XML transport.
+-libraryjars <java.home>/jmods/java.management.jmod(!**.jar;!module-info.class)
 -libraryjars <java.home>/jmods/java.xml.jmod(!**.jar;!module-info.class)
 
 # Kotlin metadata
