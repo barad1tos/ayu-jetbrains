@@ -5,7 +5,11 @@ import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import com.intellij.ui.JBColor
 import com.intellij.ui.SimpleColoredComponent
 import dev.ayuislands.AyuLaf
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.WcagForeground
+import dev.ayuislands.onboarding.FreeOnboardingAppearance
+import dev.ayuislands.onboarding.FreeOnboardingChoice
+import dev.ayuislands.onboarding.FreeOnboardingEditor
 import dev.ayuislands.onboarding.FreeOnboardingPanel
 import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
 import dev.ayuislands.onboarding.OnboardingFontActions
@@ -22,6 +26,9 @@ import java.awt.Container
 import java.awt.Dimension
 import java.awt.Point
 import java.awt.Rectangle
+import java.awt.event.ActionEvent
+import java.awt.event.FocusEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import javax.swing.BorderFactory
@@ -31,7 +38,9 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JRootPane
 import javax.swing.JScrollPane
+import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 import javax.swing.UIManager
 import javax.swing.event.AncestorEvent
 import kotlin.math.abs
@@ -115,8 +124,10 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
                 val hint = labels.single { it.text == "Choose an Ayu theme to enable accents." }
                 assertTrue(hint.isShowing)
                 val initial = panel.cardRows(labels)
+                val neutral = panel.background.rgb
                 theme = "Ayu Dark"
                 panel.updateUI()
+                assertEquals(Color(0x10141C).rgb, panel.background.rgb)
                 host.settle(1302, 1241)
                 assertFalse(hint.isShowing)
                 val swatches = panel.descendants().filterIsInstance<JButton>().filter { it.isShowing }
@@ -125,9 +136,22 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
                 assertEquals(initial, panel.cardRows(labels))
                 host.settle(402, 360)
                 assertTrue(swatches.all { it.height == 38 })
+                val page = panel.descendants().filterIsInstance<JScrollPane>().single()
+                val viewport = page.viewport
+                viewport.viewPosition = Point(0, 100)
+                val light = panel.themeCard("Light")
+                light.focusListeners.forEach { it.focusGained(FocusEvent(light, FocusEvent.FOCUS_GAINED)) }
+                host.settle(402, 360)
+                assertEquals(Point(0, 100), viewport.viewPosition)
+                assertEquals(Color(0xF8F9FA).rgb, viewport.background.rgb)
                 host.settle(1302, 1241)
                 assertTrue(swatches.all { it.isShowing && it.height == 44 && it.isEnabled })
                 assertEquals(initial, panel.cardRows(labels))
+                theme = "Darcula"
+                panel.updateUI()
+                panel.press("ESCAPE")
+                assertEquals(neutral, viewport.background.rgb)
+                assertTrue(hint.isShowing)
             }
         } finally {
             unmockkObject(AyuLaf)
@@ -444,25 +468,287 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
     }
 
     fun testVariantPreviewHasAVisibleOutlineAndRestoresTheSkyOnExit() {
-        val panel = editors().first()
+        val panel = previewPanel()
         val labels = panel.descendants().filterIsInstance<JLabel>()
         val sky = paint(panel, 1).getRGB(64, 32)
+        val surface = panel.background.rgb
+        val action = labels.single { it.text == "Open Settings" }.parent
+        val button = SwingUtilities.convertPoint(action, 9, action.height / 2, panel)
+        val surfaces = mutableSetOf<Int>()
+        val titles = mutableSetOf<Int>()
         val previews =
             listOf("Mirage", "Dark", "Light").map { name ->
-                val card = labels.single { it.text == name }.parent
+                val card = panel.themeCard(name)
                 val point = SwingUtilities.convertPoint(card, 0, card.height / 2, panel)
-                card.dispatchEvent(MouseEvent(card, MouseEvent.MOUSE_ENTERED, 0L, 0, 5, 5, 0, false))
+                card.mouse(MouseEvent.MOUSE_ENTERED)
+                delay.tick()
                 val image = paint(panel, 1)
+                val accent = AyuVariant.entries.single { it.name.equals(name, ignoreCase = true) }.defaultAccent
+                assertEquals(Color.decode(accent).rgb, image.getRGB(button.x, button.y))
+                surfaces.add(image.getRGB(32, panel.height - 12))
+                titles.add(labels.single { it.text == "Glow" }.foreground.rgb)
                 val edge = Color(image.getRGB(point.x, point.y))
                 val fill = Color(image.getRGB(point.x + 6, point.y))
                 val contrast = WcagForeground.contrastRatio(edge, fill)
                 assertTrue("$name hover contrast is $contrast", contrast >= WcagForeground.TextTarget.ICON.minRatio)
-                card.dispatchEvent(MouseEvent(card, MouseEvent.MOUSE_EXITED, 1L, 0, -1, -1, 0, false))
+                labels.filter { it.text in CARD_TEXT || it.text in ACTIONS }.forEach { assertReadable(it, panel) }
+                card.mouse(MouseEvent.MOUSE_EXITED)
+                delay.tick()
+                assertEquals(surface, panel.background.rgb)
                 assertEquals(sky, paint(panel, 1).getRGB(64, 32))
                 image.getRGB(64, 32)
             }
         assertEquals(3, previews.distinct().size)
+        assertEquals("Each theme needs its own page surface", 3, surfaces.size)
+        assertEquals("The footer should follow the preview", 3, titles.size)
     }
+
+    fun testPointerPreviewIsolation() {
+        val panel = previewPanel()
+        val second = editors().first()
+        val initial = panel.background.rgb
+        val dark = panel.themeCard("Dark")
+        val light = panel.themeCard("Light")
+        light.mouse(MouseEvent.MOUSE_ENTERED)
+        assertEquals(initial, panel.background.rgb)
+        assertEquals(200, delay.initialDelay)
+        assertFalse(delay.isRepeats)
+        light.mouse(MouseEvent.MOUSE_EXITED)
+        delay.tick()
+        assertEquals(initial, panel.background.rgb)
+
+        light.mouse(MouseEvent.MOUSE_ENTERED)
+        delay.tick()
+        val bright = Color(0xF8F9FA).rgb
+        assertEquals(bright, panel.background.rgb)
+        assertEquals(initial, second.background.rgb)
+        light.mouse(MouseEvent.MOUSE_EXITED)
+        assertEquals(60, delay.initialDelay)
+        assertEquals(bright, panel.background.rgb)
+        dark.mouse(MouseEvent.MOUSE_ENTERED)
+        assertEquals(Color(0x10141C).rgb, panel.background.rgb)
+        light.mouse(MouseEvent.MOUSE_EXITED)
+        delay.tick()
+        assertEquals(Color(0x10141C).rgb, panel.background.rgb)
+        panel.press("ESCAPE")
+        assertEquals(initial, panel.background.rgb)
+
+        light.mouse(MouseEvent.MOUSE_ENTERED)
+        val removed = AncestorEvent(panel, AncestorEvent.ANCESTOR_REMOVED, panel, panel)
+        panel.ancestorListeners.forEach { it.ancestorRemoved(removed) }
+        delay.tick()
+        assertEquals(initial, panel.background.rgb)
+        assertEquals(initial, second.background.rgb)
+
+        light.focusListeners.forEach { it.focusGained(FocusEvent(light, FocusEvent.FOCUS_GAINED)) }
+        dark.mouse(MouseEvent.MOUSE_ENTERED)
+        assertEquals(Color(0x10141C).rgb, panel.background.rgb)
+        dark.mouse(MouseEvent.MOUSE_EXITED)
+        delay.tick()
+        assertEquals("Exit must restore the confirmed view", initial, panel.background.rgb)
+    }
+
+    fun testNewPreviewSurvivesApply() {
+        val choices = mutableListOf<FreeOnboardingChoice>()
+        val results = mutableListOf<(Boolean) -> Unit>()
+        val panel =
+            previewPanel { choice, done ->
+                choices.add(choice)
+                results.add(done)
+            }
+        val initial = panel.background.rgb
+        val dark = panel.themeCard("Dark")
+        val light = panel.themeCard("Light")
+        assertEquals("Light", light.accessibleContext.accessibleName)
+        light.focusListeners.forEach { it.focusGained(FocusEvent(light, FocusEvent.FOCUS_GAINED)) }
+        assertEquals(Color(0xF8F9FA).rgb, panel.background.rgb)
+        light.focusListeners.forEach { it.focusLost(FocusEvent(light, FocusEvent.FOCUS_LOST)) }
+        assertEquals(initial, panel.background.rgb)
+        assertTrue(choices.isEmpty())
+
+        dark.mouse(MouseEvent.MOUSE_ENTERED)
+        dark.mouse(MouseEvent.MOUSE_CLICKED)
+        results.single()(false)
+        delay.tick()
+        assertEquals(initial, panel.background.rgb)
+        dark.press("ENTER")
+        light.mouse(MouseEvent.MOUSE_ENTERED)
+        delay.tick()
+        results[1](true)
+        results[0](true)
+        assertEquals(Color(0xF8F9FA).rgb, panel.background.rgb)
+        light.mouse(MouseEvent.MOUSE_EXITED)
+        delay.tick()
+        assertEquals(Color(0x10141C).rgb, panel.background.rgb)
+        light.focusListeners.forEach { it.focusGained(FocusEvent(light, FocusEvent.FOCUS_GAINED)) }
+        light.press("SPACE")
+        results.last()(false)
+        assertEquals(Color(0x10141C).rgb, panel.background.rgb)
+        val chooseDark = FreeOnboardingChoice.Theme(AyuVariant.DARK)
+        assertEquals(listOf(chooseDark, chooseDark, FreeOnboardingChoice.Theme(AyuVariant.LIGHT)), choices)
+    }
+
+    fun testPendingHoverDuringApply() {
+        for (waitForPreview in listOf(false, true)) {
+            lateinit var complete: (Boolean) -> Unit
+            val panel = previewPanel { _, done -> complete = done }
+            val initial = panel.background.rgb
+            val light = panel.themeCard("Light")
+            panel.themeCard("Dark").press("ENTER")
+            light.mouse(MouseEvent.MOUSE_ENTERED)
+            complete(true)
+            assertEquals("Avoid a flash during the hover delay", initial, panel.background.rgb)
+            if (waitForPreview) {
+                delay.tick()
+                assertEquals(Color(0xF8F9FA).rgb, panel.background.rgb)
+            }
+            light.mouse(MouseEvent.MOUSE_EXITED)
+            delay.tick()
+            assertEquals(Color(0x10141C).rgb, panel.background.rgb)
+        }
+    }
+
+    fun testQueuedThemePreview() {
+        val results = mutableListOf<(Boolean) -> Unit>()
+        val panel = previewPanel { _, done -> results.add(done) }
+        val dark = panel.themeCard("Dark")
+        val light = panel.themeCard("Light")
+        dark.mouse(MouseEvent.MOUSE_ENTERED)
+        delay.tick()
+        dark.mouse(MouseEvent.MOUSE_CLICKED)
+        dark.mouse(MouseEvent.MOUSE_EXITED)
+        light.mouse(MouseEvent.MOUSE_ENTERED)
+        light.mouse(MouseEvent.MOUSE_CLICKED)
+        val bright = Color(0xF8F9FA).rgb
+        assertEquals(bright, panel.background.rgb)
+        results.single()(true)
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertEquals(2, results.size)
+        assertEquals("The first Apply must leave the second preview visible", bright, panel.background.rgb)
+        results.last()(false)
+        assertEquals(Color(0x10141C).rgb, panel.background.rgb)
+    }
+
+    fun testExitDuringApply() {
+        lateinit var complete: (Boolean) -> Unit
+        val panel = previewPanel { _, done -> complete = done }
+        val initial = panel.background.rgb
+        val light = panel.themeCard("Light")
+        light.mouse(MouseEvent.MOUSE_ENTERED)
+        delay.tick()
+        light.mouse(MouseEvent.MOUSE_CLICKED)
+        assertEquals(Color(0xF8F9FA).rgb, panel.background.rgb)
+        light.mouse(MouseEvent.MOUSE_EXITED)
+        delay.tick()
+        assertEquals(initial, panel.background.rgb)
+        complete(true)
+        assertEquals(Color(0xF8F9FA).rgb, panel.background.rgb)
+    }
+
+    fun testFocusLossStopsPendingHover() {
+        val panel = previewPanel()
+        val initial = panel.background.rgb
+        val light = panel.themeCard("Light")
+        light.focusListeners.forEach { it.focusGained(FocusEvent(light, FocusEvent.FOCUS_GAINED)) }
+        panel.press("ESCAPE")
+        panel.themeCard("Dark").mouse(MouseEvent.MOUSE_ENTERED)
+        light.focusListeners.forEach { it.focusLost(FocusEvent(light, FocusEvent.FOCUS_LOST)) }
+        delay.tick()
+        assertEquals("A pending hover must end on focus loss", initial, panel.background.rgb)
+    }
+
+    fun testHeldActivationKeyAppliesOnlyOnce() {
+        for (key in listOf(KeyEvent.VK_ENTER, KeyEvent.VK_SPACE)) {
+            var requests = 0
+            val panel =
+                previewPanel { _, done ->
+                    requests++
+                    done(false)
+                }
+            val card = panel.themeCard("Light")
+
+            fun send(id: Int) {
+                SwingUtilities.processKeyBindings(KeyEvent(card, id, 0L, 0, key, KeyEvent.CHAR_UNDEFINED))
+            }
+
+            send(KeyEvent.KEY_PRESSED)
+            send(KeyEvent.KEY_PRESSED)
+            send(KeyEvent.KEY_RELEASED)
+            assertEquals("One request while holding ${KeyEvent.getKeyText(key)}", 1, requests)
+            send(KeyEvent.KEY_PRESSED)
+            card.focusListeners.forEach { it.focusLost(FocusEvent(card, FocusEvent.FOCUS_LOST)) }
+            card.focusListeners.forEach { it.focusGained(FocusEvent(card, FocusEvent.FOCUS_GAINED)) }
+            send(KeyEvent.KEY_PRESSED)
+            send(KeyEvent.KEY_RELEASED)
+            assertEquals("Focus loss must release the key", 3, requests)
+        }
+    }
+
+    fun testKeyboardPreviewCancellation() {
+        val editor = FreeOnboardingEditor(project, FreeOnboardingVirtualFile()) { _, _ -> error("Unexpected choice") }
+        val panel = editor.component as FreeOnboardingPanel
+        attach(panel)
+        val initial = panel.background.rgb
+        val card = panel.themeCard("Light")
+
+        fun focus() = card.focusListeners.forEach { it.focusGained(FocusEvent(card, FocusEvent.FOCUS_GAINED)) }
+
+        val cancel = panel.actionMap.get(panel.inputMap.get(KeyStroke.getKeyStroke("ESCAPE")))
+        assertFalse("Leave idle Escape to the IDE", cancel.isEnabled)
+        focus()
+        assertTrue(cancel.isEnabled)
+        panel.press("ESCAPE")
+        assertFalse(cancel.isEnabled)
+        assertEquals(initial, panel.background.rgb)
+        focus()
+        editor.deselectNotify()
+        assertEquals(initial, panel.background.rgb)
+        focus()
+        assertEquals(Color(0xF8F9FA).rgb, panel.background.rgb)
+        editor.dispose()
+        assertEquals(initial, panel.background.rgb)
+    }
+
+    private fun JPanel.themeCard(title: String): JComponent =
+        descendants().filterIsInstance<JLabel>().single { it.text == title }.parent as JComponent
+
+    private fun JComponent.mouse(id: Int) {
+        dispatchEvent(MouseEvent(this, id, 0L, 0, 5, 5, 5, 5, 1, false, MouseEvent.BUTTON1))
+    }
+
+    private fun JComponent.press(key: String) {
+        val action = requireNotNull(getActionForKeyStroke(KeyStroke.getKeyStroke(key))) { "Missing $key" }
+        action.actionPerformed(ActionEvent(this, ActionEvent.ACTION_PERFORMED, key))
+    }
+
+    private val delay = PreviewTimer()
+
+    private class PreviewTimer : Timer(0, null) {
+        private var scheduled = false
+
+        override fun restart() {
+            scheduled = true
+        }
+
+        override fun stop() {
+            scheduled = false
+        }
+
+        fun tick() {
+            if (!scheduled) return
+            stop()
+            fireActionPerformed(ActionEvent(this, ActionEvent.ACTION_PERFORMED, null))
+        }
+    }
+
+    private fun previewPanel(
+        appearance: FreeOnboardingAppearance = FreeOnboardingAppearance { _, _ -> error("Unexpected choice") },
+    ): FreeOnboardingPanel =
+        FreeOnboardingPanel(project, FreeOnboardingVirtualFile(), delay, appearance).apply {
+            setSize(1330, 1072)
+            attach(this)
+            layoutTree(this)
+        }
 
     fun testHoveringAPresetLightsTheViewportBorderUntilExit() {
         forEachWindow { panel, host ->

@@ -15,7 +15,7 @@ internal class FreeOnboardingEditor(
     appearance: FreeOnboardingAppearance,
 ) : UserDataHolderBase(),
     FileEditor {
-    private val panel = FreeOnboardingPanel(project, virtualFile, appearance)
+    private val panel = FreeOnboardingPanel(project, virtualFile, appearance = appearance)
 
     override fun getComponent(): JComponent = panel
 
@@ -35,5 +35,7 @@ internal class FreeOnboardingEditor(
 
     override fun removePropertyChangeListener(listener: PropertyChangeListener) = Unit
 
-    override fun dispose() = Unit
+    override fun deselectNotify() = panel.cancelPreview()
+
+    override fun dispose() = panel.cancelPreview()
 }

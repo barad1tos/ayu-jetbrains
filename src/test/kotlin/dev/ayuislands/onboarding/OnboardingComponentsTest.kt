@@ -1,5 +1,6 @@
 package dev.ayuislands.onboarding
 
+import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.WcagForeground
 import java.awt.Color
 import java.awt.Font
@@ -98,6 +99,42 @@ class OnboardingComponentsTest {
         val topHighlight = Color(image.getRGB(CARD_WIDTH / 2, 2), true)
         assertTrue(topHighlight.alpha > 0, "The glass highlight must remain visible above the hover tint.")
         assertNotEquals(center.rgb, topHighlight.rgb, "The highlight strip must visibly differ from the card center.")
+    }
+
+    @Test
+    fun `one set of labels stays readable across variants and all button states`() {
+        val palette = WelcomePalette()
+        val emphasis = palette.emphasis
+        val surface = palette.surface
+        val muted = palette.muted
+        for (variant in AyuVariant.entries + null) {
+            palette.variant = variant
+            val card = palette.cardFill(OnboardingCardChrome.CARD_BG_COLOR)
+            for (ink in listOf(palette.text, muted, emphasis)) {
+                for (fill in listOfNotNull(card, surface, palette.lightTint)) {
+                    assertTextContrast(ink, fill)
+                }
+            }
+            assertButtonContrast(palette.button(true))
+            assertButtonContrast(palette.button(false))
+        }
+        assertEquals(OnboardingColors.SURFACE.rgb, surface.rgb)
+        assertEquals(OnboardingColors.ACCENT.rgb, emphasis.rgb)
+        assertEquals(OnboardingColors.MUTED.rgb, muted.rgb)
+    }
+
+    private fun assertButtonContrast(button: StyledButtonPalette) {
+        for (fill in listOf(button.fillDefault, button.fillHover, button.fillPressed)) {
+            assertTextContrast(button.textColor, fill)
+        }
+    }
+
+    private fun assertTextContrast(
+        ink: Color,
+        fill: Color,
+    ) {
+        val ratio = WcagForeground.contrastRatio(ink, fill)
+        assertTrue(ratio >= WcagForeground.TextTarget.PRIMARY_TEXT.minRatio, "$ink on $fill measured $ratio")
     }
 
     private companion object {

@@ -112,15 +112,36 @@ private const val DOT_GAP = 4
 
 internal val choiceTitleInset: Int get() = JBUI.scale(DOT_SIZE + DOT_GAP)
 
+/** Resolve the original card fill and its outline together when the local variant changes. */
+internal class CardSurface(
+    private val colors: WelcomePalette,
+    private val neutral: Color = OnboardingCardChrome.CARD_BG_COLOR,
+) {
+    val fill: Color get() = colors.cardFill(neutral)
+    val hoverFill: Color? get() = colors.lightTint
+
+    fun outline(
+        hovered: Boolean,
+        tint: Color,
+    ): Color =
+        when {
+            !hovered -> colors.border
+            hoverFill != null -> colors.emphasis
+            else -> ColorUtil.toAlpha(tint, OnboardingCardChrome.CARD_BORDER_HOVER_ALPHA)
+        }
+}
+
+private val DEFAULT_CARD = CardSurface(WelcomePalette())
+
 internal fun JComponent.paintChoiceCard(
     graphics: Graphics2D,
     hovered: Boolean,
     tintColor: Color,
     dotColor: Color = tintColor,
-    baseFill: Color = OnboardingCardChrome.CARD_BG_COLOR,
+    surface: CardSurface = DEFAULT_CARD,
 ) {
     graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-    graphics.paintCardChrome(width, height, hovered, tintColor, baseFill)
+    graphics.paintCardChrome(width, height, hovered, tintColor, surface)
     graphics.color = dotColor
     val diameter = JBUI.scale(DOT_SIZE)
     graphics.fillOval(width - insets.right - diameter, insets.top, diameter, diameter)
@@ -135,7 +156,7 @@ internal fun Graphics2D.paintCardChrome(
     height: Int,
     hovered: Boolean,
     tintColor: Color,
-    baseFill: Color = OnboardingCardChrome.CARD_BG_COLOR,
+    surface: CardSurface = DEFAULT_CARD,
 ) {
     val arc = JBUI.scale(OnboardingCardChrome.CARD_ARC)
 
@@ -154,15 +175,18 @@ internal fun Graphics2D.paintCardChrome(
         )
     }
 
-    // Fill
-    if (hovered) {
+    // A translucent tint over the black shadow would make Light's dark text illegible.
+    val lightHover = surface.hoverFill
+    if (hovered && lightHover != null) {
+        color = lightHover
+    } else if (hovered) {
         val topColor =
             ColorUtil.toAlpha(tintColor, OnboardingCardChrome.CARD_HOVER_TOP_ALPHA)
         val bottomColor =
             ColorUtil.toAlpha(tintColor, OnboardingCardChrome.CARD_HOVER_BOTTOM_ALPHA)
         paint = GradientPaint(0f, 0f, topColor, 0f, height.toFloat(), bottomColor)
     } else {
-        color = baseFill
+        color = surface.fill
     }
     fillRoundRect(0, 0, width, height, arc, arc)
 
@@ -192,18 +216,13 @@ internal fun Graphics2D.paintCardChrome(
     clip = oldClip
 
     // Border
-    color =
-        if (hovered) {
-            ColorUtil.toAlpha(tintColor, OnboardingCardChrome.CARD_BORDER_HOVER_ALPHA)
-        } else {
-            OnboardingCardChrome.CARD_BORDER_COLOR
-        }
+    color = surface.outline(hovered, tintColor)
     drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
 }
 
 @Suppress("MagicNumber")
 internal object OnboardingColors {
-    // Both wizards use the same dark surfaces even on a light IDE theme.
+    // Shared defaults for Premium and the first visit from a non-Ayu theme.
     val SURFACE: Color = JBColor(0x10141D, 0x10141D)
     val TEXT: Color = JBColor(0xE6E9EF, 0xE6E9EF)
     val MUTED: Color = JBColor(0xADB8CB, 0xADB8CB)
@@ -237,39 +256,6 @@ private const val LARGE_BTN_PADDING_H = 14
 private const val LARGE_BTN_HEIGHT = 46
 private const val HIGHLIGHT_INSET = 1
 
-/** Visual palette for one styled-button variant — drives fill, border, highlight colors. */
-private data class StyledButtonPalette(
-    val fillDefault: Color,
-    val fillHover: Color,
-    val fillPressed: Color,
-    val border: Color,
-    val highlight: Color,
-    val textColor: Color,
-    val textWeight: Int,
-)
-
-private val ACCENT_PALETTE =
-    StyledButtonPalette(
-        fillDefault = OnboardingColors.ACCENT,
-        fillHover = OnboardingColors.ACCENT_HOVER,
-        fillPressed = OnboardingColors.ACCENT_PRESSED,
-        border = OnboardingColors.ACCENT_BORDER,
-        highlight = OnboardingColors.ACCENT_HIGHLIGHT,
-        textColor = OnboardingColors.ACCENT_TEXT,
-        textWeight = Font.BOLD,
-    )
-
-private val SECONDARY_PALETTE =
-    StyledButtonPalette(
-        fillDefault = OnboardingColors.SECONDARY_BG,
-        fillHover = OnboardingColors.SECONDARY_HOVER,
-        fillPressed = OnboardingColors.SECONDARY_PRESSED,
-        border = OnboardingColors.SECONDARY_BORDER,
-        highlight = OnboardingColors.SECONDARY_HIGHLIGHT,
-        textColor = OnboardingColors.SECONDARY_TEXT,
-        textWeight = Font.PLAIN,
-    )
-
 /**
  * Builds a styled wizard button with accent or secondary visual variant.
  * Used by both free and premium onboarding panels.
@@ -277,13 +263,14 @@ private val SECONDARY_PALETTE =
 internal fun createStyledButton(
     text: String,
     isAccent: Boolean,
+    colors: WelcomePalette,
     onClick: () -> Unit,
 ): JPanel {
     val button =
         object : JPanel(), WelcomeItem {
             private val label = JBLabel(text)
             private var minHeight = 0
-            private val palette = if (isAccent) ACCENT_PALETTE else SECONDARY_PALETTE
+            private val palette get() = colors.button(isAccent)
             private var hovered = false
             private var pressed = false
 
@@ -292,7 +279,7 @@ internal fun createStyledButton(
                 isOpaque = false
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 label.horizontalAlignment = JBLabel.CENTER
-                label.foreground = palette.textColor
+                label.foreground = JBColor.lazy { palette.textColor }
                 add(label, BorderLayout.CENTER)
 
                 addMouseListener(
@@ -438,7 +425,7 @@ internal open class WelcomeCard(
         add(description)
         if (note != null) {
             add(Box.createVerticalStrut(JBUI.scale(NOTE_GAP)))
-            note.foreground = OnboardingColors.MUTED
+            note.foreground = content.subtitleColor
             note.alignmentX = LEFT_ALIGNMENT
             add(note)
         }
