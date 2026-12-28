@@ -147,6 +147,14 @@ internal class StudioPlatformFocus(
         return refreshed.takeIf { state.compareAndSet(captured, captured.copy(observed = it, accepted = accepted)) }
     }
 
+    @RequiresEdt
+    fun recordWelcome(): Boolean {
+        // A delayed Welcome event must not replace a project or its in-flight close handoff.
+        if (targets.hasOpenProjects() || state.get()?.accepted != null) return false
+        recordActivation(null)
+        return true
+    }
+
     fun requestActivation(
         project: Project,
         reapplyAppearance: Boolean = false,
@@ -203,23 +211,24 @@ internal class StudioPlatformFocus(
             val subscription = Disposer.newDisposable("Studio focus")
             check(pendingActivations.compareAndSet(null, activations))
             try {
-                val startWithoutProject =
-                    withContext(Dispatchers.EDT) {
-                        toolkit.addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
-                        val bus = ApplicationManager.getApplication().messageBus.connect(subscription)
-                        bus.subscribe(LafManagerListener.TOPIC, themeListener)
-                        bus.subscribe(
-                            ApplicationActivationListener.TOPIC,
-                            object : ApplicationActivationListener {
-                                override fun applicationActivated(ideFrame: IdeFrame) {
-                                    launch { runNotification(syncAppearance) }
-                                }
-                            },
-                        )
-                        targets.activeProject()?.let(::requestActivation)
-                        !targets.hasOpenProjects()
+                withContext(Dispatchers.EDT) {
+                    toolkit.addAWTEventListener(listener, AWTEvent.WINDOW_EVENT_MASK)
+                    val bus = ApplicationManager.getApplication().messageBus.connect(subscription)
+                    bus.subscribe(LafManagerListener.TOPIC, themeListener)
+                    bus.subscribe(
+                        ApplicationActivationListener.TOPIC,
+                        object : ApplicationActivationListener {
+                            override fun applicationActivated(ideFrame: IdeFrame) {
+                                launch { runNotification(syncAppearance) }
+                            }
+                        },
+                    )
+                    if (state.get()?.accepted == null) {
+                        // Even the same owner needs a first paint when its window takes focus.
+                        captureAppearanceRefresh(Activation.REAPPLY_APPEARANCE)
                     }
-                if (startWithoutProject) runNotification(reapplyAppearance)
+                    targets.activeProject()?.let(::requestActivation)
+                }
                 activations.receiveAsFlow().collect { runNotification(activate) }
             } finally {
                 withContext(NonCancellable + Dispatchers.EDT) {
@@ -321,16 +330,22 @@ internal class StudioPlatformFocus(
         if (activation == Activation.WINDOW_EVENT) return state.get()?.takeIf { it.project != null }
         return withContext(Dispatchers.EDT) {
             val project = targets.activeProject()
-            val lastTarget =
-                state
-                    .get()
-                    ?.accepted
-                    ?.target
-                    ?.target
             when {
                 project != null -> recordActivation(project)
-                reapply && !targets.hasOpenProjects() && lastTarget !is StudioTarget.Project -> recordActivation(null)
+                reapply && !targets.hasOpenProjects() && canRefreshGlobal() -> recordActivation(null)
                 else -> null
+            }
+        }
+    }
+
+    private fun canRefreshGlobal(): Boolean {
+        // Before the watcher starts, a direct request can establish Global. Once watching, wait for a real target.
+        val previous = state.get() ?: return pendingActivations.get() == null
+        return with(previous) {
+            when (accepted?.target?.target) {
+                StudioTarget.Global -> true
+                is StudioTarget.Project -> false
+                null -> project == null
             }
         }
     }

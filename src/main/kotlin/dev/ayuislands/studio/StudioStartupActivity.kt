@@ -23,7 +23,8 @@ internal class StudioStartupActivity : ProjectActivity {
 }
 
 internal class StudioAppListener : AppLifecycleListener {
-    override fun appFrameCreated(commandLineArgs: MutableList<String>) {
+    // An empty frame can still be about to reopen the project that owns rotation.
+    override fun welcomeScreenDisplayed() {
         service<StudioService>().application.startApplication()
     }
 }

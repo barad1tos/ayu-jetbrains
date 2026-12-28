@@ -38,6 +38,8 @@ import dev.ayuislands.accent.uiDefaultsOwner
 import dev.ayuislands.licensing.LicenseEntitlement
 import dev.ayuislands.licensing.LicenseRecheckScheduler
 import dev.ayuislands.rotation.ClockSample
+import dev.ayuislands.rotation.RotationOutput
+import dev.ayuislands.rotation.RuntimeOwner
 import dev.ayuislands.settings.SettingsOpenContext
 import dev.ayuislands.studio.StudioApplicationLifetime
 import dev.ayuislands.studio.StudioApplicationState
@@ -76,6 +78,7 @@ import dev.ayuislands.studio.persistence.StoreLoad
 import dev.ayuislands.studio.persistence.StudioAppearanceStore
 import dev.ayuislands.studio.persistence.StudioFiles
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
+import dev.ayuislands.studio.persistence.StudioStateCodec
 import dev.ayuislands.studio.persistence.openStudioFiles
 import dev.ayuislands.studio.runtime.StudioPlatformFocus
 import dev.ayuislands.studio.runtime.StudioPlatformTargets
@@ -136,6 +139,9 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.imageio.ImageIO
@@ -837,6 +843,14 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
         assertEquals(before, ready.document)
         assertTrue(focus.hasPendingStartupAppearance())
 
+        // An empty project list between windows is not evidence of a Welcome screen.
+        projects.set(emptyList())
+        assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.SYSTEM_APPEARANCE))
+        assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.REAPPLY_APPEARANCE))
+        assertEquals(before, ready.document)
+        assertTrue(focus.hasPendingStartupAppearance())
+
+        projects.set(listOf(project))
         active.set(project)
         val resumed = assertIs<Submission.Admitted<ApplyExecution>>(focus.activate(ready))
         assertIs<ApplySettlement.Accepted>(resumed.result.settlement)
@@ -1720,6 +1734,146 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
 
     private fun savedTab(document: StudioDocument): Int =
         requireNotNull(StudioLegacyProjection.project(document, StudioTarget.Global)).settings.settingsSelectedTab
+
+    fun testProjectRestartKeepsRotation() = verifyRotationRestart(overdue = false)
+
+    fun testProjectRotationAwaitsFocus() = verifyRotationRestart(overdue = false, delayedFocus = true)
+
+    fun testOverdueProjectRotationStepsOnce() = verifyRotationRestart(overdue = true)
+
+    private fun verifyRotationRestart(
+        overdue: Boolean,
+        delayedFocus: Boolean = false,
+    ): Unit =
+        runBlocking {
+            val config = createTempDirectory("ayu-studio-rotation-restart")
+            mockkStatic(::resolveActiveProject)
+            mockkObject(AyuVariant.Companion)
+            try {
+                every { AyuVariant.detect() } returns AyuVariant.MIRAGE
+                val accent = AccentHex.unsafeOf("#FF55AD")
+                val buttonKey = "Button.default.startBackground"
+                withContext(Dispatchers.EDT) {
+                    every { resolveActiveProject() } returns project.takeUnless { delayedFocus }
+                    isolateLifecycleEditor(testRootDisposable)
+                    assertTrue(
+                        "The saved accent must differ from the default",
+                        accent.toColor() != UIManager.getColor(buttonKey),
+                    )
+                }
+                Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                    val storage = StudioPlatformStorage(io, config)
+                    val saved = saveProjectRotation(storage, accent)
+                    val delayMillis = CompletableDeferred<Long>()
+                    val scheduler = mockk<ScheduledExecutorService>()
+                    val wake = mockk<ScheduledFuture<*>>()
+                    every { wake.cancel(false) } returns true
+                    every { scheduler.schedule(any<Runnable>(), any(), TimeUnit.MILLISECONDS) } answers {
+                        delayMillis.complete(secondArg())
+                        wake
+                    }
+                    val remaining = 440_474L
+                    val deadline = checkNotNull(saved.runtime.rotation?.schedule).deadlineEpochMillis
+                    val now = if (overdue) deadline + 1 else deadline - remaining
+                    val bindings =
+                        StudioRotationBindings(
+                            scope = this,
+                            clock = { ClockSample(now, 0L) },
+                            scheduler = scheduler,
+                            reportFault = { delayMillis.completeExceptionally(AssertionError(it)) },
+                        )
+                    val platform =
+                        createStudioPlatformApplication(
+                            storage,
+                            observeEntitlement = { LicenseEntitlement.LICENSED },
+                            rotationBindings = bindings,
+                        )
+                    try {
+                        val ready = assertIs<StudioApplicationState.Ready>(platform.open(this))
+                        if (delayedFocus) {
+                            assertSame(ready, platform.open(this, welcomeScreen = true))
+                            withContext(Dispatchers.EDT) {
+                                assertFalse(delayMillis.isCompleted)
+                                every { resolveActiveProject() } returns project
+                            }
+                            assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(project))
+                        }
+                        val scheduled = withTimeout(10.seconds) { delayMillis.await() }
+                        assertEquals(if (overdue) 3_600_000L else remaining, scheduled)
+                        val restored = checkNotNull(ready.document)
+                        val rotation = checkNotNull(restored.runtime.rotation)
+                        with(saved) {
+                            assertEquals(currents, restored.currents)
+                            if (overdue) {
+                                val previous = checkNotNull(runtime.rotation)
+                                assertEquals(previous.successfulStepSerial + 1, rotation.successfulStepSerial)
+                            } else {
+                                assertEquals(runtime.rotation, rotation)
+                            }
+                        }
+                        val expected = AccentHex.unsafeOf(checkNotNull(rotation.output).hex).toColor()
+                        withContext(Dispatchers.EDT) {
+                            kotlin.test.assertEquals(expected = expected, actual = UIManager.getColor(buttonKey))
+                        }
+                        assertEquals(Submission.NoChanges, platform.projectActivated())
+                        assertEquals(restored, ready.document)
+                        verify(exactly = 1) { scheduler.schedule(any<Runnable>(), any(), TimeUnit.MILLISECONDS) }
+                    } finally {
+                        platform.close()
+                    }
+                    verify(exactly = 1) { wake.cancel(false) }
+                }
+            } finally {
+                withContext(Dispatchers.EDT) { uiDefaultsOwner.restore(AccentUiKeys.managed) }
+                unmockkObject(AyuVariant.Companion)
+                unmockkStatic(::resolveActiveProject)
+                config.toFile().deleteRecursively()
+            }
+        }
+
+    private suspend fun saveProjectRotation(
+        storage: StudioPlatformStorage,
+        accent: AccentHex,
+    ): StudioDocument {
+        withContext(storage.ioDispatcher) {
+            val options = Files.createDirectory(storage.directory.resolve("options"))
+            Files.writeString(
+                options.resolve("ayuIslands.xml"),
+                """
+                <application><component name="AyuIslandsSettings">
+                    <option name="accentRotationEnabled" value="true" />
+                    <option name="accentRotationIntervalHours" value="1" />
+                    <option name="accentRotationLastSwitchMs" value="1000" />
+                    <option name="lastConfirmedEntitlement" value="LICENSED" />
+                </component></application>
+                """.trimIndent(),
+            )
+        }
+        val platform = createStudioPlatformApplication(storage, observeEntitlement = { LicenseEntitlement.LICENSED })
+        val original =
+            try {
+                assertIs<StudioApplicationState.Ready>(platform.studio.start())
+                assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(project)).result
+            } finally {
+                platform.close()
+            }
+        val owner =
+            with(original.currents.projects.single()) {
+                RuntimeOwner(StudioTarget.Project(key), current.revision)
+            }
+        val rotation =
+            checkNotNull(original.runtime.rotation).copy(
+                owner = owner,
+                sequenceCursorRaw = 7,
+                successfulStepSerial = 31,
+                output = RotationOutput(owner, AyuVariant.MIRAGE, accent.value),
+            )
+        val saved = original.copy(runtime = original.runtime.copy(rotation = rotation))
+        withContext(storage.ioDispatcher) {
+            Files.write(storage.directory.resolve("ayu-islands/studio/state.xml"), StudioStateCodec.encode(saved))
+        }
+        return saved
+    }
 
     fun testStartupAppearanceWaitsForFirstProjectAdmission(): Unit =
         runBlocking {
