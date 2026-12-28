@@ -246,6 +246,7 @@ internal class StudioPlatformFocus(
         ready: StudioApplicationState.Ready,
         activation: Activation = Activation.FOCUSED_PROJECT,
         reapply: Boolean = shouldReapply(activation),
+        onProjectPending: () -> Unit = {},
     ): Submission<ApplyExecution> {
         val refresh = captureAppearanceRefresh(activation)
         val pending = observeActivation(activation, reapply) ?: return Submission.NoChanges
@@ -260,7 +261,10 @@ internal class StudioPlatformFocus(
         val last = pending.accepted
         val acceptedTarget = last?.target
         val entitlement = availability?.current?.entitlement
-        if (awaitsAppearance(reapply, acceptedTarget?.target, target.target, entitlement)) return Submission.NoChanges
+        if (awaitsAppearance(reapply, acceptedTarget?.target, target.target, entitlement)) {
+            if (last != null) onProjectPending()
+            return Submission.NoChanges
+        }
         if (availability == null) return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
         val capabilityRevision = (last?.capabilityRevision ?: 0) + if (last?.availability == availability) 0 else 1
         val incoming = RotationReadbackContext(target, capabilityRevision, availability, serviceGeneration)

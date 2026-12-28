@@ -1818,6 +1818,10 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         }
                         assertEquals(Submission.NoChanges, platform.projectActivated())
                         assertEquals(restored, ready.document)
+                        if (!overdue && !delayedFocus) {
+                            verifyRotationWhileOpening(platform, config, wake)
+                            assertEquals(restored, ready.document)
+                        }
                         verify(exactly = 1) { scheduler.schedule(any<Runnable>(), any(), TimeUnit.MILLISECONDS) }
                     } finally {
                         platform.close()
@@ -1831,6 +1835,28 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 config.toFile().deleteRecursively()
             }
         }
+
+    private suspend fun verifyRotationWhileOpening(
+        platform: StudioPlatformApplication,
+        config: Path,
+        wake: ScheduledFuture<*>,
+    ) {
+        val lifetime = Disposer.newDisposable("Project awaiting registration")
+        try {
+            val directory = config.resolve("Ayu Tools")
+            directory.resolve(Project.DIRECTORY_STORE_FOLDER).createDirectories()
+            val peer = PlatformTestUtil.loadAndOpenProject(directory, lifetime)
+            withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer }
+            assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), platform.projectActivated())
+            verify(exactly = 0) { wake.cancel(false) }
+            withContext(Dispatchers.EDT) { platform.refreshLanguageAccent(peer) }
+            assertEquals(Submission.NoChanges, platform.projectActivated())
+            verify(exactly = 0) { wake.cancel(false) }
+        } finally {
+            withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
+            Disposer.dispose(lifetime)
+        }
+    }
 
     private suspend fun saveProjectRotation(
         storage: StudioPlatformStorage,
