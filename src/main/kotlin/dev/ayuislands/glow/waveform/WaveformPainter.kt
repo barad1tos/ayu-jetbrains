@@ -312,17 +312,17 @@ internal open class WaveformPainter(
         overlayBounds: Rectangle,
     ): Rectangle? {
         var bounds: Rectangle? = null
-        val paths =
-            layers.glow.bands.asSequence() +
-                layers.core.bands.asSequence() +
-                layers.core.heads
-                    .asSequence()
-                    .map { it.path }
-        for (path in paths) {
-            if (path.currentPoint == null) continue
+
+        fun include(path: Path2D.Float) {
+            if (path.currentPoint == null) return
             val pathBounds = path.bounds
             bounds = bounds?.union(pathBounds) ?: pathBounds
         }
+
+        for (path in layers.glow.bands) include(path)
+        for (path in layers.core.bands) include(path)
+        for (head in layers.core.heads) include(head.path)
+
         val padded = bounds ?: return null
         val padding = ceil(strokes.outer / 2f).toInt() + SIGNAL_BOUNDS_PADDING
         padded.grow(padding, padding)
@@ -334,18 +334,19 @@ internal open class WaveformPainter(
         graphics: Graphics2D,
         request: WaveformPaintRequest,
     ) {
-        val solid = request.solidFrame
-        val baseIntensity =
-            (solid.intensity.coerceIn(MIN_WAVEFORM_INTENSITY, MAX_WAVEFORM_INTENSITY) * BASE_FRAME_STRENGTH)
-                .roundToInt()
-        if (baseIntensity <= 0) return
+        with(request.solidFrame) {
+            val baseIntensity =
+                (intensity.coerceIn(MIN_WAVEFORM_INTENSITY, MAX_WAVEFORM_INTENSITY) * BASE_FRAME_STRENGTH)
+                    .roundToInt()
+            if (baseIntensity <= 0) return
 
-        val baseGraphics = graphics.create() as Graphics2D
-        try {
-            baseRenderer.ensureCache(request.accent, solid.style, baseIntensity, solid.width)
-            baseRenderer.paintGlow(baseGraphics, solid.bounds, solid.width, request.arcWidth)
-        } finally {
-            baseGraphics.dispose()
+            val baseGraphics = graphics.create() as Graphics2D
+            try {
+                baseRenderer.ensureCache(request.accent, style, baseIntensity, width)
+                baseRenderer.paintGlow(baseGraphics, bounds, width, request.arcWidth)
+            } finally {
+                baseGraphics.dispose()
+            }
         }
     }
 
@@ -397,22 +398,22 @@ internal open class WaveformPainter(
                     .verticalOffset(outwardOffset, inwardOffset, inwardEdges)
                     .coerceIn(-maximumDisplacement, maximumDisplacement) *
                     amplitude * sample.amplitudeMask
-            val x = sample.x + sample.normalX * horizontalDisplacement
-            val y = sample.y + sample.normalY * verticalDisplacement
+            val signalX = sample.x + sample.normalX * horizontalDisplacement
+            val signalY = sample.y + sample.normalY * verticalDisplacement
             val band = min((alpha * ALPHA_BANDS).toInt(), ALPHA_BANDS - 1)
             if (lastIndex[band] == index - 1) {
-                bands[band].lineTo(x, y)
+                bands[band].lineTo(signalX, signalY)
             } else {
-                previousPoint?.let { previous ->
-                    bands[band].moveTo(previous.x, previous.y)
-                    bands[band].lineTo(x, y)
-                } ?: bands[band].moveTo(x, y)
+                previousPoint?.run {
+                    bands[band].moveTo(x, y)
+                    bands[band].lineTo(signalX, signalY)
+                } ?: bands[band].moveTo(signalX, signalY)
             }
             lastIndex[band] = index
-            previousPoint = SignalPoint(x, y)
+            previousPoint = SignalPoint(signalX, signalY)
 
             if (spec.moving && phase >= HEAD_PHASE - HEAD_HOT_SPAN && phase <= HEAD_PHASE + HEAD_LEAD) {
-                if (headLastIndex == index - 1) headPath.lineTo(x, y) else headPath.moveTo(x, y)
+                if (headLastIndex == index - 1) headPath.lineTo(signalX, signalY) else headPath.moveTo(signalX, signalY)
                 headLastIndex = index
             }
         }
@@ -550,7 +551,7 @@ internal open class WaveformPainter(
     ): SignalSpec {
         val trace = frame.trace
         val center =
-            routedTrack?.let { routed -> routed.centerDistance - routed.distanceOffset }
+            routedTrack?.run { centerDistance - distanceOffset }
                 ?: (track.signalAnchorDistance + (trace?.anchorOffset ?: 0f))
         val signalSpan = routedTrack?.signalSpan ?: track.signalSpan
         if (trace == null) {

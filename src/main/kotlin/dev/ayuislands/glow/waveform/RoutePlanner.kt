@@ -13,6 +13,9 @@ private data class HandoffCandidate(
     val exitDistance: Float,
 )
 
+private fun RouteConnector.matchesHandoff(other: RouteConnector): Boolean =
+    id == other.id && endpoint == other.endpoint && targetId == other.targetId
+
 private data class RouteVector(
     val x: Float,
     val y: Float,
@@ -130,11 +133,8 @@ internal class RoutePlanner(
         planned?.let { handoff ->
             graph
                 .connectorsFrom(surfaceId)
-                .firstOrNull { candidate ->
-                    candidate.id == handoff.connector.id &&
-                        candidate.endpoint == handoff.connector.endpoint &&
-                        candidate.targetId == handoff.connector.targetId
-                }?.let { connector -> handoff.copy(connector = connector) }
+                .firstOrNull { it.matchesHandoff(handoff.connector) }
+                ?.let { connector -> handoff.copy(connector = connector) }
                 ?.takeIf(PlannedHandoff::hasFiniteGeometry)
         }
 
@@ -204,21 +204,21 @@ internal class RoutePlanner(
         graph: RouteGraph,
         handoff: PlannedHandoff,
         entrySpan: Float,
-    ): RouteLeg.Perimeter? {
-        val connector = handoff.connector
-        if (!graph.surfaces.containsKey(connector.targetId)) return null
-        return createPerimeter(
-            graph = graph,
-            previousSurfaceId = connector.sourceId,
-            surfaceId = connector.targetId,
-            entry =
-                PerimeterEntry(
-                    distance = connector.targetDistance,
-                    direction = handoff.targetDirection,
-                    entrySpan = entrySpan,
-                ),
-        )
-    }
+    ): RouteLeg.Perimeter? =
+        with(handoff.connector) {
+            if (targetId !in graph.surfaces) return null
+            createPerimeter(
+                graph = graph,
+                previousSurfaceId = sourceId,
+                surfaceId = targetId,
+                entry =
+                    PerimeterEntry(
+                        distance = targetDistance,
+                        direction = handoff.targetDirection,
+                        entrySpan = entrySpan,
+                    ),
+            )
+        }
 
     fun rebindGeometry(
         current: LifecycleState.Routing,
@@ -302,11 +302,7 @@ internal class RoutePlanner(
                 val connector =
                     replacement
                         .connectorsFrom(leg.connector.sourceId)
-                        .firstOrNull { candidate ->
-                            candidate.id == leg.connector.id &&
-                                candidate.endpoint == leg.connector.endpoint &&
-                                candidate.targetId == leg.connector.targetId
-                        } ?: return null
+                        .firstOrNull { it.matchesHandoff(leg.connector) } ?: return null
                 val handoff = PlannedHandoff(connector, leg.targetDirection)
                 if (!handoff.hasFiniteGeometry || connector.length <= ROUTE_EPSILON) return null
                 createConnector(replacement, config, handoff, leg.direction)
@@ -320,12 +316,7 @@ internal class RoutePlanner(
         leg is RouteLeg.Connector &&
             replacement
                 .connectorsFrom(leg.connector.sourceId)
-                .any { connector ->
-                    connector.id == leg.connector.id &&
-                        connector.endpoint == leg.connector.endpoint &&
-                        connector.targetId == leg.connector.targetId &&
-                        connector.length <= ROUTE_EPSILON
-                }
+                .any { it.matchesHandoff(leg.connector) && it.length <= ROUTE_EPSILON }
 
     fun continues(
         current: RouteLeg,
@@ -339,10 +330,7 @@ internal class RoutePlanner(
                         next is RouteLeg.Perimeter && next.surfaceId == current.surfaceId
 
                     handoff.connector.length > ROUTE_EPSILON ->
-                        next is RouteLeg.Connector &&
-                            next.connector.id == handoff.connector.id &&
-                            next.connector.endpoint == handoff.connector.endpoint &&
-                            next.connector.targetId == handoff.connector.targetId
+                        next is RouteLeg.Connector && next.connector.matchesHandoff(handoff.connector)
 
                     else ->
                         next is RouteLeg.Perimeter &&
@@ -416,11 +404,7 @@ internal class RoutePlanner(
         val connector =
             replacement
                 .connectorsFrom(leg.connector.sourceId)
-                .firstOrNull { candidate ->
-                    candidate.id == leg.connector.id &&
-                        candidate.endpoint == leg.connector.endpoint &&
-                        candidate.targetId == leg.connector.targetId
-                }
+                .firstOrNull { it.matchesHandoff(leg.connector) }
                 ?: return reboundSource(replacement, oldGraph, previousSurfaceId, leg, entrySpan)
         val handoff =
             preserveHandoff(
@@ -502,25 +486,12 @@ internal class RoutePlanner(
         surface: RouteSurface,
         startDistance: Float,
         direction: TravelDirection,
-    ): PlannedHandoff? =
-        selectHandoff(
-            graph = graph,
-            previousSurfaceId = previousSurfaceId,
-            surface = surface,
-            startDistance = startDistance,
-            direction = direction,
-        )
-
-    private fun selectHandoff(
-        graph: RouteGraph,
-        previousSurfaceId: String?,
-        surface: RouteSurface,
-        startDistance: Float,
-        direction: TravelDirection,
     ): PlannedHandoff? {
+        val connectors = graph.connectorsFrom(surface.id)
+        if (connectors.isEmpty()) return null
+
         val candidates =
-            graph
-                .connectorsFrom(surface.id)
+            connectors
                 .asSequence()
                 .flatMap { connector ->
                     val target = graph.surfaces[connector.targetId] ?: return@flatMap emptySequence()
@@ -546,8 +517,8 @@ internal class RoutePlanner(
                                         direction,
                                     ),
                             )
-                        candidate.takeIf { planned ->
-                            planned.turnPenalty.isFinite() && planned.exitDistance.isFinite()
+                        with(candidate) {
+                            if (turnPenalty.isFinite() && exitDistance.isFinite()) this else null
                         }
                     }
                 }.toList()
@@ -595,10 +566,10 @@ internal class RoutePlanner(
         val signedStep = ROUTE_SAMPLE_STEP * direction.travelSign
         val startDistance = if (isIncoming) distance - signedStep else distance
         val endDistance = if (isIncoming) distance else distance + signedStep
-        val start = track.sampleAt(startDistance)
-        val end = track.sampleAt(endDistance)
-        return routeVector(start.x, start.y, end.x, end.y)
+        return track.sampleAt(startDistance).vectorTo(track.sampleAt(endDistance))
     }
+
+    private fun WaveformSample.vectorTo(end: WaveformSample): RouteVector = routeVector(x, y, end.x, end.y)
 
     private fun routeVector(
         startX: Float,
