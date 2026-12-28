@@ -3,7 +3,9 @@ repos:
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
+        stage_fixed: true
       - id: end-of-file-fixer
+        stage_fixed: true
       - id: check-yaml
       - id: check-json
         # Only v9.9.1 is intentionally malformed JSON (exercises the manifest
