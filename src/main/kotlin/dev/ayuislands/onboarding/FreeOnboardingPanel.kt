@@ -146,13 +146,20 @@ internal class FreeOnboardingPanel(
         val cardPanel =
             object : WelcomeCard(content, WelcomeCardStyle.CHOICE, choiceTitleInset) {
                 private var hovered = false
+                private val heldKeys = mutableSetOf<Int>()
 
                 init {
                     isFocusable = true
                     getAccessibleContext().accessibleName = spec.title
                     for (key in listOf(KeyEvent.VK_ENTER, KeyEvent.VK_SPACE)) {
-                        val stroke = KeyStroke.getKeyStroke(key, 0)
-                        registerKeyboardAction({ commitVariant(spec.variant) }, stroke, WHEN_FOCUSED)
+                        val press = KeyStroke.getKeyStroke(key, 0)
+                        val release = KeyStroke.getKeyStroke(key, 0, true)
+                        registerKeyboardAction(
+                            { if (heldKeys.add(key)) commitVariant(spec.variant) },
+                            press,
+                            WHEN_FOCUSED,
+                        )
+                        registerKeyboardAction({ heldKeys.remove(key) }, release, WHEN_FOCUSED)
                     }
                     addFocusListener(
                         object : FocusAdapter() {
@@ -161,6 +168,7 @@ internal class FreeOnboardingPanel(
                             }
 
                             override fun focusLost(event: FocusEvent) {
+                                heldKeys.clear()
                                 preview.blur(spec.variant)
                                 repaint()
                             }

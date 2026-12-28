@@ -28,6 +28,7 @@ import java.awt.Point
 import java.awt.Rectangle
 import java.awt.event.ActionEvent
 import java.awt.event.FocusEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import javax.swing.BorderFactory
@@ -642,6 +643,45 @@ class OnboardingRenderingTest : BasePlatformTestCase() {
         assertEquals(initial, panel.background.rgb)
         complete(true)
         assertEquals(Color(0xF8F9FA).rgb, panel.background.rgb)
+    }
+
+    fun testFocusLossStopsPendingHover() {
+        val panel = previewPanel()
+        val initial = panel.background.rgb
+        val light = panel.themeCard("Light")
+        light.focusListeners.forEach { it.focusGained(FocusEvent(light, FocusEvent.FOCUS_GAINED)) }
+        panel.press("ESCAPE")
+        panel.themeCard("Dark").mouse(MouseEvent.MOUSE_ENTERED)
+        light.focusListeners.forEach { it.focusLost(FocusEvent(light, FocusEvent.FOCUS_LOST)) }
+        delay.tick()
+        assertEquals("A pending hover must end on focus loss", initial, panel.background.rgb)
+    }
+
+    fun testHeldActivationKeyAppliesOnlyOnce() {
+        for (key in listOf(KeyEvent.VK_ENTER, KeyEvent.VK_SPACE)) {
+            var requests = 0
+            val panel =
+                previewPanel { _, done ->
+                    requests++
+                    done(false)
+                }
+            val card = panel.themeCard("Light")
+
+            fun send(id: Int) {
+                SwingUtilities.processKeyBindings(KeyEvent(card, id, 0L, 0, key, KeyEvent.CHAR_UNDEFINED))
+            }
+
+            send(KeyEvent.KEY_PRESSED)
+            send(KeyEvent.KEY_PRESSED)
+            send(KeyEvent.KEY_RELEASED)
+            assertEquals("One request while holding ${KeyEvent.getKeyText(key)}", 1, requests)
+            send(KeyEvent.KEY_PRESSED)
+            card.focusListeners.forEach { it.focusLost(FocusEvent(card, FocusEvent.FOCUS_LOST)) }
+            card.focusListeners.forEach { it.focusGained(FocusEvent(card, FocusEvent.FOCUS_GAINED)) }
+            send(KeyEvent.KEY_PRESSED)
+            send(KeyEvent.KEY_RELEASED)
+            assertEquals("Focus loss must release the key", 3, requests)
+        }
     }
 
     fun testKeyboardPreviewCancellation() {

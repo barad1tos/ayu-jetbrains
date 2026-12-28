@@ -40,7 +40,7 @@ internal class WelcomePreview(
     }
 
     fun blur(variant: AyuVariant) {
-        if (visible == variant && pointer == null) cancel()
+        if (visible == null || (visible == variant && pointer == null)) cancel()
     }
 
     fun cancel() {
