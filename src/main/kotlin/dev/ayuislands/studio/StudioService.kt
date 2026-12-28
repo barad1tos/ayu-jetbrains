@@ -116,18 +116,19 @@ internal class StudioApplicationLifetime(
         }
     }
 
-    suspend fun open(): StudioApplicationState {
+    suspend fun open(welcomeScreen: Boolean = false): StudioApplicationState {
         scope.ensureActive()
-        val state = platform.open(appearanceScope)
+        val state = platform.open(appearanceScope, welcomeScreen = welcomeScreen)
         val reason = (state as? StudioApplicationState.Unavailable)?.reason
         return when ((reason as? StudioBootstrapResult.ReadOnly)?.state?.issue) {
-            StoreIssue.LOCKED, StoreIssue.IO -> platform.open(appearanceScope, retry = true)
+            StoreIssue.LOCKED, StoreIssue.IO ->
+                platform.open(appearanceScope, retry = true, welcomeScreen = welcomeScreen)
             else -> state
         }
     }
 
     fun startApplication() {
-        scope.launch { open() }
+        scope.launch { open(welcomeScreen = true) }
     }
 
     fun licenseChanged() {

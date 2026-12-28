@@ -1,6 +1,9 @@
 package dev.ayuislands.integration
 
+import com.intellij.ide.ui.LafManager
+import com.intellij.ide.ui.LafManagerListener
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
@@ -131,6 +134,8 @@ class StudioLastProjectPlatformTest {
         val before =
             try {
                 val ready = assertIs<StudioApplicationState.Ready>(existing.studio.start())
+                // Font discovery is an independent write. Finish it before measuring the startup revision.
+                assertIs<Submission.Admitted<StudioDocument>>(ready.fontInventory.seedDiscoveredFonts())
                 val target = StudioPlatformTargets(ioDispatcher = storage.ioDispatcher).observe(StudioTarget.Global)
                 apply(ready, target, "global-startup-accent") { _, work ->
                     val chosen =
@@ -155,6 +160,13 @@ class StudioLastProjectPlatformTest {
         val reopened = platform()
         try {
             val ready = assertIs<StudioApplicationState.Ready>(reopened.open(scope))
+            assertEquals(Submission.NoChanges, reopened.projectActivated())
+            assertNull(
+                awaitAccepted(ready, 1.seconds) { it.header.revision > before.header.revision },
+                "An empty project list alone must not apply Global before Welcome",
+            )
+            assertNull(reopened.observeNativeEntitlement(null) { true })
+            assertEquals(ready, reopened.open(scope, welcomeScreen = true))
             val restored =
                 withTimeoutOrNull(5.seconds) {
                     while (withContext(Dispatchers.EDT) { UIManager.getColor("Button.default.startBackground") } !=
@@ -170,6 +182,8 @@ class StudioLastProjectPlatformTest {
             assertEquals(before.sessions, after.sessions)
             assertEquals(before.runtime.rotation, after.runtime.rotation)
             assertEquals(accent, visibleAccent())
+            assertEquals(ready, reopened.open(scope, welcomeScreen = true))
+            assertEquals(after, ready.document, "Repeated Welcome must not apply Global twice")
         } finally {
             reopened.close()
         }
@@ -375,6 +389,11 @@ class StudioLastProjectPlatformTest {
         val ready = assertIs<StudioApplicationState.Ready>(platform.open(this))
         val before = checkNotNull(ready.document)
         Disposer.dispose(projectLifetime)
+        assertEquals(Submission.NoChanges, platform.projectActivated())
+        withContext(Dispatchers.EDT) {
+            val bus = ApplicationManager.getApplication().messageBus
+            bus.syncPublisher(LafManagerListener.TOPIC).lookAndFeelChanged(LafManager.getInstance())
+        }
         assertNull(awaitAccepted(ready, 1.seconds) { it != before })
     }
 

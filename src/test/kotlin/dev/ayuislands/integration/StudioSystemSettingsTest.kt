@@ -1,5 +1,6 @@
 package dev.ayuislands.integration
 
+import com.intellij.ide.AppLifecycleListener
 import com.intellij.ide.ui.LafManager
 import com.intellij.ide.ui.LafManagerListener
 import com.intellij.openapi.application.ApplicationManager
@@ -8,6 +9,7 @@ import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.ApplicationRule
+import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.replaceService
 import dev.ayuislands.AyuLaf
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
@@ -25,11 +27,13 @@ import dev.ayuislands.onboarding.FreeOnboardingChoice
 import dev.ayuislands.onboarding.FreeOnboardingEditor
 import dev.ayuislands.onboarding.FreeOnboardingPanel
 import dev.ayuislands.onboarding.FreeOnboardingVirtualFile
+import dev.ayuislands.studio.StudioAppListener
 import dev.ayuislands.studio.StudioApplication
 import dev.ayuislands.studio.StudioApplicationLifetime
 import dev.ayuislands.studio.StudioApplicationState
 import dev.ayuislands.studio.StudioPlatformApplication
 import dev.ayuislands.studio.StudioPlatformStorage
+import dev.ayuislands.studio.StudioService
 import dev.ayuislands.studio.StudioTestThemeHost
 import dev.ayuislands.studio.createStudioPlatformApplication
 import dev.ayuislands.studio.fields.confirmedEntitlement
@@ -66,6 +70,7 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -249,6 +254,10 @@ class StudioSystemSettingsTest {
         verifyWelcomeStartup(WelcomeStart.RETURNING)
 
     @Test
+    fun `Welcome restores the saved accent after an unfocused project closes and the license arrives`() =
+        verifyWelcomeStartup(WelcomeStart.RETURNING, closeBeforeWelcome = true)
+
+    @Test
     fun `Welcome remembers the last native choice when an older notification runs late`() =
         verifyWelcomeStartup(WelcomeStart.REORDERED)
 
@@ -313,6 +322,7 @@ class StudioSystemSettingsTest {
     private fun verifyWelcomeStartup(
         start: WelcomeStart,
         licensed: Boolean = true,
+        closeBeforeWelcome: Boolean = false,
     ) = runBlocking {
         val delayedLicense = start != WelcomeStart.IMMEDIATE
         val disposable = Disposer.newDisposable()
@@ -362,7 +372,14 @@ class StudioSystemSettingsTest {
                     studio.licenseChanged()
                     yield()
                     assertEquals(StudioApplicationState.Loading, app.publishedState())
-                    studio.startApplication()
+                    val service = mockk<StudioService>()
+                    every { service.application } returns studio
+                    application.replaceService(StudioService::class.java, service, disposable)
+                    val listener: AppLifecycleListener = StudioAppListener()
+                    listener.appFrameCreated(mutableListOf())
+                    verify(exactly = 0) { service.application }
+                    if (closeBeforeWelcome) closeBeforeFocus(studio, directory, io)
+                    withContext(Dispatchers.EDT) { listener.welcomeScreenDisplayed() }
                     withTimeout(10.seconds) {
                         observed.receive()
                         var recheck = scheduled.receive()
@@ -414,6 +431,23 @@ class StudioSystemSettingsTest {
                 previous.forEach(UIManager::put)
             }
         }
+    }
+
+    private suspend fun closeBeforeFocus(
+        studio: StudioApplicationLifetime,
+        directory: Path,
+        io: CoroutineDispatcher,
+    ) {
+        val lifetime = Disposer.newDisposable("Unfocused startup project")
+        try {
+            val project = directory.resolve("Harbor")
+            withContext(io) { Files.createDirectories(project.resolve(Project.DIRECTORY_STORE_FOLDER)) }
+            PlatformTestUtil.loadAndOpenProject(project, lifetime)
+            assertIs<StudioApplicationState.Ready>(studio.open())
+        } finally {
+            Disposer.dispose(lifetime)
+        }
+        assertEquals(Submission.NoChanges, studio.platform.projectActivated())
     }
 
     private suspend fun awaitWelcomeLicense(

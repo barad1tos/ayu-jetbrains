@@ -201,6 +201,7 @@ internal class StudioPlatformApplication(
     suspend fun open(
         scope: CoroutineScope,
         retry: Boolean = false,
+        welcomeScreen: Boolean = false,
     ): StudioApplicationState =
         lifecycle.withLock {
             withContext(Dispatchers.EDT) { projectClose.listen() }
@@ -226,6 +227,9 @@ internal class StudioPlatformApplication(
                         }
                     }
                 openEvents.emit(Unit)
+            }
+            if (welcomeScreen && withContext(Dispatchers.EDT) { focus.recordWelcome() }) {
+                applyFocus(StudioPlatformFocus.Activation.REAPPLY_APPEARANCE)
             }
             authority
         }
