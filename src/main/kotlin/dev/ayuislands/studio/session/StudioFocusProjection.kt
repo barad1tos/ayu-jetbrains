@@ -17,6 +17,7 @@ import dev.ayuislands.studio.model.AcceptedAppearance
 import dev.ayuislands.studio.model.EffectLimitation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioList
+import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.model.TargetPresence
 import dev.ayuislands.studio.persistence.StoreIssue
 import dev.ayuislands.studio.runtime.RotationReadbackContext
@@ -30,11 +31,16 @@ internal data class StudioFocusProjection(
     val observedThemes: StudioList<String> = StudioList(emptyList()),
 )
 
-internal fun awaitsStartupAppearance(
+internal fun awaitsAppearance(
     reapply: Boolean,
-    hasAcceptedFocus: Boolean,
+    previous: StudioTarget?,
+    target: StudioTarget,
     entitlement: LicenseEntitlement?,
-): Boolean = reapply && !hasAcceptedFocus && (entitlement == null || entitlement == LicenseEntitlement.UNKNOWN)
+): Boolean {
+    if (!reapply) return false
+    if (entitlement == null) return target is StudioTarget.Project && target != previous
+    return previous == null && entitlement == LicenseEntitlement.UNKNOWN
+}
 
 internal fun Submission<ApplyExecution>.canRetryAppearanceRefresh(): Boolean =
     when (this) {
