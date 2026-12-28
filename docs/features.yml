@@ -336,7 +336,7 @@ categories:
           last_verified_date: "2026-12-25"
           content_sha256: 904416f2ec2bd758f5591c8ccf1aadca1c2485eccc332037cb2e7bb6db806d1d
 
-          sources_sha256: "28e93669299e7bdb8198826662fd08ac16330ecf6af0aac27dadc3c503db12e7"
+          sources_sha256: "0897eb22929ed92debe3600f3739574495e0e28fb5f66f438effc05dd2c1a252"
       - id: glow-waveform
         title: "ECG waveform glow"
         keyword: "Glow"

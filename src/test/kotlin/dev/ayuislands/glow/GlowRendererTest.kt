@@ -201,6 +201,7 @@ class GlowRendererTest {
                 RenderCase(width = 157, height = 73, arcWidth = 17, glowWidth = 12),
                 RenderCase(width = 89, height = 61, arcWidth = 0, glowWidth = 24),
                 RenderCase(width = 317, height = 191, arcWidth = 140, glowWidth = 4),
+                RenderCase(width = 25, height = 13, arcWidth = Int.MAX_VALUE, glowWidth = 2),
             )
         val renderer = GlowRenderer()
         val accent = Color(0xFFA759)

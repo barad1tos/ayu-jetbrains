@@ -176,8 +176,11 @@ class GlowRenderer {
     ): FrameCache {
         val arcExtent = (arcWidth.coerceAtLeast(0) + 1) / 2
         val thickness = maxOf(glowWidth + CACHE_EDGE_PADDING, arcExtent + CACHE_EDGE_PADDING)
-        // Leave one flat pixel between the corners. Bound the temporary image even for custom IDE arcs.
-        val sampleSize = (2 * thickness + 1).takeIf { thickness <= MAX_SAMPLE_INSET && it <= minOf(width, height) }
+        // Require a flat pixel even when a custom IDE arc overflows the inset calculation.
+        val sampleSize =
+            (2 * thickness + 1).takeIf { side ->
+                thickness <= MAX_SAMPLE_INSET && arcWidth < side && side <= minOf(width, height)
+            }
         val layers = frameLayers(sampleSize ?: width, sampleSize ?: height, arcWidth, glowWidth)
         if (layers.isEmpty()) return FrameCache(emptyList())
 
