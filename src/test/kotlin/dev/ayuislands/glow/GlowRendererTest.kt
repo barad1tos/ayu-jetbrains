@@ -176,26 +176,61 @@ class GlowRendererTest {
                 val renderer = GlowRenderer()
                 val accent = Color(0x5CCFE6)
                 renderer.ensureCache(accent, GlowStyle.SHARP_NEON, 50, case.glowWidth)
-                val expected = renderLegacyFrame(renderer, accent, case, alpha)
-                val actual = BufferedImage(case.width, case.height, BufferedImage.TYPE_INT_ARGB)
-                val graphics = actual.createGraphics()
-                graphics.composite = AlphaComposite.SrcOver.derive(alpha)
-                renderer.paintGlow(
-                    graphics,
-                    Rectangle(0, 0, case.width, case.height),
-                    case.glowWidth,
-                    case.arcWidth,
-                    case.edgesOnly,
-                )
-                graphics.dispose()
-
-                assertContentEquals(
-                    pixels(expected),
-                    pixels(actual),
-                    "render changed for $case at alpha=$alpha",
-                )
+                assertFrameMatches(renderer, accent, case, alpha)
             }
         }
+    }
+
+    @Test
+    fun `first waveform border matches a full size Sharp Neon frame`() {
+        val renderer = GlowRenderer()
+        val accent = Color(0x5CCFE6)
+        val pane = RenderCase(width = 1540, height = 950, arcWidth = 8, glowWidth = 2)
+        renderer.ensureCache(accent, GlowStyle.SHARP_NEON, intensity = 20, glowWidth = pane.glowWidth)
+        assertFrameMatches(renderer, accent, pane)
+    }
+
+    @Test
+    fun `resizing through the corner boundary keeps every glow style free of seams`() {
+        val cases =
+            listOf(
+                RenderCase(width = 12, height = 31, arcWidth = 8, glowWidth = 2),
+                RenderCase(width = 31, height = 12, arcWidth = 8, glowWidth = 2),
+                RenderCase(width = 13, height = 13, arcWidth = 8, glowWidth = 2),
+                RenderCase(width = 14, height = 14, arcWidth = 8, glowWidth = 2),
+                RenderCase(width = 157, height = 73, arcWidth = 17, glowWidth = 12),
+                RenderCase(width = 89, height = 61, arcWidth = 0, glowWidth = 24),
+                RenderCase(width = 317, height = 191, arcWidth = 140, glowWidth = 4),
+            )
+        val renderer = GlowRenderer()
+        val accent = Color(0xFFA759)
+        for (style in GlowStyle.entries) {
+            for (case in cases) {
+                renderer.ensureCache(accent, style, intensity = 65, glowWidth = case.glowWidth)
+                assertFrameMatches(renderer, accent, case)
+            }
+        }
+    }
+
+    @Test
+    fun `moving a pane and rebuilding its border preserves the accent and opacity`() {
+        val renderer = GlowRenderer()
+        val accent = Color(0xD5FF80)
+        val pane = RenderCase(width = 113, height = 71, arcWidth = 15, glowWidth = 6)
+        val moved = pane.copy(x = 19, y = 11)
+        renderer.ensureCache(accent, GlowStyle.GRADIENT, intensity = 80, glowWidth = pane.glowWidth)
+        assertFrameMatches(renderer, accent, pane)
+        assertFrameMatches(renderer, accent, moved, alpha = 0.5f)
+        assertTrue(renderer.cachedPixelCount > 0)
+
+        renderer.invalidateCache()
+        assertEquals(0L, renderer.cachedPixelCount)
+        renderer.ensureCache(accent, GlowStyle.GRADIENT, intensity = 80, glowWidth = pane.glowWidth)
+        assertFrameMatches(renderer, accent, moved, alpha = 0.5f)
+
+        renderer.ensureCache(accent, GlowStyle.GRADIENT, intensity = 0, glowWidth = pane.glowWidth)
+        assertFrameMatches(renderer, accent, moved)
+        assertEquals(0L, renderer.cachedPixelCount)
     }
 
     @Test
@@ -235,6 +270,26 @@ class GlowRendererTest {
         g2.dispose()
     }
 
+    private fun assertFrameMatches(
+        renderer: GlowRenderer,
+        accent: Color,
+        case: RenderCase,
+        alpha: Float = 1f,
+    ) {
+        val expected = renderLegacyFrame(renderer, accent, case, alpha)
+        val actual = BufferedImage(expected.width, expected.height, BufferedImage.TYPE_INT_ARGB)
+        val graphics = actual.createGraphics()
+        try {
+            graphics.composite = AlphaComposite.SrcOver.derive(alpha)
+            val bounds = Rectangle(case.x, case.y, case.width, case.height)
+            renderer.paintGlow(graphics, bounds, case.glowWidth, case.arcWidth, case.edgesOnly)
+        } finally {
+            graphics.dispose()
+        }
+        val message = "${renderer.cachedStyle} changed for $case at alpha=$alpha"
+        assertContentEquals(pixels(expected), pixels(actual), message)
+    }
+
     private fun renderLegacyFrame(
         renderer: GlowRenderer,
         accent: Color,
@@ -263,10 +318,10 @@ class GlowRendererTest {
             frameGraphics.dispose()
         }
 
-        val target = BufferedImage(case.width, case.height, BufferedImage.TYPE_INT_ARGB)
+        val target = BufferedImage(case.width + case.x, case.height + case.y, BufferedImage.TYPE_INT_ARGB)
         val targetGraphics = target.createGraphics()
         targetGraphics.composite = AlphaComposite.SrcOver.derive(alpha)
-        targetGraphics.drawImage(frame, 0, 0, null)
+        targetGraphics.drawImage(frame, case.x, case.y, null)
         targetGraphics.dispose()
         return target
     }
@@ -328,5 +383,7 @@ class GlowRendererTest {
         val arcWidth: Int,
         val glowWidth: Int,
         val edgesOnly: Boolean = false,
+        val x: Int = 0,
+        val y: Int = 0,
     )
 }
