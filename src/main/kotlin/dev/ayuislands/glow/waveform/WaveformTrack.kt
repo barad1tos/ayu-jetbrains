@@ -40,24 +40,29 @@ class WaveformTrack internal constructor(
 
         val nextIndex = -foundIndex - 1
         check(nextIndex > 0) { "Waveform track samples must start at distance zero" }
-        val previous = samples[nextIndex - 1]
         if (!isClosed && nextIndex == samples.size) return samples.last()
+        val previous = samples[nextIndex - 1]
         val next = if (nextIndex == samples.size) samples.first() else samples[nextIndex]
-        val previousDistance = previous.distance
         val nextDistance = if (nextIndex == samples.size) next.distance + length else next.distance
-        val progress = (sampledDistance - previousDistance) / (nextDistance - previousDistance)
-        val normalX = previous.normalX + (next.normalX - previous.normalX) * progress
-        val normalY = previous.normalY + (next.normalY - previous.normalY) * progress
-        val normalLength = hypot(normalX.toDouble(), normalY.toDouble()).toFloat().coerceAtLeast(MIN_NORMAL_LENGTH)
+        val progress = (sampledDistance - previous.distance) / (nextDistance - previous.distance)
+        return previous.interpolateTo(next, progress, sampledDistance)
+    }
+
+    private fun WaveformSample.interpolateTo(
+        next: WaveformSample,
+        progress: Float,
+        sampledDistance: Float,
+    ): WaveformSample {
+        val blendedX = normalX + (next.normalX - normalX) * progress
+        val blendedY = normalY + (next.normalY - normalY) * progress
+        val normalLength = hypot(blendedX.toDouble(), blendedY.toDouble()).toFloat().coerceAtLeast(MIN_NORMAL_LENGTH)
         return WaveformSample(
-            x = previous.x + (next.x - previous.x) * progress,
-            y = previous.y + (next.y - previous.y) * progress,
-            normalX = normalX / normalLength,
-            normalY = normalY / normalLength,
+            x = x + (next.x - x) * progress,
+            y = y + (next.y - y) * progress,
+            normalX = blendedX / normalLength,
+            normalY = blendedY / normalLength,
             distance = sampledDistance,
-            amplitudeMask =
-                previous.amplitudeMask +
-                    (next.amplitudeMask - previous.amplitudeMask) * progress,
+            amplitudeMask = amplitudeMask + (next.amplitudeMask - amplitudeMask) * progress,
         )
     }
 
@@ -100,19 +105,17 @@ private const val HALF_PI = PI / 2
 private const val THREE_HALVES_PI = PI * 1.5
 private const val MIN_NORMAL_LENGTH = 0.0001f
 
+private fun WaveformSample.distanceTo(
+    targetX: Float,
+    targetY: Float,
+): Float = hypot((targetX - x).toDouble(), (targetY - y).toDouble()).toFloat()
+
 internal fun openWaveformTrack(samples: List<WaveformSample>): WaveformTrack {
     if (samples.isEmpty()) return WaveformTrack(emptyList(), 0f, 0f, 0f, isClosed = false)
     var distance = 0f
     val measured =
         samples.mapIndexed { index, sample ->
-            if (index > 0) {
-                val previous = samples[index - 1]
-                distance +=
-                    hypot(
-                        (sample.x - previous.x).toDouble(),
-                        (sample.y - previous.y).toDouble(),
-                    ).toFloat()
-            }
+            if (index > 0) distance += samples[index - 1].distanceTo(sample.x, sample.y)
             sample.copy(distance = distance)
         }
     return WaveformTrack(measured, distance, 0f, 0f, isClosed = false)
@@ -137,51 +140,18 @@ internal fun Rectangle.toWaveformTrack(
             arcRadius.coerceAtLeast(0f),
             min((right - left) / HALF_DIVISOR, (bottom - top) / HALF_DIVISOR),
         )
-    val builder = TrackBuilder(ROUTE_SAMPLE_STEP)
-    builder.addLine(
-        LineSpec(left + radius, top, right - radius, top, 0f, -1f),
-        topLineMask(left + radius, right - radius, occupiedTopSpans, overlayBounds.x),
-    )
-    builder.addArc(
-        ArcSpec(right - radius, top + radius, radius, -HALF_PI, 0.0),
-        topArcMask(right - radius, radius, -HALF_PI, occupiedTopSpans, overlayBounds.x),
-    )
+    val builder = TrackBuilder(overlayBounds.x, occupiedTopSpans)
+    builder.addLine(LineSpec(left + radius, top, right - radius, top, 0f, -1f), maskTop = true)
+    builder.addArc(ArcSpec(right - radius, top + radius, radius, -HALF_PI, 0.0), maskTop = true)
     builder.addLine(LineSpec(right, top + radius, right, bottom - radius, 1f, 0f))
     builder.addArc(ArcSpec(right - radius, bottom - radius, radius, 0.0, HALF_PI))
     builder.addLine(LineSpec(right - radius, bottom, left + radius, bottom, 0f, 1f))
     builder.addArc(ArcSpec(left + radius, bottom - radius, radius, HALF_PI, PI))
     builder.addLine(LineSpec(left, bottom - radius, left, top + radius, -1f, 0f))
-    builder.addArc(
-        ArcSpec(left + radius, top + radius, radius, PI, THREE_HALVES_PI),
-        topArcMask(left + radius, radius, PI, occupiedTopSpans, overlayBounds.x),
-    )
+    builder.addArc(ArcSpec(left + radius, top + radius, radius, PI, THREE_HALVES_PI), maskTop = true)
     val track = builder.build()
     return track.withSignalGeometry(overlayBounds, margin, config, direction, occupiedTopSpans)
 }
-
-private fun topLineMask(
-    startX: Float,
-    endX: Float,
-    occupiedSpans: List<IntRange>,
-    originX: Int,
-): (Float) -> Float =
-    { progress ->
-        val x = startX + (endX - startX) * progress
-        signalMask(x - originX, occupiedSpans)
-    }
-
-private fun topArcMask(
-    centerX: Float,
-    radius: Float,
-    startAngle: Double,
-    occupiedSpans: List<IntRange>,
-    originX: Int,
-): (Float) -> Float =
-    { progress ->
-        val angle = startAngle + HALF_PI * progress
-        val x = centerX + radius * cos(angle).toFloat()
-        signalMask(x - originX, occupiedSpans)
-    }
 
 private fun signalMask(
     x: Float,
@@ -282,26 +252,24 @@ private fun largestFreeSpan(
 }
 
 private fun WaveformTrack.nearestDistance(
-    x: Float,
-    y: Float,
+    targetX: Float,
+    targetY: Float,
 ): Float =
     samples
-        .minBy { sample ->
-            val deltaX = sample.x - x
-            val deltaY = sample.y - y
+        .minBy { (x, y) ->
+            val deltaX = x - targetX
+            val deltaY = y - targetY
             deltaX * deltaX + deltaY * deltaY
         }.distance
+
+private fun WaveformSample.isRightEdge(): Boolean = normalX == 1f && normalY == 0f
 
 private fun WaveformTrack.rightEdgeCenter(
     requestedDistance: Float,
     visibleLength: Float,
 ): Float {
-    val safeStart =
-        samples.firstOrNull { it.normalX == 1f && it.normalY == 0f }?.distance
-            ?: return requestedDistance
-    val safeEnd =
-        samples.lastOrNull { it.normalX == 1f && it.normalY == 0f }?.distance
-            ?: return requestedDistance
+    val safeStart = samples.firstOrNull(WaveformSample::isRightEdge)?.distance ?: return requestedDistance
+    val safeEnd = samples.lastOrNull(WaveformSample::isRightEdge)?.distance ?: return requestedDistance
     val halfLength = visibleLength / HALF_DIVISOR
     val minimumCenter = safeStart + halfLength
     val maximumCenter = safeEnd - halfLength
@@ -346,83 +314,78 @@ private data class ArcSpec(
 )
 
 private class TrackBuilder(
-    private val sampleStep: Float,
+    private val originX: Int,
+    private val occupiedTopSpans: List<IntRange>,
 ) {
-    private data class RawSample(
-        val x: Float,
-        val y: Float,
-        val normalX: Float,
-        val normalY: Float,
-        val amplitudeMask: Float,
-    )
-
-    private val samples = mutableListOf<RawSample>()
+    private val samples = mutableListOf<WaveformSample>()
 
     fun addLine(
         spec: LineSpec,
-        mask: (Float) -> Float = { 1f },
+        maskTop: Boolean = false,
     ) {
-        val length = hypot((spec.endX - spec.startX).toDouble(), (spec.endY - spec.startY).toDouble()).toFloat()
+        val deltaX = spec.endX - spec.startX
+        val deltaY = spec.endY - spec.startY
+        val length = hypot(deltaX.toDouble(), deltaY.toDouble()).toFloat()
         if (length <= 0f) return
-        val count = ceil(length / sampleStep).toInt().coerceAtLeast(1)
+        val count = ceil(length / ROUTE_SAMPLE_STEP).toInt().coerceAtLeast(1)
         repeat(count) { index ->
             val progress = index.toFloat() / count
-            samples +=
-                RawSample(
-                    x = spec.startX + (spec.endX - spec.startX) * progress,
-                    y = spec.startY + (spec.endY - spec.startY) * progress,
-                    normalX = spec.normalX,
-                    normalY = spec.normalY,
-                    amplitudeMask = mask(progress).coerceIn(0f, 1f),
-                )
+            addSample(
+                x = spec.startX + deltaX * progress,
+                y = spec.startY + deltaY * progress,
+                normalX = spec.normalX,
+                normalY = spec.normalY,
+                maskTop = maskTop,
+            )
         }
     }
 
     fun addArc(
         spec: ArcSpec,
-        mask: (Float) -> Float = { 1f },
+        maskTop: Boolean = false,
     ) {
-        val length = ((spec.endAngle - spec.startAngle) * spec.radius).toFloat()
+        val sweep = spec.endAngle - spec.startAngle
+        val length = (sweep * spec.radius).toFloat()
         if (length <= 0f) return
-        val count = ceil(length / sampleStep).toInt().coerceAtLeast(1)
+        val count = ceil(length / ROUTE_SAMPLE_STEP).toInt().coerceAtLeast(1)
         repeat(count) { index ->
             val progress = index.toFloat() / count
-            val angle = spec.startAngle + (spec.endAngle - spec.startAngle) * progress
+            val angle = spec.startAngle + sweep * progress
             val normalX = cos(angle).toFloat()
             val normalY = sin(angle).toFloat()
-            samples +=
-                RawSample(
-                    x = spec.centerX + spec.radius * normalX,
-                    y = spec.centerY + spec.radius * normalY,
-                    normalX = normalX,
-                    normalY = normalY,
-                    amplitudeMask = mask(progress).coerceIn(0f, 1f),
-                )
+            addSample(
+                x = spec.centerX + spec.radius * normalX,
+                y = spec.centerY + spec.radius * normalY,
+                normalX = normalX,
+                normalY = normalY,
+                maskTop = maskTop,
+            )
         }
+    }
+
+    private fun addSample(
+        x: Float,
+        y: Float,
+        normalX: Float,
+        normalY: Float,
+        maskTop: Boolean,
+    ) {
+        val previous = samples.lastOrNull()
+        val distance = if (previous == null) 0f else previous.distance + previous.distanceTo(x, y)
+        val mask =
+            if (maskTop && occupiedTopSpans.isNotEmpty()) {
+                signalMask(x - originX, occupiedTopSpans).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+        samples += WaveformSample(x, y, normalX, normalY, distance, mask)
     }
 
     fun build(): WaveformTrack {
         if (samples.isEmpty()) return WaveformTrack(emptyList(), 0f, 0f, 0f, isClosed = false)
-
-        var distance = 0f
-        val measured =
-            samples.mapIndexed { index, sample ->
-                if (index > 0) distance += distanceBetween(samples[index - 1], sample)
-                WaveformSample(
-                    x = sample.x,
-                    y = sample.y,
-                    normalX = sample.normalX,
-                    normalY = sample.normalY,
-                    distance = distance,
-                    amplitudeMask = sample.amplitudeMask,
-                )
-            }
-        val perimeter = distance + distanceBetween(samples.last(), samples.first())
-        return WaveformTrack(measured, perimeter, 0f, 0f)
+        val (x, y) = samples.first()
+        val last = samples.last()
+        val perimeter = last.distance + last.distanceTo(x, y)
+        return WaveformTrack(samples, perimeter, 0f, 0f)
     }
-
-    private fun distanceBetween(
-        first: RawSample,
-        second: RawSample,
-    ): Float = hypot((second.x - first.x).toDouble(), (second.y - first.y).toDouble()).toFloat()
 }

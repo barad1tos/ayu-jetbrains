@@ -21,20 +21,51 @@ class WaveformTrackPropertyTest {
         assertTrue(track.isClosed)
         assertTrue(track.samples.size > 100)
         assertEquals(0f, track.samples.first().distance)
-        assertTrue(track.samples.zipWithNext().all { (left, right) -> right.distance > left.distance })
+        assertTrue(track.samples.zipWithNext().all { (first, second) -> second.distance > first.distance })
         assertTrue(track.length > track.samples.last().distance)
-        assertTrue(
-            track.samples.all { sample ->
-                hypot(sample.normalX.toDouble(), sample.normalY.toDouble()) in 0.999..1.001
-            },
-        )
+        assertTrue(track.samples.all { it.hasUnitNormal() })
 
-        val first = track.samples.first()
-        assertEquals(0f, first.normalX, 0.001f)
-        assertEquals(-1f, first.normalY, 0.001f)
+        with(track.samples.first()) {
+            assertEquals(0f, normalX, 0.001f)
+            assertEquals(-1f, normalY, 0.001f)
+        }
         assertTrue(track.samples.any { it.normalX > 0.999f }, "right edge normal must point outward")
         assertTrue(track.samples.any { it.normalY > 0.999f }, "bottom edge normal must point outward")
         assertTrue(track.samples.any { it.normalX < -0.999f }, "left edge normal must point outward")
+    }
+
+    @Test
+    fun `occupied tabs on an offset pane mask both upper arcs without changing the perimeter`() {
+        val pane = Rectangle(37, 23, 48, 36)
+
+        fun track(spans: List<IntRange>) =
+            pane.toWaveformTrack(
+                margin = 4f,
+                arcRadius = 4f,
+                config = WaveformConfig(),
+                direction = TravelDirection.CLOCKWISE,
+                occupiedTopSpans = spans,
+            )
+
+        val clear = track(emptyList())
+        val occupied = track(listOf(4..44))
+
+        assertEquals(68, clear.samples.size)
+        assertTrue(clear.samples.all { it.amplitudeMask == 1f })
+        // Sixteen top samples, four along the upper right arc, then the upper left arc closes the loop.
+        val expected =
+            clear.samples.mapIndexed { index, sample ->
+                if (index !in 20..<64) sample.copy(amplitudeMask = 0f) else sample
+            }
+        assertEquals(expected, occupied.samples)
+        var distance = 0f
+        for (index in clear.samples.indices) {
+            val next = (index + 1) % clear.samples.size
+            assertEquals(distance, clear.samples[index].distance)
+            distance += clear.samples[index].separationFrom(clear.samples[next]).toFloat()
+        }
+        assertEquals(distance, clear.length)
+        assertEquals(distance, occupied.length)
     }
 
     @Test
@@ -47,12 +78,12 @@ class WaveformTrackPropertyTest {
                 direction = TravelDirection.CLOCKWISE,
                 occupiedTopSpans = listOf(0..220),
             )
-        val topEdge = track.samples.filter { it.normalY < -0.999f && it.normalX in -0.001f..0.001f }
+        val topEdge = track.samples.filter { with(it) { normalY < -0.999f && normalX in -0.001f..0.001f } }
         val shoulders = track.samples.filter { it.amplitudeMask > 0f && it.amplitudeMask < 1f }
 
         assertTrue(topEdge.isNotEmpty())
         assertTrue(topEdge.filter { it.x <= 220f }.all { it.amplitudeMask == 0f })
-        assertTrue(topEdge.any { it.x >= 300f && it.amplitudeMask == 1f })
+        assertTrue(topEdge.any { with(it) { x >= 300f && amplitudeMask == 1f } })
         assertTrue(shoulders.isNotEmpty())
         assertTrue(track.samples.all { it.amplitudeMask in 0f..1f })
         assertTrue(track.samples.any { it.amplitudeMask == 1f })
@@ -68,10 +99,10 @@ class WaveformTrackPropertyTest {
                 direction = TravelDirection.CLOCKWISE,
             )
 
-        val anchor = track.sampleNearest(track.signalAnchorDistance)
-
-        assertEquals(600f, anchor.x, 3f)
-        assertEquals(16f, anchor.y, 0.1f)
+        with(track.sampleNearest(track.signalAnchorDistance)) {
+            assertEquals(600f, x, 3f)
+            assertEquals(16f, y, 0.1f)
+        }
     }
 
     @Test
@@ -86,10 +117,10 @@ class WaveformTrackPropertyTest {
                 occupiedTopSpans = listOf(0..300, 700..899),
             )
 
-        val midpoint = track.visibleTraceMidpoint(direction)
-
-        assertEquals(500f, midpoint.x, 3f)
-        assertEquals(16f, midpoint.y, 0.1f)
+        with(track.visibleTraceMidpoint(direction)) {
+            assertEquals(500f, x, 3f)
+            assertEquals(16f, y, 0.1f)
+        }
         assertEquals(DEFAULT_TRACE_LENGTH.toFloat(), track.signalSpan * TRACE_PHASE_SPAN, 0.1f)
     }
 
@@ -105,22 +136,12 @@ class WaveformTrackPropertyTest {
                     direction = direction,
                     occupiedTopSpans = listOf(0..300, 700..899),
                 )
-            val beginning =
-                track.sampleAt(
-                    track.signalAnchorDistance -
-                        WaveformPainter.R_PEAK_PHASE * track.signalSpan / direction.travelSign,
-                )
-            val end =
-                track.sampleAt(
-                    track.signalAnchorDistance +
-                        (TRACE_PHASE_SPAN - WaveformPainter.R_PEAK_PHASE) *
-                        track.signalSpan / direction.travelSign,
-                )
-            val midpoint = track.sampleAt((beginning.distance + end.distance) / 2f)
-
-            assertTrue(beginning.x in 301f..700f, "$direction trace start escaped the free span")
-            assertTrue(end.x in 301f..700f, "$direction trace end escaped the free span")
-            assertEquals(500f, midpoint.x, 3f)
+            with(track.visibleTraceEndpoints(direction)) {
+                val midpoint = track.sampleAt((first.distance + second.distance) / 2f)
+                assertTrue(first.x in 301f..700f, "$direction trace start escaped the free span")
+                assertTrue(second.x in 301f..700f, "$direction trace end escaped the free span")
+                assertEquals(500f, midpoint.x, 3f)
+            }
         }
     }
 
@@ -168,10 +189,10 @@ class WaveformTrackPropertyTest {
                 occupiedTopSpans = listOf(0..170, 290..499),
             )
 
-        val midpoint = track.visibleTraceMidpoint(direction)
-
-        assertEquals(484f, midpoint.x, 0.1f)
-        assertEquals(120f, midpoint.y, 2f)
+        with(track.visibleTraceMidpoint(direction)) {
+            assertEquals(484f, x, 0.1f)
+            assertEquals(120f, y, 2f)
+        }
         assertEquals(
             traceLength.toFloat().coerceAtMost(track.length * 0.3f),
             track.signalSpan * TRACE_PHASE_SPAN,
@@ -195,13 +216,14 @@ class WaveformTrackPropertyTest {
                     direction = direction,
                     occupiedTopSpans = listOf(0..400, 600..899),
                 )
-            val (beginning, end) = track.visibleTraceEndpoints(direction)
-            val midpoint = track.visibleTraceMidpoint(direction)
-
-            assertEquals(bounds.maxX.toFloat() - margin, midpoint.x, 0.1f)
-            assertEquals(bounds.y + margin + radius + traceLength / 2f, midpoint.y, 0.1f)
-            assertTrue(beginning.normalX > 0.999f, "$direction trace start escaped the right edge")
-            assertTrue(end.normalX > 0.999f, "$direction trace end escaped the right edge")
+            with(track.visibleTraceMidpoint(direction)) {
+                assertEquals(bounds.maxX.toFloat() - margin, x, 0.1f)
+                assertEquals(bounds.y + margin + radius + traceLength / 2f, y, 0.1f)
+            }
+            with(track.visibleTraceEndpoints(direction)) {
+                assertTrue(first.normalX > 0.999f, "$direction trace start escaped the right edge")
+                assertTrue(second.normalX > 0.999f, "$direction trace end escaped the right edge")
+            }
         }
     }
 
@@ -221,11 +243,11 @@ class WaveformTrackPropertyTest {
                     direction = direction,
                     occupiedTopSpans = listOf(0..400, 650..899),
                 )
-            val midpoint = track.visibleTraceMidpoint(direction)
-
             assertTrue(traceLength > bounds.height - 2f * (margin + radius))
-            assertEquals(bounds.maxX.toFloat() - margin, midpoint.x, 0.1f)
-            assertEquals(bounds.y + bounds.height / 3f, midpoint.y, 1f)
+            with(track.visibleTraceMidpoint(direction)) {
+                assertEquals(bounds.maxX.toFloat() - margin, x, 0.1f)
+                assertEquals(bounds.y + bounds.height / 3f, y, 1f)
+            }
         }
     }
 
@@ -317,7 +339,7 @@ class WaveformTrackPropertyTest {
                 direction = TravelDirection.CLOCKWISE,
             )
 
-        assertTrue(track.samples.zipWithNext().all { (left, right) -> left.distance < right.distance })
+        assertTrue(track.samples.zipWithNext().all { (first, second) -> first.distance < second.distance })
         assertTrue(track.samples.last().distance < track.length)
     }
 
@@ -337,16 +359,8 @@ class WaveformTrackPropertyTest {
         assertEquals(distances[1], samples[1].distance, 0.001f)
         assertEquals(distances[2], samples[2].distance, 0.001f)
         assertEquals(distances[3], samples[3].distance, 0.001f)
-        assertTrue(
-            samples.zipWithNext().all { (left, right) ->
-                hypot((right.x - left.x).toDouble(), (right.y - left.y).toDouble()) in 0.1..1.0
-            },
-        )
-        assertTrue(
-            samples.all { sample ->
-                hypot(sample.normalX.toDouble(), sample.normalY.toDouble()) in 0.999..1.001
-            },
-        )
+        assertTrue(samples.zipWithNext().all { (first, second) -> first.separationFrom(second) in 0.1..1.0 })
+        assertTrue(samples.all { it.hasUnitNormal() })
     }
 
     @Test
@@ -366,13 +380,11 @@ class WaveformTrackPropertyTest {
         assertEquals(track.signalAnchorDistance, translated.signalAnchorDistance)
         assertEquals(track.signalSpan, translated.signalSpan)
         assertEquals(originalFirst, track.samples.first())
-        track.samples.zip(translated.samples).forEach { (original, shifted) ->
-            assertEquals(original.x + 41f, shifted.x)
-            assertEquals(original.y - 13f, shifted.y)
-            assertEquals(original.normalX, shifted.normalX)
-            assertEquals(original.normalY, shifted.normalY)
-            assertEquals(original.distance, shifted.distance)
-            assertEquals(original.amplitudeMask, shifted.amplitudeMask)
+        assertEquals(track.samples.size, translated.samples.size)
+        for (index in track.samples.indices) {
+            with(track.samples[index]) {
+                assertEquals(copy(x = x + 41f, y = y - 13f), translated.samples[index])
+            }
         }
     }
 
@@ -451,14 +463,19 @@ class WaveformTrackPropertyTest {
         assertFailsWith<IllegalStateException> { invalidTrack.sampleAt(0f) }
     }
 
+    private fun WaveformSample.hasUnitNormal(): Boolean = hypot(normalX.toDouble(), normalY.toDouble()) in 0.999..1.001
+
+    private fun WaveformSample.separationFrom(other: WaveformSample): Double =
+        hypot((other.x - x).toDouble(), (other.y - y).toDouble())
+
     private fun WaveformTrack.sampleNearest(distance: Float): WaveformSample =
         samples.minBy { sample -> kotlin.math.abs(sample.distance - distance) }
 
     private fun WaveformTrack.visibleTraceEndpoints(direction: TravelDirection): Pair<WaveformSample, WaveformSample> =
-        sampleAt(signalAnchorDistance - TRACE_ANCHOR_PHASE * signalSpan / direction.travelSign) to
+        sampleAt(signalAnchorDistance - WaveformPainter.R_PEAK_PHASE * signalSpan / direction.travelSign) to
             sampleAt(
                 signalAnchorDistance +
-                    (TRACE_PHASE_SPAN - TRACE_ANCHOR_PHASE) * signalSpan / direction.travelSign,
+                    (TRACE_PHASE_SPAN - WaveformPainter.R_PEAK_PHASE) * signalSpan / direction.travelSign,
             )
 
     private fun WaveformTrack.visibleTraceMidpoint(direction: TravelDirection): WaveformSample =
