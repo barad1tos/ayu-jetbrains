@@ -4,6 +4,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import dev.ayuislands.ui.logicalImage
+import java.awt.AlphaComposite
 import java.awt.Color
 import java.awt.Graphics2D
 import java.awt.Rectangle
@@ -31,6 +32,7 @@ class GlowRenderer {
         private const val FRAME_RENDER_BUDGET_MS = 16.0
         private const val NANOS_PER_MS = 1_000_000.0
         private const val CACHE_EDGE_PADDING = 2
+        private const val MAX_SAMPLE_INSET = 64
     }
 
     // Render-input cache (lightweight, recomputed when any style input changes)
@@ -77,11 +79,13 @@ class GlowRenderer {
 
         fun paint(
             graphics: Graphics2D,
-            x: Int,
-            y: Int,
+            originX: Int,
+            originY: Int,
         ) {
-            slices.forEach { slice ->
-                graphics.drawImage(slice.image, x + slice.x, y + slice.y, null)
+            for (slice in slices) {
+                with(slice) {
+                    graphics.drawImage(image, originX + x, originY + y, null)
+                }
             }
         }
     }
@@ -170,13 +174,50 @@ class GlowRenderer {
         arcWidth: Int,
         glowWidth: Int,
     ): FrameCache {
-        val layers = frameLayers(width, height, arcWidth, glowWidth)
-        if (layers.isEmpty()) return FrameCache(emptyList())
-
         val arcExtent = (arcWidth.coerceAtLeast(0) + 1) / 2
         val thickness = maxOf(glowWidth + CACHE_EDGE_PADDING, arcExtent + CACHE_EDGE_PADDING)
-        val slices = borderRegions(width, height, thickness).map { region -> renderSlice(region, layers) }
-        return FrameCache(slices)
+        // Require a flat pixel even when a custom IDE arc overflows the inset calculation.
+        val sampleSize =
+            (2 * thickness + 1).takeIf { side ->
+                thickness <= MAX_SAMPLE_INSET && arcWidth < side && side <= minOf(width, height)
+            }
+        val layers = frameLayers(sampleSize ?: width, sampleSize ?: height, arcWidth, glowWidth)
+        if (layers.isEmpty()) return FrameCache(emptyList())
+
+        val regions = borderRegions(width, height, thickness)
+        if (sampleSize == null) return FrameCache(regions.map { renderSlice(it, layers) })
+
+        val sample = renderSlice(Rectangle(sampleSize, sampleSize), layers).image
+        return FrameCache(regions.map { expandSlice(it, sample, thickness) })
+    }
+
+    // Preserve antialiased corners at 1:1. Only the straight middle column or row repeats.
+    private fun expandSlice(
+        region: Rectangle,
+        sample: BufferedImage,
+        thickness: Int,
+    ): FrameSlice {
+        val image = logicalImage(region.width, region.height)
+        val graphics = image.createGraphics()
+        try {
+            graphics.composite = AlphaComposite.Src
+            val farEdge = thickness + 1
+            if (region.width == thickness) {
+                val left = if (region.x == 0) 0 else farEdge
+                val right = left + thickness
+                graphics.drawImage(sample, 0, 0, thickness, region.height, left, thickness, right, farEdge, null)
+            } else {
+                val top = if (region.y == 0) 0 else farEdge
+                val bottom = top + thickness
+                val right = region.width - thickness
+                graphics.drawImage(sample, 0, 0, thickness, thickness, 0, top, thickness, bottom, null)
+                graphics.drawImage(sample, thickness, 0, right, thickness, thickness, top, farEdge, bottom, null)
+                graphics.drawImage(sample, right, 0, region.width, thickness, farEdge, top, sample.width, bottom, null)
+            }
+        } finally {
+            graphics.dispose()
+        }
+        return FrameSlice(image, region.x, region.y)
     }
 
     // Side-edges placement: two mirrored vertical falloff strips, every column
@@ -262,9 +303,11 @@ class GlowRenderer {
         try {
             g2.translate(-region.x, -region.y)
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            layers.forEach { layer ->
-                g2.color = layer.color
-                g2.fill(layer.shape)
+            for (layer in layers) {
+                with(layer) {
+                    g2.color = color
+                    g2.fill(shape)
+                }
             }
         } finally {
             g2.dispose()
