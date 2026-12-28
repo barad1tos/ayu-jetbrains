@@ -30,7 +30,7 @@ import dev.ayuislands.studio.session.StudioFocusProjection
 import dev.ayuislands.studio.session.StudioPluginsEditing
 import dev.ayuislands.studio.session.StudioThemeEditing
 import dev.ayuislands.studio.session.Submission
-import dev.ayuislands.studio.session.awaitsStartupAppearance
+import dev.ayuislands.studio.session.awaitsAppearance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
@@ -246,6 +246,7 @@ internal class StudioPlatformFocus(
         ready: StudioApplicationState.Ready,
         activation: Activation = Activation.FOCUSED_PROJECT,
         reapply: Boolean = shouldReapply(activation),
+        onProjectPending: () -> Unit = {},
     ): Submission<ApplyExecution> {
         val refresh = captureAppearanceRefresh(activation)
         val pending = observeActivation(activation, reapply) ?: return Submission.NoChanges
@@ -255,11 +256,15 @@ internal class StudioPlatformFocus(
         val document = ready.document ?: return Submission.Blocked(AcceptanceBlock.READ_ONLY)
         val availability =
             withContext(Dispatchers.EDT) { observePlatformRotation(document, target, observeEntitlement) }
-        // The first window may take focus before projectOpened or the Marketplace reply.
-        // Keep its refresh pending for the corresponding activation or license update.
+        // A new window can take focus before projectOpened registers its appearance.
+        // Registration requests another activation. Only startup also waits for a license.
         val last = pending.accepted
+        val acceptedTarget = last?.target
         val entitlement = availability?.current?.entitlement
-        if (awaitsStartupAppearance(reapply, hasAcceptedFocus = last != null, entitlement)) return Submission.NoChanges
+        if (awaitsAppearance(reapply, acceptedTarget?.target, target.target, entitlement)) {
+            if (last != null) onProjectPending()
+            return Submission.NoChanges
+        }
         if (availability == null) return Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
         val capabilityRevision = (last?.capabilityRevision ?: 0) + if (last?.availability == availability) 0 else 1
         val incoming = RotationReadbackContext(target, capabilityRevision, availability, serviceGeneration)

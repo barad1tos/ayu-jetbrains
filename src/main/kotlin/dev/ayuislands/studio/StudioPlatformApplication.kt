@@ -677,23 +677,24 @@ internal class StudioPlatformApplication(
         }
 
     private suspend fun applyFocus(activation: StudioPlatformFocus.Activation): Submission<ApplyExecution> {
+        var awaitingProject = false
         val submission =
             studio.submitWhenReady { ready ->
                 val reapply = focus.shouldReapply(activation)
-                val initial = focus.activate(ready, activation, reapply)
+
+                suspend fun activate() = focus.activate(ready, activation, reapply) { awaitingProject = true }
+
+                val initial = activate()
                 if (!reapply) return@submitWhenReady initial
 
-                val refreshed =
-                    if (initial.canRetryAppearanceRefresh()) {
-                        focus.activate(ready, activation, reapply = true)
-                    } else {
-                        initial
-                    }
+                val refreshed = if (initial.canRetryAppearanceRefresh()) activate() else initial
                 refreshed.appearanceRefreshProblem()?.let { problem ->
                     LOG.warn("Studio could not settle the native appearance refresh: $problem")
                 }
                 refreshed
             }
+        // Retrying before registration would cancel the previous project's rotation timer.
+        if (awaitingProject) return submission
         val settlement = (submission as? Submission.Admitted)?.result?.settlement
         if (submission == Submission.NoChanges || settlement == ApplySettlement.NotAccepted) studio.retry()
         return submission

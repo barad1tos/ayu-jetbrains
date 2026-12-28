@@ -123,7 +123,7 @@ import dev.ayuislands.studio.session.StudioWorkspaceEditing
 import dev.ayuislands.studio.session.Submission
 import dev.ayuislands.studio.session.appearanceRefreshProblem
 import dev.ayuislands.studio.session.applyRecoveryId
-import dev.ayuislands.studio.session.awaitsStartupAppearance
+import dev.ayuislands.studio.session.awaitsAppearance
 import dev.ayuislands.studio.session.canRetryAppearanceRefresh
 import dev.ayuislands.studio.session.planFocusHandoff
 import kotlinx.coroutines.CancellationException
@@ -1772,14 +1772,28 @@ class StudioApplyCoordinatorTest {
         )
 
     @Test
-    fun `only the first appearance refresh waits for registration and a definitive license`() {
-        for (pending in listOf(null, LicenseEntitlement.UNKNOWN)) {
-            assertTrue(awaitsStartupAppearance(reapply = true, hasAcceptedFocus = false, pending))
-            assertFalse(awaitsStartupAppearance(reapply = false, hasAcceptedFocus = false, pending))
-            assertFalse(awaitsStartupAppearance(reapply = true, hasAcceptedFocus = true, pending))
-        }
-        assertFalse(awaitsStartupAppearance(reapply = true, hasAcceptedFocus = false, LicenseEntitlement.LICENSED))
-        assertFalse(awaitsStartupAppearance(reapply = true, hasAcceptedFocus = false, LicenseEntitlement.UNLICENSED))
+    fun `only a refresh for a new project waits for registration`() {
+        val first = StudioTarget.Project(StudioProjectKey("Ayu Islands"))
+        val second = StudioTarget.Project(StudioProjectKey("Ayu Tools"))
+        assertTrue(awaitsAppearance(true, null, first, null))
+        assertTrue(awaitsAppearance(true, StudioTarget.Global, first, null))
+        assertTrue(awaitsAppearance(true, first, second, null))
+        assertFalse(awaitsAppearance(false, null, first, null))
+        assertFalse(awaitsAppearance(false, first, second, null))
+        assertFalse(awaitsAppearance(true, first, first, null))
+        assertFalse(awaitsAppearance(true, first, StudioTarget.Global, null))
+    }
+
+    @Test
+    fun `only the initial appearance refresh waits for a definitive license`() {
+        val project = StudioTarget.Project(StudioProjectKey("Ayu Islands"))
+        val global = StudioTarget.Global
+        assertTrue(awaitsAppearance(true, null, project, LicenseEntitlement.UNKNOWN))
+        assertTrue(awaitsAppearance(true, null, global, LicenseEntitlement.UNKNOWN))
+        assertFalse(awaitsAppearance(false, null, project, LicenseEntitlement.UNKNOWN))
+        assertFalse(awaitsAppearance(true, global, project, LicenseEntitlement.UNKNOWN))
+        assertFalse(awaitsAppearance(true, null, project, LicenseEntitlement.LICENSED))
+        assertFalse(awaitsAppearance(true, null, project, LicenseEntitlement.UNLICENSED))
     }
 
     @Test

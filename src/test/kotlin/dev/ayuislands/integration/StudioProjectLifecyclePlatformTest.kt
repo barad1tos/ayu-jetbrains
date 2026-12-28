@@ -155,6 +155,7 @@ import javax.swing.JTabbedPane
 import javax.swing.JTextArea
 import javax.swing.JToggleButton
 import javax.swing.UIManager
+import kotlin.io.path.createDirectories
 import kotlin.io.path.createTempDirectory
 import kotlin.test.assertContains
 import kotlin.test.assertIs
@@ -1817,6 +1818,10 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         }
                         assertEquals(Submission.NoChanges, platform.projectActivated())
                         assertEquals(restored, ready.document)
+                        if (!overdue && !delayedFocus) {
+                            verifyRotationWhileOpening(platform, config, wake)
+                            assertEquals(restored, ready.document)
+                        }
                         verify(exactly = 1) { scheduler.schedule(any<Runnable>(), any(), TimeUnit.MILLISECONDS) }
                     } finally {
                         platform.close()
@@ -1830,6 +1835,28 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 config.toFile().deleteRecursively()
             }
         }
+
+    private suspend fun verifyRotationWhileOpening(
+        platform: StudioPlatformApplication,
+        config: Path,
+        wake: ScheduledFuture<*>,
+    ) {
+        val lifetime = Disposer.newDisposable("Project awaiting registration")
+        try {
+            val directory = config.resolve("Ayu Tools")
+            directory.resolve(Project.DIRECTORY_STORE_FOLDER).createDirectories()
+            val peer = PlatformTestUtil.loadAndOpenProject(directory, lifetime)
+            withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns peer }
+            assertEquals(Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE), platform.projectActivated())
+            verify(exactly = 0) { wake.cancel(false) }
+            withContext(Dispatchers.EDT) { platform.refreshLanguageAccent(peer) }
+            assertEquals(Submission.NoChanges, platform.projectActivated())
+            verify(exactly = 0) { wake.cancel(false) }
+        } finally {
+            withContext(Dispatchers.EDT) { every { resolveActiveProject() } returns project }
+            Disposer.dispose(lifetime)
+        }
+    }
 
     private suspend fun saveProjectRotation(
         storage: StudioPlatformStorage,
@@ -1880,7 +1907,8 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
             val config = createTempDirectory("ayu-studio-first-focus")
             try {
                 Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
-                    val targets = StudioPlatformTargets(ioDispatcher = io, focusedProject = { project })
+                    val active = AtomicReference(project)
+                    val targets = StudioPlatformTargets(ioDispatcher = io, focusedProject = active::get)
                     val entitlement = LicenseEntitlement.UNLICENSED
                     val focus = StudioPlatformFocus(targets) { entitlement }
                     val platform =
@@ -1908,6 +1936,8 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                         assertEquals(opened.result.currents, accepted.document.currents)
                         assertNotNull(focus.acceptedContext(project))
                         assertFalse(focus.shouldReapply(windowEvent))
+
+                        verifyNextProject(platform, ready, focus, active, config)
                     } finally {
                         platform.close()
                     }
@@ -1917,6 +1947,48 @@ class StudioProjectLifecyclePlatformTest : BasePlatformTestCase() {
                 config.toFile().deleteRecursively()
             }
         }
+
+    private suspend fun verifyNextProject(
+        platform: StudioPlatformApplication,
+        ready: StudioApplicationState.Ready,
+        focus: StudioPlatformFocus,
+        active: AtomicReference<Project>,
+        config: Path,
+    ) {
+        val lifetime = Disposer.newDisposable("Second project")
+        try {
+            val directory = config.resolve("Ayu Tools")
+            directory.resolve(Project.DIRECTORY_STORE_FOLDER).createDirectories()
+            val peer = PlatformTestUtil.loadAndOpenProject(directory, lifetime)
+            val before = checkNotNull(ready.document)
+            val unavailable = Submission.Blocked(AcceptanceBlock.TARGET_UNAVAILABLE)
+            val windowEvent = StudioPlatformFocus.Activation.WINDOW_EVENT
+            active.set(peer)
+            assertEquals(unavailable, focus.activate(ready))
+            assertEquals(Submission.NoChanges, focus.activate(ready, StudioPlatformFocus.Activation.REAPPLY_APPEARANCE))
+            assertNull(focus.acceptedContext(peer))
+            assertTrue(focus.shouldReapply(windowEvent))
+            assertFalse(focus.hasPendingStartupAppearance())
+
+            active.set(project)
+            assertEquals(unavailable, focus.activate(ready, windowEvent))
+            assertTrue(focus.shouldReapply(windowEvent))
+            assertEquals(before, ready.document)
+
+            active.set(peer)
+            val opened = assertIs<Submission.Admitted<StudioDocument>>(platform.projectOpened(peer))
+            val resumed = assertIs<Submission.Admitted<ApplyExecution>>(focus.activate(ready, windowEvent))
+            val accepted = assertIs<ApplySettlement.Accepted>(resumed.result.settlement)
+            val owner = checkNotNull(accepted.document.runtime.rotation).owner
+            assertEquals(checkNotNull(focus.acceptedContext(peer)).target.target, owner.target)
+            assertEquals(opened.result.currents, accepted.document.currents)
+            assertFalse(focus.shouldReapply(windowEvent))
+            assertEquals(Submission.NoChanges, focus.activate(ready))
+        } finally {
+            active.set(project)
+            Disposer.dispose(lifetime)
+        }
+    }
 
     fun testProjectOpenUsesTheRetainedApplicationStore(): Unit =
         runBlocking {
