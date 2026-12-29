@@ -510,6 +510,114 @@ class CrossWindowBridgeTest {
     }
 
     @Test
+    fun `retirement during construction keeps a failed peer available for cleanup`() {
+        val window = mockk<JWindow>(relaxed = true)
+        lateinit var bridge: CrossWindowBridge
+        bridge =
+            bridge(
+                onFailure = { error("No connector was shown") },
+                createWindow = {
+                    bridge.dispose()
+                    window
+                },
+            )
+        every { window.dispose() } throws AWTError("Peer not ready")
+        val connector = connector()
+        val slice = bridgeSlice(connector)
+        bridge.show(owner(), connector, bridgeFrame(slice), slice, bridgeStyle())
+
+        assertTrue(bridge.hasPendingCleanup)
+        justRun { window.dispose() }
+        bridge.dispose()
+        assertTrue(bridge.isClosed)
+        verify(exactly = 2) { window.dispose() }
+        verify(exactly = 0) { window.isVisible = true }
+    }
+
+    @Test
+    fun `failed owner change reports once and keeps the original peer`() {
+        val window = mockk<JWindow>(relaxed = true)
+        val failures = mutableListOf<RouteConnectorId>()
+        var created = 0
+        val bridge = bridge(onFailure = { failures += it }, createWindow = { window.also { created++ } })
+        val connector = connector()
+        val slice = bridgeSlice(connector)
+        val frame = bridgeFrame(slice)
+        bridge.show(owner(), connector, frame, slice, bridgeStyle())
+        val failure = LinkageError("Peer inaccessible")
+        every { window.isVisible = false } throws failure
+        every { window.dispose() } throws failure
+        repeat(2) { bridge.show(owner(), connector, frame, slice, bridgeStyle()) }
+
+        assertTrue(bridge.hasPendingCleanup)
+        assertTrue(failure.suppressed.isEmpty())
+        assertEquals(1, created)
+        assertEquals(listOf(connector.id), failures)
+        justRun { window.isVisible = false }
+        justRun { window.dispose() }
+        bridge.dispose()
+        assertTrue(bridge.isClosed)
+    }
+
+    @Test
+    fun `closing during either input policy check prevents further display`() {
+        for (closeAt in 1..2) {
+            val window = mockk<JWindow>(relaxed = true)
+            var checks = 0
+            lateinit var bridge: CrossWindowBridge
+            bridge =
+                bridge(onFailure = { error("Unexpected failure") }, createWindow = { window }) {
+                    if (++checks == closeAt) bridge.dispose()
+                    true
+                }
+            val connector = connector()
+            val slice = bridgeSlice(connector)
+            bridge.show(owner(), connector, bridgeFrame(slice), slice, bridgeStyle())
+            assertEquals(closeAt, checks)
+            assertTrue(bridge.isClosed)
+            verify(exactly = closeAt - 1) { window.isVisible = true }
+            verify(exactly = 1) { window.dispose() }
+        }
+    }
+
+    @Test
+    fun `synchronous close during hide leaves the peer closed`() {
+        val window = mockk<JWindow>(relaxed = true)
+        val bridge = bridge(onFailure = { error("Unexpected failure") }, createWindow = { window })
+        val connector = connector()
+        val slice = bridgeSlice(connector)
+        bridge.show(owner(), connector, bridgeFrame(slice), slice, bridgeStyle())
+        assertTrue(bridge.isVisible)
+        every { window.isVisible = false } answers { bridge.dispose() }
+
+        bridge.hide()
+        bridge.hide()
+
+        assertTrue(bridge.isClosed)
+        verify(exactly = 1) { window.dispose() }
+    }
+
+    @Test
+    fun `only a live layer failure retires its connector`() {
+        val window = mockk<JWindow>(relaxed = true)
+        val layer = slot<Container>()
+        justRun { window.contentPane = capture(layer) }
+        val failures = mutableListOf<RouteConnectorId>()
+        val bridge = bridge(onFailure = { failures += it }, createWindow = { window })
+        val connector = connector()
+        val slice = bridgeSlice(connector)
+        val frame = bridgeFrame(slice)
+        bridge.show(owner(), connector, frame, slice, bridgeStyle())
+        val brokenSlices = mockk<List<RouteSlice>>()
+        every { brokenSlices.iterator() } throws IllegalStateException("Current layer failed")
+        (layer.captured as WaveformRouteLayer).showFrame(frame, brokenSlices, emptyMap())
+
+        assertTrue(bridge.isClosed)
+        assertEquals(listOf(connector.id), failures)
+        verify(exactly = 1) { window.dispose() }
+    }
+
+    @Test
     fun `native cleanup settles only the current operation and limits automatic retries`() {
         assertEquals(State.Hidden, State.Replacing.afterCleanup(null))
         assertEquals(State.Closed, State.Closing.afterCleanup(null))
