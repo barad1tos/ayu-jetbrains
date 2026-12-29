@@ -257,6 +257,15 @@ repositories {
 
 val jacksonBom = "com.fasterxml.jackson:jackson-bom:${providers.gradleProperty("jacksonVersion").get()}"
 
+configurations.named("testUiRuntimeClasspath") {
+    val lz4Version = providers.gradleProperty("lz4Version").get()
+    resolutionStrategy.dependencySubstitution {
+        substitute(module("org.lz4:lz4-java:1.8.0"))
+            .using(module("at.yawk.lz4:lz4-java:$lz4Version"))
+            .because("Use the maintained LZ4 fork for IDE Starter 251")
+    }
+}
+
 // Each testIde target has its own IntelliJ test dependencies, separate from testImplementation.
 configurations.configureEach {
     if (name.substringBefore('_') == INTELLIJ_PLATFORM_TEST_DEPENDENCIES) {
