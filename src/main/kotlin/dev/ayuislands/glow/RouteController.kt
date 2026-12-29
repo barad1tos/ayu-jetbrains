@@ -16,6 +16,7 @@ import dev.ayuislands.glow.waveform.RouteGraph
 import dev.ayuislands.glow.waveform.RouteGraphBuilder
 import dev.ayuislands.glow.waveform.RouteLayerStyle
 import dev.ayuislands.glow.waveform.RoutePaintTarget
+import dev.ayuislands.glow.waveform.RoutePoint
 import dev.ayuislands.glow.waveform.RouteRootId
 import dev.ayuislands.glow.waveform.RouteSlice
 import dev.ayuislands.glow.waveform.RouteSurface
@@ -26,6 +27,7 @@ import dev.ayuislands.glow.waveform.WaveformBaseline
 import dev.ayuislands.glow.waveform.WaveformConfig
 import dev.ayuislands.glow.waveform.WaveformMovement
 import dev.ayuislands.glow.waveform.WaveformRouteLayer
+import dev.ayuislands.glow.waveform.WaveformSample
 import dev.ayuislands.glow.waveform.WindowBridgeCapability
 import dev.ayuislands.glow.waveform.forPlayback
 import dev.ayuislands.settings.AyuIslandsState
@@ -171,48 +173,43 @@ internal class RouteController(
                 RouteEvent.GraphChanged(newGraph)
             }
         graph = newGraph
-        routeOverlays.forEach { overlay ->
-            if (overlay.id in newGraph.surfaces) {
-                overlay.pane.startFadeIn()
-            } else {
-                overlay.pane.startFadeOut()
-            }
-        }
+        routeOverlays.forEach { overlay -> overlay.fade(overlay.id in newGraph.surfaces) }
         dispatch(event)
+    }
+
+    private fun RouteOverlay.surface(isIslandEnabled: (String) -> Boolean): RouteSurface? {
+        if (!isIslandEnabled(id)) return null
+        if (!host.isShowing || !host.isDisplayable) return null
+        if (pane.width <= 0 || pane.height <= 0) return null
+        val window = SwingUtilities.getWindowAncestor(host) ?: return null
+        val surfaceOrigin = Point(0, 0)
+        SwingUtilities.convertPointToScreen(surfaceOrigin, pane)
+        val rootOrigin = Point(0, 0)
+        SwingUtilities.convertPointToScreen(rootOrigin, layeredPane)
+        val rootId =
+            rootIds[layeredPane]
+                ?: RouteRootId(nextRootId++).also { created ->
+                    rootIds[layeredPane] = created
+                }
+        roots[rootId] = RouteRoot(layeredPane, window, Point(rootOrigin))
+        return RouteSurface(
+            id = id,
+            rootId = rootId,
+            track =
+                pane
+                    .routeTrackSnapshot()
+                    .translated(surfaceOrigin.x.toFloat(), surfaceOrigin.y.toFloat()),
+            isEditor = id == EDITOR_ID,
+            windowKind = windowKind(id),
+            inwardEdges = pane.waveformInwardEdges.toSet(),
+        )
     }
 
     private fun buildGraph(): RouteGraph {
         val isIslandEnabled = enabledIslands()
         val currentOverlays = overlays()
         routeOverlays = currentOverlays
-        val surfaces =
-            currentOverlays.mapNotNull { overlay ->
-                if (!isIslandEnabled(overlay.id)) return@mapNotNull null
-                if (!overlay.host.isShowing || !overlay.host.isDisplayable) return@mapNotNull null
-                if (overlay.pane.width <= 0 || overlay.pane.height <= 0) return@mapNotNull null
-                val window = SwingUtilities.getWindowAncestor(overlay.host) ?: return@mapNotNull null
-                val surfaceOrigin = Point(0, 0)
-                SwingUtilities.convertPointToScreen(surfaceOrigin, overlay.pane)
-                val rootOrigin = Point(0, 0)
-                SwingUtilities.convertPointToScreen(rootOrigin, overlay.layeredPane)
-                val rootId =
-                    rootIds[overlay.layeredPane]
-                        ?: RouteRootId(nextRootId++).also { created ->
-                            rootIds[overlay.layeredPane] = created
-                        }
-                roots[rootId] = RouteRoot(overlay.layeredPane, window, Point(rootOrigin))
-                RouteSurface(
-                    id = overlay.id,
-                    rootId = rootId,
-                    track =
-                        overlay.pane
-                            .routeTrackSnapshot()
-                            .translated(surfaceOrigin.x.toFloat(), surfaceOrigin.y.toFloat()),
-                    isEditor = overlay.id == EDITOR_ID,
-                    windowKind = windowKind(overlay.id),
-                    inwardEdges = overlay.pane.waveformInwardEdges.toSet(),
-                )
-            }
+        val surfaces = currentOverlays.mapNotNull { overlay -> overlay.surface(isIslandEnabled) }
         val builtGraph =
             RouteGraphBuilder(
                 maximumGap = JBUI.scale(MAXIMUM_GAP).toFloat(),
@@ -296,25 +293,27 @@ internal class RouteController(
             val rootId = (slice.target as? RoutePaintTarget.Root)?.rootId ?: return@forEach
             rootSlices.getOrPut(rootId) { mutableListOf() } += slice
         }
-        for ((rootId, slices) in rootSlices) {
-            val root = roots[rootId] ?: continue
+        rootSlices.forEach { entry ->
+            val rootId = entry.key
+            val root = roots[rootId] ?: return@forEach
+            val pane = root.layeredPane
             val layer =
                 layers[rootId]
                     ?: WaveformRouteLayer(rootId, ::fail).also { created ->
-                        root.layeredPane.add(created)
-                        root.layeredPane.setLayer(created, JLayeredPane.PALETTE_LAYER + 1)
+                        pane.add(created)
+                        pane.setLayer(created, JLayeredPane.PALETTE_LAYER + 1)
                         layers[rootId] = created
                     }
-            layer.setBounds(0, 0, root.layeredPane.width, root.layeredPane.height)
+            layer.setBounds(0, 0, pane.width, pane.height)
             layer.updateStyle(style)
             val surfaceBounds =
                 routeOverlays
                     .asSequence()
-                    .filter { overlay -> overlay.layeredPane === root.layeredPane }
-                    .associate { overlay -> overlay.id to Rectangle(overlay.pane.bounds) }
+                    .filter { overlay -> overlay.layeredPane === pane }
+                    .associateBy(RouteOverlay::id) { Rectangle(it.pane.bounds) }
             layer.showFrame(
                 frame = frame,
-                slices = slices.map { slice -> slice.relativeTo(root.screenOrigin) },
+                slices = entry.value.map { slice -> slice.relativeTo(root) },
                 surfaceBounds = surfaceBounds,
             )
             if (!isActive) return
@@ -333,36 +332,26 @@ internal class RouteController(
         style: RouteLayerStyle,
     ) {
         val renderVersion = ++bridgeRenderVersion
-        val bridgeSlices =
-            frame.slices.mapNotNull { slice ->
-                val target = slice.target as? RoutePaintTarget.WindowBridge ?: return@mapNotNull null
-                target.connectorId to slice
-            }
         val batches = linkedMapOf<BridgeTarget, MutableList<RouteSlice>>()
-        bridgeSlices.forEach { (connectorId, slice) ->
-            val target =
-                bridgeTargets[connectorId]
-                    ?.minByOrNull { candidate -> candidate.distanceTo(slice) }
-                    ?: return@forEach
+        frame.slices.forEach { slice ->
+            val id = (slice.target as? RoutePaintTarget.WindowBridge)?.connectorId ?: return@forEach
+            val target = bridgeTargets[id]?.minByOrNull { candidate -> candidate.distanceTo(slice) } ?: return@forEach
             batches.getOrPut(target) { mutableListOf() } += slice
         }
         batches.keys
             .groupBy { target -> target.connector.id }
-            .forEach { (connectorId, selectedTargets) ->
-                bridgeTargets[connectorId] =
-                    (currentBridgeTargets[connectorId].orEmpty() + selectedTargets)
+            .forEach { entry ->
+                bridgeTargets[entry.key] =
+                    (currentBridgeTargets[entry.key].orEmpty() + entry.value)
                         .distinct()
                         .toMutableList()
             }
         val visibleConnectors = batches.keys.map { target -> target.connector }.toSet()
-        batches.forEach { (target, slices) ->
-            val currentBridge =
-                bridges.getOrPut(target.connector) {
-                    CrossWindowBridge(onFailure = { failedConnectorId ->
-                        recordBridgeFailure(failedConnectorId)
-                    })
-                }
-            currentBridge.show(target.owner, target.connector, frame, slices, style)
+        batches.forEach { entry ->
+            val connector = entry.key.connector
+            val bridge = bridgeFor(connector, renderVersion)
+            if (renderVersion != bridgeRenderVersion) return
+            bridge?.show(entry.key.owner, connector, frame, entry.value, style)
             if (renderVersion != bridgeRenderVersion) return
         }
         val cachedConnectors =
@@ -371,16 +360,50 @@ internal class RouteController(
                 .map { target -> target.connector }
                 .toSet()
         bridges
-            .keys
-            .filter { connector -> connector !in visibleConnectors }
-            .forEach { connector ->
-                if (connector in cachedConnectors) {
-                    bridges[connector]?.hide()
+            .filterKeys { connector -> connector !in visibleConnectors }
+            .forEach { entry ->
+                if (entry.value.hasPendingCleanup && visibleConnectors.any { it.id == entry.key.id }) return@forEach
+                if (entry.key in cachedConnectors && !entry.value.hasPendingCleanup) {
+                    entry.value.hide()
                 } else {
-                    bridges.remove(connector)?.dispose()
+                    disposeBridge(entry.key, entry.value)
                 }
                 if (renderVersion != bridgeRenderVersion) return
             }
+    }
+
+    private fun bridgeFor(
+        connector: RouteConnector,
+        renderVersion: Long,
+    ): CrossWindowBridge? {
+        if (bridges.values.any { it.hasPendingCleanup }) {
+            bridges
+                .filter { it.key.id == connector.id && it.value.hasPendingCleanup }
+                .forEach { pending ->
+                    disposeBridge(pending.key, pending.value)
+                    if (renderVersion != bridgeRenderVersion || pending.value.hasPendingCleanup) return null
+                }
+        }
+        if (bridges[connector]?.isClosed == true) bridges.remove(connector)
+        return bridges.getOrPut(connector) {
+            val owner = coordinator
+            lateinit var bridge: CrossWindowBridge
+            bridge =
+                CrossWindowBridge(onFailure = { failedConnectorId ->
+                    if (coordinator === owner && bridges[connector] === bridge) recordBridgeFailure(failedConnectorId)
+                })
+            bridge
+        }
+    }
+
+    private fun disposeBridge(
+        connector: RouteConnector,
+        bridge: CrossWindowBridge,
+        force: Boolean = false,
+    ) {
+        if (bridges[connector] !== bridge || (!force && bridge.awaitingRetry)) return
+        bridge.dispose()
+        if (!bridge.hasPendingCleanup && bridges[connector] === bridge) bridges.remove(connector)
     }
 
     private fun currentStyle(currentOverlays: List<RouteOverlay>): RouteLayerStyle? {
@@ -411,11 +434,7 @@ internal class RouteController(
         overlays().forEach { overlay ->
             overlay.pane.failRouteWaveform(exception)
             overlay.pane.configureRouteMode(enabled = false)
-            if (overlay.id == focusedId) {
-                overlay.pane.startFadeIn()
-            } else {
-                overlay.pane.startFadeOut()
-            }
+            overlay.fade(overlay.id == focusedId)
         }
         routeOverlays = emptyList()
         if (!isFailureLogged) {
@@ -435,7 +454,6 @@ internal class RouteController(
                             ?: return@mapNotNull null
                     bridgeTargets[connectorId]
                         ?.minByOrNull { candidate -> candidate.distanceTo(slice) }
-                        ?.let { target -> connectorId to target }
                 }.distinct()
         val targets =
             routeGraph.connectors.values
@@ -449,27 +467,28 @@ internal class RouteController(
                 }.groupBy(
                     keySelector = Pair<RouteConnectorId, BridgeTarget>::first,
                     valueTransform = Pair<RouteConnectorId, BridgeTarget>::second,
-                ).mapValues { (_, targetsForConnector) -> targetsForConnector.distinct() }
+                ).mapValues { it.value.distinct() }
         currentBridgeTargets = targets
         bridgeTargets.clear()
-        targets.forEach { (connectorId, currentTargets) ->
-            bridgeTargets[connectorId] = currentTargets.toMutableList()
+        targets.forEach { entry ->
+            bridgeTargets[entry.key] = entry.value.toMutableList()
         }
-        preservedTargets.forEach { (connectorId, target) ->
-            val retainedTargets = bridgeTargets.getOrPut(connectorId) { mutableListOf() }
+        preservedTargets.forEach { target ->
+            val retainedTargets = bridgeTargets.getOrPut(target.connector.id) { mutableListOf() }
             if (target !in retainedTargets) retainedTargets += target
         }
     }
 
     private fun recordBridgeFailure(connectorId: RouteConnectorId) {
+        val owner = coordinator
         failedConnectorIds += connectorId
         graph = graph?.without(connectorId)
         bridgeTargets.remove(connectorId)
         currentBridgeTargets = currentBridgeTargets - connectorId
-        bridges.keys
-            .filter { connector -> connector.id == connectorId }
-            .forEach { connector -> bridges.remove(connector)?.dispose() }
-        handle(RouteEvent.BridgeFailed(connectorId))
+        bridges
+            .filterKeys { connector -> connector.id == connectorId }
+            .forEach { disposeBridge(it.key, it.value) }
+        if (coordinator === owner) handle(RouteEvent.BridgeFailed(connectorId))
     }
 
     private fun resetRouteResources() {
@@ -479,8 +498,7 @@ internal class RouteController(
             (layer.parent as? JLayeredPane)?.remove(layer)
         }
         layers.clear()
-        bridges.values.forEach(CrossWindowBridge::dispose)
-        bridges.clear()
+        bridges.toMap().forEach { disposeBridge(it.key, it.value, force = true) }
         roots.clear()
         rootIds.clear()
         bridgeTargets.clear()
@@ -538,9 +556,9 @@ internal class RouteController(
             }
         bridgeTargets.keys.retainAll(retainedConnectors)
         currentBridgeTargets = currentBridgeTargets.filterKeys(retainedConnectors::contains)
-        bridges.keys
-            .filter { connector -> connector.id !in retainedConnectors }
-            .forEach { connector -> bridges.remove(connector)?.dispose() }
+        bridges
+            .filterKeys { connector -> connector.id !in retainedConnectors }
+            .forEach { disposeBridge(it.key, it.value) }
     }
 
     private companion object {
@@ -562,26 +580,30 @@ internal fun resolveWaveformConfig(state: AyuIslandsState): WaveformConfig =
         loopSeconds = state.waveformLoopSeconds,
     ).forPlayback()
 
-private fun RouteSlice.relativeTo(origin: Point): RouteSlice =
+private fun RouteOverlay.fade(visible: Boolean) {
+    if (visible) pane.startFadeIn() else pane.startFadeOut()
+}
+
+private fun RouteSlice.relativeTo(root: RouteRoot): RouteSlice =
     copy(
         samples =
             samples.map { sample ->
                 sample.copy(
-                    x = sample.x - origin.x,
-                    y = sample.y - origin.y,
+                    x = sample.x - root.screenOrigin.x,
+                    y = sample.y - root.screenOrigin.y,
                 )
             },
     )
 
 private fun BridgeTarget.distanceTo(slice: RouteSlice): Float {
     val sample = slice.samples.firstOrNull() ?: return Float.MAX_VALUE
-    val sourceDistance =
-        (sample.x - connector.sourcePoint.x) * (sample.x - connector.sourcePoint.x) +
-            (sample.y - connector.sourcePoint.y) * (sample.y - connector.sourcePoint.y)
-    val targetDistance =
-        (sample.x - connector.targetPoint.x) * (sample.x - connector.targetPoint.x) +
-            (sample.y - connector.targetPoint.y) * (sample.y - connector.targetPoint.y)
-    return minOf(sourceDistance, targetDistance)
+    return minOf(sample.squaredDistanceTo(connector.sourcePoint), sample.squaredDistanceTo(connector.targetPoint))
+}
+
+private fun WaveformSample.squaredDistanceTo(point: RoutePoint): Float {
+    val dx = x - point.x
+    val dy = y - point.y
+    return dx * dx + dy * dy
 }
 
 private const val ISLAND_ARC_KEY = "Island.arc"

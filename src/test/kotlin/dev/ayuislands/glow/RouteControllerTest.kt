@@ -34,6 +34,7 @@ import java.awt.Color
 import java.awt.Point
 import java.awt.Window
 import javax.swing.JLayeredPane
+import javax.swing.JWindow
 import javax.swing.Timer
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -288,6 +289,105 @@ class RouteControllerTest {
         }
     }
 
+    @Test
+    fun `route cleanup preserves a replacement registered during disposal`() {
+        val controller = controller()
+        val connector = connector("Editor", "Commit")
+        val old = mockk<CrossWindowBridge>(relaxed = true)
+        val replacement = mockk<CrossWindowBridge>(relaxed = true)
+        seedBridge(controller, connector, old)
+        every { old.dispose() } answers { seedBridge(controller, connector, replacement) }
+
+        controller.dispose()
+        assertEquals(1, bridgeCount(controller))
+        verify(exactly = 0) { replacement.dispose() }
+        controller.dispose()
+        verify(exactly = 1) { replacement.dispose() }
+        assertEquals(0, bridgeCount(controller))
+    }
+
+    @Test
+    fun `new bridge geometry waits for cleanup of its previous native peer`() {
+        val controller = controller()
+        val previous = connector("Editor", "Commit")
+        val next = connector("Editor", "Commit", verticalOffset = 50f)
+        val window = mockk<JWindow>(relaxed = true)
+        val owner = mockk<Window>()
+        every { owner.isDisplayable } returns true
+        var canDispose = false
+        var now = 0L
+        every { window.dispose() } answers { check(canDispose) }
+        val bridge =
+            CrossWindowBridge(
+                onFailure = {},
+                createWindow = { window },
+                nanoTime = { now },
+                makeClickThrough = { true },
+            )
+        val frame = routeFrame(previous)
+        bridge.show(owner, previous, frame, frame.slices, bridgeStyle())
+        seedBridge(controller, previous, bridge)
+        controller.dispose()
+
+        mockkConstructor(CrossWindowBridge::class)
+        every {
+            anyConstructed<CrossWindowBridge>().show(any(), any(), any(), any<List<RouteSlice>>(), any())
+        } just Runs
+        try {
+            assertEquals(1, bridgeCount(controller))
+            seedBridgeTarget(controller, next)
+            repeat(3) { renderBridge(controller, routeFrame(next)) }
+            verify(exactly = 1) { window.dispose() }
+            verify(exactly = 0) {
+                anyConstructed<CrossWindowBridge>().show(any(), any(), any(), any<List<RouteSlice>>(), any())
+            }
+            canDispose = true
+            now += 1_000_000_000L
+            renderBridge(controller, routeFrame(next))
+            assertEquals(1, bridgeCount(controller))
+            verify(exactly = 2) { window.dispose() }
+            verify(exactly = 1) {
+                anyConstructed<CrossWindowBridge>().show(any(), next, any(), any<List<RouteSlice>>(), any())
+            }
+        } finally {
+            canDispose = true
+            controller.dispose()
+            unmockkConstructor(CrossWindowBridge::class)
+        }
+    }
+
+    @Test
+    fun `closing during owner replacement does not poison the next activation`() {
+        val controller = controller()
+        val connector = connector("Editor", "Commit")
+        val frame = routeFrame(connector)
+        val window = mockk<JWindow>(relaxed = true)
+        val owner = mockk<Window>()
+        every { owner.isDisplayable } returns true
+        every { window.dispose() } answers { controller.dispose() }
+        val bridge = CrossWindowBridge(onFailure = {}, createWindow = { window }, makeClickThrough = { true })
+        bridge.show(owner, connector, frame, frame.slices, bridgeStyle())
+        seedBridge(controller, connector, bridge)
+        seedBridgeTarget(controller, connector)
+
+        renderBridge(controller, frame)
+        verify(exactly = 1) { window.dispose() }
+        seedBridgeTarget(controller, connector)
+        mockkConstructor(CrossWindowBridge::class)
+        every {
+            anyConstructed<CrossWindowBridge>().show(any(), any(), any(), any<List<RouteSlice>>(), any())
+        } just Runs
+        try {
+            renderBridge(controller, frame)
+            verify(exactly = 1) {
+                anyConstructed<CrossWindowBridge>().show(any(), connector, frame, frame.slices, any())
+            }
+        } finally {
+            controller.dispose()
+            unmockkConstructor(CrossWindowBridge::class)
+        }
+    }
+
     private fun controller(): RouteController {
         val runtime = GlowRuntimeSource()
         return RouteController(
@@ -398,6 +498,7 @@ class RouteControllerTest {
         connector: RouteConnector,
     ): Any {
         val owner = mockk<Window>(relaxed = true)
+        every { owner.isDisplayable } returns true
         val targetClass = Class.forName("dev.ayuislands.glow.BridgeTarget")
         val constructor = targetClass.getDeclaredConstructor(RouteConnector::class.java, Window::class.java)
         constructor.isAccessible = true

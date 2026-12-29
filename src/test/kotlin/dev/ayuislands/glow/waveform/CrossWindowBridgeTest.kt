@@ -1,6 +1,7 @@
 package dev.ayuislands.glow.waveform
 
 import dev.ayuislands.glow.GlowStyle
+import dev.ayuislands.glow.waveform.CrossWindowBridge.State
 import io.mockk.every
 import io.mockk.justRun
 import io.mockk.mockk
@@ -364,7 +365,7 @@ class CrossWindowBridgeTest {
     }
 
     @Test
-    fun `failure isolates connector and contains cleanup errors`() {
+    fun `failed cleanup retains the original window and blocks another native peer`() {
         val failures = mutableListOf<RouteConnectorId>()
         val firstWindow = mockk<JWindow>(relaxed = true)
         val secondWindow = mockk<JWindow>(relaxed = true)
@@ -411,9 +412,112 @@ class CrossWindowBridgeTest {
         )
 
         assertEquals(listOf(failedConnector.id), failures)
-        assertTrue(bridge.isVisible)
-        verify(exactly = 1) { firstWindow.dispose() }
-        verify { secondWindow.isVisible = true }
+        assertFalse(bridge.isVisible)
+        assertEquals(listOf(secondWindow), windows.toList())
+        verify(exactly = 0) { secondWindow.isVisible = true }
+
+        justRun { firstWindow.isVisible = false }
+        justRun { firstWindow.dispose() }
+        bridge.dispose()
+        bridge.dispose()
+        verify(exactly = 2) { firstWindow.dispose() }
+    }
+
+    @Test
+    fun `dispose retries the same window after a native failure`() {
+        val window = mockk<JWindow>(relaxed = true)
+        var attempts = 0
+        var canDispose = false
+        every { window.dispose() } answers {
+            attempts++
+            check(canDispose) { "Native window disposal failed" }
+        }
+        val bridge = bridge(onFailure = {}, createWindow = { window })
+        val connector = connector()
+        val slice = bridgeSlice(connector)
+        bridge.show(owner(), connector, bridgeFrame(slice), slice, bridgeStyle())
+
+        bridge.dispose()
+        assertFalse(bridge.isVisible)
+        val failedAttempts = attempts
+        canDispose = true
+        bridge.dispose()
+        assertEquals(failedAttempts + 1, attempts)
+        bridge.dispose()
+        assertEquals(failedAttempts + 1, attempts)
+    }
+
+    @Test
+    fun `native callbacks cannot revive or close a retired bridge twice`() {
+        val window = mockk<JWindow>(relaxed = true)
+        val bridge = bridge(onFailure = {}, createWindow = { window })
+        every { window.isVisible = true } answers { bridge.dispose() }
+        var calls = 0
+        every { window.dispose() } answers {
+            if (++calls == 1) bridge.dispose()
+        }
+        val connector = connector()
+        val slice = bridgeSlice(connector)
+        bridge.show(owner(), connector, bridgeFrame(slice), slice, bridgeStyle())
+
+        assertFalse(bridge.isVisible)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `late layer failure leaves the replacement native window intact`() {
+        val oldWindow = mockk<JWindow>(relaxed = true)
+        val replacement = mockk<JWindow>(relaxed = true)
+        val windows = ArrayDeque(listOf(oldWindow, replacement))
+        val oldLayer = slot<Container>()
+        justRun { oldWindow.contentPane = capture(oldLayer) }
+        val failures = mutableListOf<RouteConnectorId>()
+        val bridge = bridge(onFailure = { failures += it }, createWindow = { windows.removeFirst() })
+        val connector = connector()
+        val slice = bridgeSlice(connector)
+        val frame = bridgeFrame(slice)
+        try {
+            bridge.show(owner(), connector, frame, slice, bridgeStyle())
+            bridge.show(owner(), connector, frame, slice, bridgeStyle())
+            val brokenSlices = mockk<List<RouteSlice>>()
+            every { brokenSlices.iterator() } throws IllegalStateException("Retired layer failed")
+            (oldLayer.captured as WaveformRouteLayer).showFrame(frame, brokenSlices, emptyMap())
+
+            verify { brokenSlices.iterator() }
+            assertTrue(bridge.isVisible)
+            assertTrue(failures.isEmpty())
+            verify(exactly = 0) { replacement.dispose() }
+        } finally {
+            bridge.dispose()
+        }
+    }
+
+    @Test
+    fun `disposal during content installation skips native click through`() {
+        val window = mockk<JWindow>(relaxed = true)
+        var calls = 0
+        val bridge =
+            bridge(onFailure = {}, createWindow = { window }) {
+                calls++
+                true
+            }
+        every { window.contentPane = any() } answers { bridge.dispose() }
+        val connector = connector()
+        val slice = bridgeSlice(connector)
+        bridge.show(owner(), connector, bridgeFrame(slice), slice, bridgeStyle())
+        assertEquals(0, calls)
+        verify(exactly = 1) { window.dispose() }
+    }
+
+    @Test
+    fun `native cleanup settles only the current operation and limits automatic retries`() {
+        assertEquals(State.Hidden, State.Replacing.afterCleanup(null))
+        assertEquals(State.Closed, State.Closing.afterCleanup(null))
+        val pending = State.Pending(50L)
+        assertEquals(pending, State.Replacing.afterCleanup(50L))
+        assertEquals(pending, State.Closing.afterCleanup(50L))
+        assertTrue(pending.waitingAt(1_000_000_049L))
+        assertFalse(pending.waitingAt(1_000_000_050L))
     }
 
     private fun bridge(

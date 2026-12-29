@@ -67,18 +67,30 @@ internal object WindowBridgeCapability {
 internal class CrossWindowBridge(
     private val onFailure: (RouteConnectorId) -> Unit,
     private val createWindow: (Window) -> JWindow = ::JWindow,
+    private val nanoTime: () -> Long = System::nanoTime,
     private val makeClickThrough: (JWindow) -> Boolean = WindowBridgeCapability::makeClickThrough,
 ) : Disposable {
     private var nativeWindow: JWindow? = null
     private var routeLayer: WaveformRouteLayer? = null
     private var windowOwner: Window? = null
     private var connectorId: RouteConnectorId? = null
-    private var visible = false
-    private var disposed = false
+    private var state: State = State.Hidden
     private val failedConnectors = mutableSetOf<RouteConnectorId>()
 
     val isVisible: Boolean
-        get() = visible
+        get() = state == State.Visible
+
+    val hasPendingCleanup: Boolean
+        get() = state is State.Pending || state == State.Closing || state == State.Replacing
+
+    val isClosed: Boolean
+        get() = state == State.Closed
+
+    val awaitingRetry: Boolean
+        get() = (state as? State.Pending)?.waitingAt(nanoTime()) == true
+
+    private val acceptsFrames: Boolean
+        get() = state == State.Hidden || state == State.Visible
 
     @RequiresEdt
     fun show(
@@ -97,7 +109,7 @@ internal class CrossWindowBridge(
         slices: List<RouteSlice>,
         style: RouteLayerStyle,
     ) {
-        if (disposed) return
+        if (!acceptsFrames) return
         if (connector.id in failedConnectors) {
             hide()
             return
@@ -133,15 +145,7 @@ internal class CrossWindowBridge(
                 slices = visibleSlices.map { slice -> localSlice(slice, bounds) },
                 surfaceBounds = emptyMap(),
             )
-            if (disposed) return
-            if (!visible) {
-                window.isVisible = true
-                if (!makeClickThrough(window)) {
-                    fail(connector.id, IllegalStateException("Native bridge input transparency is unavailable"))
-                    return
-                }
-            }
-            visible = true
+            revealWindow(window, connector.id)
         } catch (exception: RuntimeException) {
             fail(connector.id, exception)
         } catch (error: AWTError) {
@@ -151,13 +155,29 @@ internal class CrossWindowBridge(
         }
     }
 
+    private fun revealWindow(
+        window: JWindow,
+        targetId: RouteConnectorId,
+    ) {
+        if (!acceptsFrames || nativeWindow !== window) return
+        if (!isVisible) {
+            window.isVisible = true
+            if (!acceptsFrames || nativeWindow !== window) return
+            if (!makeClickThrough(window)) {
+                fail(targetId, IllegalStateException("Native bridge input transparency is unavailable"))
+                return
+            }
+        }
+        if (acceptsFrames && nativeWindow === window) state = State.Visible
+    }
+
     @RequiresEdt
     fun hide() {
-        if (disposed || !visible) return
+        if (!isVisible) return
         try {
             routeLayer?.clearFrame()
             nativeWindow?.isVisible = false
-            visible = false
+            if (acceptsFrames) state = State.Hidden
         } catch (exception: RuntimeException) {
             fail(connectorId, exception)
         } catch (error: AWTError) {
@@ -169,28 +189,42 @@ internal class CrossWindowBridge(
 
     @RequiresEdt
     override fun dispose() {
-        if (disposed) return
-        disposed = true
-        try {
-            closeWindow()
-        } catch (exception: RuntimeException) {
-            containDisposeFailure(exception)
-        } catch (error: AWTError) {
-            containDisposeFailure(error)
-        } catch (error: LinkageError) {
-            containDisposeFailure(error)
+        when (state) {
+            State.Closed, State.Closing -> return
+            State.Replacing -> state = State.Closing
+            State.Hidden, State.Visible, is State.Pending ->
+                closeWindow(State.Closing)?.let { failure ->
+                    LOG.warn(DISPOSE_FAILURE, failure)
+                }
         }
     }
 
     private fun windowFor(owner: Window): JWindow? {
         if (windowOwner === owner) return requireNotNull(nativeWindow)
-        closeWindow()
-        val layer =
+        if (nativeWindow != null) {
+            closeWindow(State.Replacing)?.let { failure ->
+                fail(connectorId, failure)
+                return null
+            }
+        }
+        if (!acceptsFrames) return null
+        lateinit var layer: WaveformRouteLayer
+        layer =
             WaveformRouteLayer(BRIDGE_ROOT_ID) { exception ->
-                fail(connectorId, exception)
+                if (routeLayer === layer && acceptsFrames) {
+                    fail(connectorId, exception)
+                } else {
+                    LOG.warn("Retired cross-window waveform layer failed", exception)
+                }
             }
         val window = createWindow(owner)
         nativeWindow = window
+        if (!acceptsFrames) {
+            closeWindow(State.Closing)?.let { failure ->
+                LOG.warn(DISPOSE_FAILURE, failure)
+            }
+            return null
+        }
         routeLayer = layer
         windowOwner = owner
         window.apply {
@@ -200,27 +234,82 @@ internal class CrossWindowBridge(
             type = Window.Type.POPUP
             contentPane = layer
         }
+        if (!acceptsFrames || nativeWindow !== window) return null
         if (!makeClickThrough(window)) {
             fail(connectorId, IllegalStateException("Native bridge input transparency is unavailable"))
             return null
         }
-        return window
+        return window.takeIf { acceptsFrames && nativeWindow === it }
     }
 
-    private fun closeWindow() {
-        routeLayer?.clearFrame()
-        nativeWindow?.let { window ->
-            window.isVisible = false
-            window.dispose()
+    /**
+     * Hidden or visible -> replacing -> hidden, or closing -> closed.
+     * A nested dispose turns replacing into closing without entering native cleanup twice.
+     * Failed disposal -> cleanup pending -> closing on retry. Only live states accept frames.
+     */
+    internal sealed interface State {
+        data object Hidden : State
+
+        data object Visible : State
+
+        data object Replacing : State
+
+        data object Closing : State
+
+        data object Closed : State
+
+        data class Pending(
+            val failedAt: Long,
+        ) : State {
+            fun waitingAt(now: Long): Boolean = now - failedAt < RETRY_DELAY_NANOS
         }
-        clearWindowState()
+
+        fun afterCleanup(failedAt: Long?): State =
+            when (this) {
+                Replacing -> failedAt?.let(::Pending) ?: Hidden
+                Closing -> failedAt?.let(::Pending) ?: Closed
+                Hidden, Visible, Closed, is Pending -> error("Unexpected window cleanup completion in $this")
+            }
     }
+
+    private fun closeWindow(operation: State): Throwable? {
+        state = operation
+        val window = nativeWindow
+        val layerFailure = cleanupFailure { routeLayer?.clearFrame() }
+        val hideFailure = cleanupFailure { window?.isVisible = false }
+        val disposeFailure = cleanupFailure { window?.dispose() }
+        if (disposeFailure == null) {
+            nativeWindow = null
+            routeLayer = null
+            windowOwner = null
+        }
+        state = state.afterCleanup(disposeFailure?.let { nanoTime() })
+        val failures = listOfNotNull(layerFailure, hideFailure, disposeFailure)
+        val first = failures.firstOrNull() ?: return null
+        failures.drop(1).filterNot { it === first }.forEach(first::addSuppressed)
+        return first
+    }
+
+    private inline fun cleanupFailure(cleanup: () -> Unit): Throwable? =
+        try {
+            cleanup()
+            null
+        } catch (exception: RuntimeException) {
+            exception
+        } catch (error: AWTError) {
+            error
+        } catch (error: LinkageError) {
+            error
+        }
 
     private fun fail(
         failedConnectorId: RouteConnectorId?,
         failure: Throwable,
     ) {
-        disposeFailedWindow(failure)
+        if (acceptsFrames) {
+            val cleanup = closeWindow(State.Closing)
+            if (cleanup != null && cleanup !== failure) failure.addSuppressed(cleanup)
+        }
         if (failedConnectorId == null) {
             LOG.warn("Cross-window waveform bridge failed before connector binding", failure)
             return
@@ -228,60 +317,6 @@ internal class CrossWindowBridge(
         if (!failedConnectors.add(failedConnectorId)) return
         LOG.warn("Cross-window waveform bridge failed for connector=$failedConnectorId", failure)
         onFailure(failedConnectorId)
-    }
-
-    private fun containDisposeFailure(failure: Throwable) {
-        disposeFailedWindow(failure)
-        LOG.warn("Failed to dispose cross-window waveform bridge", failure)
-    }
-
-    private fun disposeFailedWindow(failure: Throwable) {
-        try {
-            routeLayer?.clearFrame()
-        } catch (exception: RuntimeException) {
-            addCleanupFailure(failure, exception)
-        } catch (error: AWTError) {
-            addCleanupFailure(failure, error)
-        } catch (error: LinkageError) {
-            addCleanupFailure(failure, error)
-        }
-        nativeWindow?.let { window ->
-            try {
-                window.isVisible = false
-            } catch (exception: RuntimeException) {
-                addCleanupFailure(failure, exception)
-            } catch (error: AWTError) {
-                addCleanupFailure(failure, error)
-            } catch (error: LinkageError) {
-                addCleanupFailure(failure, error)
-            }
-            try {
-                window.dispose()
-            } catch (exception: RuntimeException) {
-                addCleanupFailure(failure, exception)
-            } catch (error: AWTError) {
-                addCleanupFailure(failure, error)
-            } catch (error: LinkageError) {
-                addCleanupFailure(failure, error)
-            }
-        }
-        clearWindowState()
-    }
-
-    private fun addCleanupFailure(
-        failure: Throwable,
-        cleanupFailure: Throwable,
-    ) {
-        if (cleanupFailure !== failure) {
-            failure.addSuppressed(cleanupFailure)
-        }
-    }
-
-    private fun clearWindowState() {
-        nativeWindow = null
-        routeLayer = null
-        windowOwner = null
-        visible = false
     }
 
     private fun bridgeBounds(
@@ -319,6 +354,8 @@ internal class CrossWindowBridge(
         )
 
     private companion object {
+        const val RETRY_DELAY_NANOS = 1_000_000_000L
+        const val DISPOSE_FAILURE = "Failed to dispose cross-window waveform bridge"
         val TRANSPARENT = JBColor(Color(0, 0, 0, 0), Color(0, 0, 0, 0))
         val BRIDGE_ROOT_ID = RouteRootId(0)
         val LOG = logger<CrossWindowBridge>()
