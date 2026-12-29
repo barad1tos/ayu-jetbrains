@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify independent CI test scheduling and the timing artifact contract."""
+"""Verify CI test scheduling and the failure and timing artifact contracts."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ GATE_RESULT = re.compile(r"\$\{\{ needs\.([a-z-]+)\.result \}\}")
 
 
 class Job(TypedDict):
+    env: NotRequired[dict[str, str]]
     needs: NotRequired[str | list[str]]
     steps: list[dict[str, object]]
 
@@ -66,6 +67,75 @@ class CiTestWorkflowTest(unittest.TestCase):
                 )
 
         self.assertFalse(jobs["test"].get("needs"))
+
+    def test_only_failed_tests_can_publish_the_settings_report(self) -> None:
+        job = load_jobs()["test"]
+        steps = named_steps(job)
+        tests = steps["Run tests with coverage"]
+        self.assertEqual(
+            "ayu-settings-${{ github.run_id }}-${{ github.run_attempt }}.txt",
+            job.get("env", {}).get("SETTINGS_REPORT_FILE"),
+        )
+        path = "${{ runner.temp }}/${{ env.SETTINGS_REPORT_FILE }}"
+        self.assertEqual({"AYU_SETTINGS_FAILURE_REPORT": path}, tests.get("env"))
+        self.assertEqual("tests", tests["id"])
+        self.assertNotIn("continue-on-error", tests)
+        self.assertNotIn("AYU_SETTINGS_FAILURE_REPORT", job.get("env", {}))
+        for step in job["steps"]:
+            if step is not tests:
+                env = cast(dict[str, str], step.get("env", {}))
+                self.assertNotIn("AYU_SETTINGS_FAILURE_REPORT", env)
+        check = steps["Check for Settings failure report"]
+        self.assertEqual({"REPORT_PATH": path}, check.get("env"))
+        self.assertEqual("settings_report", check["id"])
+        self.assertEqual("failure() && steps.tests.outcome == 'failure'", check["if"])
+        upload = steps["Upload Settings failure report"]
+        self.assertEqual(
+            "failure() && steps.settings_report.outputs.present == 'true'", upload["if"]
+        )
+        self.assertEqual(steps["Upload test timings"]["uses"], upload["uses"])
+        self.assertEqual(
+            {
+                "name": "settings-failure-${{ github.run_attempt }}",
+                "path": path,
+                "if-no-files-found": "error",
+            },
+            upload["with"],
+        )
+
+    def test_settings_report_check_requires_a_nonempty_regular_file(self) -> None:
+        check = named_steps(load_jobs()["test"])["Check for Settings failure report"]
+        with tempfile.TemporaryDirectory(prefix="ayu-settings-report-") as directory:
+            root = Path(directory)
+            report = root / "ayu-settings-123-2.txt"
+            output = root / "result"
+            other = root / "ayu-settings-123-1.txt"
+            other.write_text("previous attempt", encoding="utf-8")
+
+            def detect() -> str:
+                output.write_text("", encoding="utf-8")
+                subprocess.run(
+                    ["bash", "-eu", "-c", cast(str, check["run"])],
+                    env={
+                        "REPORT_PATH": str(report),
+                        "GITHUB_OUTPUT": str(output),
+                    },
+                    capture_output=True,
+                    check=True,
+                )
+                return output.read_text(encoding="utf-8")
+
+            self.assertEqual("", detect())
+            report.mkdir()
+            self.assertEqual("", detect())
+            report.rmdir()
+            report.symlink_to(other)
+            self.assertEqual("", detect())
+            report.unlink()
+            report.touch()
+            self.assertEqual("", detect())
+            report.write_text("java.lang.AssertionError", encoding="utf-8")
+            self.assertEqual("present=true\n", detect())
 
     def test_timing_steps_require_success(self) -> None:
         steps = named_steps(load_jobs()["test"])

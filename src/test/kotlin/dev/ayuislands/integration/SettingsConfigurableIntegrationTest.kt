@@ -17,6 +17,7 @@ import com.intellij.testFramework.replaceService
 import com.intellij.ui.ColorPicker
 import com.intellij.ui.LicensingFacade
 import com.intellij.ui.components.ActionLink
+import com.intellij.util.ThrowableRunnable
 import dev.ayuislands.StartupLicenseHandler
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AccentUiKeys
@@ -91,6 +92,12 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
+    override fun runBare(testRunnable: ThrowableRunnable<Throwable>) {
+        runWithSettingsFailureReport(name, System.getenv("AYU_SETTINGS_FAILURE_REPORT")) {
+            super.runBare(testRunnable)
+        }
+    }
+
     override fun getProjectDescriptor(): LightProjectDescriptor = SETTINGS_PROJECT
 
     fun testPluginRegistersStudioLifecycle() {

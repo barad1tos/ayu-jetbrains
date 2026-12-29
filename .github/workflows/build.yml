@@ -238,6 +238,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: ci
+    env:
+      SETTINGS_REPORT_FILE: ayu-settings-${{ github.run_id }}-${{ github.run_attempt }}.txt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,7 +250,26 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Run tests with coverage
+        id: tests
+        env:
+          AYU_SETTINGS_FAILURE_REPORT: ${{ runner.temp }}/${{ env.SETTINGS_REPORT_FILE }}
         run: xvfb-run -a scripts/gradle-retry.sh test integrationTest koverXmlReport koverVerify
+      - name: Check for Settings failure report
+        id: settings_report
+        if: failure() && steps.tests.outcome == 'failure'
+        env:
+          REPORT_PATH: ${{ runner.temp }}/${{ env.SETTINGS_REPORT_FILE }}
+        run: |
+          if [[ -f "$REPORT_PATH" && -s "$REPORT_PATH" && ! -L "$REPORT_PATH" ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload Settings failure report
+        if: failure() && steps.settings_report.outputs.present == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: settings-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.SETTINGS_REPORT_FILE }}
+          if-no-files-found: error
       - name: Upload coverage to Codecov
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1

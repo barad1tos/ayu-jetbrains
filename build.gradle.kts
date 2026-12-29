@@ -318,6 +318,20 @@ tasks.register<Test>("integrationTest") {
     description = "Run integration tests with IDE fixtures"
     dependsOn("prepareTest")
     shouldRunAfter(tasks.test)
+
+    // Gradle captures test stderr. Surface only the fixed warning, never the test output.
+    val writeWarning = "Could not save the Settings failure report"
+    val testLogger = logger
+    addTestOutputListener { test, event ->
+        if (
+            test.className == "dev.ayuislands.integration.SettingsConfigurableIntegrationTest" &&
+            test.name == "testStudioSettingsOpensWithAnExternalTheme" &&
+            event.destination == TestOutputEvent.Destination.StdErr &&
+            event.message.trimEnd() == writeWarning
+        ) {
+            testLogger.warn(writeWarning)
+        }
+    }
 }
 
 tasks {
