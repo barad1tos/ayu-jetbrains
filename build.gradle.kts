@@ -15,6 +15,9 @@ buildscript {
             add("classpath", "org.freemarker:freemarker:${providers.gradleProperty("freemarkerVersion").get()}") {
                 because("Avoid vulnerable template lookup in Kover reports (CVE-2026-84939)")
             }
+            add("classpath", "org.jsoup:jsoup:${providers.gradleProperty("jsoupVersion").get()}") {
+                because("Use patched jsoup for IntelliJ plugin structure checks")
+            }
         }
     }
 }
@@ -302,6 +305,9 @@ dependencies {
         }
         testUiRuntimeOnly("org.bouncycastle:bcpkix-jdk18on:${providers.gradleProperty("bouncyCastleVersion").get()}") {
             because("Align IDE Starter PKIX, provider and utility modules on a patched release")
+        }
+        testUiRuntimeOnly("org.jsoup:jsoup:${providers.gradleProperty("jsoupVersion").get()}") {
+            because("Use patched jsoup for IDE Starter")
         }
     }
 }
