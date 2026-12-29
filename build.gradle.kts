@@ -18,6 +18,9 @@ buildscript {
             add("classpath", "org.jsoup:jsoup:${providers.gradleProperty("jsoupVersion").get()}") {
                 because("Use patched jsoup for IntelliJ plugin structure checks")
             }
+            add("classpath", "org.json:json:${providers.gradleProperty("jsonVersion").get()}") {
+                because("Use patched JSON parsing in ProGuard")
+            }
         }
     }
 }
