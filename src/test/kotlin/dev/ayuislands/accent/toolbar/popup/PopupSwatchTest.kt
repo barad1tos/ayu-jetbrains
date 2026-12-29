@@ -5,7 +5,13 @@ import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentHex
 import java.awt.Color
 import java.awt.Dimension
+import java.awt.KeyboardFocusManager
+import java.awt.event.ActionEvent
+import java.awt.event.FocusEvent
+import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
+import javax.swing.KeyStroke
+import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -29,6 +35,7 @@ class PopupSwatchTest {
     fun `preferred size is 36 x 24 JBUI scaled`() {
         val swatch = PopupSwatch(AccentHex.unsafeOf("#FFB454"), isSelected = false, onClick = {})
         assertEquals(Dimension(JBUI.scale(36), JBUI.scale(24)), swatch.preferredSize)
+        assertEquals(swatch.preferredSize, swatch.minimumSize)
     }
 
     @Test
@@ -116,44 +123,90 @@ class PopupSwatchTest {
     }
 
     @Test
-    fun `click invokes onClick with the swatch hex exactly once`() {
-        // `mockk<(AccentHex) -> Unit>(relaxed=true)` throws
-        // UnsupportedOperationException on Kotlin function types — use a
-        // capture list. `onClick` receives [AccentHex], not raw [String], so
-        // the capture wraps to match.
-        val captured = mutableListOf<AccentHex>()
-        val hex = AccentHex.unsafeOf("#73D0FF")
-        val swatch =
-            PopupSwatch(hex, isSelected = false, onClick = { captured.add(it) }).apply {
-                setSize(JBUI.scale(36), JBUI.scale(24))
+    fun `click requests the swatch once and awaits confirmed selection`() =
+        SwingUtilities.invokeAndWait {
+            val chosen = mutableListOf<AccentHex>()
+            val swatch = newSwatch(chosen)
+            swatch.click()
+            assertEquals(listOf(swatch.hex), chosen)
+            assertFalse(swatch.selected)
+        }
+
+    @Test
+    fun `disabling cancels a press even when enabled again before release`() =
+        SwingUtilities.invokeAndWait {
+            for (reenableBeforeRelease in listOf(false, true)) {
+                val chosen = mutableListOf<AccentHex>()
+                val swatch = newSwatch(chosen)
+                swatch.click {
+                    isEnabled = false
+                    if (reenableBeforeRelease) isEnabled = true
+                }
+                assertTrue(chosen.isEmpty(), "A cancelled press must not select an accent")
+                swatch.isEnabled = true
+                swatch.click()
+                assertEquals(listOf(swatch.hex), chosen)
             }
-        val press =
-            java.awt.event.MouseEvent(
-                swatch,
-                java.awt.event.MouseEvent.MOUSE_PRESSED,
-                0L,
-                0,
-                5,
-                5,
-                1,
-                false,
-                java.awt.event.MouseEvent.BUTTON1,
-            )
-        val release =
-            java.awt.event.MouseEvent(
-                swatch,
-                java.awt.event.MouseEvent.MOUSE_RELEASED,
-                0L,
-                0,
-                5,
-                5,
-                1,
-                false,
-                java.awt.event.MouseEvent.BUTTON1,
-            )
-        swatch.dispatchEvent(press)
-        swatch.dispatchEvent(release)
-        assertEquals(listOf(hex), captured)
+        }
+
+    @Test
+    fun `leaving and returning cannot revive a cancelled click`() =
+        SwingUtilities.invokeAndWait {
+            val chosen = mutableListOf<AccentHex>()
+            val swatch = newSwatch(chosen)
+            swatch.click {
+                val pressed = MouseEvent.BUTTON1_DOWN_MASK
+                dispatchEvent(MouseEvent(this, MouseEvent.MOUSE_EXITED, 0, pressed, -1, 5, 0, false))
+                dispatchEvent(MouseEvent(this, MouseEvent.MOUSE_ENTERED, 0, pressed, 5, 5, 0, false))
+            }
+            assertTrue(chosen.isEmpty())
+            swatch.click()
+            assertEquals(listOf(swatch.hex), chosen)
+        }
+
+    @Test
+    fun `losing focus cancels Space and the next activation still works`() =
+        SwingUtilities.invokeAndWait {
+            val chosen = mutableListOf<AccentHex>()
+            val swatch = newSwatch(chosen)
+
+            fun space(key: String) {
+                val binding = swatch.inputMap[KeyStroke.getKeyStroke(key)]
+                swatch.actionMap[binding].actionPerformed(ActionEvent(swatch, ActionEvent.ACTION_PERFORMED, key))
+            }
+            space("pressed SPACE")
+            KeyboardFocusManager
+                .getCurrentKeyboardFocusManager()
+                .redispatchEvent(swatch, FocusEvent(swatch, FocusEvent.FOCUS_LOST))
+            space("released SPACE")
+            assertTrue(chosen.isEmpty())
+            space("pressed SPACE")
+            space("released SPACE")
+            assertEquals(listOf(swatch.hex), chosen)
+            assertFalse(swatch.selected)
+        }
+
+    @Test
+    fun `swatch exposes its color and a native activation action`() =
+        SwingUtilities.invokeAndWait {
+            val chosen = mutableListOf<AccentHex>()
+            val swatch = newSwatch(chosen)
+            val context = requireNotNull(swatch.accessibleContext)
+            assertEquals(swatch.hex.value, context.accessibleName)
+            assertTrue(context.accessibleAction.doAccessibleAction(0))
+            assertEquals(listOf(swatch.hex), chosen)
+        }
+
+    private fun newSwatch(chosen: MutableList<AccentHex>) =
+        PopupSwatch(AccentHex.unsafeOf("#73D0FF"), isSelected = false, onClick = chosen::add).apply {
+            size = preferredSize
+        }
+
+    private fun PopupSwatch.click(whilePressed: PopupSwatch.() -> Unit = {}) {
+        fun mouse(id: Int) = MouseEvent(this, id, 0L, 0, 5, 5, 1, false, MouseEvent.BUTTON1)
+        dispatchEvent(mouse(MouseEvent.MOUSE_PRESSED))
+        whilePressed()
+        dispatchEvent(mouse(MouseEvent.MOUSE_RELEASED))
     }
 
     private fun blend(
@@ -166,12 +219,16 @@ class PopupSwatchTest {
         expected: Color,
         actual: Color,
     ) {
-        val r = expected.red to actual.red
-        val g = expected.green to actual.green
-        val b = expected.blue to actual.blue
-        assertTrue(abs(r.first - r.second) <= COLOR_TOLERANCE, "R: expected=${r.first} actual=${r.second}")
-        assertTrue(abs(g.first - g.second) <= COLOR_TOLERANCE, "G: expected=${g.first} actual=${g.second}")
-        assertTrue(abs(b.first - b.second) <= COLOR_TOLERANCE, "B: expected=${b.first} actual=${b.second}")
+        fun assertChannel(
+            channel: String,
+            wanted: Int,
+            observed: Int,
+        ) {
+            assertTrue(abs(wanted - observed) <= COLOR_TOLERANCE, "$channel expected=$wanted actual=$observed")
+        }
+        assertChannel("R", expected.red, actual.red)
+        assertChannel("G", expected.green, actual.green)
+        assertChannel("B", expected.blue, actual.blue)
     }
 
     private companion object {
