@@ -255,13 +255,13 @@ internal class RouteController(
             TimerDirective.KEEP -> Unit
             TimerDirective.START -> {
                 if (timer == null) {
-                    timer =
-                        Timer(FRAME_INTERVAL_MS) {
-                            dispatch(RouteEvent.Tick(System.currentTimeMillis()))
-                        }.also { routeTimer ->
-                            routeTimer.isCoalesce = true
-                            routeTimer.start()
+                    val next =
+                        Timer(FRAME_INTERVAL_MS) { event ->
+                            if (event.source === timer) dispatch(RouteEvent.Tick(System.currentTimeMillis()))
                         }
+                    timer = next
+                    next.isCoalesce = true
+                    next.start()
                 }
             }
 
@@ -432,7 +432,7 @@ internal class RouteController(
         resetRouteResources()
         val focusedId = focusedSurfaceId()
         overlays().forEach { overlay ->
-            overlay.pane.failRouteWaveform(exception)
+            overlay.pane.reportWaveformFailure(exception)
             overlay.pane.configureRouteMode(enabled = false)
             overlay.fade(overlay.id == focusedId)
         }

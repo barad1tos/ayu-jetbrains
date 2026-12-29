@@ -42,6 +42,28 @@ import kotlin.test.assertNull
 
 class RouteControllerTest {
     @Test
+    fun `failed frame scheduling stops the timer and reports the original failure`() {
+        val failures = mutableListOf<RuntimeException>()
+        val controller = controller { failures += it }
+        val failure = IllegalStateException("After route timer startup")
+        val coordinator = mockk<RouteCoordinator>()
+        every { coordinator.handle(any()) } returns RouteUpdate(timerDirective = TimerDirective.START)
+        seedCoordinator(controller, coordinator)
+        mockkConstructor(Timer::class)
+        try {
+            every { anyConstructed<Timer>().start() } throws failure
+            every { anyConstructed<Timer>().stop() } just Runs
+            controller.handle(RouteEvent.Configure(WaveformConfig()))
+
+            assertEquals(listOf<RuntimeException>(failure), failures)
+            verify(exactly = 1) { anyConstructed<Timer>().stop() }
+            assertNull(routeTimer(controller))
+        } finally {
+            unmockkConstructor(Timer::class)
+        }
+    }
+
+    @Test
     fun `inactive route does not advance until one route window is active`() {
         val controller = controller()
         val coordinator = mockk<RouteCoordinator>()
@@ -388,7 +410,7 @@ class RouteControllerTest {
         }
     }
 
-    private fun controller(): RouteController {
+    private fun controller(onFailure: (RuntimeException) -> Unit = {}): RouteController {
         val runtime = GlowRuntimeSource()
         return RouteController(
             project = mockk<Project>(relaxed = true),
@@ -396,7 +418,7 @@ class RouteControllerTest {
             focusedSurfaceId = { null },
             enabledIslands = runtime::enabledIslands,
             waveform = runtime::waveform,
-            onFailure = {},
+            onFailure = onFailure,
         )
     }
 

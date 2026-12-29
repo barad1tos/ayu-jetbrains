@@ -16,16 +16,110 @@ import java.awt.event.ActionEvent
 import java.awt.event.ActionListener
 import java.awt.geom.AffineTransform
 import java.awt.image.BufferedImage
+import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.RepaintManager
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class GlowGlassPaneLifecycleTest {
+    @Test
+    fun `failed fade startup retains its scheduled callback for cleanup`() {
+        for (fadeIn in listOf(true, false)) {
+            withTimerScheduling {
+                val pane = trackedPane()
+                startFailure = IllegalStateException("After fade scheduling")
+                assertFailsWith<IllegalStateException> {
+                    if (fadeIn) pane.startFadeIn() else pane.startFadeOut()
+                }
+                pane.stopAnimation()
+                assertEquals(startedCallbacks.single(), stoppedCallbacks.single())
+            }
+        }
+    }
+
+    @Test
+    fun `failed waveform startup retains its scheduled callback for cleanup`() =
+        withTimerScheduling {
+            val pane = trackedPane()
+            val appearance = pane.preferences()
+            pane.configureWaveform(GlowShape.WAVEFORM, WaveformConfig())
+            startFailure = IllegalStateException("After waveform scheduling")
+            assertFailsWith<IllegalStateException> { pane.activateWaveform(powerSaveEnabled = false) }
+            pane.stopAnimation()
+            assertEquals(startedCallbacks.single(), stoppedCallbacks.single())
+            assertEquals(appearance, pane.preferences())
+        }
+
+    @Test
+    fun `a completing fade cannot stop the replacement installed during repaint`() =
+        withTimerScheduling {
+            val pane = trackedPane()
+            pane.startFadeIn()
+            val first = startedCallbacks.single()
+            repeat(ENDPOINT_TICKS) { fire(first) }
+            pane.startFadeIn()
+            val finishing = startedCallbacks.last()
+            onNextRepaint(pane, { pane.startFadeOut() }) { fire(finishing) }
+            val replacement = startedCallbacks.last()
+            assertTrue(replacement !== finishing)
+            assertFalse(replacement in stoppedCallbacks)
+            val before = alphaSum(paint(pane))
+            fire(replacement)
+            assertTrue(alphaSum(paint(pane)) < before)
+        }
+
+    @Test
+    fun `enabling power save during activation keeps the waveform suspended`() =
+        withTimerScheduling {
+            val pane = trackedPane()
+            pane.configureWaveform(GlowShape.WAVEFORM, WaveformConfig())
+            onNextRepaint(pane, { pane.changeWaveformPowerSave(enabled = true) }) {
+                pane.activateWaveform(powerSaveEnabled = false)
+            }
+            assertEquals(startedCallbacks, stoppedCallbacks)
+            val starts = startedCallbacks.size
+            pane.changeWaveformPowerSave(enabled = false)
+            assertEquals(starts + 1, startedCallbacks.size)
+        }
+
+    @Test
+    fun `power save repaint cannot stop a newly activated waveform`() {
+        checkReplacement { it.changeWaveformPowerSave(enabled = true) }
+    }
+
+    @Test
+    fun `deactivation repaint cannot stop a newly activated waveform`() {
+        checkReplacement { it.deactivateWaveform() }
+    }
+
+    private fun checkReplacement(deactivate: (GlowGlassPane) -> Unit) =
+        withTimerScheduling {
+            val pane = trackedPane()
+            val config = WaveformConfig(amplitude = 9)
+            pane.configureWaveform(GlowShape.WAVEFORM, config)
+            pane.activateWaveform(powerSaveEnabled = false)
+            val original = startedCallbacks.single()
+            val replace = {
+                pane.stopAnimation()
+                pane.configureWaveform(GlowShape.WAVEFORM, config)
+                pane.activateWaveform(powerSaveEnabled = false)
+            }
+            onNextRepaint(pane, replace) { deactivate(pane) }
+            val replacement = startedCallbacks.last()
+            assertTrue(replacement !== original)
+            assertTrue(original in stoppedCallbacks)
+            assertFalse(replacement in stoppedCallbacks)
+            pane.changeWaveformPowerSave(enabled = true)
+            assertTrue(replacement in stoppedCallbacks)
+        }
+
     @Test
     fun `pane follows its host layout while remaining transparent and click-through`() =
         onEdt {
@@ -102,6 +196,8 @@ class GlowGlassPaneLifecycleTest {
 
             pane.startFadeOut()
             val reverseCallback = startedCallbacks.last()
+            fire(firstCallback)
+            assertEquals(partialAlpha, alphaSum(paint(pane)))
             fire(reverseCallback)
             val reversedAlpha = alphaSum(paint(pane))
             pane.startFadeIn()
@@ -297,6 +393,36 @@ class GlowGlassPaneLifecycleTest {
         callback.actionPerformed(ActionEvent(this, ActionEvent.ACTION_PERFORMED, "tick"))
     }
 
+    private fun onNextRepaint(
+        pane: GlowGlassPane,
+        replace: () -> Unit,
+        trigger: () -> Unit,
+    ) {
+        val previous = RepaintManager.currentManager(pane)
+        val observer =
+            object : RepaintManager() {
+                override fun addDirtyRegion(
+                    component: JComponent,
+                    x: Int,
+                    y: Int,
+                    width: Int,
+                    height: Int,
+                ) {
+                    if (component === pane) {
+                        setCurrentManager(previous)
+                        replace()
+                    }
+                    previous.addDirtyRegion(component, x, y, width, height)
+                }
+            }
+        try {
+            RepaintManager.setCurrentManager(observer)
+            trigger()
+        } finally {
+            RepaintManager.setCurrentManager(previous)
+        }
+    }
+
     private fun withTimerScheduling(block: TimerFixture.() -> Unit) {
         mockkConstructor(Timer::class)
         try {
@@ -308,6 +434,7 @@ class GlowGlassPaneLifecycleTest {
                     constructedWith<Timer>(EqMatcher(16), callbackMatcher).start()
                 } answers {
                     fixture.startedCallbacks += callbackMatcher.callback()
+                    fixture.startFailure?.let { failure -> throw failure }
                 }
                 every {
                     constructedWith<Timer>(EqMatcher(16), callbackMatcher).stop()
@@ -336,6 +463,7 @@ class GlowGlassPaneLifecycleTest {
     }
 
     private inner class TimerFixture {
+        var startFailure: RuntimeException? = null
         val startedCallbacks = mutableListOf<ActionListener>()
         val stoppedCallbacks = mutableListOf<ActionListener>()
         val callbackMatchers = List(TIMER_SLOT_COUNT) { CallbackMatcher() }

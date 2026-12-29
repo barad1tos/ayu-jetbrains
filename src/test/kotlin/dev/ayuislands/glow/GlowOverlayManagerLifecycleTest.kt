@@ -43,10 +43,12 @@ import io.mockk.every
 import io.mockk.junit5.MockKExtension
 import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.unmockkAll
+import io.mockk.unmockkConstructor
 import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import io.mockk.verify
@@ -393,6 +395,30 @@ class GlowOverlayManagerLifecycleTest {
 
         verify(exactly = 1) { active.onWaveformKeystroke(any()) }
         verify(exactly = 0) { inactive.onWaveformKeystroke(any()) }
+    }
+
+    @Test
+    fun `removing overlays stops the reactive animator after scheduling fails`() {
+        state.glowAnimation = GlowAnimation.REACTIVE.name
+        val manager = createManager(stubProject("failed-animator-start"))
+        val pane = mockk<GlowGlassPane>(relaxed = true)
+        every { pane.isWaveform } returns false
+        seedOverlaysMapWithMocks(manager, pane, mockk(relaxed = true), mockk(relaxed = true), key = "active")
+        setActiveGlow(manager)
+        val failure = IllegalStateException("After scheduling")
+        mockkConstructor(Timer::class)
+        try {
+            every { anyConstructed<Timer>().start() } throws failure
+            every { anyConstructed<Timer>().stop() } just Runs
+            assertSame(failure, assertFailsWith<IllegalStateException> { manager.input.onKeystroke() })
+
+            every { LicenseChecker.isLicensedOrGrace() } returns false
+            manager.updateGlow()
+            verify(exactly = 1) { anyConstructed<Timer>().stop() }
+            assertNull(readAnimator(manager))
+        } finally {
+            unmockkConstructor(Timer::class)
+        }
     }
 
     @Test

@@ -219,11 +219,7 @@ class GlowGlassPane(
         }
         if (shape == GlowShape.SOLID) {
             // A staged change keeps the paused timer and engine available for rollback.
-            if (!staged) {
-                waveformEngine?.handle(WaveformEvent.Deactivate)?.let(::applyWaveformUpdate)
-                applyTimerDirective(TimerDirective.STOP)
-            }
-            repaint()
+            if (staged) repaint() else deactivateWaveform()
             return
         }
         if (waveformFailed) {
@@ -247,10 +243,10 @@ class GlowGlassPane(
     }
 
     internal fun deactivateWaveform() {
-        waveformEngine?.handle(WaveformEvent.Deactivate)?.let(::applyWaveformUpdate)
+        waveformEngine?.handle(WaveformEvent.Deactivate)
+        applyTimerDirective(TimerDirective.STOP)
         waveformFrame = null
         waveformPlan = null
-        applyTimerDirective(TimerDirective.STOP)
         repaint()
     }
 
@@ -267,13 +263,7 @@ class GlowGlassPane(
     internal fun configureRouteMode(enabled: Boolean) {
         if (isRouteMode == enabled) return
         isRouteMode = enabled
-        if (enabled) {
-            waveformEngine?.handle(WaveformEvent.Deactivate)?.let(::applyWaveformUpdate)
-            applyTimerDirective(TimerDirective.STOP)
-            waveformFrame = null
-            waveformPlan = null
-        }
-        repaint()
+        if (enabled) deactivateWaveform() else repaint()
     }
 
     internal fun routeTrackSnapshot(): WaveformTrack =
@@ -287,10 +277,6 @@ class GlowGlassPane(
                 direction = TravelDirection.CLOCKWISE,
             ),
         )
-
-    internal fun failRouteWaveform(exception: RuntimeException) {
-        reportWaveformFailure(exception)
-    }
 
     internal val waveformTrackLength: Float
         get() {
@@ -351,6 +337,8 @@ class GlowGlassPane(
             waveformFailed = true
             waveformPlan = null
         }
+        // A repaint can synchronously replace or suspend this animation.
+        applyTimerDirective(update.timerDirective)
         val frame = update.frame
         if (frame != null) {
             if (update.needsRepaint && !waveformFailed) {
@@ -359,7 +347,6 @@ class GlowGlassPane(
                 waveformFrame = frame
             }
         }
-        applyTimerDirective(update.timerDirective)
         if (update.needsRepaint && (frame == null || waveformFailed)) repaint()
     }
 
@@ -393,8 +380,9 @@ class GlowGlassPane(
 
             TimerDirective.START -> {
                 if (waveformTimer != null || waveformFailed) return
-                waveformTimer =
-                    Timer(WAVEFORM_TIMER_INTERVAL_MS) {
+                val next =
+                    Timer(WAVEFORM_TIMER_INTERVAL_MS) { event ->
+                        if (event.source !== waveformTimer) return@Timer
                         val engine = waveformEngine ?: return@Timer
                         try {
                             val update =
@@ -408,10 +396,10 @@ class GlowGlassPane(
                         } catch (exception: RuntimeException) {
                             reportWaveformFailure(exception)
                         }
-                    }.also { timer ->
-                        timer.isCoalesce = true
-                        timer.start()
                     }
+                waveformTimer = next
+                next.isCoalesce = true
+                next.start()
             }
 
             TimerDirective.STOP -> {
@@ -421,36 +409,34 @@ class GlowGlassPane(
         }
     }
 
-    private fun reportWaveformFailure(exception: RuntimeException) {
+    internal fun reportWaveformFailure(exception: RuntimeException) {
         if (!waveformFailureLogged) {
             waveformFailureLogged = true
             log.warn("Waveform glow render failed", exception)
         }
         waveformFailed = true
         waveformPlan = null
-        waveformEngine?.handle(WaveformEvent.RenderFailed)?.let(::applyWaveformUpdate)
+        waveformEngine?.handle(WaveformEvent.RenderFailed)
         applyTimerDirective(TimerDirective.STOP)
         repaint()
     }
 
-    fun startFadeIn() {
-        fadeTimer?.stop()
-        fadeTimer =
-            Timer(FADE_TIMER_INTERVAL_MS) {
-                fadeAlpha = (fadeAlpha + FADE_STEP).coerceAtMost(1.0f)
-                repaint()
-                if (fadeAlpha >= 1.0f) fadeTimer?.stop()
-            }.also { it.start() }
-    }
+    fun startFadeIn() = startFade(FADE_STEP)
 
-    fun startFadeOut() {
+    fun startFadeOut() = startFade(-FADE_STEP)
+
+    private fun startFade(step: Float) {
         fadeTimer?.stop()
-        fadeTimer =
+        lateinit var next: Timer
+        next =
             Timer(FADE_TIMER_INTERVAL_MS) {
-                fadeAlpha = (fadeAlpha - FADE_STEP).coerceAtLeast(0.0f)
+                if (fadeTimer !== next) return@Timer
+                fadeAlpha = (fadeAlpha + step).coerceIn(0.0f, 1.0f)
                 repaint()
-                if (fadeAlpha <= 0.0f) fadeTimer?.stop()
-            }.also { it.start() }
+                if (fadeTimer === next && (fadeAlpha == 0.0f || fadeAlpha == 1.0f)) next.stop()
+            }
+        fadeTimer = next
+        next.start()
     }
 
     internal fun capturePlaybackTimers(isOwned: () -> Boolean): List<GlowPlaybackTimer> {

@@ -35,18 +35,22 @@ class GlowPaneCheckpointTest {
             val checkpoint = GlowPaneCheckpoint(pane, target) { true }
             try {
                 val prepared = checkpoint.record
-                assertSame(pane.glowColor, prepared.before.color)
-                assertSame(target.color, prepared.planned.color)
-                assertTrue(prepared.fields.values.all { it == GlowFieldState.PREPARED })
-                assertFalse(GlowPaneField.VISIBILITY in prepared.fields)
-                assertFailsWith<UnsupportedOperationException> {
-                    (prepared.fields as MutableMap)[GlowPaneField.COLOR] = GlowFieldState.FOREIGN
+                with(prepared) {
+                    assertSame(pane.glowColor, before.color)
+                    assertSame(target.color, planned.color)
+                    assertTrue(fields.values.all { it == GlowFieldState.PREPARED })
+                    assertFalse(GlowPaneField.VISIBILITY in fields)
+                    assertFailsWith<UnsupportedOperationException> {
+                        (fields as MutableMap)[GlowPaneField.COLOR] = GlowFieldState.FOREIGN
+                    }
                 }
 
                 checkpoint.apply()
                 val applied = checkpoint.record
-                assertEquals(GlowCheckpointPhase.APPLIED, applied.phase)
-                assertTrue(applied.fields.values.all { it == GlowFieldState.WRITING })
+                with(applied) {
+                    assertEquals(GlowCheckpointPhase.APPLIED, phase)
+                    assertTrue(fields.values.all { it == GlowFieldState.WRITING })
+                }
                 pane.glowColor = Color(target.color.rgb, true)
                 checkpoint.restore()
 
@@ -335,7 +339,7 @@ class GlowPaneCheckpointTest {
             val target = before.copy(waveform = before.waveform.copy(amplitude = before.waveform.amplitude + 1))
             try {
                 val checkpoint = GlowPaneCheckpoint(pane, target) { true }
-                pane.failRouteWaveform(IllegalStateException("Renderer failure after capture"))
+                pane.reportWaveformFailure(IllegalStateException("Renderer failure after capture"))
                 checkpoint.apply()
                 assertFalse(pane.isWaveform)
 
@@ -357,7 +361,7 @@ class GlowPaneCheckpointTest {
             val checkpoint = GlowPaneCheckpoint(pane, target) { true }
             try {
                 checkpoint.apply()
-                pane.failRouteWaveform(IllegalStateException("Independent renderer failure"))
+                pane.reportWaveformFailure(IllegalStateException("Independent renderer failure"))
                 checkpoint.restore()
                 assertEquals(before, pane.captureAppearance())
                 assertFalse(pane.isWaveform)

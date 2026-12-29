@@ -64,8 +64,8 @@ class GlowOverlayManager(
         RouteController(
             project = project,
             overlays = {
-                overlays.map { (id, entry) ->
-                    RouteOverlay(id, entry.glassPane, entry.host, entry.layeredPane)
+                overlays.map { overlay ->
+                    with(overlay.value) { RouteOverlay(overlay.key, glassPane, host, layeredPane) }
                 }
             },
             focusedSurfaceId = { activeGlowId },
@@ -170,7 +170,9 @@ class GlowOverlayManager(
         val layeredPane: JLayeredPane,
         val componentListener: ComponentAdapter? = null,
         val hierarchyBoundsListener: HierarchyBoundsAdapter? = null,
-    )
+    ) {
+        val isMounted: Boolean get() = glassPane.parent === layeredPane
+    }
 
     internal data class OverlayObservation(
         val mounted: List<String>,
@@ -182,10 +184,12 @@ class GlowOverlayManager(
     internal val paneTargets: List<GlowPaneTarget>
         get() {
             check(SwingUtilities.isEventDispatchThread()) { "Glow pane capture must run on EDT" }
-            return overlays.mapNotNull { (id, entry) ->
+            return overlays.mapNotNull { overlay ->
+                val id = overlay.key
+                val entry = overlay.value
                 val target =
                     GlowPaneTarget(entry.glassPane) {
-                        !disposed && overlays[id] === entry && entry.glassPane.parent === entry.layeredPane
+                        !disposed && overlays[id] === entry && entry.isMounted
                     }
                 target.takeIf { it.isCurrent() }
             }
@@ -214,9 +218,8 @@ class GlowOverlayManager(
             check(hold.isActive) { "Glow manager hold is unavailable" }
             val mounted =
                 overlays
-                    .filterValues { entry ->
-                        entry.glassPane.parent === entry.layeredPane
-                    }.keys
+                    .filterValues { it.isMounted }
+                    .keys
                     .toList()
             // Native settlement owns the registration even when its pane has been detached.
             return OverlayObservation(mounted, availableGlowHosts(project, enabled, overlays.keys))
@@ -285,7 +288,9 @@ class GlowOverlayManager(
                     animator?.let { owner ->
                         owner.capturePlaybackTimer { animator === owner }?.let(::add)
                     }
-                    for ((id, entry) in overlays) {
+                    overlays.forEach { overlay ->
+                        val id = overlay.key
+                        val entry = overlay.value
                         addAll(entry.glassPane.capturePlaybackTimers { overlays[id] === entry })
                     }
                 }
@@ -299,9 +304,11 @@ class GlowOverlayManager(
             val refreshRequested = hold.release()
             val refreshFocus = acceptedAttachments.isNotEmpty() || removedOverlay
             if (acceptedAttachments.isNotEmpty()) {
-                acceptedAttachments.forEach { (id, entry) ->
+                acceptedAttachments.forEach { attachment ->
+                    val id = attachment.key
+                    val entry = attachment.value
                     scheduleBoundsSettling(entry.glassPane, entry.host, entry.layeredPane) {
-                        overlays[id] === entry && entry.glassPane.parent === entry.layeredPane
+                        overlays[id] === entry && entry.isMounted
                     }
                 }
                 acceptedAttachments.clear()
@@ -488,7 +495,7 @@ class GlowOverlayManager(
             } else {
                 findOverlayId(
                     focusOwner,
-                    overlays.asSequence().map { (id, entry) -> id to entry.host },
+                    overlays.asSequence().map { it.key to it.value.host },
                 )
             }
 
@@ -503,8 +510,8 @@ class GlowOverlayManager(
     private fun initializeFocusRingGlow() {
         val accepted = runtime.readAccepted()
         if (!runtime.isLicensed(accepted)) return
-        acceptedFocusSource()?.let { focus ->
-            if (focus.enabled) focusRingManager.initializeFocusRingGlow(focus.color, focus.style, focus.intensity)
+        acceptedFocusSource()?.run {
+            if (enabled) focusRingManager.initializeFocusRingGlow(color, style, intensity)
             return
         }
         val render = runtime.render(accepted)
@@ -523,9 +530,9 @@ class GlowOverlayManager(
         if (isExternalGlowBlocked(context, render, "initializeFocusRingGlow")) return
         val accentHex = render.accentHex(context, null)
         val accent = safeDecodeColor(accentHex)
-        val focus = settings.focusAppearance(accent)
-
-        focusRingManager.initializeFocusRingGlow(focus.color, focus.style, focus.intensity)
+        with(settings.focusAppearance(accent)) {
+            focusRingManager.initializeFocusRingGlow(color, style, intensity)
+        }
     }
 
     private fun updateOverlayBounds(
@@ -550,8 +557,11 @@ class GlowOverlayManager(
                             occupiedTopSpans = emptyList(),
                         )
                     }
-                val contentBounds = geometry.contentBounds
-                glassPane.waveformTopSpans = geometry.occupiedTopSpans
+                val contentBounds =
+                    geometry.run {
+                        glassPane.waveformTopSpans = occupiedTopSpans
+                        contentBounds
+                    }
                 val margin = glassPane.waveformMargin
                 val overlayBounds =
                     Rectangle(
@@ -656,23 +666,14 @@ class GlowOverlayManager(
         layeredPane: JLayeredPane,
     ): OverlayEntry {
         val host = addition.host
-        val appearance = addition.appearance
-        val glassPane =
-            GlowGlassPane(
-                glowColor = appearance.color,
-                glowStyle = appearance.style,
-                glowIntensity = appearance.intensity,
-                glowWidth = appearance.width,
-                isEditorOverlay = addition.isEditor,
-                glowPlacement = appearance.placement,
-            )
+        val glassPane = addition.appearance.createPane(addition.isEditor)
         if (addition.isEditor) {
             glassPane.topSpansProvider = {
                 EditorTabGeometry.editorOverlayGeometry(host, shouldReportFallback = false).occupiedTopSpans
             }
         }
-        glassPane.configureWaveform(appearance.shape, appearance.waveform)
-        glassPane.isVisible = appearance.isVisible
+        glassPane.configureWaveform(addition.appearance.shape, addition.appearance.waveform)
+        glassPane.isVisible = addition.appearance.isVisible
         if (routeController.isActive) {
             glassPane.configureRouteMode(enabled = true)
         }
@@ -720,10 +721,11 @@ class GlowOverlayManager(
 
     private fun reattachToolWindowOverlayIfNeeded(toolWindow: ToolWindow) {
         val id = toolWindow.id
-        val existing = overlays[id] ?: return
-
-        val rootPane = SwingUtilities.getRootPane(existing.host)
-        if (rootPane == null || rootPane.layeredPane !== existing.layeredPane) {
+        val attached =
+            overlays[id]?.run {
+                SwingUtilities.getRootPane(host)?.layeredPane === layeredPane
+            } ?: return
+        if (!attached) {
             removeOverlay(id)
             attachToolWindowOverlay(toolWindow)
         }
@@ -741,9 +743,9 @@ class GlowOverlayManager(
 
     private fun attachEditorOverlayIfNeeded() {
         val editorId = GlowIsland.EDITOR.id
-        overlays[editorId]?.let { entry ->
-            updateOverlayBounds(entry.glassPane, entry.host, entry.layeredPane)
-            entry.glassPane.repaint()
+        overlays[editorId]?.run {
+            updateOverlayBounds(glassPane, host, layeredPane)
+            glassPane.repaint()
             return
         }
 
@@ -788,16 +790,12 @@ class GlowOverlayManager(
             return
         }
 
-        animator =
-            GlowAnimator().also { anim ->
-                Disposer.register(this, anim)
-                anim.start(
-                    animation,
-                    isVisible = { glassPane.isShowing },
-                ) { alpha ->
-                    glassPane.animationAlpha = alpha
-                }
-            }
+        val next = GlowAnimator()
+        Disposer.register(this, next)
+        animator = next
+        next.start(animation, isVisible = { glassPane.isShowing }) { alpha ->
+            glassPane.animationAlpha = alpha
+        }
     }
 
     fun updateGlow(appliedAccent: AccentHex? = null) {
@@ -870,12 +868,13 @@ class GlowOverlayManager(
             )
         } else {
             routeController.dispose()
-            overlays.forEach { (id, entry) ->
-                entry.glassPane.configureRouteMode(enabled = false)
-                if (id == activeGlowId) {
-                    entry.glassPane.startFadeIn()
+            overlays.forEach { overlay ->
+                val pane = overlay.value.glassPane
+                pane.configureRouteMode(enabled = false)
+                if (overlay.key == activeGlowId) {
+                    pane.startFadeIn()
                 } else {
-                    entry.glassPane.startFadeOut()
+                    pane.startFadeOut()
                 }
             }
             activeGlowId?.let { overlays[it] }?.let { entry ->
@@ -927,7 +926,7 @@ class GlowOverlayManager(
         routeController.dispose()
         animator?.let { Disposer.dispose(it) }
         animator = null
-        for ((_, entry) in overlays) {
+        for (entry in overlays.values) {
             detachOverlayEntry(entry)
         }
         overlays.clear()
@@ -964,6 +963,16 @@ class GlowOverlayManager(
         }
     }
 }
+
+private fun GlowPaneAppearance.createPane(isEditor: Boolean): GlowGlassPane =
+    GlowGlassPane(
+        glowColor = color,
+        glowStyle = style,
+        glowIntensity = intensity,
+        glowWidth = width,
+        isEditorOverlay = isEditor,
+        glowPlacement = placement,
+    )
 
 private fun FocusRingManager.updateFocusRingGlow(focus: GlowFocusAppearance) =
     updateFocusRingGlow(focus.color, focus.style, focus.intensity, focus.enabled)
