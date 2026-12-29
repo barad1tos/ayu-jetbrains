@@ -27,7 +27,7 @@
 #      last published Marketplace version unless the plugin version changes.
 #
 #   7. Semantic release policy: a latest release with `features.yml` entries
-#      introduced in that version must be a minor bump; updates to existing
+#      introduced in that version must be a minor or major bump; updates to existing
 #      features and fix-only releases use a patch bump. `pluginVersion` and
 #      plugin.xml change-notes must point at the same latest version.
 #

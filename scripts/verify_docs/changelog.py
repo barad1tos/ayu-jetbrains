@@ -26,7 +26,9 @@ def extract_latest_changelog_section() -> tuple[str, list[tuple[str, str]]]:
     return latest.version, latest.tier_bullets
 
 
-def extract_latest_and_previous_changelog_sections() -> tuple[ChangelogSection, ChangelogSection]:
+def extract_latest_and_previous_changelog_sections() -> tuple[
+    ChangelogSection, ChangelogSection
+]:
     """Return the two newest CHANGELOG sections."""
     text = CHANGELOG.read_text(encoding="utf-8")
     matches = list(_VERSION_HEADER.finditer(text))
@@ -89,7 +91,7 @@ def check_changelog_cross_ref(data: dict[str, Any], report: Report) -> None:
 
 
 def check_semantic_release_policy(data: dict[str, Any], report: Report) -> None:
-    """Invariant 7: features.yml drives semantic patch/minor release bumps."""
+    """Invariant 7: new features require one minor or major step; fix-only releases require one patch."""
     latest, previous = extract_latest_and_previous_changelog_sections()
     plugin_version = read_plugin_version()
     if plugin_version is None:
@@ -131,18 +133,20 @@ def check_semantic_release_policy(data: dict[str, Any], report: Report) -> None:
         for feature in iter_features(data)
         if feature.get("introduced") == latest.version
     ]
-    expected_bump = "minor" if latest_features else "patch"
-    if actual_bump == expected_bump:
+    allowed_bumps = {"minor", "major"} if latest_features else {"patch"}
+    if actual_bump in allowed_bumps:
         return
 
     if latest_features:
         feature_ids = ", ".join(
-            sorted(str(feature.get("id", "<missing-id>")) for feature in latest_features)
+            sorted(
+                str(feature.get("id", "<missing-id>")) for feature in latest_features
+            )
         )
         report.error(
             "_release_semantics_",
             f"features.yml has feature(s) introduced in {latest.version} "
-            f"({feature_ids}), so semantic policy expects a minor bump from "
+            f"({feature_ids}), so semantic policy expects a minor or major bump from "
             f"{previous.version}; actual bump is {actual_bump}.",
         )
         return
@@ -227,7 +231,11 @@ def classify_version_bump(previous: str, current: str, report: Report) -> str | 
         and current_patch == 0
     ):
         return "minor"
-    if current_major == previous_major + 1 and current_minor == 0 and current_patch == 0:
+    if (
+        current_major == previous_major + 1
+        and current_minor == 0
+        and current_patch == 0
+    ):
         return "major"
 
     report.error(
@@ -248,7 +256,5 @@ def parse_version(version: str) -> tuple[int, int, int]:
         minor = int(parts[1])
         patch = int(parts[2])
     except ValueError as error:
-        raise ValueError(
-            f"expected numeric X.Y.Z version, got {version!r}"
-        ) from error
+        raise ValueError(f"expected numeric X.Y.Z version, got {version!r}") from error
     return major, minor, patch
