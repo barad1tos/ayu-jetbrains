@@ -298,6 +298,9 @@ dependencies {
     testRuntimeOnly("org.junit.vintage:junit-vintage-engine")
     testUiRuntimeOnly(platform(jacksonBom))
     testUiRuntimeOnly(platform("io.netty:netty-bom:${providers.gradleProperty("nettyVersion").get()}"))
+    testUiRuntimeOnly(
+        platform("io.opentelemetry:opentelemetry-bom:${providers.gradleProperty("openTelemetryVersion").get()}"),
+    )
 
     constraints {
         testImplementation("org.objenesis:objenesis:${providers.gradleProperty("objenesisVersion").get()}") {
