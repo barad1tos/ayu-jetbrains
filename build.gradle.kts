@@ -291,6 +291,9 @@ dependencies {
         testImplementation("org.objenesis:objenesis:${providers.gradleProperty("objenesisVersion").get()}") {
             because("Avoid instantiator cache collisions across class loaders in MockK tests (CVE-2026-116486)")
         }
+        testUiRuntimeOnly("org.bouncycastle:bcpkix-jdk18on:${providers.gradleProperty("bouncyCastleVersion").get()}") {
+            because("Align IDE Starter PKIX, provider and utility modules on a patched release")
+        }
     }
 }
 
