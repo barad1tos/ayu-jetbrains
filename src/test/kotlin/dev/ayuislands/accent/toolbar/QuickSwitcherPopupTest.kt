@@ -328,15 +328,16 @@ class QuickSwitcherPopupTest {
                         .filterIsInstance<PopupSwatch>()
                         .first { it.hex != current && !it.selected }
                 swatch.setSize(36, 24)
-                swatch.dispatchEvent(MouseEvent(swatch, MouseEvent.MOUSE_PRESSED, 0, 0, 4, 4, 1, false))
-                swatch.dispatchEvent(MouseEvent(swatch, MouseEvent.MOUSE_RELEASED, 0, 0, 4, 4, 1, false))
+
+                fun mouse(id: Int) = MouseEvent(swatch, id, 0, 0, 4, 4, 1, false, MouseEvent.BUTTON1)
+                swatch.dispatchEvent(mouse(MouseEvent.MOUSE_PRESSED))
+                swatch.dispatchEvent(mouse(MouseEvent.MOUSE_RELEASED))
 
                 assertTrue(request.isCaptured, "The swatch should submit through the shared Apply coordinator")
-                val submitted = request.captured
-                assertEquals(ApplyOrigin.QUICK_SWITCHER, submitted.origin)
-                assertEquals(7L, submitted.targetGeneration)
+                assertEquals(ApplyOrigin.QUICK_SWITCHER, request.captured.origin)
+                assertEquals(7L, request.captured.targetGeneration)
                 val draft =
-                    submitted.session.work.drafts
+                    request.captured.session.work.drafts
                         .single()
                 assertEquals(swatch.hex, StudioAccentEditing.sample(draft.appearance, AyuVariant.MIRAGE))
             }
@@ -474,11 +475,10 @@ class QuickSwitcherPopupTest {
                 every { LicenseChecker.canEditPremiumSettings() } returns true
                 action.actionPerformed(mockk(relaxed = true))
 
-                val submitted = request.captured
-                assertEquals(target, submitted.session.target)
-                assertEquals(7L, submitted.targetGeneration)
+                assertEquals(target, request.captured.session.target)
+                assertEquals(7L, request.captured.targetGeneration)
                 val edits =
-                    submitted.session.work.shared
+                    request.captured.session.work.shared
                         .filterIsInstance<SharedIntent.Field>()
                 val colors = edits.single { it.after.key.name == "projectAccents" }
                 val names = edits.single { it.after.key.name == "projectDisplayNames" }
@@ -543,13 +543,12 @@ class QuickSwitcherPopupTest {
                         .filterIsInstance<SegmentedControl>()
                         .single()
                 pill.click()
-                val request = requested.captured
-                assertEquals(ApplyOrigin.QUICK_SWITCHER, request.origin)
-                assertEquals(7L, request.targetGeneration)
-                assertEquals(StudioThemeChoice(activeTheme, switchedTheme), request.themeChoice)
+                assertEquals(ApplyOrigin.QUICK_SWITCHER, requested.captured.origin)
+                assertEquals(7L, requested.captured.targetGeneration)
+                assertEquals(StudioThemeChoice(activeTheme, switchedTheme), requested.captured.themeChoice)
                 val intent =
                     assertIs<SharedIntent.Field>(
-                        request.session.work.shared
+                        requested.captured.session.work.shared
                             .single(),
                     )
                 assertEquals("lastDarkAppearanceTheme", intent.after.key.name)
