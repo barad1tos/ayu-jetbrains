@@ -309,6 +309,9 @@ dependencies {
         testUiRuntimeOnly("org.jsoup:jsoup:${providers.gradleProperty("jsoupVersion").get()}") {
             because("Use patched jsoup for IDE Starter")
         }
+        testUiRuntimeOnly("com.google.guava:guava:${providers.gradleProperty("guavaVersion").get()}") {
+            because("Use the patched JRE variant of Guava for IDE Starter")
+        }
     }
 }
 
