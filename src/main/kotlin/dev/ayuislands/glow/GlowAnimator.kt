@@ -49,17 +49,17 @@ class GlowAnimator : Disposable {
         frame = 0
         reactiveBoost = 0.0f
 
-        timer =
-            Timer(FRAME_INTERVAL_MS) {
-                if (!isVisible()) return@Timer
+        val next =
+            Timer(FRAME_INTERVAL_MS) { event ->
+                if (event.source !== timer || !isVisible()) return@Timer
 
                 val alpha = calculateAlpha(animation)
                 frame++
                 callback(alpha)
-            }.also {
-                it.isRepeats = true
-                it.start()
             }
+        timer = next
+        next.isRepeats = true
+        next.start()
 
         log.info("Glow animation started: ${animation.displayName}")
     }
