@@ -315,6 +315,9 @@ dependencies {
         testUiRuntimeOnly("com.thoughtworks.xstream:xstream:${providers.gradleProperty("xstreamVersion").get()}") {
             because("Use patched XStream for IDE Starter XML processing")
         }
+        testUiRuntimeOnly("com.google.protobuf:protobuf-java:${providers.gradleProperty("protobufVersion").get()}") {
+            because("Keep the IDE Starter ZIP signer on a patched Protobuf 3 runtime")
+        }
     }
 }
 
