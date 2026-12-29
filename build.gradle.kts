@@ -285,6 +285,7 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     testRuntimeOnly("org.junit.vintage:junit-vintage-engine")
     testUiRuntimeOnly(platform(jacksonBom))
+    testUiRuntimeOnly(platform("io.netty:netty-bom:${providers.gradleProperty("nettyVersion").get()}"))
 
     constraints {
         testImplementation("org.objenesis:objenesis:${providers.gradleProperty("objenesisVersion").get()}") {
