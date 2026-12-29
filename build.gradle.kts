@@ -312,6 +312,9 @@ dependencies {
         testUiRuntimeOnly("com.google.guava:guava:${providers.gradleProperty("guavaVersion").get()}") {
             because("Use the patched JRE variant of Guava for IDE Starter")
         }
+        testUiRuntimeOnly("com.thoughtworks.xstream:xstream:${providers.gradleProperty("xstreamVersion").get()}") {
+            because("Use patched XStream for IDE Starter XML processing")
+        }
     }
 }
 
