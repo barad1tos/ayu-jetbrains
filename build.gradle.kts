@@ -10,6 +10,12 @@ buildscript {
     dependencies {
         classpath(platform("com.fasterxml.jackson:jackson-bom:${providers.gradleProperty("jacksonVersion").get()}"))
         classpath("com.guardsquare:proguard-gradle:7.10.0")
+
+        constraints {
+            add("classpath", "org.freemarker:freemarker:${providers.gradleProperty("freemarkerVersion").get()}") {
+                because("Avoid vulnerable template lookup in Kover reports (CVE-2026-84939)")
+            }
+        }
     }
 }
 
