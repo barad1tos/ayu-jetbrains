@@ -29,7 +29,7 @@ internal class StudioThemeControls(
     private val onPolicyChanged: (SystemAccentPolicy) -> Unit,
 ) {
     private var rendering = false
-    private val syncScheme = JBCheckBox("Sync editor color scheme with active Ayu theme")
+    private val syncScheme = JBCheckBox("Sync editor scheme with Ayu theme")
     private val followAppearance = JBCheckBox("Follow system appearance (Light / Dark)")
     private val nightTheme = ComboBox(StudioNightTheme.entries.map { it.label }.toTypedArray())
     private val accentRule = ComboBox(SystemAccentPolicy.entries.map { it.settingsLabel }.toTypedArray())
@@ -40,23 +40,21 @@ internal class StudioThemeControls(
 
     val component =
         panel {
-            group("Theme Synchronization") {
-                row { cell(syncScheme).comment("Off respects your custom editor color scheme.") }
-            }
-            if (systemAppearanceAvailable) {
-                systemGroup =
-                    collapsibleGroup("System") {
+            systemGroup =
+                collapsibleGroup("Theme \\& System") {
+                    row { cell(syncScheme).comment("Turn off to keep your custom color scheme.") }
+                    if (systemAppearanceAvailable) {
                         row { cell(followAppearance) }
                         nightThemeRow = row("Night theme:") { cell(nightTheme) }
                         row("System accent rule:") { cell(accentRule) }
-                    }.apply {
-                        expanded = disclosure.initial
-                        addExpandedListener { expanded ->
-                            if (!rendering) disclosure.save(expanded, ::renderSystemSave)
-                        }
                     }
-                systemSaveRow = row { cell(systemSaveNotice) }.visible(false)
-            }
+                }.apply {
+                    expanded = disclosure.initial
+                    addExpandedListener { expanded ->
+                        if (!rendering) disclosure.save(expanded, ::renderSystemSave)
+                    }
+                }
+            systemSaveRow = row { cell(systemSaveNotice) }.visible(false)
         }
 
     init {

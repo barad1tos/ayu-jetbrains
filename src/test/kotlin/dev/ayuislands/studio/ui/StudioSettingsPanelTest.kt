@@ -84,25 +84,48 @@ class StudioSettingsPanelTest {
             val current = view()
             fixture.panel.render(current)
             assertTrue(descendants(fixture.panel).contains(accent.content.component))
-            assertTrue(labels(fixture.panel).any { it.text == "Global accent sample · #FFCC66" })
+            val caption = labels(fixture.panel).single { it.text.startsWith("Global accent sample") }
+            assertEquals("Global accent sample · #FFCC66", caption.text)
 
-            fixture.panel.render(current.copy(profiles = current.profiles.copy(preview = PreviewMode.DRAFT)))
-            assertTrue(labels(fixture.panel).any { it.text == "Global accent sample · #5CCFE6" })
+            val longName = StudioProfileLabel("Current appearance in this project")
+            val named =
+                current.profiles.rows
+                    .first()
+                    .copy(label = longName)
+            val draftView = current.profiles.copy(preview = PreviewMode.DRAFT, rows = StudioList(listOf(named)))
+            fixture.panel.render(current.copy(profiles = draftView))
+            assertEquals("Global accent sample · #5CCFE6", caption.text)
             assertTrue(fixture.events.previews.isEmpty())
 
             val panel = fixture.panel
             val sample = descendants(panel).single { it.accessibleContext?.accessibleName == "Global accent sample" }
             val comparison = descendants(panel).single { it.accessibleContext?.accessibleName == "Compare preview" }
-            for (width in listOf(679, 519, 402, 679)) {
+            val palette = descendants(panel).filterIsInstance<StudioAccentPalette>().single()
+            val swatch = descendants(palette).filterIsInstance<JToggleButton>().first()
+            for (width in listOf(679, 646, 645, 644, 519, 402, 1059, 645, 646, 679)) {
                 panel.setSize(width, 875)
                 repeat(4) { layoutTree(panel) }
                 val row = SwingUtilities.convertRectangle(comparison.parent, comparison.bounds, panel)
                 val image = SwingUtilities.convertRectangle(sample.parent, sample.bounds, panel)
+                val colors = SwingUtilities.convertRectangle(swatch.parent, swatch.bounds, panel)
                 assertEquals(image.x, row.x)
                 assertEquals(image.width, row.width)
                 assertTrue(row.height > 0)
                 assertEquals(JBUI.scale(10), image.y - row.y - row.height)
+                if (width <= 645) {
+                    assertEquals(image.x, colors.x, "Stack the palette below the preview at $width")
+                    assertTrue(colors.y > image.y + image.height)
+                    assertEquals(image.width, palette.width)
+                } else {
+                    assertEquals(JBUI.scale(36), colors.x - image.x - image.width)
+                    assertTrue(colors.y in row.y..image.y, "Align the palette heading with the comparison")
+                }
+                assertTrue(image.x + image.width <= panel.width)
+                assertSame(swatch, descendants(palette).filterIsInstance<JToggleButton>().first())
             }
+            fixture.panel.render(current)
+            assertEquals("Global accent sample · #FFCC66", caption.text)
+            assertTrue(fixture.events.previews.isEmpty())
         }
 
     @Test
