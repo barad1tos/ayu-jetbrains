@@ -95,7 +95,7 @@ categories:
         description: >
           Pin an accent color to a specific project window; it applies
           whenever you focus that project. Configured from
-          Settings → Ayu Islands → Accent → Overrides.
+          Settings → Ayu Islands → Accent → More Settings → Overrides.
 
         screenshot:
           path: assets/feature-project-pins.png
@@ -105,11 +105,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "7f920170"
+          last_verified_sha: "9b1b8b6a"
           last_verified_date: "2026-12-25"
           content_sha256: 272912b5e5919269030ef58de6b7b0f2c72e1094c671c475a179ae2e0d3f31c6
 
-          sources_sha256: "22bad3c07aad12f734020cddc06fcc0849417b61072fe4723092d4582b714502"
+          sources_sha256: "12058bf43c368aa13a24ce2c980f57752d5c23fe8f630683774bca829f0e451e"
       - id: accent-scoped-language
         title: "Per-language accent pin"
         keyword: "per-language"
@@ -128,11 +128,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "7f920170"
+          last_verified_sha: "9b1b8b6a"
           last_verified_date: "2026-12-25"
           content_sha256: c1d3b9d694e5ce653d9ed5a493e781fccb41ec6a7cb31c2d1f409ed3bd529da9
 
-          sources_sha256: "22bad3c07aad12f734020cddc06fcc0849417b61072fe4723092d4582b714502"
+          sources_sha256: "12058bf43c368aa13a24ce2c980f57752d5c23fe8f630683774bca829f0e451e"
       - id: accent-language-breakdown
         title: "Live language-proportions breakdown"
         keyword: "language-proportions"
@@ -199,7 +199,7 @@ categories:
           tool stripes, panel borders — tints with that accent
           automatically. WCAG-aware foreground keeps text readable at
           any saturation. Configured from Settings → Ayu Islands →
-          Theme Synchronization. Inspired by Peacock for VS Code,
+          Accent → More Settings → Chrome Tinting. Inspired by Peacock for VS Code,
           built on JetBrains platform primitives.
 
       - id: chrome-tint-external-themes
@@ -250,7 +250,7 @@ categories:
           toggle and the full accent grid (FREE). Right-click opens the
           same quick actions as a context menu for keyboard-friendly
           workflows. Hide the widget from Settings → Ayu Islands →
-          General. Premium-tier rows (related toggles + quick actions)
+          Accent → More Settings → Quick Switcher. Premium-tier rows (related toggles + quick actions)
           appear inside the popup when the license is active or in trial.
 
       - id: quick-switcher-accent-diagnostics

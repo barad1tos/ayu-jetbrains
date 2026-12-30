@@ -427,6 +427,10 @@ class StudioAccentSettingsFlowTest {
     fun `profile preview cancel manual apply and reopen`() = StudioAccentSettingsScenarios.previewApplyAndReopen()
 
     @Test
+    fun `factory caption offers editing only while the draft is editable`() =
+        StudioAccentSettingsScenarios.checkFactoryCaption()
+
+    @Test
     fun `editor scheme sync is shared and saves only through apply`() =
         StudioAccentSettingsScenarios.editEditorSchemeSync()
 
@@ -590,6 +594,8 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals("Contains new settings", separator.label.accessibleContext.accessibleDescription)
                 assertEquals(before, fixture.stored())
 
+                host.toggleDisclosure("More Settings")
+                assertEquals("Contains new settings", separator.label.accessibleContext.accessibleDescription)
                 host.toggleDisclosure("Overrides")
 
                 assertTrue(host.shows(iconControl))
@@ -635,7 +641,8 @@ internal object StudioAccentSettingsScenarios {
             )
         val expanded = !StudioDisclosure.SYSTEM.expanded(before.auxiliary.ui)
         applicationHost(ready, bindings, target).use { host ->
-            host.toggleDisclosure("System")
+            host.toggleDisclosure("More Settings")
+            host.toggleDisclosure("Theme & System")
             withTimeout(5.seconds) {
                 while (StudioDisclosure.SYSTEM.expanded(assertNotNull(ready.document).auxiliary.ui) != expanded) yield()
             }
@@ -687,11 +694,26 @@ internal object StudioAccentSettingsScenarios {
         exercise { fixture, host ->
             val before = fixture.stored()
             val sync = host.schemeSyncButton()
+            assertFalse(host.shows(sync))
+            host.toggleDisclosure("More Settings")
+            assertFalse(host.shows(sync))
+            host.toggleDisclosure("Theme & System")
+            assertTrue(host.shows(sync))
+            host.panel.setSize(402, 875)
+            repeat(4) { components(host.panel).filterIsInstance<Container>().forEach(Container::doLayout) }
+            assertTrue(sync.width >= sync.preferredSize.width, "Sync label clipped at 402 px")
             assertTrue(sync.isSelected)
             sync.doClick()
             assertFalse(sync.isSelected)
             assertTrue(host.isModified)
-            assertEquals(before, fixture.stored())
+            val expanded = fixture.stored()
+            assertEquals(before.copy(header = expanded.header, auxiliary = expanded.auxiliary), expanded)
+            host.toggleDisclosure("More Settings")
+            assertFalse(host.shows(sync))
+            host.toggleDisclosure("More Settings")
+            assertTrue(host.shows(sync))
+            assertFalse(sync.isSelected)
+            assertEquals(expanded, fixture.stored())
 
             sync.doClick()
             assertFalse(host.isModified)
@@ -699,7 +721,7 @@ internal object StudioAccentSettingsScenarios {
             host.cancel()
             assertTrue(sync.isSelected)
             assertFalse(host.isModified)
-            assertEquals(before, fixture.stored())
+            assertEquals(expanded, fixture.stored())
 
             sync.doClick()
             with(assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document) {
@@ -765,6 +787,7 @@ internal object StudioAccentSettingsScenarios {
             fixture.host(fixture.reopen()).use { reopened ->
                 val restored = reopened.button("Status bar")
                 assertFalse(reopened.shows(restored))
+                reopened.toggleDisclosure("More Settings")
                 reopened.toggleDisclosure("Chrome Tinting")
                 assertTrue(reopened.shows(restored))
                 assertFalse(restored.isSelected)
@@ -2157,6 +2180,7 @@ internal object StudioAccentSettingsScenarios {
 
     fun linkedAccentWidth() =
         exercise(legacyEffects = LegacyEffects(glowWidth = 10)) { fixture, host ->
+            host.toggleDisclosure("More Settings")
             host.toggleDisclosure("Accent Elements")
             val before = fixture.stored()
             val sync = host.button("Sync with glow width")
@@ -2186,8 +2210,7 @@ internal object StudioAccentSettingsScenarios {
                 follow.doClick()
                 val baseline = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
                 assertEquals(SystemAccentPolicy.FORCE_OFF, baseline.shared.systemAccentPolicy)
-                val reset = host.button("Reset accent to default…")
-                assertTrue(host.shows(reset))
+                val reset = host.resetButton()
 
                 reset.answerReset(Messages.NO)
                 assertTrue(follow.isSelected)
@@ -2218,7 +2241,7 @@ internal object StudioAccentSettingsScenarios {
             fixture.host(fixture.reopen(), systemAppearanceAvailable = true).use { reopened ->
                 assertFalse(reopened.button("Follow system accent color").isSelected)
                 assertEquals(AyuVariant.MIRAGE.defaultAccent, previewHex(reopened))
-                reopened.button("Reset accent to default…").answerReset(Messages.YES)
+                reopened.resetButton().answerReset(Messages.YES)
                 assertFalse(reopened.isModified)
             }
         }
@@ -2231,7 +2254,7 @@ internal object StudioAccentSettingsScenarios {
             assertNull(StudioAccentEditing.stored(before.currents.global.appearance, AyuVariant.MIRAGE))
             fixture.host(before).use { host ->
                 assertEquals(PINNED_ACCENT, previewHex(host))
-                val reset = host.button("Reset accent to default…")
+                val reset = host.resetButton()
                 reset.answerReset(Messages.YES)
                 assertTrue(host.isModified)
                 assertEquals(defaultAccent, previewHex(host))
@@ -2269,6 +2292,7 @@ internal object StudioAccentSettingsScenarios {
         fixture: Fixture,
         host: StudioSettingsHost,
     ): StudioDocument {
+        host.toggleDisclosure("More Settings")
         host.toggleDisclosure("Accent Elements")
         val before = fixture.stored()
         val inlays = host.button("Inlay hints")
@@ -2503,7 +2527,7 @@ internal object StudioAccentSettingsScenarios {
             assertFalse(host.shows(follow))
             assertEquals(before, fixture.stored())
 
-            host.schemeSyncButton().doClick()
+            host.button("Follow system accent color").doClick()
             assertTrue(host.isModified)
             components(host.panel)
                 .filterIsInstance<ActionLink>()
@@ -2532,7 +2556,7 @@ internal object StudioAccentSettingsScenarios {
             val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
             assertTrue(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
 
-            reopened.toggleDisclosure("System")
+            reopened.toggleDisclosure("Theme & System")
             assertFalse(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
             val collapsed = fixture.reopen()
             val collapsedRecords = collapsed.auxiliary.ui.records
@@ -2547,8 +2571,13 @@ internal object StudioAccentSettingsScenarios {
         exercise { fixture, _ ->
             val before = fixture.stored()
             val host = fixture.host(before, systemAppearanceAvailable = true)
+            host.toggleDisclosure("More Settings")
+            host.toggleDisclosure("Theme & System")
             host.schemeSyncButton().doClick()
-            host.toggleDisclosure("System")
+            assertTrue(host.isModified)
+            host.toggleDisclosure("Theme & System")
+            host.toggleDisclosure("Theme & System")
+            assertFalse(host.schemeSyncButton().isSelected)
             val afterDisclosure = fixture.stored()
             assertNotEquals(before.auxiliary.ui, afterDisclosure.auxiliary.ui)
             val accepted = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
@@ -2563,24 +2592,26 @@ internal object StudioAccentSettingsScenarios {
             val before = fixture.stored()
             val host = fixture.host(before, systemAppearanceAvailable = true)
             val follow = host.button("Follow system appearance (Light / Dark)")
-            host.schemeSyncButton().doClick()
+            val accent = host.button("Follow system accent color")
+            accent.doClick()
+            host.toggleDisclosure("More Settings")
             fixture.failNextMetadataCommit()
-            host.toggleDisclosure("System")
+            host.toggleDisclosure("Theme & System")
             assertFalse(host.shows(follow))
             assertTrue(host.hasVisibleText("Couldn't save System expansion"))
-            assertFalse(host.schemeSyncButton().isSelected)
+            assertTrue(accent.isSelected)
             assertTrue(host.isModified)
             assertEquals(before, fixture.stored())
 
             fixture.failNextMetadataCleanup()
-            host.toggleDisclosure("System")
+            host.toggleDisclosure("Theme & System")
             assertTrue(host.shows(follow))
             assertTrue(host.hasVisibleText("System expansion save pending"))
-            assertFalse(host.schemeSyncButton().isSelected)
+            assertTrue(accent.isSelected)
             assertTrue(host.isModified)
 
             fixture.failNextMetadataCommit()
-            host.toggleDisclosure("System")
+            host.toggleDisclosure("Theme & System")
             assertTrue(host.hasVisibleText("Couldn't save System expansion"))
             assertTrue(host.shows(follow))
             assertTrue(host.isModified)
@@ -2589,7 +2620,8 @@ internal object StudioAccentSettingsScenarios {
         }
 
     private fun StudioSettingsHost.toggleDisclosure(title: String) {
-        val group = components(panel).filterIsInstance<TitledSeparator>().single { it.text == title }
+        val group = components(panel).filterIsInstance<TitledSeparator>().single { it.label.text == title }
+        assertTrue(shows(group), "$title must be visible before it can be toggled")
         group.dispatchEvent(MouseEvent(group, MouseEvent.MOUSE_RELEASED, 0, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
     }
 
@@ -2679,6 +2711,7 @@ internal object StudioAccentSettingsScenarios {
             var licensed = true
             val context = StudioOverrideContext(project, isLicensed = { licensed })
             val host = fixture.host(fixture.stored(), overrideContext = context)
+            host.toggleDisclosure("More Settings")
             host.toggleDisclosure("Overrides")
             val disclosed = fixture.stored()
             val label = "Automatically pin an accent from the project icon"
@@ -2731,6 +2764,7 @@ internal object StudioAccentSettingsScenarios {
             fixture.observedTarget = target
             fixture.host(accepted, overrideContext = overrides).use { host ->
                 assertEquals(projectAccent, previewHex(host))
+                host.toggleDisclosure("More Settings")
                 host.toggleDisclosure("Overrides")
                 host.pinAction("Pin Current Project")
                 val projects = host.visiblePinTable()
@@ -2762,6 +2796,7 @@ internal object StudioAccentSettingsScenarios {
                 }
             val context = StudioOverrideContext(project, isLicensed = { true })
             fixture.host(saved, overrideContext = context).use { host ->
+                host.toggleDisclosure("More Settings")
                 host.toggleDisclosure("Overrides")
                 val before = fixture.stored()
                 val diagnostics = host.visibleDiagnostics()
@@ -2799,6 +2834,7 @@ internal object StudioAccentSettingsScenarios {
                 }
             val context = StudioOverrideContext(project, isLicensed = { true })
             fixture.host(stored, overrideContext = context).use { host ->
+                host.toggleDisclosure("More Settings")
                 host.toggleDisclosure("Overrides")
                 val before = fixture.stored().shared.mappings
                 assertTrue(StudioMappingsSnapshot(before, emptyList()).hasForcedLanguageEntry(key))
@@ -2816,6 +2852,7 @@ internal object StudioAccentSettingsScenarios {
             val context = StudioOverrideContext(project, isLicensed = { true })
             ProjectLanguageDetector.invalidate(project)
             fixture.host(fixture.stored(), overrideContext = context).use { host ->
+                host.toggleDisclosure("More Settings")
                 host.toggleDisclosure("Overrides")
                 val diagnostics = host.visibleDiagnostics()
                 assertFalse(diagnostics.isDisplayable)
@@ -2865,8 +2902,14 @@ internal object StudioAccentSettingsScenarios {
             it.itemCount == 3 && it.getItemAt(0) == "By profile"
         }
 
-    private fun StudioSettingsHost.schemeSyncButton(): AbstractButton =
-        button("Sync editor color scheme with active Ayu theme")
+    private fun StudioSettingsHost.schemeSyncButton(): AbstractButton = button("Sync editor scheme with Ayu theme")
+
+    private fun StudioSettingsHost.resetButton(): AbstractButton {
+        val reset = button("Reset accent to default…")
+        if (!shows(reset)) toggleDisclosure("More Settings")
+        assertTrue(shows(reset))
+        return reset
+    }
 
     private fun StudioSettingsHost.button(label: String): AbstractButton =
         components(panel).filterIsInstance<AbstractButton>().single { it.text == label }
@@ -3655,6 +3698,22 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals(runtime, accepted.runtime)
                 assertEquals(accepted, fixture.stored())
             }
+        }
+
+    fun checkFactoryCaption() =
+        exercise { fixture, host ->
+            fun StudioSettingsHost.selectFactory(): JLabel {
+                profilePicker().selectedIndex = 1
+                val labels = components(panel).filterIsInstance<JLabel>()
+                return labels.single { it.text.orEmpty().startsWith("Factory profile") }
+            }
+
+            val caption = host.selectFactory()
+            assertEquals("Factory profile · editable draft", caption.text)
+            val restored = fixture.reopen()
+            assertIs<Submission.StoreUnavailable>(host.apply(UUID.randomUUID()))
+            assertEquals("Factory profile", caption.text)
+            fixture.host(restored).use { assertEquals("Factory profile · editable draft", it.selectFactory().text) }
         }
 
     fun previewApplyAndReopen() =

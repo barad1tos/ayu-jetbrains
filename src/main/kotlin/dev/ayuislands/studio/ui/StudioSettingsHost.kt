@@ -67,9 +67,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.awt.BorderLayout
 import java.util.UUID
-import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
@@ -304,39 +302,32 @@ internal class StudioSettingsHost(
             ::stageDraft,
             sharedSections::syntaxColors,
         ) { render() }
-    private val accentContent =
-        StudioSectionContent(
-            StudioSettingsSection.ACCENT,
-            JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
-                add(accent.content.component, BorderLayout.NORTH)
-                add(theme.component, BorderLayout.CENTER)
-                add(
-                    JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
-                        overrides?.let { add(it.component, BorderLayout.NORTH) }
-                        add(chromeTinting.component, BorderLayout.CENTER)
-                        add(
-                            JPanel(BorderLayout(0, StudioUiTokens.spacing().groupGap)).apply {
-                                add(rotation.component, BorderLayout.NORTH)
-                                add(elements.component, BorderLayout.CENTER)
-                                add(
-                                    JPanel(BorderLayout()).apply { add(resetAccent, BorderLayout.LINE_START) },
-                                    BorderLayout.SOUTH,
-                                )
-                            },
-                            BorderLayout.SOUTH,
-                        )
-                    },
-                    BorderLayout.SOUTH,
-                )
-            },
-            accent.content.preview,
-            accent.content.comparisonHost,
-        )
+
+    init {
+        val previouslyOpen =
+            listOf(
+                StudioDisclosure.SYSTEM,
+                StudioDisclosure.OVERRIDES,
+                StudioDisclosure.CHROME_TINTING,
+                StudioDisclosure.ACCENT_ELEMENTS,
+            ).any { it.expanded(document.auxiliary.ui) }
+        accent.frame.addSettings(
+            listOfNotNull(
+                theme.component,
+                overrides?.component,
+                chromeTinting.component,
+                rotation.component,
+                elements.component,
+                resetAccent,
+            ),
+            previouslyOpen,
+        ) { if (section == StudioSettingsSection.ACCENT) visitSettings() }
+    }
 
     val panel =
         StudioSettingsPanel(
             buildList {
-                add(accentContent)
+                add(accent.content)
                 add(fonts.content)
                 add(syntax.content)
                 addAll(profileSections.content)
@@ -584,6 +575,7 @@ internal class StudioSettingsHost(
     }
 
     private fun focusAccentRule() {
+        accent.frame.revealSettings()
         theme.focusAccentRule()
     }
 
@@ -637,7 +629,7 @@ internal class StudioSettingsHost(
         badges.visit(
             section,
             rememberTab = visited != null,
-            overridesExpanded = overrides?.isExpanded == true,
+            overridesExpanded = accent.frame.detailsVisible && overrides?.isExpanded == true,
             exposedGlowBadges = exposedGlowBadges,
         )
     }
@@ -712,6 +704,7 @@ internal class StudioSettingsHost(
                 val choice = StudioProfileChoice.Profile(source.id)
                 profiles.rows.single { it.choice == choice }
             }
+        accent.frame.showScope(destination)
         profileMenu.render(selected.id, destination, work.catalog, isEditable)
         recovery?.render(
             document,

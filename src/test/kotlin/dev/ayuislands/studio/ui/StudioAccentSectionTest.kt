@@ -1,5 +1,6 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.scale.JBUIScale
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
 import dev.ayuislands.accent.AccentHex
@@ -24,6 +25,7 @@ import java.awt.Point
 import java.awt.image.BufferedImage
 import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JLabel
 import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import kotlin.math.abs
@@ -40,8 +42,13 @@ class StudioAccentSectionTest {
             val editor = AccentFixture()
             val sample = editor.sample
             val accepted = editor.view.accepted
+            val frame = editor.section.content.component
+            val acceptedEdge = pixels(frame, 720)[360]
             val acceptedPixels = pixels(sample)
-            val preset = AYU_ACCENT_PRESETS.first()
+            val preset = AYU_ACCENT_PRESETS.single { it.name == "Gold" }
+            val custom = editor.button("Custom…")
+            assertTrue(custom.isSelected)
+            assertFalse(editor.swatch(preset.hex).isSelected)
 
             editor.section.content.preview(PreviewMode.DRAFT)
             assertContentEquals(acceptedPixels, pixels(sample))
@@ -53,15 +60,19 @@ class StudioAccentSectionTest {
                 assertEquals(RotationAcceptanceOrigin.LOCAL_APPEARANCE_EDIT, rotationOrigin)
             }
             assertEquals(accepted, editor.view.accepted)
+            assertTrue(acceptedEdge != pixels(frame, 720)[360])
             assertFalse(acceptedPixels.contentEquals(pixels(sample)))
             assertTrue(editor.swatch(preset.hex).isSelected)
+            assertFalse(custom.isSelected)
 
             editor.section.content.preview(PreviewMode.CURRENT)
+            assertEquals(acceptedEdge, pixels(frame, 720)[360])
             assertContentEquals(acceptedPixels, pixels(sample))
             editor.render(editor.view.copy(draft = StudioDraftPolicy.discard(editor.view.draft)))
             editor.section.content.preview(PreviewMode.DRAFT)
             assertContentEquals(acceptedPixels, pixels(sample))
             assertSame(sample, editor.sample)
+            assertTrue(custom.isSelected)
             assertEquals(1, editor.edits.size)
             val discarded = editor.view.draft
             assertTrue(discarded.tracking.touched.isEmpty())
@@ -97,7 +108,7 @@ class StudioAccentSectionTest {
     @Test
     fun `manual palette stays disabled for read-only and system-controlled views`() {
         SwingUtilities.invokeAndWait {
-            val editor = AccentFixture()
+            val editor = AccentFixture(systemAppearanceAvailable = false)
             val before = pixels(editor.sample)
             editor.render(editor.view.copy(isEditable = false))
             assertTrue(editor.swatches.none { it.isEnabled })
@@ -107,11 +118,17 @@ class StudioAccentSectionTest {
 
             editor.render(editor.view.copy(isEditable = true, systemPolicy = SystemAccentPolicy.FORCE_ON))
             assertTrue(editor.swatches.none { it.isEnabled })
+            val controls = descendants(editor.section.frame)
+            val notice = controls.filterIsInstance<JLabel>().single { it.text == "Following system accent" }
+            assertFalse(notice.isVisible)
+            editor.section.content.preview(PreviewMode.DRAFT)
+            assertTrue(notice.isVisible)
             editor.swatches.first().doClick()
             assertTrue(editor.edits.isEmpty())
             assertContentEquals(before, pixels(editor.sample))
 
             editor.render(editor.view.copy(systemPolicy = SystemAccentPolicy.FORCE_OFF))
+            assertFalse(notice.isVisible)
             assertTrue(editor.swatches.all { it.isEnabled })
         }
     }
@@ -158,6 +175,8 @@ class StudioAccentSectionTest {
             assertTrue(editor.edits.isEmpty())
             assertEquals(StudioSettingsSection.ACCENT, editor.section.content.section)
             val content = editor.section.content.component
+            val fallbackLabel = "Default · ${AyuVariant.MIRAGE.defaultAccent}"
+            assertTrue(descendants(content).filterIsInstance<JLabel>().any { it.text == fallbackLabel })
             for (width in listOf(340, 720)) {
                 content.setSize(width, content.preferredSize.height)
                 layout(content)
@@ -284,7 +303,9 @@ class StudioAccentSectionTest {
         }
     }
 
-    private class AccentFixture {
+    private class AccentFixture(
+        systemAppearanceAvailable: Boolean = SystemInfo.isMac,
+    ) {
         private val document = catalogTestDocument()
         private val startingDraft = catalogTestWork(document).drafts.single()
         var view =
@@ -310,6 +331,7 @@ class StudioAccentSectionTest {
                     pickerStarts += it
                     custom()
                 },
+                systemAppearanceAvailable = systemAppearanceAvailable,
                 shuffleColor = {
                     shuffled += it
                     AccentHex.require("#596874")

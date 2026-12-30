@@ -31,6 +31,7 @@ internal class StudioAccentPalette(
     onSelect: (AccentHex) -> Unit,
     onCustom: () -> Unit,
     onShuffle: (() -> Unit)? = null,
+    private val profilePalette: Boolean = false,
 ) : JPanel() {
     private val selection = ButtonGroup()
     private val swatches =
@@ -46,6 +47,7 @@ internal class StudioAccentPalette(
                 }
         }
     private val custom = JButton("Custom…").apply { addActionListener { onCustom() } }
+    val customSelected: Boolean get() = custom.isSelected
     private val shuffle = onShuffle?.let { action -> JButton("Shuffle").apply { addActionListener { action() } } }
 
     init {
@@ -53,7 +55,20 @@ internal class StudioAccentPalette(
         isOpaque = false
         layout = BorderLayout(0, fieldGap)
         add(
-            JPanel(GridLayout(0, COLUMNS, paletteGap, paletteGap)).apply {
+            object : JPanel(GridLayout(0, COLUMNS, paletteGap, paletteGap)) {
+                override fun doLayout() {
+                    super.doLayout()
+                    if (!profilePalette) return
+                    // GridLayout centers its integer remainder. Distribute it so both outer edges line up.
+                    for (index in 0 until componentCount) {
+                        val slot = index % COLUMNS
+                        val column = if (componentOrientation.isLeftToRight) slot else COLUMNS - slot - 1
+                        val start = column * (width + paletteGap) / COLUMNS
+                        val end = (column + 1) * (width + paletteGap) / COLUMNS - paletteGap
+                        with(getComponent(index)) { setBounds(start, y, (end - start).coerceAtLeast(0), height) }
+                    }
+                }
+            }.apply {
                 isOpaque = false
                 swatches.values.forEach { add(it) }
             },
@@ -78,6 +93,7 @@ internal class StudioAccentPalette(
         if (button == null) selection.clearSelection() else button.isSelected = true
         swatches.values.forEach { it.isEnabled = editable }
         custom.isEnabled = editable
+        custom.isSelected = profilePalette && selected != null && button == null
         shuffle?.isEnabled = editable
         custom.icon = selected?.let { ColorIcon(JBUI.scale(CUSTOM_CHIP_SIZE), it.toColor()) }
     }

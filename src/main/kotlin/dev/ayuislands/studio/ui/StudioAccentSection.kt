@@ -2,9 +2,9 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.SystemInfo
-import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBCheckBox
+import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentElementId
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
@@ -20,7 +20,7 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioElementEditing
 import java.awt.BorderLayout
-import java.awt.Dimension
+import java.awt.Color
 import javax.swing.JLabel
 import javax.swing.JPanel
 
@@ -49,14 +49,15 @@ internal class StudioAccentSection(
         sample.createComponent(leadingInset = 0).apply {
             accessibleContext.accessibleName = "Global accent sample"
         }
-    private val previewColor = JLabel()
+    private val previewColor = accentCaption("")
+    private val paletteHex = accentCaption("")
     private val sampleColumn = studioPreviewColumn(sampleView)
     private val systemNotice = JLabel("Following system accent").apply { isVisible = false }
     private val followSystem =
         JBCheckBox("Follow system accent color").apply {
             addActionListener { editSystemFollow(isSelected) }
         }
-    private val ruleLink = ActionLink("") { revealSystemRule() }
+    private val ruleLink = ActionLink("") { revealSystemRule() }.apply { font = JBUI.Fonts.smallFont() }
     private val palette =
         StudioAccentPalette(
             onSelect = { color -> edit { color } },
@@ -68,10 +69,12 @@ internal class StudioAccentSection(
                 }
             },
             onShuffle = { edit { shuffleColor(it.variant) } },
+            profilePalette = true,
         )
     private var rendered: StudioAccentView? = null
     private var mode = PreviewMode.CURRENT
-    val content = StudioSectionContent(StudioSettingsSection.ACCENT, component(), ::preview, sampleColumn)
+    val frame = StudioAccentFrame(overview()) { Color.decode(sample.previewAccentHex) }
+    val content = StudioSectionContent(StudioSettingsSection.ACCENT, frame, ::preview, sampleColumn)
 
     private fun chooseProfileAccent(current: AccentHex): AccentHex? =
         chooseStudioAccent(content.component, "Choose Accent Color", current)
@@ -81,6 +84,12 @@ internal class StudioAccentSection(
         val followsSystem = StudioAccentPolicy.followsSystem(view.draft.appearance, view.systemPolicy)
         val selected = AccentHex.of(StudioAccentEditing.stored(view.draft.appearance, view.variant))
         palette.render(selected, view.isEditable && !followsSystem)
+        paletteHex.text =
+            when {
+                selected == null -> "Default · ${StudioAccentEditing.sample(view.draft.appearance, view.variant).value}"
+                palette.customSelected -> "Custom · ${selected.value}"
+                else -> selected.value
+            }
         followSystem.isSelected = StudioAccentPolicy.profileFollowsSystem(view.draft.appearance)
         followSystem.isEnabled = view.isEditable
         ruleLink.text = "System accent rule · ${view.systemPolicy.settingsLabel}"
@@ -114,35 +123,35 @@ internal class StudioAccentSection(
         if (next != current.draft) onDraftChanged(next)
     }
 
-    private fun component(): JPanel =
-        JPanel(BorderLayout(0, spacing.fieldGap)).apply {
-            minimumSize = Dimension(0, 0)
-            add(TitledSeparator("Accent Color"), BorderLayout.NORTH)
-            add(
-                StudioPreviewInspector(
-                    JPanel(BorderLayout(0, spacing.fieldGap)).apply {
-                        add(previewColor, BorderLayout.NORTH)
-                        add(sampleColumn, BorderLayout.CENTER)
-                        add(systemNotice, BorderLayout.SOUTH)
-                    },
-                    paletteControls(),
-                ),
-                BorderLayout.CENTER,
-            )
-        }
+    private fun overview(): StudioPreviewInspector =
+        StudioPreviewInspector(
+            JPanel(BorderLayout(0, spacing.fieldGap)).apply {
+                add(sampleColumn, BorderLayout.CENTER)
+                add(previewColor, BorderLayout.SOUTH)
+            },
+            paletteControls(),
+        )
 
     private fun paletteControls(): JPanel =
         JPanel(BorderLayout(0, spacing.fieldGap)).apply {
-            add(palette, BorderLayout.NORTH)
-            if (systemAppearanceAvailable) {
-                add(
-                    JPanel(BorderLayout(0, spacing.fieldGap)).apply {
+            add(
+                JPanel(BorderLayout()).apply {
+                    add(JLabel("Accent color"), BorderLayout.LINE_START)
+                    add(paletteHex, BorderLayout.LINE_END)
+                },
+                BorderLayout.NORTH,
+            )
+            add(palette, BorderLayout.CENTER)
+            add(
+                JPanel(BorderLayout(0, spacing.fieldGap)).apply {
+                    if (systemAppearanceAvailable) {
                         add(followSystem, BorderLayout.NORTH)
                         add(ruleLink, BorderLayout.SOUTH)
-                    },
-                    BorderLayout.SOUTH,
-                )
-            }
+                    }
+                    add(systemNotice, BorderLayout.CENTER)
+                },
+                BorderLayout.SOUTH,
+            )
         }
 
     private fun preview(selected: PreviewMode) {
@@ -161,6 +170,7 @@ internal class StudioAccentSection(
         previewColor.text = "Global accent sample · ${color.value}"
         sampleView.accessibleContext.accessibleDescription = previewColor.text
         sample.updatePreview()
+        frame.repaint()
     }
 
     private fun editSystemFollow(selected: Boolean) {
