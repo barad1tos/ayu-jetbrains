@@ -27,10 +27,12 @@ import dev.ayuislands.studio.session.StudioMappingsSnapshot
 import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Rectangle
 import java.io.File
 import javax.swing.ButtonGroup
 import javax.swing.JPanel
 import javax.swing.JRadioButton
+import javax.swing.SwingUtilities
 
 internal data class StudioOverrideContext(
     val project: Project?,
@@ -43,6 +45,7 @@ internal data class StudioOverrideContext(
 internal data class StudioGlobalAccent(
     val stored: AccentHex,
     val followsSystem: Boolean,
+    val retained: AccentHex? = null,
 )
 
 internal data class StudioOverrideView(
@@ -58,7 +61,8 @@ internal class StudioOverrideControls(
     disclosure: StudioDisclosureBinding,
     private val edit: (StudioOverrideEdit) -> Unit,
     setProjectIconAccent: (Boolean) -> Unit,
-    onExpanded: () -> Unit,
+    private val revealSettings: () -> Unit,
+    private val onExpanded: () -> Unit,
 ) : AutoCloseable {
     private val tables = StudioPinKind.entries.associateWith(::StudioPinTable)
     private val projectKey =
@@ -68,8 +72,10 @@ internal class StudioOverrideControls(
     private val projectIconBadge = newFeatureBadgeLabel(pending = false)
     private lateinit var group: CollapsibleRow
     private lateinit var noticeRow: Row
-    private var restoring = false
+    private var updatingExpansion = false
+    private var showingSource = false
     private var view: StudioOverrideView? = null
+    val source = StudioAccentSource(::revealSource)
     private val projectDetails =
         projectKey?.let { key ->
             StudioProjectAccentControls(
@@ -79,6 +85,7 @@ internal class StudioOverrideControls(
                 { view },
                 ::resolveAccent,
                 edit,
+                source,
             )
         }
     private val projectIcon =
@@ -88,8 +95,12 @@ internal class StudioOverrideControls(
     private val cards =
         JPanel(CardLayout()).apply {
             minimumSize = Dimension(0, 0)
-            tables.forEach { (kind, table) -> add(decorateMappingTable(table, actions(kind, table)), kind.name) }
+            for (kind in tables.keys) {
+                val table = tables.getValue(kind)
+                add(decorateMappingTable(table, actions(kind, table)), kind.name)
+            }
         }
+    private val selectors = tableSelector()
 
     val component =
         panel {
@@ -98,7 +109,7 @@ internal class StudioOverrideControls(
                     row { comment("Project pins take precedence over language pins and the global accent.") }
                     row { comment("Accent overrides are a Pro feature.") }.visibleIf(locked)
                     row { link("Unlock") { context.unlock() } }.visibleIf(locked)
-                    row { cell(tableSelector()) }
+                    row { cell(selectors) }
                     row { cell(cards).resizableColumn().align(Align.FILL) }
                     projectDetails?.let { details ->
                         row { cell(details.component).resizableColumn().align(Align.FILL) }
@@ -110,7 +121,8 @@ internal class StudioOverrideControls(
                 }.apply {
                     expanded = disclosure.initial
                     addExpandedListener { expanded ->
-                        if (!restoring) {
+                        if (!updatingExpansion) {
+                            showingSource = false
                             disclosure.save(expanded, ::renderSave)
                             if (expanded) onExpanded()
                         }
@@ -129,14 +141,31 @@ internal class StudioOverrideControls(
         view = next
         projectIconBadge.isVisible = iconBadgePending
         locked.set(!context.isLicensed())
-        tables.forEach { (kind, table) -> table.render(next.mappings.rows(kind)) }
-        projectDetails?.refresh()
+        for (kind in tables.keys) tables.getValue(kind).render(next.mappings.rows(kind))
+        if (projectDetails == null) source.render(null, null, next.draftAccent) else projectDetails.refresh()
         projectIcon.isSelected = next.projectIconAccent
         projectIcon.isEnabled = canEdit()
     }
 
     override fun close() {
         projectDetails?.close()
+    }
+
+    private fun revealSource() {
+        showingSource = true
+        revealSettings()
+        if (!group.expanded) {
+            setExpandedWithoutSaving(true)
+            onExpanded()
+        }
+        SwingUtilities.invokeLater {
+            if (!group.expanded) return@invokeLater
+            val destination =
+                projectDetails?.component
+                    ?: selectors.components.filterIsInstance<JRadioButton>().first { it.isSelected }
+            destination.scrollRectToVisible(Rectangle(0, 0, destination.width, destination.height))
+            destination.requestFocusInWindow()
+        }
     }
 
     private fun tableSelector(): JPanel =
@@ -176,16 +205,18 @@ internal class StudioOverrideControls(
         val key =
             when (kind) {
                 StudioPinKind.PROJECT -> {
-                    val pin = context.prompts.projectMapping(project, excluded) ?: return
-                    val color = AccentHex.of(pin.hex) ?: return
-                    submit(StudioOverrideEdit.PutProject(pin.canonicalPath, pin.displayName, color))
-                    pin.canonicalPath
+                    with(context.prompts.projectMapping(project, excluded) ?: return) {
+                        val color = AccentHex.of(hex) ?: return
+                        submit(StudioOverrideEdit.PutProject(canonicalPath, displayName, color))
+                        canonicalPath
+                    }
                 }
                 StudioPinKind.LANGUAGE -> {
-                    val pin = context.prompts.languageMapping(project, excluded) ?: return
-                    val color = AccentHex.of(pin.hex) ?: return
-                    submit(StudioOverrideEdit.Put(kind, pin.languageId, color))
-                    pin.languageId
+                    with(context.prompts.languageMapping(project, excluded) ?: return) {
+                        val color = AccentHex.of(hex) ?: return
+                        submit(StudioOverrideEdit.Put(kind, languageId, color))
+                        languageId
+                    }
                 }
             }
         table.selectKey(key)
@@ -246,13 +277,15 @@ internal class StudioOverrideControls(
     ) {
         notice.text = message.orEmpty()
         noticeRow.visible(message != null)
-        if (restore != null) {
-            restoring = true
-            try {
-                group.expanded = restore
-            } finally {
-                restoring = false
-            }
+        if (restore != null && !showingSource) setExpandedWithoutSaving(restore)
+    }
+
+    private fun setExpandedWithoutSaving(expanded: Boolean) {
+        updatingExpansion = true
+        try {
+            group.expanded = expanded
+        } finally {
+            updatingExpansion = false
         }
     }
 }

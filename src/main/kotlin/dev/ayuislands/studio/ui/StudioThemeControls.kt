@@ -23,7 +23,7 @@ internal val SystemAccentPolicy.settingsLabel: String
 
 /** Native Theme & System controls. Rendering updates the local view without emitting edits. */
 internal class StudioThemeControls(
-    systemAppearanceAvailable: Boolean,
+    profileAccent: JBCheckBox?,
     disclosure: StudioDisclosureBinding,
     private val onEdit: (StudioThemeEdit) -> Unit,
     private val onPolicyChanged: (SystemAccentPolicy) -> Unit,
@@ -43,9 +43,10 @@ internal class StudioThemeControls(
             systemGroup =
                 collapsibleGroup("Theme \\& System") {
                     row { cell(syncScheme).comment("Turn off to keep your custom color scheme.") }
-                    if (systemAppearanceAvailable) {
+                    if (profileAccent != null) {
                         row { cell(followAppearance) }
                         nightThemeRow = row("Night theme:") { cell(nightTheme) }
+                        row { cell(profileAccent) }
                         row("System accent rule:") { cell(accentRule) }
                     }
                 }.apply {

@@ -642,9 +642,9 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
             assertFalse(configurable.isModified)
             val palette =
                 descendants(content, StudioAccentPalette::class.java).single { candidate ->
-                    descendants(candidate, JButton::class.java).any { it.text == "Shuffle" }
+                    descendants(candidate, ActionLink::class.java).any { it.text == "Shuffle" }
                 }
-            val custom = descendants(palette, JButton::class.java).single { it.text == "Custom…" }
+            val custom = descendants(palette, JLabel::class.java).single { it.text == "Custom" }.labelFor as JButton
             every {
                 ColorPicker.showDialog(any(), "Choose Accent Color", any(), false, emptyList(), false)
             } returnsMany listOf(null, Color(0x5CCFE6))
@@ -659,10 +659,15 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
             assertTrue("Global accent sample · #5CCFE6".equals(accentSample.accessibleName, ignoreCase = true))
             mockkObject(ContrastAwareColorGenerator) {
                 every { ContrastAwareColorGenerator.generate(AyuVariant.MIRAGE) } returns "#FFA659"
-                descendants(palette, JButton::class.java).single { it.text == "Shuffle" }.doClick()
+                descendants(palette, ActionLink::class.java).single { it.text == "Shuffle" }.doClick()
                 assertEquals("Global accent sample · #FFA659", accentSample.accessibleName)
             }
             verifyExternalAccentPicker(content, palette)
+            val saved = descendants(content, ActionLink::class.java).single { it.text == "Saved custom · #5CCFE6" }
+            configurable.reset()
+            assertFalse(configurable.isModified)
+            assertEquals(current, accentSample.accessibleName)
+            assertFalse(saved.isEnabled)
         } finally {
             configurable.disposeUIResources()
             unmockkStatic(ColorPicker::class)

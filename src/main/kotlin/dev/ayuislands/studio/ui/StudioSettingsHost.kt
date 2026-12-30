@@ -257,7 +257,7 @@ internal class StudioSettingsHost(
     private val accent = createAccentSection(::replaceDraft, ::focusAccentRule)
     private val theme =
         StudioThemeControls(
-            accent.systemAppearanceAvailable,
+            accent.followSystem,
             disclosure(StudioDisclosure.SYSTEM),
             ::editTheme,
             ::editAccentRule,
@@ -269,6 +269,7 @@ internal class StudioSettingsHost(
                 disclosure(StudioDisclosure.OVERRIDES),
                 ::editOverride,
                 setProjectIconAccent = { editTheme(StudioThemeEdit.ProjectIconAccent(it)) },
+                revealSettings = accent.frame::revealSettings,
                 onExpanded = { if (section == StudioSettingsSection.ACCENT) visitSettings() },
             )
         }
@@ -304,6 +305,7 @@ internal class StudioSettingsHost(
         ) { render() }
 
     init {
+        overrides?.let { accent.showSource(it.source) }
         val previouslyOpen =
             listOf(
                 StudioDisclosure.SYSTEM,
@@ -397,6 +399,7 @@ internal class StudioSettingsHost(
                             bindings.hiddenDraftPrompt,
                             bindings.profileNamePrompt,
                             bindings.conflictPrompt,
+                            onDiscarded = accent::discardHistory,
                         ),
                         document,
                         request,
@@ -672,6 +675,8 @@ internal class StudioSettingsHost(
                 retainedAccent,
                 acceptedPolicy,
                 blockedElements.keys,
+                isSourceEdited =
+                    retainedAccent != null && StudioAccentContinuationPolicy.editsRetainedSource(document, work.shared),
             )
         accent.render(accentView)
         val themeSettings = StudioThemeEditing.project(document.shared.system, work.shared)
@@ -688,7 +693,7 @@ internal class StudioSettingsHost(
             StudioOverrideView(
                 StudioMappingsSnapshot(document.shared.mappings, work.shared),
                 globalAccent(document.currents.global.appearance, acceptedPolicy, variant),
-                globalAccent(selected.appearance, draftPolicy, variant),
+                globalAccent(selected.appearance, draftPolicy, variant, accentView.retainedDraftAccent()),
                 themeSettings.projectIconAccent,
                 isEditable,
             ),

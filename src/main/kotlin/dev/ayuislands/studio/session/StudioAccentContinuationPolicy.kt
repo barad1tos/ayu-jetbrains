@@ -9,7 +9,9 @@ import dev.ayuislands.studio.model.ApplyCandidate
 import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.FieldAddress
 import dev.ayuislands.studio.model.FieldValue
+import dev.ayuislands.studio.model.SharedIntent
 import dev.ayuislands.studio.model.SharedPreferences
+import dev.ayuislands.studio.model.StudioAccentContinuation
 import dev.ayuislands.studio.model.StudioDocument
 import dev.ayuislands.studio.model.StudioEffectiveContinuation
 import dev.ayuislands.studio.model.StudioFields
@@ -32,10 +34,23 @@ internal object StudioAccentContinuationPolicy {
         variant: AyuVariant?,
     ): ResolvedAccent? {
         if (target != StudioTarget.Global) return null
-        val held = document.runtime.effectiveContinuation?.accent ?: return null
-        if (held.variant != variant) return null
+        val held =
+            document.runtime.effectiveContinuation
+                ?.accent
+                ?.takeIf { it.variant == variant } ?: return null
         val color = AccentHex.of(held.resolved.hex) ?: return null
         return held.resolved.copy(hex = color.value)
+    }
+
+    fun editsRetainedSource(
+        document: StudioDocument,
+        pending: List<SharedIntent>,
+    ): Boolean {
+        val accent = document.runtime.effectiveContinuation?.accent ?: return false
+        if (pending.isEmpty()) return false
+        val shared = document.shared
+        val draft = shared.copy(mappings = StudioSharedDraft.project(shared.mappings, pending))
+        return dependencyChanged(accent, shared, draft)
     }
 
     fun afterApply(
@@ -47,35 +62,33 @@ internal object StudioAccentContinuationPolicy {
         if (observed.target != StudioTarget.Global || observed.presence != TargetPresence.ACTIVE) return continuation
         if (candidate.draft.tracking.intent == DraftIntent.FULL_PROFILE) return null
         val accent = continuation.accent ?: return continuation
-        val after = candidate.document
-        val policy = after.shared.systemAccentPolicy
+        val proposed = candidate.document.shared
+        val policy = proposed.systemAccentPolicy
         val previous = before.currents.global.appearance
-        val current = after.currents.global.appearance
+        val current = candidate.document.currents.global.appearance
         val sourceChanged =
             before.shared.systemAccentPolicy != policy ||
-                (accent.variant == null && externalAccentChanged(before.shared.plugins, after.shared.plugins))
+                (accent.variant == null && externalChoice(before.shared.plugins) != externalChoice(proposed.plugins))
         val reapply = StudioAcceptanceMerge.reappliedFields(candidate.draft, current)
         val colorChanged = replacesAccent(previous, current, reapply, accent.variant, policy)
-        val dependencyChanged =
-            accent.dependencies.any { input ->
-                sharedValue(before.shared, input.address) != sharedValue(after.shared, input.address)
-            }
-        return if (sourceChanged || colorChanged || dependencyChanged) {
+        return if (sourceChanged || colorChanged || dependencyChanged(accent, before.shared, proposed)) {
             continuation.copy(accent = null)
         } else {
             continuation
         }
     }
 
-    private fun externalAccentChanged(
-        before: StudioFields,
-        after: StudioFields,
-    ): Boolean {
-        val previous = StudioPluginsEditing.settings(before)
-        val current = StudioPluginsEditing.settings(after)
-        return previous.externalAccentSource != current.externalAccentSource ||
-            previous.externalAccent != current.externalAccent
-    }
+    private fun dependencyChanged(
+        accent: StudioAccentContinuation,
+        before: SharedPreferences,
+        after: SharedPreferences,
+    ): Boolean =
+        accent.dependencies.any { input ->
+            sharedValue(before, input.address) != sharedValue(after, input.address)
+        }
+
+    private fun externalChoice(fields: StudioFields): Pair<String?, String?> =
+        with(StudioPluginsEditing.settings(fields)) { externalAccentSource to externalAccent }
 
     fun replacesAccent(
         before: AppearanceSnapshot,

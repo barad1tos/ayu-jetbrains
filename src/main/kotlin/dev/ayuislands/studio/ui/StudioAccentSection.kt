@@ -2,14 +2,15 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.SystemInfo
-import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBCheckBox
+import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentElementId
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.settings.AyuIslandsPreviewPanel
 import dev.ayuislands.studio.model.AppearanceSnapshot
+import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftIntent
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.PreviewMode
@@ -33,6 +34,7 @@ internal data class StudioAccentView(
     val retainedAccent: AccentHex? = null,
     val acceptedSystemPolicy: SystemAccentPolicy = systemPolicy,
     val blockedElements: Set<AccentElementId> = emptySet(),
+    val isSourceEdited: Boolean = false,
 )
 
 /** The Settings EDT owns this local sample. The host owns draft selection and acceptance. */
@@ -40,7 +42,7 @@ internal class StudioAccentSection(
     private val onDraftChanged: (DraftRecord) -> Unit,
     chooseCustom: ((AccentHex) -> AccentHex?)? = null,
     private val shuffleColor: (AyuVariant) -> AccentHex,
-    val systemAppearanceAvailable: Boolean = SystemInfo.isMac,
+    systemAppearanceAvailable: Boolean = SystemInfo.isMac,
     revealSystemRule: () -> Unit = {},
 ) {
     private val spacing = StudioUiTokens.spacing()
@@ -53,22 +55,33 @@ internal class StudioAccentSection(
     private val paletteHex = accentCaption("")
     private val sampleColumn = studioPreviewColumn(sampleView)
     private val systemNotice = JLabel("Following system accent").apply { isVisible = false }
-    private val followSystem =
-        JBCheckBox("Follow system accent color").apply {
-            addActionListener { editSystemFollow(isSelected) }
+    val followSystem =
+        if (systemAppearanceAvailable) {
+            JBCheckBox("Follow system accent color").apply {
+                addActionListener { editSystemFollow(isSelected) }
+            }
+        } else {
+            null
         }
-    private val ruleLink = ActionLink("") { revealSystemRule() }.apply { font = JBUI.Fonts.smallFont() }
+    private val ruleLink = accentAction("", revealSystemRule).apply { font = JBUI.Fonts.smallFont() }
+    private val recent = StudioRecentColors { color -> edit { color } }
+    private val details =
+        JPanel(VerticalLayout(StudioUiTokens.spacing { it }.fieldGap)).apply {
+            add(recent.component)
+            add(systemNotice)
+            if (followSystem != null) add(ruleLink, VerticalLayout.BOTTOM)
+        }
     private val palette =
         StudioAccentPalette(
             onSelect = { color -> edit { color } },
             onCustom = {
-                edit { (variant, draft) ->
+                edit(RecentAccent.CUSTOM) { (variant, draft) ->
                     val current = StudioAccentEditing.sample(draft.appearance, variant)
                     val pickAccent = chooseCustom ?: ::chooseProfileAccent
                     pickAccent(current)
                 }
             },
-            onShuffle = { edit { shuffleColor(it.variant) } },
+            onShuffle = { edit(RecentAccent.GENERATED) { shuffleColor(it.variant) } },
             profilePalette = true,
         )
     private var rendered: StudioAccentView? = null
@@ -83,15 +96,18 @@ internal class StudioAccentSection(
         rendered = view
         val followsSystem = StudioAccentPolicy.followsSystem(view.draft.appearance, view.systemPolicy)
         val selected = AccentHex.of(StudioAccentEditing.stored(view.draft.appearance, view.variant))
-        palette.render(selected, view.isEditable && !followsSystem)
+        val sampleColor = selected ?: StudioAccentEditing.sample(view.draft.appearance, view.variant)
+        val editable = view.isEditable && !followsSystem
+        palette.render(selected, editable, sampleColor)
+        recent.render(view, editable)
         paletteHex.text =
             when {
-                selected == null -> "Default · ${StudioAccentEditing.sample(view.draft.appearance, view.variant).value}"
-                palette.customSelected -> "Custom · ${selected.value}"
-                else -> selected.value
+                selected == null -> "Default · ${sampleColor.value.uppercase()}"
+                palette.customSelected -> "Custom · ${selected.value.uppercase()}"
+                else -> selected.value.uppercase()
             }
-        followSystem.isSelected = StudioAccentPolicy.profileFollowsSystem(view.draft.appearance)
-        followSystem.isEnabled = view.isEditable
+        followSystem?.isSelected = StudioAccentPolicy.profileFollowsSystem(view.draft.appearance)
+        followSystem?.isEnabled = view.isEditable
         ruleLink.text = "System accent rule · ${view.systemPolicy.settingsLabel}"
         ruleLink.isVisible = view.systemPolicy != SystemAccentPolicy.BY_PROFILE
         preview(mode)
@@ -120,7 +136,14 @@ internal class StudioAccentSection(
                 current.systemPolicy,
                 current.retainedAccent,
             )
-        if (next != current.draft) onDraftChanged(next)
+        recent.clear(current)
+        if (next != current.draft) onDraftChanged(next) else render(current)
+    }
+
+    fun discardHistory(draft: DraftId) = recent.discard(draft)
+
+    fun showSource(source: StudioAccentSource) {
+        details.add(source)
     }
 
     private fun overview(): StudioPreviewInspector =
@@ -142,16 +165,7 @@ internal class StudioAccentSection(
                 BorderLayout.NORTH,
             )
             add(palette, BorderLayout.CENTER)
-            add(
-                JPanel(BorderLayout(0, spacing.fieldGap)).apply {
-                    if (systemAppearanceAvailable) {
-                        add(followSystem, BorderLayout.NORTH)
-                        add(ruleLink, BorderLayout.SOUTH)
-                    }
-                    add(systemNotice, BorderLayout.CENTER)
-                },
-                BorderLayout.SOUTH,
-            )
+            add(details, BorderLayout.SOUTH)
         }
 
     private fun preview(selected: PreviewMode) {
@@ -163,11 +177,11 @@ internal class StudioAccentSection(
                 PreviewMode.CURRENT -> StudioAccentPolicy.followsSystem(view.accepted, view.acceptedSystemPolicy)
                 PreviewMode.DRAFT -> StudioAccentPolicy.followsSystem(view.draft.appearance, view.systemPolicy)
             }
-        sample.previewAccentHex = color.value
+        sample.previewAccentHex = color.value.uppercase()
         val appearance = if (selected == PreviewMode.CURRENT) view.accepted else view.draft.appearance
         sample.previewToggles = StudioElementEditing.toggles(appearance)
         sample.previewConflicts = view.blockedElements
-        val description = "${previewColor.text} · ${color.value}"
+        val description = "${previewColor.text} · ${sample.previewAccentHex}"
         previewColor.accessibleContext.accessibleName = description
         sampleView.accessibleContext.accessibleDescription = description
         sample.updatePreview()
@@ -182,12 +196,19 @@ internal class StudioAccentSection(
         }
     }
 
-    private fun edit(pick: (StudioAccentView) -> AccentHex?) {
+    private fun edit(
+        origin: RecentAccent? = null,
+        pick: (StudioAccentView) -> AccentHex?,
+    ) {
         val before = editableView() ?: return
         val color = pick(before) ?: return
         val current = editableView() ?: return
         if (!sameColorTarget(before, current)) return
         val next = StudioAccentEditing.choose(current.draft, current.variant, color, current.retainedAccent)
+        if (origin != null) {
+            recent.remember(current, origin, color)
+            if (next == current.draft) recent.render(current, editable = true)
+        }
         if (next != current.draft) onDraftChanged(next)
     }
 
@@ -217,27 +238,33 @@ internal fun previewAccent(
         if (selected == PreviewMode.CURRENT) {
             return@with retainedAccent ?: StudioAccentEditing.sample(accepted, variant)
         }
-        val retained = retainedAccent?.takeIf { acceptedSystemPolicy == systemPolicy }
-        if (retained != null && draft.tracking.intent != DraftIntent.FULL_PROFILE) {
-            val changesSource =
-                StudioAccentContinuationPolicy.replacesAccent(
-                    accepted,
-                    draft.appearance,
-                    draft.tracking.reapply,
-                    variant,
-                    systemPolicy,
-                )
-            if (!changesSource) return@with retained
-        }
-        StudioAccentEditing.sample(draft.appearance, variant)
+        retainedDraftAccent() ?: StudioAccentEditing.sample(draft.appearance, variant)
     }
+
+internal fun StudioAccentView.retainedDraftAccent(): AccentHex? {
+    val retained = retainedAccent ?: return null
+    if (isSourceEdited || acceptedSystemPolicy != systemPolicy || draft.tracking.intent == DraftIntent.FULL_PROFILE) {
+        return null
+    }
+    val replaced =
+        StudioAccentContinuationPolicy.replacesAccent(
+            accepted,
+            draft.appearance,
+            draft.tracking.reapply,
+            variant,
+            systemPolicy,
+        )
+    return retained.takeUnless { replaced }
+}
 
 internal fun globalAccent(
     appearance: AppearanceSnapshot,
     policy: SystemAccentPolicy,
     variant: AyuVariant,
+    retained: AccentHex? = null,
 ): StudioGlobalAccent =
     StudioGlobalAccent(
         StudioAccentEditing.sample(appearance, variant),
         StudioAccentPolicy.followsSystem(appearance, policy),
+        retained,
     )

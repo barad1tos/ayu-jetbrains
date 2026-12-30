@@ -146,6 +146,7 @@ import dev.ayuislands.studio.session.StudioApplyCoordinator
 import dev.ayuislands.studio.session.StudioApplyLease
 import dev.ayuislands.studio.session.StudioApplyLeases
 import dev.ayuislands.studio.session.StudioDisclosure
+import dev.ayuislands.studio.session.StudioDisclosureSave
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import dev.ayuislands.studio.session.StudioFontTerminal
 import dev.ayuislands.studio.session.StudioGlowProjection
@@ -1472,14 +1473,18 @@ internal object StudioAccentSettingsScenarios {
                 choice?.let { HiddenDraftChoice(offered.single().draft, it) }
             }
             val before = fixture.document
+            val editedColor = "#5CCFE6"
+            fixture.shuffleColor = { AccentHex.require(editedColor) }
             fixture.host(before).use { host ->
                 val picker = host.profilePicker()
                 val factory = picker.getItemAt(1).toString()
-                val editedColor = "#5CCFE6"
                 picker.selectedIndex = 1
                 val baseline = previewHex(host)
-                host.clickSwatch(editedColor)
+                host.button("Shuffle").doClick()
+                val recent = host.button("Recent colors")
+                assertTrue(host.shows(recent))
                 picker.selectedIndex = 0
+                assertFalse(host.shows(recent))
 
                 assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                 assertEquals(listOf(factory), rows.map(HiddenDraftRow::name))
@@ -1491,6 +1496,7 @@ internal object StudioAccentSettingsScenarios {
                 assertIs<Submission.Review>(host.apply(UUID.randomUUID()))
                 assertEquals(1, picker.selectedIndex)
                 assertEquals(editedColor, previewHex(host))
+                assertTrue(host.shows(recent))
                 assertEquals(before.currents, fixture.stored().currents)
                 picker.selectedIndex = 0
 
@@ -1519,6 +1525,7 @@ internal object StudioAccentSettingsScenarios {
                 assertFalse(host.isModified)
                 picker.selectedIndex = 1
                 assertEquals(baseline, previewHex(host))
+                assertFalse(host.shows(recent))
             }
         }
 
@@ -2525,15 +2532,18 @@ internal object StudioAccentSettingsScenarios {
             val host = fixture.host(before, systemAppearanceAvailable = true)
             val follow = host.button("Follow system appearance (Light / Dark)")
             assertFalse(host.shows(follow))
+            val profileFollow = host.button("Follow system accent color")
+            assertFalse(host.shows(profileFollow))
             assertEquals(before, fixture.stored())
 
-            host.button("Follow system accent color").doClick()
-            assertTrue(host.isModified)
             components(host.panel)
                 .filterIsInstance<ActionLink>()
                 .single { it.text == "System accent rule · Off for all profiles" }
                 .doClick()
             assertTrue(host.shows(follow))
+            assertTrue(host.shows(profileFollow))
+            assertFalse(host.isModified)
+            profileFollow.doClick()
             assertTrue(host.isModified)
             val saved = fixture.stored()
             val ui = saved.auxiliary.ui.records
@@ -2760,10 +2770,19 @@ internal object StudioAccentSettingsScenarios {
             val target = StudioTarget.Project(StudioProjectKey(key))
             val projectAccent = AYU_ACCENT_PRESETS.first().hex
             val accepted = fixture.saveProjectAppearance(projectAccent, target.key)
-            val overrides = StudioOverrideContext(project, isLicensed = { true })
+            val overrides = StudioOverrideContext(project, isLicensed = { true }, readSystemAccent = { null })
             fixture.observedTarget = target
-            fixture.host(accepted, overrideContext = overrides).use { host ->
+            fixture.host(accepted, systemAppearanceAvailable = true, overrideContext = overrides).use { host ->
                 assertEquals(projectAccent, previewHex(host))
+                val source = host.button("View color source").accessibleContext
+                val initial = "${project.name} has $projectAccent in its profile palette."
+                assertEquals(initial, source.accessibleDescription)
+                host.clickSwatch("#5CCFE6")
+                assertTrue(host.hasVisibleText(" has #5CCFE6"))
+                host.systemAccentRule().selectedItem = "On for all profiles"
+                assertEquals("${project.name} is set to follow the system accent.", source.accessibleDescription)
+                host.cancel()
+                assertEquals(initial, source.accessibleDescription)
                 host.toggleDisclosure("More Settings")
                 host.toggleDisclosure("Overrides")
                 host.pinAction("Pin Current Project")
@@ -2796,20 +2815,42 @@ internal object StudioAccentSettingsScenarios {
                 }
             val context = StudioOverrideContext(project, isLicensed = { true })
             fixture.host(saved, overrideContext = context).use { host ->
-                host.toggleDisclosure("More Settings")
-                host.toggleDisclosure("Overrides")
+                val source = host.button("View color source")
+                assertTrue(host.shows(source))
+                assertEquals(
+                    "${project.name} uses #73D0FF from its project override.",
+                    source.accessibleContext.accessibleDescription,
+                )
+                assertTrue(host.hasVisibleText("from its project override."))
+                assertTrue(host.hasVisibleText(project.name))
+                assertFalse(host.shows(host.button("Automatically pin an accent from the project icon")))
+                assertFalse(StudioDisclosure.OVERRIDES.expanded(fixture.stored().auxiliary.ui))
+                source.doClick()
+                assertFalse(host.isModified)
                 val before = fixture.stored()
+                assertFalse(StudioDisclosure.OVERRIDES.expanded(before.auxiliary.ui))
+                var pending: ((StudioDisclosureSave) -> Unit)? = null
+                fixture.deferExpansion = { pending = it }
+                host.toggleDisclosure("Overrides")
+                assertFalse(host.shows(host.button("Automatically pin an accent from the project icon")))
+                source.doClick()
+                assertNotNull(pending)(StudioDisclosureSave.Failed(null))
+                assertTrue(host.hasVisibleText("Couldn't save Overrides expansion"))
                 val diagnostics = host.visibleDiagnostics()
                 assertTrue("Accent source: Project override" in diagnostics.currentSummaryForTest())
                 assertTrue("Kotlin (manual)" in diagnostics.currentSummaryForTest())
                 host.visiblePinTable().selectKey(key)
                 host.pinAction("Remove")
                 assertTrue("Accent source: Language override (Kotlin, manual)" in diagnostics.currentSummaryForTest())
+                assertTrue(host.hasVisibleText("from its forced language override."))
+                assertTrue(host.hasVisibleText(" uses #FFA659"))
                 diagnostics.triggerActionForTest(ProjectLanguageResolutionPanel.CLEAR_FORCED_LANGUAGE_LABEL)
                 assertFalse("Kotlin (manual)" in diagnostics.currentSummaryForTest())
                 assertEquals(before, fixture.stored())
                 host.cancel()
                 assertTrue("Accent source: Project override" in diagnostics.currentSummaryForTest())
+                assertTrue(host.hasVisibleText(" uses #73D0FF"))
+                assertTrue(host.hasVisibleText("from its project override."))
                 assertTrue("Kotlin (manual)" in diagnostics.currentSummaryForTest())
 
                 diagnostics.triggerActionForTest(ProjectLanguageResolutionPanel.CLEAR_FORCED_LANGUAGE_LABEL)
@@ -3384,11 +3425,15 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(Color.decode(PINNED_ACCENT).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             assertEquals(MIGRATED_ACCENT, currentAccent(refreshed))
 
-            val host = fixture.host(refreshed)
+            val sourceContext = StudioOverrideContext(project = null, isLicensed = { true })
+            val host = fixture.host(refreshed, overrideContext = sourceContext)
             val selected = AYU_ACCENT_PRESETS.first().hex
             assertEquals(PINNED_ACCENT, previewHex(host))
+            val source = host.button("View color source").accessibleContext
+            assertEquals("Retained accent · $PINNED_ACCENT", source.accessibleDescription)
             host.clickSwatch(selected)
             assertEquals(selected, previewHex(host))
+            assertEquals("Global palette · $selected", source.accessibleDescription)
             fixture.afterEffects = { error("Accent publication failed") }
             assertEquals(ApplySettlement.NotAccepted, host.applyDraft().settlement)
             assertEquals(held, fixture.stored().runtime.effectiveContinuation)
@@ -3593,6 +3638,31 @@ internal object StudioAccentSettingsScenarios {
             }
         }
 
+    fun previewRetainedPin() =
+        exercise { fixture, _ ->
+            val before = fixture.closePinnedProject()
+            val context = StudioOverrideContext(project = null, isLicensed = { true })
+            fixture.host(before, overrideContext = context).use { host ->
+                val source = host.button("View color source")
+                source.doClick()
+                host.visiblePinTable().selectKey("/work/z")
+                host.pinAction("Remove")
+                assertEquals(PINNED_ACCENT, previewHex(host))
+                assertEquals("Retained accent · $PINNED_ACCENT", source.accessibleContext.accessibleDescription)
+
+                host.visiblePinTable().selectKey("/work/a")
+                host.pinAction("Remove")
+                assertEquals("Global palette · $MIGRATED_ACCENT", source.accessibleContext.accessibleDescription)
+                assertEquals(MIGRATED_ACCENT, previewHex(host))
+                host.button("Current").doClick()
+                assertEquals(PINNED_ACCENT, previewHex(host))
+                host.cancel()
+                assertEquals("Retained accent · $PINNED_ACCENT", source.accessibleContext.accessibleDescription)
+                assertEquals(PINNED_ACCENT, previewHex(host))
+                assertEquals(before, fixture.stored())
+            }
+        }
+
     fun replaceRetainedPin() =
         exercise { fixture, _ ->
             val before = fixture.closePinnedProject()
@@ -3662,6 +3732,10 @@ internal object StudioAccentSettingsScenarios {
             }
             assertEquals(Color.decode(nextColor).rgb, UIManager.getColor(AccentUiKeys.TAB_UNDERLINE).rgb)
             assertEquals(currentAccent(initial), currentAccent(stepped))
+            val context = StudioOverrideContext(project = null, isLicensed = { true })
+            fixture.host(stepped, overrideContext = context).use { host ->
+                assertTrue(host.hasVisibleText("Global palette · $MIGRATED_ACCENT"))
+            }
         }
 
     fun applyWithoutAccentWrites() =
@@ -4291,6 +4365,8 @@ internal object StudioAccentSettingsScenarios {
         var fontAvailability: FontAvailability? = null
         var enteredProfileName: String? = null
         var hiddenDraftPrompt: HiddenDraftPrompt? = null
+        var deferExpansion: (((StudioDisclosureSave) -> Unit) -> Unit)? = null
+        var shuffleColor: (AyuVariant) -> AccentHex = { error("Shuffle was not requested") }
         var conflictPrompt: PersistedConflictPrompt? = null
 
         init {
@@ -4649,8 +4725,13 @@ internal object StudioAccentSettingsScenarios {
                         }
                     },
                     rememberExpanded = { disclosure, expanded, completed ->
-                        val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
-                        completed(runBlocking { preferences.setExpanded(disclosure, expanded, UUID.randomUUID()) })
+                        val defer = deferExpansion
+                        if (defer == null) {
+                            val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
+                            completed(runBlocking { preferences.setExpanded(disclosure, expanded, UUID.randomUUID()) })
+                        } else {
+                            defer(completed)
+                        }
                     },
                     recordSettingsVisit = { section, seen, completed ->
                         val preferences = StudioUiPreferenceStore(store, queue, ioDispatcher)
@@ -4680,7 +4761,7 @@ internal object StudioAccentSettingsScenarios {
                     StudioAccentSection(
                         editAccent,
                         chooseCustom = { null },
-                        shuffleColor = { error("Shuffle was not requested") },
+                        shuffleColor = shuffleColor,
                         systemAppearanceAvailable = systemAppearanceAvailable,
                         revealSystemRule = revealSystemRule,
                     )
