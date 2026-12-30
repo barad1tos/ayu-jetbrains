@@ -1,11 +1,16 @@
 package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.scale.JBUIScale
+import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AYU_ACCENT_PRESETS
+import dev.ayuislands.accent.AccentElementId
+import dev.ayuislands.accent.AccentGroup
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
+import dev.ayuislands.settings.AyuIslandsPreviewPanel
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.catalogTestWork
 import dev.ayuislands.studio.model.DraftRecord
@@ -36,6 +41,71 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class StudioAccentSectionTest {
+    @Test
+    fun `the standalone and form previews use the same variant and editor height as Studio`() {
+        SwingUtilities.invokeAndWait {
+            val preview = AyuIslandsPreviewPanel()
+            val form = panel { preview.buildPanel(this, AyuVariant.LIGHT) }
+            assertEquals(AyuVariant.LIGHT.defaultAccent, preview.previewAccentHex)
+            val standalone = preview.createComponent()
+            val embedded = preview.createComponent(leadingInset = 0)
+            assertTrue(standalone.preferredSize.width > embedded.preferredSize.width)
+            assertEquals(embedded.preferredSize.height, standalone.preferredSize.height)
+            assertTrue(form.preferredSize.height >= embedded.preferredSize.height)
+        }
+    }
+
+    @Test
+    fun `the miniature keeps every element visible and restores it after a hover or conflict`() {
+        SwingUtilities.invokeAndWait {
+            val preview = AyuIslandsPreviewPanel().apply { previewGlowEnabled = false }
+            val sample = preview.createComponent(leadingInset = 0)
+            val normal = pixels(sample)
+            for (target in AccentElementId.entries.filter { it.group != AccentGroup.CHROME }) {
+                preview.previewToggles = mapOf(target to false)
+                assertFalse(normal.contentEquals(pixels(sample)), target.displayName)
+                preview.previewToggles = emptyMap()
+                preview.previewConflicts = setOf(target)
+                assertFalse(normal.contentEquals(pixels(sample)), target.displayName)
+                preview.previewConflicts = emptySet()
+                preview.highlightedElement = target
+                assertFalse(normal.contentEquals(pixels(sample)), target.displayName)
+                preview.highlightedElement = null
+                assertContentEquals(normal, pixels(sample))
+            }
+        }
+    }
+
+    @Test
+    fun `the rounded editor and the section edge follow the same preview without changing the draft`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            val section = editor.section.content
+            val sample = editor.sample
+            val before = pixels(section.component, 720)
+            val initial = pixels(sample)
+            editor.swatches.first { !it.isSelected }.doClick()
+            val draft = editor.view.draft
+            section.preview(PreviewMode.DRAFT)
+            val after = pixels(section.component, 720)
+            val changed = pixels(sample)
+            assertEquals(JBUI.scale(132), sample.height)
+            assertTrue(changed.first() != changed[sample.width * 12 + 12])
+            assertTrue(before[360] != after[360])
+            assertTrue(initial.indices.any { it < sample.width * 32 && initial[it] != changed[it] })
+            val statusStart = initial.size - sample.width * JBUI.scale(18)
+            assertTrue(
+                (statusStart..<initial.size).any { it % sample.width < sample.width / 3 && initial[it] != changed[it] },
+                "The global HEX should change independently of the progress bar",
+            )
+            section.preview(PreviewMode.CURRENT)
+            assertEquals(before[360], pixels(section.component, 720)[360])
+            assertContentEquals(initial, pixels(sample))
+            assertEquals(draft, editor.view.draft)
+            assertEquals(1, editor.edits.size)
+        }
+    }
+
     @Test
     fun `an accent gesture updates Draft immediately while Current and Cancel keep the accepted sample`() {
         SwingUtilities.invokeAndWait {

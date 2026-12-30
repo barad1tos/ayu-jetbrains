@@ -649,18 +649,18 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                 ColorPicker.showDialog(any(), "Choose Accent Color", any(), false, emptyList(), false)
             } returnsMany listOf(null, Color(0x5CCFE6))
             val accentSample =
-                descendants(content, JLabel::class.java).single { it.text.startsWith("Global accent sample ·") }
-            val current = accentSample.text
+                descendants(content, JLabel::class.java).single { it.text == "Global accent sample" }.accessibleContext
+            val current = accentSample.accessibleName
             custom.doClick()
             assertFalse(configurable.isModified)
-            assertEquals(current, accentSample.text)
+            assertEquals(current, accentSample.accessibleName)
             custom.doClick()
             assertTrue(configurable.isModified)
-            assertTrue("Global accent sample · #5CCFE6".equals(accentSample.text, ignoreCase = true))
+            assertTrue("Global accent sample · #5CCFE6".equals(accentSample.accessibleName, ignoreCase = true))
             mockkObject(ContrastAwareColorGenerator) {
                 every { ContrastAwareColorGenerator.generate(AyuVariant.MIRAGE) } returns "#FFA659"
                 descendants(palette, JButton::class.java).single { it.text == "Shuffle" }.doClick()
-                assertEquals("Global accent sample · #FFA659", accentSample.text)
+                assertEquals("Global accent sample · #FFA659", accentSample.accessibleName)
             }
             verifyExternalAccentPicker(content, palette)
         } finally {
