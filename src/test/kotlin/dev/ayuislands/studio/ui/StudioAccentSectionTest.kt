@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.ui.components.ActionLink
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
@@ -8,11 +9,15 @@ import dev.ayuislands.accent.AYU_ACCENT_PRESETS
 import dev.ayuislands.accent.AccentElementId
 import dev.ayuislands.accent.AccentGroup
 import dev.ayuislands.accent.AccentHex
+import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.ResolvedAccent
+import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.settings.AyuIslandsPreviewPanel
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.catalogTestWork
+import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.DraftTracking
 import dev.ayuislands.studio.model.FieldAddress
@@ -24,9 +29,11 @@ import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.session.StudioDraftPolicy
 import org.junit.Test
+import java.awt.Color
 import java.awt.Component
 import java.awt.Container
 import java.awt.Point
+import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import javax.swing.JButton
 import javax.swing.JComponent
@@ -41,6 +48,145 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class StudioAccentSectionTest {
+    @Test
+    fun `the custom tile has a separate clickable label beside the shuffle link`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            val panel = editor.section.content.component
+            pixels(panel, 720)
+            val label = descendants(panel).filterIsInstance<JLabel>().single { it.text == "Custom" }
+            val tile = label.labelFor as JButton
+            assertTrue(tile.isFocusable && tile.text.isNullOrEmpty())
+            assertEquals("Choose custom accent color", tile.accessibleContext.accessibleName)
+            assertEquals(39, tile.width)
+            assertEquals(29, tile.height)
+            assertEquals(8, label.x - tile.x - tile.width)
+            val shuffle = editor.button("Shuffle")
+            assertTrue(shuffle is ActionLink)
+            assertEquals(16, shuffle.x - label.x - label.width)
+            label.dispatchEvent(MouseEvent(label, MouseEvent.MOUSE_CLICKED, 0, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
+            assertEquals(1, editor.pickerStarts.size)
+            assertTrue(editor.edits.isEmpty())
+            assertFalse(editor.showsHistory())
+        }
+    }
+
+    @Test
+    fun `custom and generated colors can be recalled independently within their own draft and variant`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            assertFalse(editor.showsHistory())
+            editor.custom = { AccentHex.require("#123abc") }
+            editor.customTile.doClick()
+            assertTrue(editor.showsHistory())
+            editor.button("Shuffle").doClick()
+            editor.swatches.first().doClick()
+            val saved = editor.button("Saved custom · #123ABC")
+            val generated = editor.button("Last generated · #596874")
+            assertFalse(editor.shows(saved))
+            editor.toggleHistory()
+            assertTrue(editor.shows(saved) && editor.shows(generated))
+            for (width in listOf(740, 350, 740)) {
+                pixels(editor.section.content.component, width)
+                assertTrue(editor.shows(saved) && editor.shows(generated))
+                assertTrue(generated.x + generated.width <= generated.parent.width)
+            }
+            saved.doClick()
+            assertEquals(RawValue.Text("#123abc"), editor.raw("mirageAccent"))
+            generated.doClick()
+            assertEquals(RawValue.Text("#596874"), editor.raw("mirageAccent"))
+            assertEquals(1, editor.pickerStarts.size)
+            assertEquals(1, editor.shuffled.size)
+            val original = editor.view
+            editor.render(original.copy(variant = AyuVariant.LIGHT))
+            assertFalse(editor.showsHistory())
+            editor.render(original.copy(draft = original.draft.copy(id = DraftId("another"))))
+            assertFalse(editor.showsHistory())
+            editor.render(original.copy(systemPolicy = SystemAccentPolicy.FORCE_ON))
+            assertTrue(editor.showsHistory())
+            assertFalse(saved.isEnabled || generated.isEnabled)
+            editor.render(original.copy(isEditable = false))
+            assertFalse(saved.isEnabled || generated.isEnabled)
+            editor.render(original)
+            assertTrue(saved.isEnabled && generated.isEnabled)
+            assertSame(saved, editor.button("Saved custom · #123ABC"))
+            assertEquals(5, editor.edits.size)
+        }
+    }
+
+    @Test
+    fun `recent colors restore the last successful picks after cancellation and edits in other drafts`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            val shuffle = editor.button("Shuffle")
+            editor.custom = { AccentHex.require("#123ABC") }
+            editor.customTile.doClick()
+            shuffle.doClick()
+            editor.custom = { AccentHex.require("#337799") }
+            editor.customTile.doClick()
+            editor.generated = AccentHex.require("#559977")
+            shuffle.doClick()
+            val original = editor.view
+            editor.custom = { null }
+            editor.customTile.doClick()
+            editor.render(original.copy(draft = original.draft.copy(id = DraftId("other"))))
+            editor.generated = AccentHex.require("#101234")
+            shuffle.doClick()
+            editor.render(original.copy(variant = AyuVariant.LIGHT))
+            editor.custom = { AccentHex.require("#AABBDD") }
+            editor.customTile.doClick()
+            editor.render(original)
+            editor.toggleHistory()
+            editor.button("Saved custom · #337799").doClick()
+            assertEquals(RawValue.Text("#337799"), editor.raw("mirageAccent"))
+            editor.button("Last generated · #559977").doClick()
+            assertEquals(RawValue.Text("#559977"), editor.raw("mirageAccent"))
+        }
+    }
+
+    @Test
+    fun `palette actions meet text contrast on both light and dark surfaces`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            val shuffle = editor.button("Shuffle")
+            for (surface in listOf(Color(0xF8F9FA), Color(0x242936), Color(0x10141C))) {
+                shuffle.background = surface
+                val contrast = WcagForeground.contrastRatio(shuffle.foreground, surface)
+                assertTrue(contrast >= WcagForeground.TextTarget.PRIMARY_TEXT.minRatio, "Contrast was $contrast")
+            }
+        }
+    }
+
+    @Test
+    fun `the source keeps the hex visible for long project names and never invents a project or system color`() {
+        SwingUtilities.invokeAndWait {
+            var opened = 0
+            val source = StudioAccentSource { opened++ }
+            val link = descendants(source).filterIsInstance<ActionLink>().single()
+            val manual = StudioGlobalAccent(AccentHex.require("#11ddaa"), followsSystem = false)
+            source.render(null, null, manual)
+            assertEquals("Global palette · #11DDAA", link.accessibleContext.accessibleDescription)
+            source.render(null, null, manual.copy(followsSystem = true))
+            assertEquals("Follow system accent", link.accessibleContext.accessibleDescription)
+            val name = "<html>" + "long-project-".repeat(10)
+            source.render(name, null, manual.copy(followsSystem = true))
+            pixels(source, 227)
+            source.render(name, ResolvedAccent(AccentResolver.Source.PROJECT_OVERRIDE, "#ccbbaa"), manual)
+            pixels(source, 227)
+            val labels = descendants(source).filterIsInstance<JLabel>()
+            val code = labels.single { it.text == " uses #CCBBAA" }
+            assertEquals(code.preferredSize.width, code.width)
+            assertTrue(code.x + code.width <= code.parent.width)
+            val project = labels.single { it.text.endsWith(name) }
+            assertFalse(project.text.startsWith("<html>"))
+            assertTrue(project.toolTipText.endsWith(name))
+            assertTrue(link.accessibleContext.accessibleDescription.contains(name))
+            assertEquals(0, opened)
+            link.doClick()
+            assertEquals(1, opened)
+        }
+    }
+
     @Test
     fun `the standalone and form previews use the same variant and editor height as Studio`() {
         SwingUtilities.invokeAndWait {
@@ -116,7 +262,7 @@ class StudioAccentSectionTest {
             val acceptedEdge = pixels(frame, 720)[360]
             val acceptedPixels = pixels(sample)
             val preset = AYU_ACCENT_PRESETS.single { it.name == "Gold" }
-            val custom = editor.button("Custom…")
+            val custom = editor.customTile
             assertTrue(custom.isSelected)
             assertFalse(editor.swatch(preset.hex).isSelected)
 
@@ -182,7 +328,7 @@ class StudioAccentSectionTest {
             val before = pixels(editor.sample)
             editor.render(editor.view.copy(isEditable = false))
             assertTrue(editor.swatches.none { it.isEnabled })
-            editor.button("Custom…").doClick()
+            editor.customTile.doClick()
             assertFalse(editor.button("Shuffle").isEnabled)
             assertTrue(editor.pickerStarts.isEmpty())
 
@@ -210,12 +356,12 @@ class StudioAccentSectionTest {
             editor.render(editor.view.copy(variant = AyuVariant.DARK))
             val originalMirage = editor.raw("mirageAccent")
 
-            editor.button("Custom…").doClick()
+            editor.customTile.doClick()
             assertEquals(listOf(AyuVariant.DARK.defaultAccent), editor.pickerStarts.map { it.value })
             assertTrue(editor.edits.isEmpty())
 
             editor.custom = { AccentHex.require("#123ABC") }
-            editor.button("Custom…").doClick()
+            editor.customTile.doClick()
             assertEquals(RawValue.Text("#123ABC"), editor.raw("darkAccent"))
             assertEquals(originalMirage, editor.raw("mirageAccent"))
             assertEquals(1, editor.edits.size)
@@ -224,8 +370,9 @@ class StudioAccentSectionTest {
                 editor.render(editor.view.copy(variant = AyuVariant.LIGHT))
                 AccentHex.require("#ABC123")
             }
-            editor.button("Custom…").doClick()
+            editor.customTile.doClick()
             assertEquals(1, editor.edits.size)
+            assertFalse(editor.showsHistory())
             editor.button("Shuffle").doClick()
             assertEquals(RawValue.Text("#596874"), editor.raw("lightAccent"))
             assertEquals(RawValue.Text("#123ABC"), editor.raw("darkAccent"))
@@ -358,14 +505,14 @@ class StudioAccentSectionTest {
                 val standardSwatch = standard.swatches.first()
                 val standardHeight = standardSwatch.preferredSize.height
                 standardSwatch.doClick()
-                val standardChipWidth = standard.button("Custom…").icon.iconWidth
+                val standardChipWidth = standard.customTile.icon.iconWidth
                 JBUIScale.setUserScaleFactorForTest(2f)
                 assertEquals(25, standardHeight)
                 val editor = AccentFixture()
                 val swatch = editor.swatches.first()
                 assertEquals(standardHeight * 2, swatch.preferredSize.height)
                 swatch.doClick()
-                val customIcon = editor.button("Custom…").icon
+                val customIcon = editor.customTile.icon
                 assertEquals(standardChipWidth * 2, customIcon.iconWidth)
             } finally {
                 JBUIScale.setUserScaleFactorForTest(originalScale)
@@ -391,6 +538,7 @@ class StudioAccentSectionTest {
         val pickerStarts = mutableListOf<AccentHex>()
         val shuffled = mutableListOf<AyuVariant>()
         var custom: () -> AccentHex? = { null }
+        var generated = AccentHex.require("#596874")
         val section =
             StudioAccentSection(
                 onDraftChanged = {
@@ -404,7 +552,7 @@ class StudioAccentSectionTest {
                 systemAppearanceAvailable = systemAppearanceAvailable,
                 shuffleColor = {
                     shuffled += it
-                    AccentHex.require("#596874")
+                    generated
                 },
             ).also { it.render(view) }
 
@@ -428,8 +576,29 @@ class StudioAccentSectionTest {
         fun swatch(hex: String): JToggleButton =
             swatches.single { it.accessibleContext.accessibleName.endsWith("($hex)") }
 
+        val customTile: JButton
+            get() =
+                descendants(section.content.component).filterIsInstance<JButton>().single {
+                    it.accessibleContext.accessibleName == "Choose custom accent color"
+                }
+
         fun button(text: String): JButton =
             descendants(section.content.component).filterIsInstance<JButton>().single { it.text == text }
+
+        private val historyHeading: JToggleButton
+            get() =
+                descendants(section.content.component).filterIsInstance<JToggleButton>().single {
+                    it.text == "Recent colors"
+                }
+
+        fun showsHistory(): Boolean = shows(historyHeading)
+
+        fun shows(component: Component): Boolean = generateSequence(component) { it.parent }.all { it.isVisible }
+
+        fun toggleHistory() {
+            assertTrue(historyHeading.isFocusable)
+            historyHeading.doClick()
+        }
 
         fun raw(name: String): RawValue = field(name).value
 

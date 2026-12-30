@@ -19,6 +19,7 @@ internal class StudioProjectAccentControls(
     private val readView: () -> StudioOverrideView?,
     private val resolveAccent: (StudioGlobalAccent) -> AccentHex,
     private val edit: (StudioOverrideEdit) -> Unit,
+    private val source: StudioAccentSource,
 ) : AutoCloseable {
     val component =
         ProjectLanguageResolutionPanel(
@@ -31,7 +32,10 @@ internal class StudioProjectAccentControls(
             onClearFallback = { submit(StudioOverrideEdit.FallbackAccent(projectKey, null)) },
             onRescan = { ProjectLanguageDetector.rescan(project) },
             canRescanNow = ::canAct,
-        )
+        ).apply {
+            isFocusable = true
+            accessibleContext.accessibleName = "Accent source"
+        }
 
     private val connection =
         project.messageBus.connect().apply {
@@ -42,14 +46,21 @@ internal class StudioProjectAccentControls(
         }
 
     fun refresh() {
-        val view = readView() ?: return
-        if (project.isDisposed) return
+        readView()?.let(::refresh)
+    }
+
+    private fun refresh(view: StudioOverrideView) {
+        if (project.isDisposed) {
+            source.render(null, null, view.draftAccent)
+            return
+        }
         val licensed = isLicensed()
         val canEdit = licensed && view.editable
         val mappings = view.mappings
         val lookup = AccentDetectorLookup.SnapshotLookup(shouldReadFallbackEarly = true)
         val request = AccentResolutionRequest(mappings, lookup, AccentHexPolicy.RAW, isLicensed = { licensed })
         val winner = AccentResolutionChainBuilder.overrideWinner(project, request)
+        source.render(project.name, winner, view.draftAccent)
         val pinned = mappings.projectAccent(projectKey)
         component.refresh(
             ProjectLanguageResolutionPanel.State(
@@ -73,9 +84,9 @@ internal class StudioProjectAccentControls(
         if (canAct()) edit(change)
     }
 
-    private fun currentAccentHex(): String? {
-        val view = readView() ?: return null
-        val pinned = view.mappings.projectAccent(projectKey)
-        return if (pinned == null) resolveAccent(view.draftAccent).value else AccentHex.of(pinned)?.value
-    }
+    private fun currentAccentHex(): String? =
+        readView()?.run {
+            val pinned = mappings.projectAccent(projectKey)
+            if (pinned == null) resolveAccent(draftAccent).value else AccentHex.of(pinned)?.value
+        }
 }

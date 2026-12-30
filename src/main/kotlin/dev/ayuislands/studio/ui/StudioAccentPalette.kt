@@ -3,6 +3,7 @@ package dev.ayuislands.studio.ui
 import com.intellij.ui.ColorPicker
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
+import com.intellij.ui.components.ActionLink
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.ColorIcon
 import com.intellij.util.ui.JBUI
@@ -13,18 +14,24 @@ import java.awt.AlphaComposite
 import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.Color
+import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridLayout
 import java.awt.RenderingHints
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import java.awt.geom.Path2D
+import javax.swing.Box
 import javax.swing.ButtonGroup
 import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JToggleButton
+import javax.swing.SwingUtilities
 
 /** Native buttons keep palette selection visible to keyboard and assistive technology. */
 internal class StudioAccentPalette(
@@ -46,9 +53,21 @@ internal class StudioAccentPalette(
                     selection.add(this)
                 }
         }
-    private val custom = JButton("Custom…").apply { addActionListener { onCustom() } }
+    private val custom =
+        JButton().apply {
+            if (profilePalette) {
+                accessibleContext.accessibleName = "Choose custom accent color"
+                preferredSize = JBUI.size(TILE_WIDTH, TILE_HEIGHT)
+                minimumSize = preferredSize
+                margin = JBUI.emptyInsets()
+            } else {
+                text = "Custom…"
+            }
+            addActionListener { onCustom() }
+        }
+    private val customLabel = if (profilePalette) customLabel(custom) else null
     val customSelected: Boolean get() = custom.isSelected
-    private val shuffle = onShuffle?.let { action -> JButton("Shuffle").apply { addActionListener { action() } } }
+    private val shuffle = onShuffle?.let { accentAction("Shuffle", it) }
 
     init {
         val (fieldGap, paletteGap) = StudioUiTokens.spacing()
@@ -75,9 +94,14 @@ internal class StudioAccentPalette(
             BorderLayout.CENTER,
         )
         add(
-            JPanel(FlowLayout(FlowLayout.LEADING, fieldGap, 0)).apply {
+            JPanel(FlowLayout(FlowLayout.LEADING, if (profilePalette) 0 else fieldGap, 0)).apply {
                 isOpaque = false
                 add(custom)
+                customLabel?.let {
+                    add(Box.createHorizontalStrut(JBUI.scale(LABEL_GAP)))
+                    add(it)
+                    add(Box.createHorizontalStrut(JBUI.scale(ACTION_GAP)))
+                }
                 shuffle?.let { add(it) }
             },
             BorderLayout.SOUTH,
@@ -88,21 +112,77 @@ internal class StudioAccentPalette(
     fun render(
         selected: AccentHex?,
         editable: Boolean,
+        sample: AccentHex? = selected,
     ) {
         val button = swatches.entries.firstOrNull { it.key.value.equals(selected?.value, ignoreCase = true) }?.value
         if (button == null) selection.clearSelection() else button.isSelected = true
         swatches.values.forEach { it.isEnabled = editable }
         custom.isEnabled = editable
+        customLabel?.isEnabled = editable
         custom.isSelected = profilePalette && selected != null && button == null
         shuffle?.isEnabled = editable
-        custom.icon = selected?.let { ColorIcon(JBUI.scale(CUSTOM_CHIP_SIZE), it.toColor()) }
+        custom.icon =
+            sample?.let {
+                if (profilePalette) {
+                    val width = JBUI.scale(CHIP_WIDTH)
+                    val height = JBUI.scale(CHIP_HEIGHT)
+                    ColorIcon(width, height, width, height, it.toColor(), true)
+                } else {
+                    ColorIcon(JBUI.scale(CUSTOM_CHIP_SIZE), it.toColor())
+                }
+            }
+        if (profilePalette) custom.toolTipText = sample?.value?.uppercase()
     }
 
     private companion object {
         const val COLUMNS = 6
         const val CUSTOM_CHIP_SIZE = 18
+        const val TILE_WIDTH = 39
+        const val TILE_HEIGHT = 29
+        const val CHIP_WIDTH = 28
+        const val CHIP_HEIGHT = 15
+        const val LABEL_GAP = 8
+        const val ACTION_GAP = 16
     }
 }
+
+private const val LIGHT_LINK = 0x086B8B
+private const val DARK_LINK = 0x73D0FF
+private val linkColor = JBColor(LIGHT_LINK, DARK_LINK)
+
+/** Native hover, focus and disabled states with legible text even on a custom IDE surface. */
+internal fun accentAction(
+    label: String,
+    action: () -> Unit,
+): ActionLink =
+    ActionLink(label) { action() }.apply {
+        autoHideOnDisable = false
+        foreground =
+            JBColor.lazy {
+                val surface = background ?: JBColor.background()
+                val target = WcagForeground.TextTarget.PRIMARY_TEXT
+                if (WcagForeground.contrastRatio(linkColor, surface) >= target.minRatio) {
+                    linkColor
+                } else {
+                    WcagForeground.pickForeground(surface, target)
+                }
+            }
+    }
+
+private fun customLabel(tile: JButton): JLabel =
+    accentCaption("Custom").apply {
+        labelFor = tile
+        cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        addMouseListener(
+            object : MouseAdapter() {
+                override fun mouseClicked(event: MouseEvent) {
+                    if (event.clickCount == 1 && tile.isEnabled && SwingUtilities.isLeftMouseButton(event)) {
+                        tile.doClick()
+                    }
+                }
+            },
+        )
+    }
 
 /** Uses the native toggle model, keyboard bindings and accessible selection for a full-color swatch. */
 private class StudioSwatch(

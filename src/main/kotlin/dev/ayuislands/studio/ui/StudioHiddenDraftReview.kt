@@ -5,6 +5,7 @@ import dev.ayuislands.studio.model.AcceptanceReview
 import dev.ayuislands.studio.model.CatalogCommand
 import dev.ayuislands.studio.model.CatalogIntent
 import dev.ayuislands.studio.model.CatalogStage
+import dev.ayuislands.studio.model.DraftId
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.ProfileDefinition
 import dev.ayuislands.studio.model.ProfileId
@@ -21,6 +22,7 @@ internal class StudioReviewDialogs(
     val chooseDraft: HiddenDraftPrompt,
     val nameProfile: StudioProfileNamePrompt,
     val chooseConflicts: PersistedConflictPrompt,
+    val onDiscarded: (DraftId) -> Unit = {},
 )
 
 internal sealed interface HiddenDraftResolution {
@@ -46,10 +48,10 @@ internal fun resolveHiddenDraft(
     val drafts = work.drafts.filter { it.id in ids }
     if (drafts.isEmpty()) return null
     val rows = reviewRows(document, work, drafts)
-    val choice = dialogs.chooseDraft(dialogs.parent, rows) ?: return null
-    val row = rows.singleOrNull { it.draft == choice.draft } ?: return null
-    if (choice.action !in row.actions) return null
-    return when (choice.action) {
+    val (draft, action) = dialogs.chooseDraft(dialogs.parent, rows) ?: return null
+    val row = rows.singleOrNull { it.draft == draft } ?: return null
+    if (action !in row.actions) return null
+    return when (action) {
         HiddenDraftAction.EDIT -> HiddenDraftResolution.Edit(work.copy(selected = row.draft))
         HiddenDraftAction.UPDATE -> {
             val profile = row.update ?: return null
@@ -62,7 +64,7 @@ internal fun resolveHiddenDraft(
             val profile = ProfileId(UUID.randomUUID().toString())
             stageProfile(document, work, CatalogCommand.Create(row.draft, profile, name))
         }
-        HiddenDraftAction.DISCARD -> discardDraft(dialogs.parent, work, row)
+        HiddenDraftAction.DISCARD -> discardDraft(dialogs.parent, work, row)?.also { dialogs.onDiscarded(row.draft) }
     }
 }
 

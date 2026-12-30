@@ -46,6 +46,8 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
 
     fun testResetAccentReplacesTheRetainedProjectColor() = StudioAccentSettingsScenarios.resetRetainedAccent()
 
+    fun testDraftReleasesOnlyTheRetainedPin() = StudioAccentSettingsScenarios.previewRetainedPin()
+
     fun testGlowAndVcsShareTheSettingsDraft() = StudioAccentSettingsScenarios.editGlowAndVcs()
 
     fun testProfileSelectionUpdatesGlowAndVcs() = StudioAccentSettingsScenarios.previewGlowAndVcsProfile()
