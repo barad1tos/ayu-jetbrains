@@ -49,7 +49,7 @@ internal class StudioAccentSection(
         sample.createComponent(leadingInset = 0).apply {
             accessibleContext.accessibleName = "Global accent sample"
         }
-    private val previewColor = accentCaption("")
+    private val previewColor = accentCaption("Global accent sample")
     private val paletteHex = accentCaption("")
     private val sampleColumn = studioPreviewColumn(sampleView)
     private val systemNotice = JLabel("Following system accent").apply { isVisible = false }
@@ -167,8 +167,9 @@ internal class StudioAccentSection(
         val appearance = if (selected == PreviewMode.CURRENT) view.accepted else view.draft.appearance
         sample.previewToggles = StudioElementEditing.toggles(appearance)
         sample.previewConflicts = view.blockedElements
-        previewColor.text = "Global accent sample · ${color.value}"
-        sampleView.accessibleContext.accessibleDescription = previewColor.text
+        val description = "${previewColor.text} · ${color.value}"
+        previewColor.accessibleContext.accessibleName = description
+        sampleView.accessibleContext.accessibleDescription = description
         sample.updatePreview()
         frame.repaint()
     }

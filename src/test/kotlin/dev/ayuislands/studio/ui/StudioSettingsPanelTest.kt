@@ -84,8 +84,8 @@ class StudioSettingsPanelTest {
             val current = view()
             fixture.panel.render(current)
             assertTrue(descendants(fixture.panel).contains(accent.content.component))
-            val caption = labels(fixture.panel).single { it.text.startsWith("Global accent sample") }
-            assertEquals("Global accent sample · #FFCC66", caption.text)
+            val caption = labels(fixture.panel).single { it.text == "Global accent sample" }
+            assertEquals("Global accent sample · #FFCC66", caption.accessibleContext.accessibleName)
 
             val longName = StudioProfileLabel("Current appearance in this project")
             val named =
@@ -94,7 +94,7 @@ class StudioSettingsPanelTest {
                     .copy(label = longName)
             val draftView = current.profiles.copy(preview = PreviewMode.DRAFT, rows = StudioList(listOf(named)))
             fixture.panel.render(current.copy(profiles = draftView))
-            assertEquals("Global accent sample · #5CCFE6", caption.text)
+            assertEquals("Global accent sample · #5CCFE6", caption.accessibleContext.accessibleName)
             assertTrue(fixture.events.previews.isEmpty())
 
             val panel = fixture.panel
@@ -124,7 +124,8 @@ class StudioSettingsPanelTest {
                 assertSame(swatch, descendants(palette).filterIsInstance<JToggleButton>().first())
             }
             fixture.panel.render(current)
-            assertEquals("Global accent sample · #FFCC66", caption.text)
+            assertEquals("Global accent sample · #FFCC66", caption.accessibleContext.accessibleName)
+            assertEquals(caption.accessibleContext.accessibleName, sample.accessibleContext.accessibleDescription)
             assertTrue(fixture.events.previews.isEmpty())
         }
 
