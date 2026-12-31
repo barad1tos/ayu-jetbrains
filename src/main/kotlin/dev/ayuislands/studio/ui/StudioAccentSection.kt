@@ -50,7 +50,6 @@ internal class StudioAccentSection(
         sample.createComponent(leadingInset = 0).apply {
             accessibleContext.accessibleName = "Global accent sample"
         }
-    private val previewColor = accentCaption("Global accent sample")
     private val fallback = accentCaption("")
     private val shuffle = accentAction("Shuffle") { edit(RecentAccent.GENERATED) { shuffleColor(it.variant) } }
     private val reset = accentAction("Reset to default", ::resetAccent)
@@ -97,7 +96,6 @@ internal class StudioAccentSection(
             add(sourceRow)
             add(palette)
             add(details)
-            sampleColumn.add(previewColor, BorderLayout.SOUTH)
             add(sampleColumn)
         }
     val content = StudioSectionContent(StudioSettingsSection.ACCENT, frame, ::preview, sampleColumn)
@@ -171,9 +169,9 @@ internal class StudioAccentSection(
         val appearance = if (selected == PreviewMode.CURRENT) view.accepted else view.draft.appearance
         sample.previewToggles = StudioElementEditing.toggles(appearance)
         sample.previewConflicts = view.blockedElements
-        val description = "${previewColor.text} · ${sample.previewAccentHex}"
-        previewColor.accessibleContext.accessibleName = description
-        sampleView.accessibleContext.accessibleDescription = description
+        with(sampleView.accessibleContext) {
+            accessibleDescription = "$accessibleName · ${sample.previewAccentHex}"
+        }
         sample.updatePreview()
     }
 

@@ -2,6 +2,7 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.ui.ColorUtil
+import com.intellij.ui.Graphics2DDelegate
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.scale.JBUIScale
@@ -34,6 +35,8 @@ import java.awt.Color
 import java.awt.Component
 import java.awt.Container
 import java.awt.DefaultKeyboardFocusManager
+import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.KeyboardFocusManager
 import java.awt.event.ActionEvent
 import java.awt.event.KeyEvent
@@ -45,6 +48,7 @@ import javax.swing.JLabel
 import javax.swing.JToggleButton
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
+import javax.swing.UIManager
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -272,6 +276,112 @@ class StudioAccentSectionTest {
     }
 
     @Test
+    fun `the miniature keeps its panes separated and moves the controls below the editor before text gets cramped`() {
+        SwingUtilities.invokeAndWait {
+            val preview = AyuIslandsPreviewPanel().apply { previewGlowEnabled = false }
+            val sample = preview.createComponent(leadingInset = 0)
+            val accent = Color.decode(preview.previewAccentHex).rgb
+            val original = pixels(sample, 805)
+            val expectedGaps = mapOf(805 to 2, 651 to 2, 588 to 2, 491 to 1, 374 to 0, 258 to 0, 896 to 2)
+            for (width in expectedGaps.keys) {
+                val image = pixels(sample, width)
+                val height = sample.height
+                val gap = JBUI.scale(6)
+                val top = height / 5
+                val row = top * width
+                val surface = image[row + 2 * gap]
+                val frame = image[row + gap / 2]
+                assertTrue(frame != surface, "Outer inset at $width")
+                val gaps = (gap until width - gap).count { image[row + it] == frame && image[row + it - 1] != frame }
+                assertEquals(expectedGaps.getValue(width), gaps, "Panel gaps at $width")
+                val progress = AccentElementId.PROGRESS_BAR
+                preview.previewToggles = mapOf(progress to false)
+                val neutral = pixels(sample, width)
+                preview.previewToggles = emptyMap()
+                val track = image.indices.filter { image[it] != neutral[it] }
+                assertTrue(track.isNotEmpty())
+                if (width >= 588) {
+                    assertTrue(track.all { it % width > width * 2 / 3 })
+                } else {
+                    assertTrue(track.all { it / width > height * 2 / 3 })
+                    assertTrue(track.any { it % width < width * 2 / 3 }, "Progress below the editor at $width")
+                }
+                val rightInk = neutral.indices.count { it % width >= width * 3 / 4 && neutral[it] == accent }
+                assertTrue(rightInk > 400, "Filled button at $width")
+            }
+            assertContentEquals(original, pixels(sample, 805))
+        }
+    }
+
+    @Test
+    fun `miniature text stays readable on the actual layered colors and light accents keep visible marks`() {
+        SwingUtilities.invokeAndWait {
+            val themes = mapOf(0x0D1017 to 0x9DA5B0, 0x1F2430 to 0xCCCAC2, 0xFFFFFF to 0x535763)
+            for (background in themes.keys) {
+                val surface = Color(background)
+                val foreground = Color(themes.getValue(background))
+                val previousText = UIManager.put("Label.foreground", foreground)
+                val previousSurface = UIManager.put("TextField.background", surface)
+                try {
+                    val preview = AyuIslandsPreviewPanel().apply { previewGlowEnabled = false }
+                    val sample = preview.createComponent(leadingInset = 0)
+                    val hints = mutableMapOf<String, Int>()
+                    val failures = mutableListOf<String>()
+                    val colors = listOf("#FAFAFA", "#242936", "#F28779", "#5CCFE6", "#FFCC66", "#FFFFFF", "#1F2430")
+                    val slate = "#8A9199"
+                    for (hex in colors + slate) {
+                        preview.previewAccentHex = hex
+                        val normal = pixels(sample, 805)
+                        val edge = sample.width * (sample.height / 2) + JBUI.scale(6)
+                        assertEquals(surface.rgb, normal[edge], "Only controls should have accent outlines")
+                        val image = BufferedImage(sample.width, sample.height, BufferedImage.TYPE_INT_RGB)
+                        val contrast = mutableMapOf<String, Double>()
+                        val paint = PreviewContrast(image.createGraphics(), image, contrast)
+                        val hint = AccentElementId.INLAY_HINTS
+                        if (hex == slate) preview.highlightedElement = hint
+                        try {
+                            sample.paint(paint)
+                        } finally {
+                            preview.highlightedElement = null
+                            paint.dispose()
+                        }
+                        hints[hex] = paint.inks.getValue(": Color")
+                        if (hex == slate) assertTrue(hint.displayName in contrast)
+                        assertTrue(contrast.keys.containsAll(listOf("theme.color", "Palette.kt", "</>", "13")))
+                        for (token in contrast.keys) {
+                            val ratio = contrast.getValue(token)
+                            if (ratio < 4.5) failures.add("Text $token on $surface with $hex produced $ratio")
+                        }
+                        for (target in listOf(AccentElementId.PROGRESS_BAR, AccentElementId.SCROLLBAR)) {
+                            preview.previewToggles = mapOf(target to false)
+                            val neutral = pixels(sample, 805)
+                            preview.previewToggles = emptyMap()
+                            val changed = normal.indices.filter { normal[it] != neutral[it] }
+                            val visible =
+                                changed.any { WcagForeground.contrastRatio(Color(normal[it]), surface) >= 3.0 }
+                            assertTrue(visible, "$target on $surface with $hex")
+                            if (target == AccentElementId.SCROLLBAR) {
+                                val band = changed.filter { it / sample.width == sample.height / 2 }
+                                val thumb = Color(normal[band[band.size / 2]])
+                                val track = Color(normal[band.first() - 1])
+                                val ratio = WcagForeground.contrastRatio(thumb, track)
+                                assertTrue(ratio >= 3.0, "Scrollbar over caret line with $hex produced $ratio")
+                            }
+                        }
+                    }
+                    if (hints.getValue("#F28779") == hints.getValue("#5CCFE6")) {
+                        failures.add("Coral and Cyan painted the same inlay hint on $surface")
+                    }
+                    assertTrue(failures.isEmpty(), failures.joinToString())
+                } finally {
+                    UIManager.put("TextField.background", previousSurface)
+                    UIManager.put("Label.foreground", previousText)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `the miniature keeps every element visible and restores it after a hover or conflict`() {
         SwingUtilities.invokeAndWait {
             val preview = AyuIslandsPreviewPanel().apply { previewGlowEnabled = false }
@@ -306,12 +416,12 @@ class StudioAccentSectionTest {
             val draftHex = editor.customTile.text
             assertEquals(RawValue.Text(draftHex), editor.raw("mirageAccent"))
             val changed = pixels(sample)
-            assertEquals(JBUI.scale(132), sample.height)
+            assertEquals(JBUI.scale(146), sample.height)
             assertTrue(changed.first() != changed[sample.width * 12 + 12])
             assertTrue(initial.indices.any { it < sample.width * 32 && initial[it] != changed[it] })
-            val statusStart = initial.size - sample.width * JBUI.scale(18)
+            val tabEnd = sample.width * JBUI.scale(29)
             assertTrue(
-                (statusStart..<initial.size).any { it % sample.width < sample.width / 3 && initial[it] != changed[it] },
+                (0..<tabEnd).any { it % sample.width > sample.width * 3 / 4 && initial[it] != changed[it] },
                 "The global HEX should change independently of the progress bar",
             )
             section.preview(PreviewMode.CURRENT)
@@ -779,6 +889,27 @@ private fun descendants(parent: Container): List<Component> =
 private fun layout(parent: Container) {
     parent.doLayout()
     parent.components.filterIsInstance<Container>().forEach(::layout)
+}
+
+private class PreviewContrast(
+    private val canvas: Graphics2D,
+    private val image: BufferedImage,
+    private val samples: MutableMap<String, Double>,
+    val inks: MutableMap<String, Int> = mutableMapOf(),
+) : Graphics2DDelegate(canvas) {
+    override fun create(): Graphics = PreviewContrast(canvas.create() as Graphics2D, image, samples, inks)
+
+    override fun drawString(
+        text: String,
+        x: Int,
+        y: Int,
+    ) {
+        val fill = Color(image.getRGB(x, y - canvas.fontMetrics.ascent / 2))
+        val contrast = WcagForeground.contrastRatio(canvas.color, fill)
+        samples.merge(text, contrast, ::minOf)
+        inks[text] = canvas.color.rgb
+        super.drawString(text, x, y)
+    }
 }
 
 private fun pixels(
