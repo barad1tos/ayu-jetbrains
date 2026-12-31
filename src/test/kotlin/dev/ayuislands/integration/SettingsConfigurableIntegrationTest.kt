@@ -52,6 +52,7 @@ import dev.ayuislands.studio.fields.confirmedEntitlement
 import dev.ayuislands.studio.model.DraftWriteResult
 import dev.ayuislands.studio.model.StudioTarget
 import dev.ayuislands.studio.persistence.StudioLegacyProjection
+import dev.ayuislands.studio.ui.StudioAccentGroup
 import dev.ayuislands.studio.ui.StudioAccentPalette
 import dev.ayuislands.studio.ui.StudioProfileControls
 import dev.ayuislands.studio.ui.StudioSettingsConfigurable
@@ -73,6 +74,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.awt.Color
 import java.awt.Container
+import java.awt.event.FocusEvent
 import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.nio.file.Path
@@ -85,7 +87,10 @@ import javax.imageio.ImageIO
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JLabel
+import javax.swing.JMenuItem
+import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
+import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.io.path.createTempDirectory
@@ -149,6 +154,29 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
             originals.forEach {
                 val saved = Files.readAllBytes(it.key)
                 assertTrue("Opening Studio must preserve ${it.key.fileName}", it.value.contentEquals(saved))
+            }
+        }
+    }
+
+    fun testUnavailableSettingsStillLetUsersReadTheWholeNotice() {
+        withStudioService(readLicense = { true }) { studio, _ ->
+            PlatformTestUtil.callOnBgtSynchronously({
+                runBlocking { studio.platform.close() }
+            }, SETTINGS_TIMEOUT_SECONDS)
+            val configurable = StudioSettingsConfigurable()
+            try {
+                val content = configurable.createComponent()
+                assertSame(content, configurable.createComponent())
+                val notice = descendants(content, JLabel::class.java).single()
+                notice.font = notice.font.deriveFont(20f)
+                content.setSize(402, 460)
+                content.doLayout()
+                val scroll = descendants(content, JScrollPane::class.java).single()
+                assertTrue(scroll.horizontalScrollBar.isVisible)
+                assertTrue(scroll.horizontalScrollBar.maximum >= notice.preferredSize.width)
+                assertFalse(configurable.isModified)
+            } finally {
+                configurable.disposeUIResources()
             }
         }
     }
@@ -368,9 +396,10 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
         mockkStatic(BrowserUtil::class)
         try {
             justRun { BrowserUtil.browse(any<String>()) }
-            val links = descendants(content, ActionLink::class.java)
-            links.single { it.text == "Share Your Setup" }.doClick()
-            links.single { it.text == "Request a Feature" }.doClick()
+            val community = descendants(content, ActionLink::class.java).single { it.text == "Community" }
+            val actions = community.componentPopupMenu.components.filterIsInstance<JMenuItem>()
+            actions.single { it.text == "Share Your Setup" }.doClick(0)
+            actions.single { it.text == "Request a Feature" }.doClick(0)
             verify(exactly = 1) { BrowserUtil.browse(OnboardingUrls.DISCUSSIONS_SHOW_SETUP) }
             verify(exactly = 1) { BrowserUtil.browse(OnboardingUrls.DISCUSSIONS_FEATURE_REQUESTS) }
         } finally {
@@ -636,6 +665,8 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                 List(tabs.tabCount, tabs::getTitleAt),
             )
             configurable.reset()
+            assertTrue("Let the active page own scrolling in Settings", configurable is Configurable.NoScroll)
+            verifyPageScrolling(content, tabs)
             assertTrue(
                 "Studio Settings must show profile controls",
                 descendants(content, StudioProfileControls::class.java).isNotEmpty(),
@@ -689,6 +720,74 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
         custom.doClick()
         verify(exactly = 1) {
             ColorPicker.showDialog(any(), "Choose External Accent", any(), false, emptyList(), false)
+        }
+    }
+
+    private fun verifyPageScrolling(
+        content: JComponent,
+        tabs: JTabbedPane,
+    ) {
+        for (index in 0 until tabs.tabCount) {
+            assertTrue(tabs.getTitleAt(index), tabs.getComponentAt(index) is JScrollPane)
+        }
+        val page = tabs.selectedComponent as JScrollPane
+        val groups = descendants(page, StudioAccentGroup::class.java)
+        val headings = groups.map { group -> group.components.filterIsInstance<JToggleButton>().single() }
+        val first = headings.first()
+        val last = groups.last()
+        val status = descendants(content, JLabel::class.java).single { it.text == "No pending changes" }
+
+        fun layout(panel: Container) {
+            panel.doLayout()
+            panel.components.filterIsInstance<Container>().forEach(::layout)
+        }
+
+        fun scrollToEnd(): Int {
+            repeat(4) { layout(content) }
+            val bar = page.verticalScrollBar
+            bar.value = bar.maximum
+            layout(content)
+            val visible = page.viewport.viewRect
+            val tail = SwingUtilities.convertRectangle(last.parent, last.bounds, page.viewport.view)
+            assertTrue("Last section should be reachable", visible.contains(tail))
+            assertTrue("No blank page after the last section", visible.maxY - tail.maxY <= last.height)
+            val label = SwingUtilities.convertRectangle(status.parent, status.bounds, content)
+            val pageTop = SwingUtilities.convertPoint(page, 0, 0, content).y
+            assertTrue("Status must stay above the page", label.maxY <= pageTop)
+            return bar.value
+        }
+
+        for (width in listOf(829, 402, 829)) {
+            content.setSize(width, 550)
+            val collapsed = scrollToEnd()
+            first.doClick(0)
+            assertTrue(scrollToEnd() > collapsed)
+            first.doClick(0)
+            assertEquals(collapsed, scrollToEnd())
+            verifyKeyboardScroll(page, headings.last())
+        }
+        page.verticalScrollBar.value = 0
+    }
+
+    private fun verifyKeyboardScroll(
+        page: JScrollPane,
+        last: JToggleButton,
+    ) {
+        fun focus(cause: FocusEvent.Cause) {
+            val event = FocusEvent(last, FocusEvent.FOCUS_GAINED, false, null, cause)
+            last.focusListeners.forEach { it.focusGained(event) }
+        }
+
+        val viewport = page.viewport
+        val target = SwingUtilities.convertRectangle(last.parent, last.bounds, viewport.view)
+        for (direction in listOf(FocusEvent.Cause.TRAVERSAL_FORWARD, FocusEvent.Cause.TRAVERSAL_BACKWARD)) {
+            page.verticalScrollBar.value = 0
+            focus(FocusEvent.Cause.ACTIVATION)
+            focus(FocusEvent.Cause.MOUSE_EVENT)
+            assertEquals(0, page.verticalScrollBar.value)
+            assertFalse(viewport.viewRect.contains(target))
+            focus(direction)
+            assertTrue("Keep the focused heading in view on $direction", viewport.viewRect.contains(target))
         }
     }
 

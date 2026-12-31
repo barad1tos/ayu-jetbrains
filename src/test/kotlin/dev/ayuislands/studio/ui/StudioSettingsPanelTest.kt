@@ -51,6 +51,7 @@ import javax.swing.JCheckBox
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
+import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.JTabbedPane
@@ -728,15 +729,15 @@ class StudioSettingsPanelTest {
                 image.getRGB(bounds.x, bounds.y + bounds.height),
             )
 
-            pressTabKey(tabs, KeyEvent.VK_LEFT)
-            pressTabKey(tabs, KeyEvent.VK_UP)
-            pressTabKey(
+            pressKey(tabs, KeyEvent.VK_LEFT)
+            pressKey(tabs, KeyEvent.VK_UP)
+            pressKey(
                 tabs,
                 KeyEvent.VK_PAGE_DOWN,
                 InputEvent.CTRL_DOWN_MASK,
                 JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT,
             )
-            pressTabKey(tabs, KeyEvent.VK_KP_LEFT)
+            pressKey(tabs, KeyEvent.VK_KP_LEFT)
             assertEquals(
                 listOf(
                     StudioSettingsSection.PLUGINS,
@@ -789,15 +790,143 @@ class StudioSettingsPanelTest {
         }
 
     @Test
-    fun `community actions are sent to the host only when clicked`(): Unit =
+    fun `status and community stay in the header without displacing tabs when the draft changes`() =
         onEdt {
-            val fixture = fixture()
-            fixture.panel.render(view())
+            val fixture = fixture(profileActions = JPopupMenu(), version = "3.0.0-preview")
+            val panel = fixture.panel
+            val initial = view()
+            panel.render(initial)
+            val pages = tabs(panel)
+            val status = labels(panel).single { it.text == "No pending changes" }
+            val community = descendants(panel).filterIsInstance<ActionLink>().single { it.text == "Community" }
+            val version = labels(panel).single { it.text == "3.0.0-preview" }
+            val profile = labels(panel).single { it.text == "Profile" }
+
+            fun bounds(item: Component) = SwingUtilities.convertRectangle(item.parent, item.bounds, panel)
+
+            fun checkHeader(state: StudioSettingsView): Rectangle {
+                panel.render(state)
+                repeat(4) { layoutTree(panel) }
+                val message = bounds(status)
+                val menu = bounds(community)
+                val page = bounds(pages.selectedComponent)
+                for (item in listOf(status, community)) {
+                    val area = bounds(item)
+                    assertTrue(panel.bounds.contains(area), "Offscreen ${item.javaClass.simpleName} at ${panel.width}")
+                    assertTrue(area.width >= item.preferredSize.width)
+                    assertTrue(area.maxY <= page.y)
+                    assertFalse(area.intersects(bounds(profile)))
+                    for (index in 0 until pages.tabCount) {
+                        val tab = SwingUtilities.convertRectangle(pages, pages.getBoundsAt(index), panel)
+                        assertFalse(area.intersects(tab))
+                    }
+                }
+                assertFalse(message.intersects(menu))
+                if (panel.width >= 924) {
+                    assertTrue(message.x >= bounds(version).maxX)
+                    assertTrue(message.maxX <= bounds(profile).x)
+                    assertEquals(
+                        bounds(version).y + version.getBaseline(version.width, version.height),
+                        message.y + status.getBaseline(status.width, status.height),
+                    )
+                    assertEquals(bounds(pages).y + pages.getBoundsAt(0).centerY, menu.centerY, 1.0)
+                } else if (panel.width == 402) {
+                    assertTrue(message.y >= bounds(profile).maxY)
+                    if (message.maxX + StudioUiTokens.spacing().pairedGap <= menu.x) {
+                        assertEquals(message.centerY, menu.centerY, 1.0)
+                    } else {
+                        assertTrue(message.maxY + StudioUiTokens.spacing().fieldGap <= menu.y)
+                    }
+                }
+                return page
+            }
+
+            val pending = initial.copy(profiles = initial.profiles.copy(hasPendingChanges = true))
+            for (width in listOf(924, 829, 679, 616, 519, 402, 924)) {
+                panel.setSize(width, 550)
+                val before = checkHeader(initial)
+                assertEquals(before, checkHeader(pending))
+                assertEquals("Pending changes", status.text)
+            }
+            panel.setSize(402, 550)
+            val recovery =
+                initial.copy(
+                    authority = AuthorityStatus.RECOVERY,
+                    acceptedCleanupPending = true,
+                    pendingBadgeIds = StudioList(listOf("accent-from-project-icon")),
+                )
+            val notice = "Applied; cleanup needs attention"
+            val twoLines = "Applied;\ncleanup needs attention"
+            val margins = panel.insets.left + panel.insets.right
+
+            fun oneLineWidth() = status.getFontMetrics(status.font).stringWidth(notice) + margins
+
+            status.font = status.font.deriveFont(20f)
+            checkHeader(recovery)
+            assertEquals(if (panel.width >= oneLineWidth()) notice else twoLines, status.text)
+            val review = descendants(panel).filterIsInstance<ActionLink>().single { it.text == "Review new settings" }
+            assertTrue(review.isVisible)
+            assertTrue(bounds(review).maxY <= bounds(status).y)
+            status.font = status.font.deriveFont(26f)
+            checkHeader(recovery)
+            assertEquals(notice, status.accessibleContext.accessibleName)
+            val fittingWidth = oneLineWidth()
+            panel.setSize(fittingWidth - 1, 550)
+            checkHeader(recovery)
+            assertEquals(twoLines, status.text)
+            val wrapped = status.height
+            panel.setSize(fittingWidth, 550)
+            repeat(4) { layoutTree(panel) }
+            assertEquals(notice, status.text)
+            assertTrue(status.height < wrapped)
+            assertTrue(fixture.events.navigation.isEmpty())
+        }
+
+    @Test
+    fun `Community remains legible on both light and dark surfaces`() =
+        onEdt {
+            val panel = fixture().panel
+            val link = descendants(panel).filterIsInstance<ActionLink>().single { it.text == "Community" }
+            for (surface in listOf(Color(0xF8F9FA), Color(0x242936))) {
+                link.background = surface
+                val contrast = WcagForeground.contrastRatio(link.foreground, surface)
+                assertTrue(contrast >= WcagForeground.TextTarget.PRIMARY_TEXT.minRatio, "Contrast: $contrast")
+            }
+        }
+
+    @Test
+    fun `community actions are sent to the host only when selected from their own menu`(): Unit =
+        onEdt {
+            val profileMenu = JPopupMenu()
+            val fixture = fixture(profileActions = profileMenu)
+            fixture.panel.render(view().copy(authority = AuthorityStatus.READ_ONLY))
+            val link = descendants(fixture.panel).filterIsInstance<ActionLink>().single { it.text == "Community" }
+            val menu = requireNotNull(link.componentPopupMenu)
+            assertTrue(menu !== profileMenu)
+            assertTrue(link.isEnabled && link.isFocusable)
+            assertTrue(link.icon.iconWidth > 0)
+            val actions = menu.components.filterIsInstance<JMenuItem>()
+            assertEquals(listOf("Share Your Setup", "Request a Feature"), actions.map { it.text })
+            var openedBy: Component?
+            link.componentPopupMenu =
+                object : JPopupMenu() {
+                    override fun show(
+                        invoker: Component,
+                        x: Int,
+                        y: Int,
+                    ) {
+                        openedBy = invoker
+                    }
+                }
+            for (key in listOf(KeyEvent.VK_DOWN, KeyEvent.VK_ENTER)) {
+                openedBy = null
+                pressKey(link, key)
+                assertSame(link, openedBy)
+            }
+            link.componentPopupMenu = menu
             assertTrue(fixture.events.community.isEmpty())
 
-            val links = descendants(fixture.panel).filterIsInstance<ActionLink>()
-            links.single { it.text == "Share Your Setup" }.doClick()
-            links.single { it.text == "Request a Feature" }.doClick()
+            actions.forEach { it.doClick(0) }
 
             assertEquals(
                 listOf(StudioCommunityLink.SHARE_SETUP, StudioCommunityLink.REQUEST_FEATURE),
@@ -980,15 +1109,15 @@ class StudioSettingsPanelTest {
         }
     }
 
-    private fun pressTabKey(
-        tabs: JTabbedPane,
+    private fun pressKey(
+        component: JComponent,
         key: Int,
         modifiers: Int = 0,
         condition: Int = JComponent.WHEN_FOCUSED,
     ) {
-        val binding = tabs.getInputMap(condition).get(KeyStroke.getKeyStroke(key, modifiers))
-        val action = requireNotNull(tabs.actionMap.get(binding))
-        action.actionPerformed(ActionEvent(tabs, ActionEvent.ACTION_PERFORMED, ""))
+        val binding = component.getInputMap(condition).get(KeyStroke.getKeyStroke(key, modifiers))
+        val action = requireNotNull(component.actionMap.get(binding))
+        action.actionPerformed(ActionEvent(component, ActionEvent.ACTION_PERFORMED, ""))
     }
 
     private fun previewPixels(
