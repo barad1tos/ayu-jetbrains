@@ -4,13 +4,17 @@ import com.intellij.openapi.project.Project
 import dev.ayuislands.accent.AccentDetectorLookup
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentHexPolicy
+import dev.ayuislands.accent.AccentMappingsView
 import dev.ayuislands.accent.AccentResolutionChainBuilder
 import dev.ayuislands.accent.AccentResolutionRequest
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.ProjectLanguageDetectionListener
 import dev.ayuislands.accent.ProjectLanguageDetector
+import dev.ayuislands.accent.ProjectLanguageVerdict
+import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.settings.mappings.ProjectLanguageResolutionPanel
 import dev.ayuislands.studio.model.StudioOverrideEdit
+import dev.ayuislands.studio.model.StudioPinKind
 
 internal class StudioProjectAccentControls(
     private val project: Project,
@@ -59,8 +63,13 @@ internal class StudioProjectAccentControls(
         val mappings = view.mappings
         val lookup = AccentDetectorLookup.SnapshotLookup(shouldReadFallbackEarly = true)
         val request = AccentResolutionRequest(mappings, lookup, AccentHexPolicy.RAW, isLicensed = { licensed })
-        val winner = AccentResolutionChainBuilder.overrideWinner(project, request)
-        source.render(project.name, winner, view.draftAccent)
+        val winner = AccentResolutionChainBuilder.overrideWinner(project, request, projectKey)
+        if (canEdit && winner?.source == AccentResolver.Source.PROJECT_OVERRIDE) {
+            val next = resolveAfterRemoval(view, lookup)
+            source.render(project.name, winner, view.draftAccent, next) { releasePin(next) }
+        } else {
+            source.render(project.name, winner, view.draftAccent)
+        }
         val pinned = mappings.projectAccent(projectKey)
         component.refresh(
             ProjectLanguageResolutionPanel.State(
@@ -77,6 +86,38 @@ internal class StudioProjectAccentControls(
     }
 
     override fun close() = connection.disconnect()
+
+    /** Ask the same ladder with just this project's pin absent, before the panel reads the detector for display. */
+    private fun resolveAfterRemoval(
+        view: StudioOverrideView,
+        lookup: AccentDetectorLookup.SnapshotLookup,
+    ): ResolvedAccent? {
+        val removedKey = projectKey
+        val remaining =
+            object : AccentMappingsView by view.mappings {
+                override fun projectAccent(projectKey: String): String? =
+                    if (projectKey == removedKey) null else view.mappings.projectAccent(projectKey)
+            }
+        val request = AccentResolutionRequest(remaining, lookup, AccentHexPolicy.RAW, isLicensed)
+        val next = AccentResolutionChainBuilder.overrideWinner(project, request, projectKey)
+        return when (lookup.consultedVerdict) {
+            ProjectLanguageVerdict.Cold, ProjectLanguageVerdict.Unavailable -> null
+            // Preview the palette, not a live system or rotation color. Reading macOS preferences can block the EDT.
+            else -> next ?: ResolvedAccent(AccentResolver.Source.GLOBAL, view.draftAccent.stored.value)
+        }
+    }
+
+    private fun releasePin(expected: ResolvedAccent?) {
+        if (!canAct()) return
+        val current = readView() ?: return
+        if (current.mappings.projectAccent(projectKey) == null) return
+        val lookup = AccentDetectorLookup.SnapshotLookup(shouldReadFallbackEarly = true)
+        if (resolveAfterRemoval(current, lookup) == expected) {
+            submit(StudioOverrideEdit.Remove(StudioPinKind.PROJECT, projectKey))
+        } else {
+            refresh(current)
+        }
+    }
 
     private fun canAct(): Boolean = !project.isDisposed && readView()?.editable == true && isLicensed()
 

@@ -65,6 +65,7 @@ internal class StudioOverrideControls(
     private val onExpanded: () -> Unit,
 ) : AutoCloseable {
     private val tables = StudioPinKind.entries.associateWith(::StudioPinTable)
+    private val projects = JRadioButton("Projects", true)
     private val projectKey =
         context.project?.takeUnless { it.isDefault || it.isDisposed }?.let(AccentResolver::projectKey)
     private val locked = AtomicBooleanProperty(false)
@@ -158,8 +159,26 @@ internal class StudioOverrideControls(
             setExpandedWithoutSaving(true)
             onExpanded()
         }
+        val projectTable = tables.getValue(StudioPinKind.PROJECT)
+        val selectProject =
+            projectKey != null &&
+                context.project?.isDisposed == false &&
+                canEdit() &&
+                view?.mappings?.projectAccent(projectKey) != null
+        if (selectProject) {
+            if (!projects.isSelected) projects.doClick(0)
+            projectTable.selectKey(projectKey)
+        }
         SwingUtilities.invokeLater {
             if (!group.expanded) return@invokeLater
+            if (selectProject && projects.isSelected && projectTable.selectedRow >= 0) {
+                // The table and the entire Accent page have separate viewports.
+                val cell = projectTable.getCellRect(projectTable.selectedRow, 0, true)
+                projectTable.scrollRectToVisible(cell)
+                cards.scrollRectToVisible(SwingUtilities.convertRectangle(projectTable, cell, cards))
+                projectTable.requestFocusInWindow()
+                return@invokeLater
+            }
             val destination =
                 projectDetails?.component
                     ?: selectors.components.filterIsInstance<JRadioButton>().first { it.isSelected }
@@ -173,8 +192,7 @@ internal class StudioOverrideControls(
             isOpaque = false
             val choices = ButtonGroup()
             for (kind in StudioPinKind.entries) {
-                val project = kind == StudioPinKind.PROJECT
-                val button = JRadioButton(if (project) "Projects" else "Languages", project)
+                val button = if (kind == StudioPinKind.PROJECT) projects else JRadioButton("Languages")
                 choices.add(button)
                 button.addActionListener { (cards.layout as CardLayout).show(cards, kind.name) }
                 add(button)

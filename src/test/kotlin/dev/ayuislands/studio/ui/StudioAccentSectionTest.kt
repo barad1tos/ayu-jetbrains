@@ -175,11 +175,57 @@ class StudioAccentSectionTest {
     }
 
     @Test
+    fun `removing a project color names the next rule and cannot repeat a stale edit`() {
+        SwingUtilities.invokeAndWait {
+            var edits = 0
+            val source = StudioAccentSource { error("Opening the project is a separate action") }
+            val global = StudioGlobalAccent(AccentHex.require("#F28779"), followsSystem = false)
+            val pin = ResolvedAccent(AccentResolver.Source.PROJECT_OVERRIDE, "#5CCFE6")
+            val fallback = ResolvedAccent(AccentResolver.Source.PROJECT_FALLBACK, "#73D0FF")
+            source.render("Sample", pin, global, fallback) { edits++ }
+            val actions = descendants(source).filterIsInstance<ActionLink>()
+            val release = actions.single { it.text == "Use project fallback" }
+            val edit = actions.single { it !== release }
+            assertTrue(release.accessibleContext.accessibleDescription.contains("#73D0FF"))
+            for (width in listOf(896, 374, 227, 896)) {
+                source.setSize(width, 0)
+                source.setSize(width, source.preferredSize.height)
+                source.doLayout()
+                for (action in actions) {
+                    assertTrue(source.visibleRect.contains(action.bounds))
+                    assertEquals(action.preferredSize, action.size)
+                }
+                assertFalse(edit.bounds.intersects(release.bounds))
+            }
+            assertEquals(0, edits)
+            release.doClick()
+            assertEquals(1, edits)
+            val language = ResolvedAccent(AccentResolver.Source.LANGUAGE_FALLBACK_OVERRIDE, "#FFCC66")
+            source.render("Sample", pin, global, language) { edits++ }
+            assertEquals("Use language fallback", release.text)
+            source.render("Sample", pin, global, language.copy(hex = "broken")) { edits++ }
+            assertEquals("Remove project pin", release.text)
+            assertTrue(release.toolTipText.contains("invalid color"))
+            val palette = ResolvedAccent(AccentResolver.Source.GLOBAL, global.stored.value)
+            source.render("Sample", pin, global, palette) { edits++ }
+            assertTrue(release.toolTipText.contains("Global palette · #F28779"))
+            source.render("Sample", pin, global.copy(followsSystem = true), palette) { edits++ }
+            assertEquals("Remove project pin", release.text)
+            assertTrue(release.toolTipText.contains("otherwise #F28779"))
+            source.render("Sample", pin, global)
+            assertFalse(release.isVisible)
+            assertEquals("View color source", edit.text)
+            release.doClick()
+            assertEquals(1, edits)
+        }
+    }
+
+    @Test
     fun `the source keeps the hex visible for long project names and never invents a project or system color`() {
         SwingUtilities.invokeAndWait {
             var opened = 0
             val source = StudioAccentSource { opened++ }
-            val link = descendants(source).filterIsInstance<ActionLink>().single()
+            val link = descendants(source).filterIsInstance<ActionLink>().single { it.text == "View color source" }
             val manual = StudioGlobalAccent(AccentHex.require("#11ddaa"), followsSystem = false)
             source.render(null, null, manual)
             assertEquals("Global palette · #11DDAA", link.accessibleContext.accessibleDescription)
@@ -188,19 +234,26 @@ class StudioAccentSectionTest {
             val name = "<html>" + "long-project-".repeat(10)
             source.render(name, null, manual.copy(followsSystem = true))
             pixels(source, 227)
-            source.render(name, ResolvedAccent(AccentResolver.Source.PROJECT_OVERRIDE, "#ccbbaa"), manual)
-            pixels(source, 227)
-            val labels = descendants(source).filterIsInstance<JLabel>()
-            val code = labels.single { it.text == " uses #CCBBAA" }
-            assertEquals(code.preferredSize.width, code.width)
-            assertTrue(code.x + code.width <= code.parent.width)
-            val project = labels.single { it.text.endsWith(name) }
-            assertFalse(project.text.startsWith("<html>"))
-            assertTrue(project.toolTipText.endsWith(name))
-            assertTrue(link.accessibleContext.accessibleDescription.contains(name))
+            val projectPin = AccentResolver.Source.PROJECT_OVERRIDE
+            source.render(name, ResolvedAccent(projectPin, "#ccbbaa"), manual)
+            for (width in listOf(805, 227, 374, 805)) {
+                source.setSize(width, 0)
+                assertTrue(Color(0xCCBBAA).rgb in pixels(source, width))
+                val code = descendants(source).filterIsInstance<JLabel>().single { "#CCBBAA" in it.text.orEmpty() }
+                assertTrue(code.isVisible && code.width > 0 && code.x + code.width <= source.width)
+                assertFalse(code.bounds.intersects(link.bounds))
+                assertTrue(link.y + link.height <= source.height)
+                assertFalse(code.text.contains(name))
+                assertTrue(code.toolTipText.contains(name))
+                assertFalse(code.toolTipText.startsWith("<html>"))
+                assertTrue(link.accessibleContext.accessibleDescription.contains(name))
+            }
             assertEquals(0, opened)
             link.doClick()
             assertEquals(1, opened)
+            source.render(name, ResolvedAccent(projectPin, "not a color"), manual)
+            assertTrue(link.accessibleContext.accessibleDescription.contains("Invalid color"))
+            assertFalse(Color(0xCCBBAA).rgb in pixels(source, 805))
         }
     }
 
