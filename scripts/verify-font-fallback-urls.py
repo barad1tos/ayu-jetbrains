@@ -15,7 +15,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Protocol
+from typing import Protocol, Self
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_FONT_CATALOG = (
@@ -35,7 +35,7 @@ USER_AGENT = "ayu-islands-font-fallback-smoke/1.0"
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
 CONSTANT_PATTERN = re.compile(
-    r'^\s*(?:(?:private|internal|public)\s+)?const\s+val\s+'
+    r"^\s*(?:(?:private|internal|public)\s+)?const\s+val\s+"
     r'([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]+)"',
     re.MULTILINE,
 )
@@ -49,8 +49,9 @@ class MetadataError(Exception):
 
 
 class HeadResponse(Protocol):
-    def __enter__(self) -> HeadResponse:
+    def __enter__(self) -> Self:
         """Return the open HTTP response."""
+        ...
 
     def __exit__(
         self,
@@ -59,9 +60,11 @@ class HeadResponse(Protocol):
         traceback: TracebackType | None,
     ) -> bool | None:
         """Close the open HTTP response."""
+        ...
 
     def getcode(self) -> int:
         """Return the final HTTP status code after redirects."""
+        ...
 
 
 UrlOpener = Callable[[urllib.request.Request, float], HeadResponse]
@@ -92,10 +95,7 @@ class UrlCheckResult:
 
 def extract_fallback_urls(font_catalog_source: str) -> list[FallbackUrl]:
     """Return URL constants referenced by `fallbackUrl = ...` assignments."""
-    constants = {
-        constant_name: value
-        for constant_name, value in CONSTANT_PATTERN.findall(font_catalog_source)
-    }
+    constants: dict[str, str] = dict(CONSTANT_PATTERN.findall(font_catalog_source))
     expressions = [
         expression.strip()
         for expression in FALLBACK_ASSIGNMENT_PATTERN.findall(font_catalog_source)
@@ -256,6 +256,14 @@ def check_fallback_urls(
     return results
 
 
+def _failure_messages(results: Sequence[UrlCheckResult]) -> list[str]:
+    return [
+        f"- {result.constant_name}: {result.url} -> {result.error or 'unknown failure'}"
+        for result in results
+        if not result.is_success
+    ]
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -297,7 +305,9 @@ def main(
         print("ERROR: --retries must be greater than or equal to 0.", file=sys.stderr)
         return 2
     if args.retry_delay < 0:
-        print("ERROR: --retry-delay must be greater than or equal to 0.", file=sys.stderr)
+        print(
+            "ERROR: --retry-delay must be greater than or equal to 0.", file=sys.stderr
+        )
         return 2
 
     try:
@@ -318,15 +328,10 @@ def main(
         retry_delay_seconds=args.retry_delay,
         sleeper=sleeper,
     )
-    failures = [result for result in results if not result.is_success]
-    if failures:
+    if failures := _failure_messages(results):
         print("ERROR: Font fallback URL smoke failed.", file=sys.stderr)
-        for failure in failures:
-            detail = failure.error or "unknown failure"
-            print(
-                f"- {failure.constant_name}: {failure.url} -> {detail}",
-                file=sys.stderr,
-            )
+        for message in failures:
+            print(message, file=sys.stderr)
         return 1
 
     print(f"Font fallback URL smoke passed: {len(results)} URL(s) checked.")

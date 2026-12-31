@@ -43,7 +43,7 @@ def read_suite_timing(task: str, report: Path) -> SuiteTiming:
     failures = int(suite.attrib["failures"])
     errors = int(suite.attrib["errors"])
     skipped = int(suite.attrib["skipped"])
-    if min(tests, failures, errors, skipped) < 0:
+    if any(counter < 0 for counter in (tests, failures, errors, skipped)):
         raise ValueError("Negative suite counter")
 
     return {
@@ -68,10 +68,10 @@ def main() -> int:
     timings: list[SuiteTiming] = []
     for task in TEST_TASKS:
         try:
-            reports = list((results_dir / task).glob("TEST-*.xml"))
-            if not reports:
+            if reports := list((results_dir / task).glob("TEST-*.xml")):
+                timings.extend(read_suite_timing(task, report) for report in reports)
+            else:
                 raise ValueError("No suite reports")
-            timings.extend(read_suite_timing(task, report) for report in reports)
         except (ParseError, KeyError, OSError, ValueError):
             print(f"Could not summarize {task} JUnit reports.", file=sys.stderr)
             return 1
