@@ -95,7 +95,7 @@ categories:
         description: >
           Pin an accent color to a specific project window; it applies
           whenever you focus that project. Configured from
-          Settings → Ayu Islands → Accent → More Settings → Overrides.
+          Settings → Ayu Islands → Accent → Overrides.
 
         screenshot:
           path: assets/feature-project-pins.png
@@ -105,11 +105,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "7fa985d0"
-          last_verified_date: "2026-12-25"
-          content_sha256: 272912b5e5919269030ef58de6b7b0f2c72e1094c671c475a179ae2e0d3f31c6
+          last_verified_sha: "9a9858ae"
+          last_verified_date: "2026-12-31"
+          content_sha256: 4c9243c5cf2d546eae11ff57e40f173ac1c530d1817f7d014ec9af11bac54a7c
 
-          sources_sha256: "5d9df4d44d4fee1259cf41bffad0a3b1acba77ca6af5dd1b6e25c213dd6307ef"
+          sources_sha256: "4531b692ad531846cb7c0b93c1d95edf7bf6508f5536429dbff74c7bbf2978e9"
       - id: accent-scoped-language
         title: "Per-language accent pin"
         keyword: "per-language"
@@ -128,11 +128,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioOverrideControls.kt
             - src/main/kotlin/dev/ayuislands/settings/mappings
             - src/main/kotlin/dev/ayuislands/accent
-          last_verified_sha: "7fa985d0"
-          last_verified_date: "2026-12-25"
-          content_sha256: c1d3b9d694e5ce653d9ed5a493e781fccb41ec6a7cb31c2d1f409ed3bd529da9
+          last_verified_sha: "9a9858ae"
+          last_verified_date: "2026-12-31"
+          content_sha256: 02e2520a6eaa386cd362117d70bf48c93dfbc33d19361cd4effc851c444722fe
 
-          sources_sha256: "5d9df4d44d4fee1259cf41bffad0a3b1acba77ca6af5dd1b6e25c213dd6307ef"
+          sources_sha256: "4531b692ad531846cb7c0b93c1d95edf7bf6508f5536429dbff74c7bbf2978e9"
       - id: accent-language-breakdown
         title: "Live language-proportions breakdown"
         keyword: "language-proportions"
@@ -199,7 +199,7 @@ categories:
           tool stripes, panel borders — tints with that accent
           automatically. WCAG-aware foreground keeps text readable at
           any saturation. Configured from Settings → Ayu Islands →
-          Accent → More Settings → Chrome Tinting. Inspired by Peacock for VS Code,
+          Accent → Chrome tinting. Inspired by Peacock for VS Code,
           built on JetBrains platform primitives.
 
       - id: chrome-tint-external-themes
@@ -250,7 +250,7 @@ categories:
           toggle and the full accent grid (FREE). Right-click opens the
           same quick actions as a context menu for keyboard-friendly
           workflows. Hide the widget from Settings → Ayu Islands →
-          Accent → More Settings → Quick Switcher. Premium-tier rows (related toggles + quick actions)
+          Accent → Quick switcher. Premium-tier rows (related toggles + quick actions)
           appear inside the popup when the license is active or in trial.
 
       - id: quick-switcher-accent-diagnostics
@@ -527,15 +527,15 @@ categories:
 
         screenshot:
           path: assets/feature-bracket-scope.png
-          caption: "Bracket scope in Accent Elements"
+          caption: "Bracket scope in Accent elements"
           sources:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioElementControls.kt
             - src/main/kotlin/dev/ayuislands/accent/elements/BracketScopeRenderer.kt
-          last_verified_sha: "342d52c0"
-          last_verified_date: "2026-12-25"
-          content_sha256: ec33b12080350ce6391552411a38a22b12aaf033bfb38511ab8131119ec2bdbb
+          last_verified_sha: "9a9858ae"
+          last_verified_date: "2026-12-31"
+          content_sha256: c73099b5f94ab09fe83f1c52241fb2d70a5d58bd04b6d208c953fc71ab462445
 
-          sources_sha256: "6585b4af87221c4ab7a644061228760e36116f08a679150a635c56e4ec9c716b"
+          sources_sha256: "a8ddb2b0e2ade03509adeafac30c353fce83f6e71016ba7a89f78ba19df5a5cc"
   onboarding:
     title: "Onboarding wizard"
     features:

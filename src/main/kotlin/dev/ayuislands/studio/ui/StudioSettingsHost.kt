@@ -268,7 +268,6 @@ internal class StudioSettingsHost(
                 disclosure(StudioDisclosure.OVERRIDES),
                 ::editOverride,
                 setProjectIconAccent = { editTheme(StudioThemeEdit.ProjectIconAccent(it)) },
-                revealSettings = accent.frame::revealSettings,
                 onExpanded = { if (section == StudioSettingsSection.ACCENT) visitSettings() },
             )
         }
@@ -304,23 +303,16 @@ internal class StudioSettingsHost(
 
     init {
         overrides?.let { accent.showSource(it.source) }
-        val previouslyOpen =
-            listOf(
-                StudioDisclosure.SYSTEM,
-                StudioDisclosure.OVERRIDES,
-                StudioDisclosure.CHROME_TINTING,
-                StudioDisclosure.ACCENT_ELEMENTS,
-            ).any { it.expanded(document.auxiliary.ui) }
         accent.frame.addSettings(
             listOfNotNull(
-                theme.component,
                 overrides?.component,
+                elements.component,
                 chromeTinting.component,
                 rotation.component,
-                elements.component,
+                rotation.quickSwitcher,
+                theme.component,
             ),
-            previouslyOpen,
-        ) { if (section == StudioSettingsSection.ACCENT) visitSettings() }
+        )
     }
 
     val panel =
@@ -575,7 +567,6 @@ internal class StudioSettingsHost(
     }
 
     private fun focusAccentRule() {
-        accent.frame.revealSettings()
         theme.focusAccentRule()
     }
 
@@ -629,7 +620,7 @@ internal class StudioSettingsHost(
         badges.visit(
             section,
             rememberTab = visited != null,
-            overridesExpanded = accent.frame.detailsVisible && overrides?.isExpanded == true,
+            overridesExpanded = overrides?.component?.expanded == true,
             exposedGlowBadges = exposedGlowBadges,
         )
     }
@@ -676,7 +667,7 @@ internal class StudioSettingsHost(
             )
         accent.render(accentView)
         val themeSettings = StudioThemeEditing.project(document.shared.system, work.shared)
-        theme.render(themeSettings, draftPolicy, isEditable)
+        theme.render(themeSettings, accentView)
         val isLicensed = bindings.isAppearanceLicensed()
         fonts.render(accentView, sharedSections.system())
         syntax.render(accentView, isLicensed, section == StudioSettingsSection.SYNTAX)
