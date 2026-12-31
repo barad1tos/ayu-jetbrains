@@ -17,13 +17,17 @@ import java.awt.Color
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridLayout
 import java.awt.RenderingHints
+import java.awt.event.ActionEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.geom.Path2D
+import javax.swing.AbstractAction
 import javax.swing.Box
 import javax.swing.ButtonGroup
 import javax.swing.JButton
@@ -31,21 +35,22 @@ import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JToggleButton
+import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 
 /** Native buttons keep palette selection visible to keyboard and assistive technology. */
 internal class StudioAccentPalette(
     onSelect: (AccentHex) -> Unit,
     onCustom: () -> Unit,
-    onShuffle: (() -> Unit)? = null,
-    private val profilePalette: Boolean = false,
+    heading: JComponent? = null,
 ) : JPanel() {
+    private val profilePalette = heading != null
     private val selection = ButtonGroup()
     private val swatches =
         AYU_ACCENT_PRESETS.associate { (hex, name) ->
             val accent = AccentHex.unsafeOf(hex)
             accent to
-                StudioSwatch(accent.toColor()).apply {
+                StudioSwatch(accent.toColor(), name.takeIf { profilePalette }).apply {
                     val description = "$name ($hex)"
                     toolTipText = description
                     accessibleContext.accessibleName = description
@@ -54,55 +59,77 @@ internal class StudioAccentPalette(
                 }
         }
     private val custom =
-        JButton().apply {
+        object : JButton() {
+            override fun paintComponent(graphics: Graphics) {
+                if (profilePalette) paintTile(graphics)
+                super.paintComponent(graphics)
+            }
+
+            private fun paintTile(graphics: Graphics) {
+                val canvas = graphics.create() as Graphics2D
+                try {
+                    canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                    val arc = JBUI.scale(ARC)
+                    canvas.color = background
+                    canvas.fillRoundRect(0, 0, width, height, arc, arc)
+                    canvas.color = if (model.isRollover || hasFocus()) foreground else JBColor.border()
+                    if (hasFocus() || model.isPressed) canvas.stroke = BasicStroke(JBUIScale.scale(2f))
+                    canvas.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+                } finally {
+                    canvas.dispose()
+                }
+            }
+
+            override fun getPreferredSize(): Dimension {
+                val size = super.getPreferredSize()
+                if (!profilePalette) return size
+                return Dimension(maxOf(size.width, JBUI.scale(TILE_WIDTH)), maxOf(size.height, JBUI.scale(TILE_HEIGHT)))
+            }
+        }.apply {
             if (profilePalette) {
                 accessibleContext.accessibleName = "Choose custom accent color"
-                preferredSize = JBUI.size(TILE_WIDTH, TILE_HEIGHT)
-                minimumSize = preferredSize
-                margin = JBUI.emptyInsets()
+                isFocusable = true
+                isContentAreaFilled = false
+                isBorderPainted = false
+                isRolloverEnabled = true
+                border = JBUI.Borders.empty(0, LABEL_GAP)
+                background = JBColor.namedColor("TextField.background", JBColor.background())
+                foreground =
+                    JBColor.lazy {
+                        WcagForeground.pickForeground(background, WcagForeground.TextTarget.PRIMARY_TEXT)
+                    }
+                iconTextGap = JBUI.scale(LABEL_GAP)
+                minimumSize = JBUI.size(TILE_WIDTH, TILE_HEIGHT)
             } else {
                 text = "Custom…"
             }
             addActionListener { onCustom() }
         }
     private val customLabel = if (profilePalette) customLabel(custom) else null
-    val customSelected: Boolean get() = custom.isSelected
-    private val shuffle = onShuffle?.let { accentAction("Shuffle", it) }
 
     init {
         val (fieldGap, paletteGap) = StudioUiTokens.spacing()
         isOpaque = false
-        layout = BorderLayout(0, fieldGap)
-        add(
-            object : JPanel(GridLayout(0, COLUMNS, paletteGap, paletteGap)) {
-                override fun doLayout() {
-                    super.doLayout()
-                    if (!profilePalette) return
-                    // GridLayout centers its integer remainder. Distribute it so both outer edges line up.
-                    for (index in 0 until componentCount) {
-                        val slot = index % COLUMNS
-                        val column = if (componentOrientation.isLeftToRight) slot else COLUMNS - slot - 1
-                        val start = column * (width + paletteGap) / COLUMNS
-                        val end = (column + 1) * (width + paletteGap) / COLUMNS - paletteGap
-                        with(getComponent(index)) { setBounds(start, y, (end - start).coerceAtLeast(0), height) }
-                    }
+        layout = BorderLayout(0, if (profilePalette) JBUI.scale(ROW_GAP) else fieldGap)
+        if (heading != null) add(heading, BorderLayout.NORTH)
+        val grid =
+            if (profilePalette) {
+                NamedSwatches(swatches.values.toList())
+            } else {
+                JPanel(GridLayout(0, COLUMNS, paletteGap, paletteGap)).apply {
+                    swatches.values.forEach { add(it) }
                 }
-            }.apply {
-                isOpaque = false
-                swatches.values.forEach { add(it) }
-            },
-            BorderLayout.CENTER,
-        )
+            }
+        grid.isOpaque = false
+        add(grid, BorderLayout.CENTER)
         add(
             JPanel(FlowLayout(FlowLayout.LEADING, if (profilePalette) 0 else fieldGap, 0)).apply {
                 isOpaque = false
-                add(custom)
                 customLabel?.let {
-                    add(Box.createHorizontalStrut(JBUI.scale(LABEL_GAP)))
                     add(it)
-                    add(Box.createHorizontalStrut(JBUI.scale(ACTION_GAP)))
+                    add(Box.createHorizontalStrut(JBUI.scale(LABEL_GAP)))
                 }
-                shuffle?.let { add(it) }
+                add(custom)
             },
             BorderLayout.SOUTH,
         )
@@ -120,29 +147,136 @@ internal class StudioAccentPalette(
         custom.isEnabled = editable
         customLabel?.isEnabled = editable
         custom.isSelected = profilePalette && selected != null && button == null
-        shuffle?.isEnabled = editable
+        val size = JBUI.scale(CUSTOM_CHIP_SIZE)
         custom.icon =
-            sample?.let {
+            sample?.toColor()?.let { fill ->
                 if (profilePalette) {
-                    val width = JBUI.scale(CHIP_WIDTH)
-                    val height = JBUI.scale(CHIP_HEIGHT)
-                    ColorIcon(width, height, width, height, it.toColor(), true)
+                    val edge = WcagForeground.pickForeground(fill, WcagForeground.TextTarget.ICON)
+                    ColorIcon(size, size, size, size, fill, edge, JBUI.scale(ARC))
                 } else {
-                    ColorIcon(JBUI.scale(CUSTOM_CHIP_SIZE), it.toColor())
+                    ColorIcon(size, fill)
                 }
             }
-        if (profilePalette) custom.toolTipText = sample?.value?.uppercase()
+        if (profilePalette) {
+            custom.text = sample?.value?.uppercase()
+            custom.toolTipText = custom.text
+        }
     }
 
     private companion object {
         const val COLUMNS = 6
         const val CUSTOM_CHIP_SIZE = 18
-        const val TILE_WIDTH = 39
-        const val TILE_HEIGHT = 29
-        const val CHIP_WIDTH = 28
-        const val CHIP_HEIGHT = 15
+        const val TILE_WIDTH = 110
+        const val TILE_HEIGHT = 28
         const val LABEL_GAP = 8
-        const val ACTION_GAP = 16
+        const val ROW_GAP = 10
+        const val ARC = 6
+    }
+}
+
+/** Move both actions below the title together when the current font leaves too little room. */
+internal class GlobalAccentHeading(
+    shuffle: ActionLink,
+    reset: ActionLink,
+) : JPanel(null) {
+    private var wasStacked = false
+    private val title = JLabel("Global accent").apply { font = font.deriveFont(Font.BOLD) }
+    private val gap = StudioUiTokens.spacing().groupGap
+    private val actions =
+        JPanel(BorderLayout(gap, 0)).apply {
+            add(shuffle, BorderLayout.LINE_START)
+            add(reset, BorderLayout.CENTER)
+        }
+
+    init {
+        add(title)
+        add(actions)
+    }
+
+    override fun getPreferredSize(): Dimension {
+        val label = title.preferredSize
+        val links = actions.preferredSize
+        val inlineWidth = label.width + gap + links.width
+        val stacked = width in 1 until inlineWidth
+        val height = if (stacked) label.height + links.height else maxOf(label.height, links.height)
+        return Dimension(inlineWidth, height)
+    }
+
+    override fun doLayout() {
+        val label = title.preferredSize
+        val links = actions.preferredSize
+        val stacked = width < preferredSize.width
+        val rowHeight = if (stacked) label.height else maxOf(label.height, links.height)
+        title.setBounds(0, (rowHeight - label.height) / 2, label.width, label.height)
+        val x = if (stacked) 0 else width - links.width
+        val y = if (stacked) rowHeight else (rowHeight - links.height) / 2
+        actions.setBounds(x, y, links.width, links.height)
+        if (stacked != wasStacked) {
+            wasStacked = stacked
+            revalidate()
+        }
+    }
+}
+
+/** Resize the existing buttons in place, keeping keyboard navigation on the same grid. */
+private class NamedSwatches(
+    private val buttons: List<JToggleButton>,
+) : JPanel(GridLayout(0, buttons.size, 0, StudioUiTokens.spacing().fieldGap)) {
+    private val grid = layout as GridLayout
+
+    init {
+        for (index in buttons.indices) {
+            add(buttons[index])
+            bindArrows(index)
+        }
+    }
+
+    override fun doLayout() {
+        val pitch = buttons.maxOf { it.preferredSize.width }
+        val columns = columnCounts.firstOrNull { it * pitch <= width } ?: 1
+        if (columns != grid.columns) {
+            grid.columns = columns
+            revalidate()
+        }
+        super.doLayout()
+        for (index in 0 until componentCount) {
+            val slot = index % columns
+            val column = if (componentOrientation.isLeftToRight) slot else columns - slot - 1
+            val start = column * width / columns
+            val end = (column + 1) * width / columns
+            with(getComponent(index)) { setBounds(start, y, end - start, height) }
+        }
+    }
+
+    private fun bindArrows(position: Int) {
+        val button = buttons[position]
+
+        fun bind(
+            key: Int,
+            step: () -> Int,
+        ) {
+            val stroke = KeyStroke.getKeyStroke(key, 0)
+            button.inputMap.put(stroke, stroke)
+            button.actionMap.put(
+                stroke,
+                object : AbstractAction() {
+                    override fun actionPerformed(event: ActionEvent) {
+                        val target = buttons[Math.floorMod(position + step(), buttons.size)]
+                        if (!button.isEnabled || !target.isEnabled || target === button) return
+                        target.requestFocusInWindow()
+                        target.doClick(0)
+                    }
+                },
+            )
+        }
+        bind(KeyEvent.VK_LEFT) { if (componentOrientation.isLeftToRight) -1 else 1 }
+        bind(KeyEvent.VK_RIGHT) { if (componentOrientation.isLeftToRight) 1 else -1 }
+        bind(KeyEvent.VK_UP) { -grid.columns }
+        bind(KeyEvent.VK_DOWN) { grid.columns }
+    }
+
+    private companion object {
+        val columnCounts = intArrayOf(12, 6, 4, 3, 2)
     }
 }
 
@@ -170,7 +304,7 @@ internal fun accentAction(
     }
 
 private fun customLabel(tile: JButton): JLabel =
-    accentCaption("Custom").apply {
+    JLabel("Custom").apply {
         labelFor = tile
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         addMouseListener(
@@ -187,7 +321,8 @@ private fun customLabel(tile: JButton): JLabel =
 /** Uses the native toggle model, keyboard bindings and accessible selection for a full-color swatch. */
 private class StudioSwatch(
     private val fill: Color,
-) : JToggleButton() {
+    name: String?,
+) : JToggleButton(name) {
     private val marker = WcagForeground.pickForeground(fill, WcagForeground.TextTarget.PRIMARY_TEXT)
 
     init {
@@ -196,8 +331,15 @@ private class StudioSwatch(
         isFocusPainted = false
         isRolloverEnabled = true
         isOpaque = false
-        preferredSize = Dimension(JBUI.scale(WIDTH), JBUI.scale(HEIGHT))
+        if (name != null) font = JBUI.Fonts.smallFont()
         minimumSize = Dimension(0, preferredSize.height)
+    }
+
+    override fun getPreferredSize(): Dimension {
+        if (text.isNullOrEmpty()) return JBUI.size(WIDTH, HEIGHT)
+        val metrics = getFontMetrics(font.deriveFont(Font.BOLD))
+        val pitch = maxOf(JBUI.scale(MIN_PITCH), metrics.stringWidth(text) + JBUI.scale(RING_INSET))
+        return Dimension(pitch, JBUI.scale(CHIP_AREA) + metrics.height)
     }
 
     override fun paintComponent(graphics: Graphics) {
@@ -206,35 +348,65 @@ private class StudioSwatch(
             val arc = JBUI.scale(ARC)
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             if (!isEnabled) canvas.composite = AlphaComposite.SrcOver.derive(DISABLED_ALPHA)
+            val named = !text.isNullOrEmpty()
+            val padding = if (named) JBUI.scale(RING_INSET) else 0
+            val chipArea = if (named) JBUI.scale(CHIP_AREA) else height
             canvas.color = fill
-            canvas.fillRoundRect(0, 0, width, height, arc, arc)
+            canvas.fillRoundRect(padding, padding, width - 2 * padding, chipArea - 2 * padding, arc, arc)
+            if (named) paintLabel(canvas, chipArea)
 
-            val isPressed = model.isArmed && model.isPressed
-            if (isSelected || model.isRollover || isPressed) {
-                val inset = JBUI.scale(if (isPressed) 2 else 1)
-                canvas.color = marker
-                canvas.stroke = BasicStroke(inset.toFloat())
-                canvas.drawRoundRect(inset, inset, width - 2 * inset - 1, height - 2 * inset - 1, arc, arc)
-            }
+            paintInteraction(canvas, padding, chipArea, arc)
             if (isSelected) {
+                val edge = if (named) JBUI.scale(1) else 0
                 canvas.color = foreground
-                canvas.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
-                paintCheck(canvas)
+                if (named) canvas.stroke = BasicStroke(JBUIScale.scale(2f))
+                canvas.drawRoundRect(edge, edge, width - 2 * edge - 1, chipArea - 2 * edge - 1, arc, arc)
+                paintCheck(canvas, chipArea)
             }
             if (hasFocus()) {
-                val inset = JBUI.scale(1)
-                canvas.color = JBColor.namedColor("Component.focusColor", foreground)
+                val inset = padding + JBUI.scale(1)
+                canvas.color = if (named) marker else JBColor.namedColor("Component.focusColor", foreground)
                 canvas.stroke = BasicStroke(JBUIScale.scale(2f))
-                canvas.drawRoundRect(inset, inset, width - 2 * inset - 1, height - 2 * inset - 1, arc, arc)
+                canvas.drawRoundRect(inset, inset, width - 2 * inset - 1, chipArea - 2 * inset - 1, arc, arc)
             }
         } finally {
             canvas.dispose()
         }
     }
 
-    private fun paintCheck(canvas: Graphics2D) {
+    private fun paintInteraction(
+        canvas: Graphics2D,
+        padding: Int,
+        chipArea: Int,
+        arc: Int,
+    ) {
+        val isPressed = model.isArmed && model.isPressed
+        val compactSelection = padding == 0 && isSelected
+        if (compactSelection || model.isRollover || isPressed) {
+            val stroke = JBUI.scale(if (isPressed) 2 else 1)
+            val inset = padding + stroke
+            canvas.color = marker
+            canvas.stroke = BasicStroke(stroke.toFloat())
+            canvas.drawRoundRect(inset, inset, width - 2 * inset - 1, chipArea - 2 * inset - 1, arc, arc)
+        }
+    }
+
+    private fun paintLabel(
+        canvas: Graphics2D,
+        top: Int,
+    ) {
+        canvas.font = if (isSelected) font.deriveFont(Font.BOLD) else font
+        canvas.color = if (isSelected) foreground else captionColor
+        val metrics = canvas.fontMetrics
+        canvas.drawString(text, (width - metrics.stringWidth(text)) / 2, top + metrics.ascent)
+    }
+
+    private fun paintCheck(
+        canvas: Graphics2D,
+        chipArea: Int,
+    ) {
         val centerX = width / 2f
-        val centerY = height / 2f
+        val centerY = chipArea / 2f
         val unit = JBUIScale.scale(1f)
         val checkSpan = CHECK_HALF_SPAN * unit
         val check =
@@ -249,6 +421,9 @@ private class StudioSwatch(
     }
 
     private companion object {
+        const val MIN_PITCH = 64
+        const val RING_INSET = 4
+        const val CHIP_AREA = 42
         const val WIDTH = 34
         const val HEIGHT = 25
         const val ARC = 8

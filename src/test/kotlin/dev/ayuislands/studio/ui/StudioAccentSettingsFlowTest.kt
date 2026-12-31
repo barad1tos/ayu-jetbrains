@@ -2954,8 +2954,7 @@ internal object StudioAccentSettingsScenarios {
     private fun StudioSettingsHost.schemeSyncButton(): AbstractButton = button("Sync editor scheme with Ayu theme")
 
     private fun StudioSettingsHost.resetButton(): AbstractButton {
-        val reset = button("Reset accent to default…")
-        if (!shows(reset)) toggleDisclosure("More Settings")
+        val reset = button("Reset to default")
         assertTrue(shows(reset))
         return reset
     }
