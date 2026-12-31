@@ -42,6 +42,7 @@ import dev.ayuislands.accent.UiDefaultsOwnership
 import dev.ayuislands.accent.accentUiPolicy
 import dev.ayuislands.accent.readRawUiDefault
 import dev.ayuislands.accent.toolbar.QuickSwitcherProfilesSection
+import dev.ayuislands.accent.toolbar.popup.AccentStripe
 import dev.ayuislands.font.FontPreset
 import dev.ayuislands.font.FontStatus
 import dev.ayuislands.glow.GlowTabMode
@@ -2338,7 +2339,14 @@ internal object StudioAccentSettingsScenarios {
             components(panel).filterIsInstance<JComponent>().single {
                 it.accessibleContext?.accessibleName == "Global accent sample"
             }
-        sample.size = sample.preferredSize
+        return paintedPixels(sample, sample.preferredSize.width)
+    }
+
+    private fun paintedPixels(
+        sample: JComponent,
+        width: Int,
+    ): IntArray {
+        sample.setSize(width, sample.preferredSize.height)
         sample.doLayout()
         val image = BufferedImage(sample.width, sample.height, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
@@ -3794,24 +3802,27 @@ internal object StudioAccentSettingsScenarios {
         exercise { fixture, host ->
             val initial = fixture.document
             val picker = host.profilePicker()
-            assertEquals(MIGRATED_ACCENT, previewHex(host))
+            host.assertPreviewAccent(MIGRATED_ACCENT)
             picker.selectedIndex = 1
             assertNotEquals(MIGRATED_ACCENT, previewHex(host))
             assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
             assertEquals(initial, fixture.stored())
 
             host.cancel()
-            assertEquals(MIGRATED_ACCENT, previewHex(host))
+            host.assertPreviewAccent(MIGRATED_ACCENT)
             assertFalse(host.isModified)
             assertEquals(initial, fixture.stored())
 
             val chosen = AYU_ACCENT_PRESETS.first().hex
+            host.clickSwatch("#5CCFE6")
+            host.assertPreviewAccent("#5CCFE6")
             host.clickSwatch(chosen)
+            host.assertPreviewAccent(chosen)
             val previewButtons = components(host.panel).filterIsInstance<JToggleButton>().associateBy { it.text }
             previewButtons.getValue("Current").doClick()
-            assertEquals(MIGRATED_ACCENT, previewHex(host))
+            host.assertPreviewAccent(MIGRATED_ACCENT)
             previewButtons.getValue("Draft").doClick()
-            assertEquals(chosen, previewHex(host))
+            host.assertPreviewAccent(chosen)
             assertTrue(host.isModified)
             assertSame(expected = fixture.originalUnderline, actual = UIManager.get(AccentUiKeys.TAB_UNDERLINE))
             assertEquals(initial, fixture.stored())
@@ -3826,9 +3837,16 @@ internal object StudioAccentSettingsScenarios {
             val owner = RuntimeOwner(StudioTarget.Global, accepted.currents.global.revision)
             assertEquals(rotation.copy(owner = owner), accepted.runtime.rotation)
             val reopened = fixture.host(fixture.reopen())
-            assertEquals(chosen, previewHex(reopened))
+            reopened.assertPreviewAccent(chosen)
             assertContentEquals(fixture.legacy, fixture.readLegacy())
         }
+
+    private fun StudioSettingsHost.assertPreviewAccent(expected: String) {
+        assertEquals(expected, previewHex(this))
+        val stripe = components(panel).filterIsInstance<AccentStripe>().single()
+        assertTrue(shows(stripe))
+        assertEquals(Color.decode(expected).rgb, paintedPixels(stripe, 402).first(), "Header stripe for $expected")
+    }
 
     fun restoreOwnedValues() =
         exercise { fixture, host ->

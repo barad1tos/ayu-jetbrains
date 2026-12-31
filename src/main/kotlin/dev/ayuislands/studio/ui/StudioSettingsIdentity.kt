@@ -1,14 +1,19 @@
 package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.util.IconLoader
+import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.ui.SimpleColoredComponent
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.WcagForeground
 import java.awt.BorderLayout
+import java.awt.Color
 import java.awt.Component
+import java.awt.Dimension
+import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
@@ -21,28 +26,35 @@ import javax.swing.JPanel
 internal class StudioSettingsIdentity(
     version: String,
     variant: AyuVariant,
-) : JPanel(BorderLayout(JBUI.scale(IDENTITY_GAP), 0)) {
+    preview: () -> Color?,
+) : JPanel(BorderLayout()) {
     init {
-        isOpaque = false
+        val ink = JBColor.lazy { preview()?.let { headerInk(it, background) } ?: foreground }
         val wordmark =
             SimpleColoredComponent().apply {
-                font = JBUI.Fonts.label().deriveFont(Font.PLAIN, JBUIScale.scale(TITLE_SIZE))
-                append("Ayu", SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, WORDMARK_COLOR))
-                append(" Islands", SimpleTextAttributes.REGULAR_ATTRIBUTES)
+                isOpaque = false
+                font = JBUI.Fonts.label().deriveFont(Font.BOLD, JBUIScale.scale(TITLE_SIZE))
+                append("Ayu", SimpleTextAttributes(SimpleTextAttributes.STYLE_BOLD, ink))
+                append(" Islands", SimpleTextAttributes.REGULAR_BOLD_ATTRIBUTES)
                 accessibleContext.accessibleName = "Ayu Islands"
             }
-        val labels =
-            JPanel(BorderLayout()).apply {
-                isOpaque = false
-                add(wordmark, BorderLayout.NORTH)
-                add(
-                    JLabel("v$version").apply {
-                        font = JBUI.Fonts.smallFont()
-                        foreground = JBColor.namedColor("Label.infoForeground", VERSION_COLOR)
-                    },
-                    BorderLayout.SOUTH,
-                )
+        val caption =
+            JLabel(version).apply {
+                foreground = JBColor.namedColor("Label.infoForeground", VERSION_COLOR)
             }
+        val gap = JBUI.scale(IDENTITY_GAP)
+        val flow = FlowLayout(FlowLayout.LEADING, gap, 0).apply { alignOnBaseline = true }
+        val labels =
+            object : JPanel(flow) {
+                override fun getMinimumSize(): Dimension {
+                    val title = wordmark.preferredSize
+                    val subtitle = caption.preferredSize
+                    return Dimension(maxOf(title.width, subtitle.width) + 2 * gap, title.height + subtitle.height)
+                }
+            }
+        labels.isOpaque = false
+        labels.add(wordmark)
+        labels.add(caption)
         add(JLabel("").apply { icon = landscape(variant) }, BorderLayout.WEST)
         add(labels, BorderLayout.CENTER)
     }
@@ -84,10 +96,23 @@ internal class StudioSettingsIdentity(
         const val THUMBNAIL_HEIGHT = 29
         const val THUMBNAIL_ARC = 10
 
-        // The 160 × 100 SVG uses the same crop as the Settings mockup.
+        // Crop the 160 × 100 landscape to keep the sun and island in view.
         const val BOARD_X = 48
         const val BOARD_Y = 10
-        val WORDMARK_COLOR = JBColor(0xA65B20, 0xFFB454)
         val VERSION_COLOR = JBColor(0x596373, 0xA9B1C4)
     }
+}
+
+private const val CONTRAST_BLEND = 0.5
+
+/** Keep the accent literal where it already contrasts with the header surface. */
+internal fun headerInk(
+    accent: Color,
+    surface: Color,
+): Color {
+    val minimum = WcagForeground.TextTarget.SECONDARY_TEXT.minRatio
+    if (WcagForeground.contrastRatio(accent, surface) >= minimum) return accent
+    val ink = WcagForeground.pickForeground(surface, WcagForeground.TextTarget.PRIMARY_TEXT)
+    val tinted = ColorUtil.mix(accent, ink, CONTRAST_BLEND)
+    return if (WcagForeground.contrastRatio(tinted, surface) >= minimum) tinted else ink
 }

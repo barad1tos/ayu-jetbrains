@@ -136,18 +136,18 @@ internal class StudioProfileControls(
         val row = (picker.selectedItem as? ProfileItem)?.row
         val description = row?.let(::profileDescription) ?: "Profile"
         picker.accessibleContext.accessibleName = description
-        // The fixed prefix also keeps HTML-shaped user names literal in native tooltips.
+        // The fixed prefix keeps Swing from treating profile names as HTML in tooltips.
         picker.toolTipText = description
     }
 }
 
-/** Reflows the entire profile group together, without moving focusable children between containers. */
+/** Wraps the profile controls as a group so they keep their focus order. */
 private class StudioProfileHeader(
     private val identity: JComponent,
     private val profile: JComponent,
 ) : JPanel(null) {
     private val spacing = StudioUiTokens.spacing()
-    private var lastStacked: Boolean? = null
+    private var lastHeight = 0
 
     init {
         isOpaque = false
@@ -156,9 +156,9 @@ private class StudioProfileHeader(
     }
 
     override fun getPreferredSize(): Dimension {
-        val identitySize = identity.preferredSize
+        val identitySize = fitIdentity()
         val profileSize = profile.preferredSize
-        val preferredWidth = identitySize.width + spacing.pairedGap + maxOf(profileSize.width, minProfileWidth())
+        val preferredWidth = identity.preferredSize.width + spacing.pairedGap + desiredWidth(profileSize)
         val height =
             if (width > 0 && !fitsInline(identitySize.width)) {
                 identitySize.height + spacing.fieldGap + profileSize.height
@@ -169,15 +169,14 @@ private class StudioProfileHeader(
     }
 
     override fun doLayout() {
-        val identitySize = identity.preferredSize
+        val identitySize = fitIdentity()
         val profileSize = profile.preferredSize
         val stacked = !fitsInline(identitySize.width)
         if (stacked) {
             identity.setBounds(0, 0, identitySize.width, identitySize.height)
             profile.setBounds(0, identitySize.height + spacing.fieldGap, width, profileSize.height)
         } else {
-            val profileWidth =
-                minOf(width - identitySize.width - spacing.pairedGap, maxOf(minProfileWidth(), profileSize.width))
+            val profileWidth = minOf(width - identitySize.width - spacing.pairedGap, desiredWidth(profileSize))
             val rowHeight = maxOf(identitySize.height, profileSize.height)
             identity.setBounds(0, (rowHeight - identitySize.height) / 2, identitySize.width, identitySize.height)
             profile.setBounds(
@@ -187,13 +186,24 @@ private class StudioProfileHeader(
                 profileSize.height,
             )
         }
-        if (lastStacked != stacked) {
-            lastStacked = stacked
+        val nextHeight = maxOf(identity.y + identity.height, profile.y + profile.height)
+        if (lastHeight != nextHeight) {
+            lastHeight = nextHeight
             revalidate()
         }
     }
 
+    // Stack just the version before moving the whole profile group to a separate row.
+    private fun fitIdentity(): Dimension {
+        val inline = identity.preferredSize
+        if (width <= 0 || fitsInline(inline.width)) return inline
+        val compact = identity.minimumSize
+        return if (fitsInline(compact.width) || width < inline.width) compact else inline
+    }
+
     private fun fitsInline(identityWidth: Int): Boolean = width >= identityWidth + spacing.pairedGap + minProfileWidth()
+
+    private fun desiredWidth(preferred: Dimension): Int = maxOf(preferred.width, minProfileWidth())
 
     private fun minProfileWidth(): Int = maxOf(JBUI.scale(MIN_PROFILE_WIDTH), profile.minimumSize.width)
 

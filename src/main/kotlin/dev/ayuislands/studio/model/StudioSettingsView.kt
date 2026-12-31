@@ -29,6 +29,7 @@ internal data class StudioSettingsView(
     val section: StudioSettingsSection,
     val authority: AuthorityStatus,
     val acceptedAccent: AccentHex,
+    val previewAccent: AccentHex,
     val pendingBadgeIds: StudioList<String>,
     val acceptedCleanupPending: Boolean = false,
 )

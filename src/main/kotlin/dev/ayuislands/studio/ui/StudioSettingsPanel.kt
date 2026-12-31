@@ -1,11 +1,11 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.ui.JBColor
 import com.intellij.ui.components.ActionLink
-import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.toolbar.popup.AccentStripe
+import dev.ayuislands.settings.BadgedTab
 import dev.ayuislands.settings.SettingsBadges
-import dev.ayuislands.settings.badgeTabComponent
 import dev.ayuislands.settings.createScrollableTabContent
 import dev.ayuislands.settings.renderSettingsGroupBadge
 import dev.ayuislands.studio.model.AuthorityStatus
@@ -44,9 +44,10 @@ internal class StudioSettingsPanel(
     variant: AyuVariant = AyuVariant.MIRAGE,
 ) : JPanel() {
     private val content = orderedContent(sections)
-    private val profiles =
-        StudioProfileControls(selectProfile, selectPreview, profileActions, StudioSettingsIdentity(version, variant))
-    private val tabs = StudioSettingsTabs { acceptedAccent?.toColor() }
+    private var rendered: StudioSettingsView? = null
+    private val identity = StudioSettingsIdentity(version, variant) { rendered?.previewAccent?.toColor() }
+    private val profiles = StudioProfileControls(selectProfile, selectPreview, profileActions, identity)
+    private val tabs = StudioSettingsTabs { rendered?.acceptedAccent?.toColor() }
     private val defaultTabs = mutableListOf<Component?>()
     private var reviewTarget: String? = null
     private val badgeReview =
@@ -69,10 +70,15 @@ internal class StudioSettingsPanel(
             add(profiles.comparison, BorderLayout.CENTER)
         }
     private val comparisonHosts = mutableListOf<JPanel>()
-    private var acceptedAccent: AccentHex? = null
     private var appliedPreview: PreviewMode? = null
     private var isRendering = false
-    private val stripe = AccentStripe { checkNotNull(acceptedAccent).value }.apply { isVisible = false }
+    private val stripe =
+        AccentStripe { checkNotNull(rendered).previewAccent.value }.apply {
+            isVisible = false
+            val edge =
+                JBColor.lazy { rendered?.let { headerInk(it.previewAccent.toColor(), background) } ?: foreground }
+            border = BorderFactory.createMatteBorder(0, 0, 1, 0, edge)
+        }
 
     init {
         val spacing = StudioUiTokens.spacing()
@@ -98,7 +104,7 @@ internal class StudioSettingsPanel(
         tabs.addChangeListener {
             val index = tabs.selectedIndex
             showComparison(index)
-            if (!isRendering && acceptedAccent != null) selectSection(content[index].section)
+            if (!isRendering && rendered != null) selectSection(content[index].section)
         }
         add(header, BorderLayout.NORTH)
         add(tabs, BorderLayout.CENTER)
@@ -120,7 +126,8 @@ internal class StudioSettingsPanel(
             renderTabBadges(view)
             tabs.selectedIndex = view.section.ordinal
             status.text = statusText(view)
-            acceptedAccent = view.acceptedAccent
+            rendered = view
+            identity.repaint()
             tabs.repaint()
             stripe.isVisible = true
             stripe.repaint()
@@ -146,7 +153,7 @@ internal class StudioSettingsPanel(
         content.forEachIndexed { index, entry ->
             val title = entry.section.title
             val original = defaultTabs[index]
-            val next = if (title in pendingTabs) badgeTabComponent(original, title, accent) else original
+            val next = if (title in pendingTabs) BadgedTab(original, title, accent) else original
             tabs.setTabComponentAt(index, next)
         }
         for (anchor in anchors) {

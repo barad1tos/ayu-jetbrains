@@ -474,7 +474,7 @@ internal class StudioSettingsHost(
                         } else {
                             finishRetirement(abandoned)
                         }
-                    // A failed acknowledgement still detaches this draft from the view.
+                    // Detach the draft from the view even if retirement failed.
                     session = newSession()
                     currentDraft = session.work.selected
                     restoredDrafts = emptySet()
@@ -721,8 +721,9 @@ internal class StudioSettingsHost(
                 profiles,
                 section,
                 authority,
-                previewAccent(accentView, PreviewMode.CURRENT),
-                badges.pending,
+                acceptedAccent = previewAccent(accentView, PreviewMode.CURRENT),
+                previewAccent = previewAccent(accentView, profiles.preview),
+                pendingBadgeIds = badges.pending,
                 acceptedCleanupPending = hasAcceptedCleanup,
             ),
         )
