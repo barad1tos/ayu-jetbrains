@@ -66,6 +66,11 @@ internal class StudioAccentSection(
         }
     private val ruleLink = accentAction("", revealSystemRule).apply { font = JBUI.Fonts.smallFont() }
     private val recent = StudioRecentColors { color -> edit { color } }
+    private val sourceRow =
+        JPanel(BorderLayout()).apply {
+            isOpaque = false
+            isVisible = false
+        }
     private val details =
         JPanel(VerticalLayout(spacing.fieldGap)).apply {
             add(fallback)
@@ -89,6 +94,7 @@ internal class StudioAccentSection(
     private var mode = PreviewMode.CURRENT
     val frame =
         StudioAccentFrame().apply {
+            add(sourceRow)
             add(palette)
             add(details)
             sampleColumn.add(previewColor, BorderLayout.SOUTH)
@@ -148,7 +154,8 @@ internal class StudioAccentSection(
     fun discardHistory(draft: DraftId) = recent.discard(draft)
 
     fun showSource(source: StudioAccentSource) {
-        details.add(source)
+        sourceRow.add(source)
+        sourceRow.isVisible = true
     }
 
     private fun preview(selected: PreviewMode) {

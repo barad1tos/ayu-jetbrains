@@ -29,6 +29,8 @@ class StudioSettingsHostTest : BasePlatformTestCase() {
 
     fun testOverridesExplainAccentAndStageActions() = StudioAccentSettingsScenarios.editProjectAccentRules(project)
 
+    fun testReleaseOnlyTheActiveProjectAccent() = StudioAccentSettingsScenarios.releaseProjectAccent(project)
+
     fun testBlankStoredLanguageRuleCanBeCleared() = StudioAccentSettingsScenarios.clearBlankLanguageRule(project)
 
     fun testRescanUpdatesOverridesBeforeThePanelIsShown() =
