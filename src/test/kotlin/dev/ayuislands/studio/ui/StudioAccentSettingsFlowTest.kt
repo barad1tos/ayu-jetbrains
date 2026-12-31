@@ -434,11 +434,43 @@ class StudioAccentSettingsFlowTest {
         StudioAccentSettingsScenarios.checkFactoryCaption()
 
     @Test
+    fun `the six accent sections expose their current values without extra navigation`() =
+        StudioAccentSettingsScenarios.inspectAccentSummaries()
+
+    @Test
+    fun `accent pin counts stay visible with large text and return to one line`() {
+        SwingUtilities.invokeAndWait {
+            val group = StudioAccentGroup("Overrides") {}
+            val counts = "12345 projects · 123 languages"
+            group.summarize(counts, AccentHex.require("#5CCFE6"))
+            val button = group.components.filterIsInstance<JToggleButton>().single()
+            val status = button.components.filterIsInstance<JLabel>().single { it.text == counts }
+            status.font = status.font.deriveFont(32f)
+            val wide = button.preferredSize.width
+            for (width in listOf(wide, 374, wide)) {
+                repeat(3) {
+                    button.setSize(width, button.preferredSize.height)
+                    button.doLayout()
+                }
+                assertTrue(button.bounds.contains(status.bounds))
+                assertTrue(status.width >= status.preferredSize.width)
+                assertTrue(status.height >= status.preferredSize.height)
+                assertTrue("12345 projects" in status.text && "123 languages" in status.text)
+            }
+            assertEquals(counts, status.text)
+        }
+    }
+
+    @Test
     fun `editor scheme sync is shared and saves only through apply`() =
         StudioAccentSettingsScenarios.editEditorSchemeSync()
 
     @Test
     fun `chrome tinting preserves legacy choices and stages edits`() = StudioAccentSettingsScenarios.editChromeTinting()
+
+    @Test
+    fun `chrome tint summary uses the applied percentage after reopening`() =
+        StudioAccentSettingsScenarios.reopenChromeIntensity()
 
     @Test
     fun `rotation and Quick Switcher preferences stage and reopen`() =
@@ -584,6 +616,68 @@ internal object StudioAccentSettingsScenarios {
             }
         }
 
+    fun inspectAccentSummaries() =
+        exercise(legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, _ ->
+            val before = fixture.stored()
+            val context = StudioOverrideContext(project = null, isLicensed = { true })
+            fixture.host(before, systemAppearanceAvailable = true, overrideContext = context).use { host ->
+                val frame = components(host.panel).filterIsInstance<StudioAccentFrame>().single()
+                val titles =
+                    listOf(
+                        "Overrides",
+                        "Accent elements",
+                        "Chrome tinting",
+                        "Accent rotation",
+                        "Quick switcher",
+                        "Theme and system",
+                    )
+                val rows = titles.map { host.accentHeading(it) }
+                assertFalse(host.hasVisibleText("More Settings"))
+                assertTrue(rows.all { it.isFocusable && host.shows(it) })
+                assertTrue(host.shows(host.button("Enable accent rotation")))
+                host.assertSummary("Overrides", "2 projects")
+                host.assertSummary("Accent elements", "All on")
+                host.assertSummary("Chrome tinting", "Off")
+                host.assertSummary("Accent rotation", "Off")
+                host.assertSummary("Quick switcher", "On")
+                host.assertSummary("Theme and system", "System accent off")
+
+                for (width in listOf(833, 402, 833)) {
+                    host.panel.setSize(width, 875)
+                    repeat(4) { components(host.panel).filterIsInstance<Container>().forEach(Container::doLayout) }
+                    val bounds = rows.map { SwingUtilities.convertRectangle(it.parent, it.bounds, frame) }
+                    assertTrue(bounds.all { it.width == frame.width && it.height > 0 })
+                    for (index in 1..<bounds.size) assertTrue(bounds[index - 1].maxY <= bounds[index].y)
+                }
+                val quick = host.accentHeading("Quick switcher")
+                for (released in listOf(false, true)) {
+                    val key = KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0, released)
+                    val action = assertNotNull(quick.actionMap.get(quick.inputMap.get(key)))
+                    action.actionPerformed(ActionEvent(quick, ActionEvent.ACTION_PERFORMED, "Space"))
+                }
+                assertTrue(host.shows(host.button("Show quick-switcher widget in main toolbar")))
+                assertFalse(host.isModified)
+                assertEquals(before, fixture.stored())
+            }
+        }
+
+    private fun StudioSettingsHost.accentHeading(title: String): JToggleButton {
+        val frame = components(panel).filterIsInstance<StudioAccentFrame>().single()
+        val buttons = components(frame).filterIsInstance<JToggleButton>()
+        return buttons.single { it.accessibleContext.accessibleName == title }
+    }
+
+    private fun StudioSettingsHost.assertSummary(
+        title: String,
+        expected: String,
+    ) {
+        val heading = accentHeading(title)
+        val description = heading.accessibleContext.accessibleDescription
+        assertTrue(expected in description, "$title should report $expected, got $description")
+        val label = components(heading).filterIsInstance<JLabel>().single { it.text == expected }
+        assertTrue(shows(label))
+    }
+
     fun reviewOverrides() =
         exercise(legacyNavigation = LegacyNavigationOptions(version = "2.8.9")) { fixture, initialHost ->
             initialHost.close()
@@ -597,7 +691,7 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals("Contains new settings", separator.label.accessibleContext.accessibleDescription)
                 assertEquals(before, fixture.stored())
 
-                host.toggleDisclosure("More Settings")
+                host.toggleDisclosure("Quick switcher")
                 assertEquals("Contains new settings", separator.label.accessibleContext.accessibleDescription)
                 host.toggleDisclosure("Overrides")
 
@@ -644,8 +738,7 @@ internal object StudioAccentSettingsScenarios {
             )
         val expanded = !StudioDisclosure.SYSTEM.expanded(before.auxiliary.ui)
         applicationHost(ready, bindings, target).use { host ->
-            host.toggleDisclosure("More Settings")
-            host.toggleDisclosure("Theme & System")
+            host.toggleDisclosure("Theme and system")
             withTimeout(5.seconds) {
                 while (StudioDisclosure.SYSTEM.expanded(assertNotNull(ready.document).auxiliary.ui) != expanded) yield()
             }
@@ -698,9 +791,8 @@ internal object StudioAccentSettingsScenarios {
             val before = fixture.stored()
             val sync = host.schemeSyncButton()
             assertFalse(host.shows(sync))
-            host.toggleDisclosure("More Settings")
-            assertFalse(host.shows(sync))
-            host.toggleDisclosure("Theme & System")
+            host.assertSummary("Theme and system", "Scheme sync on")
+            host.toggleDisclosure("Theme and system")
             assertTrue(host.shows(sync))
             host.panel.setSize(402, 875)
             repeat(4) { components(host.panel).filterIsInstance<Container>().forEach(Container::doLayout) }
@@ -711,12 +803,15 @@ internal object StudioAccentSettingsScenarios {
             assertTrue(host.isModified)
             val expanded = fixture.stored()
             assertEquals(before.copy(header = expanded.header, auxiliary = expanded.auxiliary), expanded)
-            host.toggleDisclosure("More Settings")
+            host.toggleDisclosure("Theme and system")
             assertFalse(host.shows(sync))
-            host.toggleDisclosure("More Settings")
+            host.assertSummary("Theme and system", "Scheme sync off")
+            host.toggleDisclosure("Theme and system")
             assertTrue(host.shows(sync))
             assertFalse(sync.isSelected)
-            assertEquals(expanded, fixture.stored())
+            val reopened = fixture.stored()
+            assertEquals(expanded.auxiliary.ui.orderedValues(), reopened.auxiliary.ui.orderedValues())
+            assertEquals(expanded.copy(header = reopened.header, auxiliary = reopened.auxiliary), reopened)
 
             sync.doClick()
             assertFalse(host.isModified)
@@ -724,7 +819,7 @@ internal object StudioAccentSettingsScenarios {
             host.cancel()
             assertTrue(sync.isSelected)
             assertFalse(host.isModified)
-            assertEquals(expanded, fixture.stored())
+            assertEquals(reopened, fixture.stored())
 
             sync.doClick()
             with(assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document) {
@@ -736,8 +831,24 @@ internal object StudioAccentSettingsScenarios {
             assertFalse(fixture.host(fixture.reopen()).schemeSyncButton().isSelected)
         }
 
+    fun reopenChromeIntensity() {
+        val percentages = mapOf(5 to "5%", 0 to "0%", 75 to "50%")
+        for (saved in percentages.keys) {
+            exercise(legacyEffects = LegacyEffects(chromeIntensity = saved)) { fixture, host ->
+                val disabled = toggleChromeMaster(fixture, host, host.button("Enable chrome tinting"))
+                assertEquals(RawValue.Integer(saved), disabled.chromeIntensity())
+                fixture.host(fixture.reopen()).use { reopened ->
+                    reopened.assertSummary("Chrome tinting", "Off")
+                    reopened.button("Enable chrome tinting").doClick()
+                    reopened.assertSummary("Chrome tinting", "On · ${percentages.getValue(saved)}")
+                    assertEquals(disabled, fixture.stored())
+                }
+            }
+        }
+    }
+
     fun editChromeTinting() =
-        exercise(legacyEffects = LegacyEffects(chromeTint = true)) { fixture, host ->
+        exercise(legacyEffects = LegacyEffects(chromeIntensity = 75)) { fixture, host ->
             val master = host.button("Enable chrome tinting")
             val statusBar = host.button("Status bar")
             val toolbar = host.button("Main toolbar")
@@ -747,6 +858,7 @@ internal object StudioAccentSettingsScenarios {
             assertTrue(toolbar.isSelected)
             assertFalse(toolbar.isEnabled)
             assertTrue(toolbar.toolTipText.contains("native title bar"))
+            host.assertSummary("Chrome tinting", "Off")
             assertEquals(50, slider.value)
             slider.valueIsAdjusting = true
             slider.valueIsAdjusting = false
@@ -769,6 +881,7 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(AcceptanceBlock.ENTITLEMENT_REQUIRED, blocked.reason)
             assertFalse(master.isEnabled)
             assertFalse(statusBar.isEnabled)
+            host.assertSummary("Chrome tinting", "Pro")
             assertFalse(slider.isEnabled)
             assertFalse(statusBar.isSelected)
             assertEquals(afterCancel, fixture.stored())
@@ -784,14 +897,13 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(listOf("chromeTintIntensity"), changedAccentFields(changedSurface, changedIntensity))
             assertEquals(RawValue.Integer(35), changedIntensity.chromeIntensity())
 
-            host.toggleDisclosure("Chrome Tinting")
+            host.toggleDisclosure("Chrome tinting")
             assertFalse(host.isModified)
             host.close()
             fixture.host(fixture.reopen()).use { reopened ->
                 val restored = reopened.button("Status bar")
                 assertFalse(reopened.shows(restored))
-                reopened.toggleDisclosure("More Settings")
-                reopened.toggleDisclosure("Chrome Tinting")
+                reopened.toggleDisclosure("Chrome tinting")
                 assertTrue(reopened.shows(restored))
                 assertFalse(restored.isSelected)
                 assertFalse(reopened.button("Enable chrome tinting").isSelected)
@@ -809,7 +921,7 @@ internal object StudioAccentSettingsScenarios {
         exercise(systemExpanded = true, legacyAccent = LegacyAccentOptions(rotationEnabled = false)) { fixture, _ ->
             val before = fixture.stored()
             fixture.host(before, systemAppearanceAvailable = true, observeRotation = true).use { host ->
-                host.toggleDisclosure("Quick Switcher")
+                host.toggleDisclosure("Quick switcher")
                 val widget = host.button("Show quick-switcher widget in main toolbar")
                 val rotation = host.button("Enable accent rotation")
                 val systemAccent = host.button("Follow system accent color")
@@ -826,6 +938,9 @@ internal object StudioAccentSettingsScenarios {
                 rotation.doClick()
                 assertTrue(systemAccent.isSelected)
                 assertTrue(host.hasVisibleText("Paused while following system accent"))
+                host.assertSummary("Quick switcher", "Off")
+                host.assertSummary("Theme and system", "System accent on")
+                host.assertSummary("Accent rotation", "Paused")
                 mode.selectedItem = "Random color"
                 interval.selectedItem = "12 hours"
                 assertEquals(before, fixture.stored())
@@ -835,12 +950,15 @@ internal object StudioAccentSettingsScenarios {
                 assertFalse(systemAccent.isSelected)
                 assertEquals("Preset cycle", mode.selectedItem)
                 assertEquals("6 hours", interval.selectedItem)
+                host.assertSummary("Quick switcher", "On")
+                host.assertSummary("Accent rotation", "Off")
 
                 widget.doClick()
                 rotation.doClick()
                 interval.selectedItem = "12 hours"
                 val enabled = assertIs<ApplySettlement.Accepted>(host.applyDraft().settlement).document
                 val enabledIntent = enabled.rotationIntent()
+                host.assertSummary("Accent rotation", "On")
                 assertTrue(enabledIntent.enabled)
                 assertEquals(12, enabledIntent.intervalHoursRaw)
                 assertEquals(before.rotationIntent().modeRaw, enabledIntent.modeRaw)
@@ -861,6 +979,9 @@ internal object StudioAccentSettingsScenarios {
             }
             fixture.host(fixture.reopen()).use { reopened ->
                 assertFalse(reopened.button("Enable accent rotation").isSelected)
+                reopened.assertSummary("Accent rotation", "Off")
+                reopened.assertSummary("Quick switcher", "Off")
+                assertFalse(reopened.accentHeading("Quick switcher").isSelected)
                 assertFalse(reopened.button("Show quick-switcher widget in main toolbar").isSelected)
                 assertEquals("12 hours", reopened.comboWithOption("12 hours").selectedItem)
             }
@@ -2189,8 +2310,7 @@ internal object StudioAccentSettingsScenarios {
 
     fun linkedAccentWidth() =
         exercise(legacyEffects = LegacyEffects(glowWidth = 10)) { fixture, host ->
-            host.toggleDisclosure("More Settings")
-            host.toggleDisclosure("Accent Elements")
+            host.toggleDisclosure("Accent elements")
             val before = fixture.stored()
             val sync = host.button("Sync with glow width")
             assertTrue(sync.isEnabled)
@@ -2301,8 +2421,7 @@ internal object StudioAccentSettingsScenarios {
         fixture: Fixture,
         host: StudioSettingsHost,
     ): StudioDocument {
-        host.toggleDisclosure("More Settings")
-        host.toggleDisclosure("Accent Elements")
+        host.toggleDisclosure("Accent elements")
         val before = fixture.stored()
         val inlays = host.button("Inlay hints")
         val scope = host.button("Highlight bracket scope on gutter")
@@ -2317,6 +2436,7 @@ internal object StudioAccentSettingsScenarios {
                 .single { it.text == "Disable all" && host.shows(it) }
         disableAll.doClick()
         assertFalse(inlays.isSelected)
+        host.assertSummary("Accent elements", "All off")
         assertTrue(scope.isSelected)
         assertFalse(current.contentEquals(host.accentPreviewPixels()))
         host.button("Current").doClick()
@@ -2575,7 +2695,7 @@ internal object StudioAccentSettingsScenarios {
             val reopened = fixture.host(fixture.reopen(), systemAppearanceAvailable = true)
             assertTrue(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
 
-            reopened.toggleDisclosure("Theme & System")
+            reopened.toggleDisclosure("Theme and system")
             assertFalse(reopened.shows(reopened.button("Follow system appearance (Light / Dark)")))
             val collapsed = fixture.reopen()
             val collapsedRecords = collapsed.auxiliary.ui.records
@@ -2590,12 +2710,11 @@ internal object StudioAccentSettingsScenarios {
         exercise { fixture, _ ->
             val before = fixture.stored()
             val host = fixture.host(before, systemAppearanceAvailable = true)
-            host.toggleDisclosure("More Settings")
-            host.toggleDisclosure("Theme & System")
+            host.toggleDisclosure("Theme and system")
             host.schemeSyncButton().doClick()
             assertTrue(host.isModified)
-            host.toggleDisclosure("Theme & System")
-            host.toggleDisclosure("Theme & System")
+            host.toggleDisclosure("Theme and system")
+            host.toggleDisclosure("Theme and system")
             assertFalse(host.schemeSyncButton().isSelected)
             val afterDisclosure = fixture.stored()
             assertNotEquals(before.auxiliary.ui, afterDisclosure.auxiliary.ui)
@@ -2613,9 +2732,8 @@ internal object StudioAccentSettingsScenarios {
             val follow = host.button("Follow system appearance (Light / Dark)")
             val accent = host.button("Follow system accent color")
             accent.doClick()
-            host.toggleDisclosure("More Settings")
             fixture.failNextMetadataCommit()
-            host.toggleDisclosure("Theme & System")
+            host.toggleDisclosure("Theme and system")
             assertFalse(host.shows(follow))
             assertTrue(host.hasVisibleText("Couldn't save System expansion"))
             assertTrue(accent.isSelected)
@@ -2623,14 +2741,14 @@ internal object StudioAccentSettingsScenarios {
             assertEquals(before, fixture.stored())
 
             fixture.failNextMetadataCleanup()
-            host.toggleDisclosure("Theme & System")
+            host.toggleDisclosure("Theme and system")
             assertTrue(host.shows(follow))
             assertTrue(host.hasVisibleText("System expansion save pending"))
             assertTrue(accent.isSelected)
             assertTrue(host.isModified)
 
             fixture.failNextMetadataCommit()
-            host.toggleDisclosure("Theme & System")
+            host.toggleDisclosure("Theme and system")
             assertTrue(host.hasVisibleText("Couldn't save System expansion"))
             assertTrue(host.shows(follow))
             assertTrue(host.isModified)
@@ -2641,6 +2759,8 @@ internal object StudioAccentSettingsScenarios {
     private fun StudioSettingsHost.toggleDisclosure(title: String) {
         val group = components(panel).filterIsInstance<TitledSeparator>().single { it.label.text == title }
         assertTrue(shows(group), "$title must be visible before it can be toggled")
+        val heading = group.parent
+        if (heading is JToggleButton) return heading.doClick(0)
         group.dispatchEvent(MouseEvent(group, MouseEvent.MOUSE_RELEASED, 0, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
     }
 
@@ -2708,6 +2828,7 @@ internal object StudioAccentSettingsScenarios {
             host.button("Languages").doClick()
             host.pinAction("Add")
             assertEquals("#DFBFFF", host.visiblePinTable().getValueAt(0, 0))
+            host.assertSummary("Overrides", "3 projects · 1 language")
             assertEquals(disclosed, fixture.stored())
 
             host.cancel()
@@ -2735,7 +2856,6 @@ internal object StudioAccentSettingsScenarios {
             var licensed = true
             val context = StudioOverrideContext(project, isLicensed = { licensed })
             val host = fixture.host(fixture.stored(), overrideContext = context)
-            host.toggleDisclosure("More Settings")
             host.toggleDisclosure("Overrides")
             val disclosed = fixture.stored()
             val label = "Automatically pin an accent from the project icon"
@@ -2797,7 +2917,6 @@ internal object StudioAccentSettingsScenarios {
                 assertEquals("${project.name} is set to follow the system accent.", source.accessibleDescription)
                 host.cancel()
                 assertEquals(initial, source.accessibleDescription)
-                host.toggleDisclosure("More Settings")
                 host.toggleDisclosure("Overrides")
                 host.pinAction("Pin Current Project")
                 val projects = host.visiblePinTable()
@@ -2841,6 +2960,9 @@ internal object StudioAccentSettingsScenarios {
                 assertTrue(release.toolTipText.contains(currentAccent(saved)))
                 assertTrue(edit.accessibleContext.accessibleDescription.contains(color.value))
                 assertTrue(host.sourceShows("This project uses its own accent, Cyan."))
+                host.assertSummary("Overrides", "3 projects")
+                val overrides = host.accentHeading("Overrides")
+                assertTrue(overrides.accessibleContext.accessibleDescription.contains(color.value))
                 host.clickSwatch("#F28779")
                 assertEquals("#F28779", previewHex(host))
                 assertTrue(release.toolTipText.contains("#F28779"))
@@ -2864,6 +2986,8 @@ internal object StudioAccentSettingsScenarios {
                 release.doClick()
                 assertEquals(originalKeys.dropLast(1), table.projectKeys())
                 assertEquals("/work/z", table.selectedPin()?.key)
+                host.assertSummary("Overrides", "2 projects")
+                assertFalse(overrides.accessibleContext.accessibleDescription.contains(color.value))
                 assertFalse(host.shows(release))
                 assertEquals("#F28779", previewHex(host))
                 assertEquals(saved.shared.mappings, fixture.stored().shared.mappings)
@@ -2983,7 +3107,6 @@ internal object StudioAccentSettingsScenarios {
                 }
             val context = StudioOverrideContext(project, isLicensed = { true })
             fixture.host(stored, overrideContext = context).use { host ->
-                host.toggleDisclosure("More Settings")
                 host.toggleDisclosure("Overrides")
                 val before = fixture.stored().shared.mappings
                 assertTrue(StudioMappingsSnapshot(before, emptyList()).hasForcedLanguageEntry(key))
@@ -3001,7 +3124,6 @@ internal object StudioAccentSettingsScenarios {
             val context = StudioOverrideContext(project, isLicensed = { true })
             ProjectLanguageDetector.invalidate(project)
             fixture.host(fixture.stored(), overrideContext = context).use { host ->
-                host.toggleDisclosure("More Settings")
                 host.toggleDisclosure("Overrides")
                 val diagnostics = host.visibleDiagnostics()
                 assertFalse(diagnostics.isDisplayable)
@@ -4357,7 +4479,7 @@ internal object StudioAccentSettingsScenarios {
     )
 
     private data class LegacyEffects(
-        val chromeTint: Boolean = false,
+        val chromeIntensity: Int? = null,
         val glowWidth: Int? = null,
     )
 
@@ -4426,13 +4548,13 @@ internal object StudioAccentSettingsScenarios {
         private val installedVersionOption =
             legacyNavigation.version?.let { """<option name="lastSeenVersion" value="$it" />""" }.orEmpty()
         private val chromeOptions =
-            if (legacyEffects.chromeTint) {
+            if (legacyEffects.chromeIntensity != null) {
                 """
                 <option name="chromeTintingGroupExpanded" value="true" />
                 <option name="chromeTintingEnabled" value="false" />
                 <option name="chromeStatusBar" value="true" />
                 <option name="chromeMainToolbar" value="true" />
-                <option name="chromeTintIntensity" value="75" />
+                <option name="chromeTintIntensity" value="${legacyEffects.chromeIntensity}" />
                 """.trimIndent()
             } else {
                 ""

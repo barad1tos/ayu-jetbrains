@@ -71,7 +71,7 @@ To keep a draft as a reusable profile, choose **Create profile…** from **Profi
 
 **Quick-Switcher Widget** — click the outer edge of the accent chip in the main toolbar to choose a profile, change the theme variant, toggle Islands UI or pick a color. The popup also offers Follow system, Copy Hex and, with Premium, Chrome tinting, Glow, Accent rotation, Pin, Random, Lighter and Darker.
 
-With Premium and an Ayu theme active, click the center of the chip to pin or unpin the accent for the focused project. Otherwise, the center opens the popup too. Right-click for a keyboard-friendly menu. Its Pin action always pins the accent. To hide the chip, turn off **Show quick-switcher widget in main toolbar** under **Settings → Ayu Islands → Accent → More Settings → Quick Switcher**.
+With Premium and an Ayu theme active, click the center of the chip to pin or unpin the accent for the focused project. Otherwise, the center opens the popup too. Right-click for a keyboard-friendly menu. Its Pin action always pins the accent. To hide the chip, turn off **Show quick-switcher widget in main toolbar** under **Settings → Ayu Islands → Accent → Quick switcher**.
 
 **Tab styling** — Islands UI offers underline, full accent bar, or none; Classic UI has underline thickness from hairline to bold.
 

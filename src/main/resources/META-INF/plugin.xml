@@ -61,7 +61,7 @@
       <li><b>Peacock-parity chrome tinting</b> — when a project / language
           accent fires, every chrome surface (status bar, nav bar, tool
           stripes, panel borders) tints automatically. Intensity slider in
-          Settings → Ayu Islands → Accent → More Settings → Chrome Tinting. WCAG-aware foreground keeps
+          Settings → Ayu Islands → Accent → Chrome tinting. WCAG-aware foreground keeps
           text readable at any saturation. Inspired by Peacock for VS Code
           (johnpapa.net), built on JetBrains primitives — not ported.</li>
       <li><b>Accent from project icon</b> — when enabled, projects without a

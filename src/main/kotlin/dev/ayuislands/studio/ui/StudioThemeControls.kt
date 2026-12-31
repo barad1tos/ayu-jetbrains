@@ -2,11 +2,9 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.components.JBCheckBox
-import com.intellij.ui.components.JBLabel
-import com.intellij.ui.dsl.builder.CollapsibleRow
 import com.intellij.ui.dsl.builder.Row
-import com.intellij.ui.dsl.builder.panel
 import dev.ayuislands.studio.model.SystemAccentPolicy
+import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioNightTheme
 import dev.ayuislands.studio.session.StudioThemeEdit
 import dev.ayuislands.studio.session.StudioThemeSettings
@@ -23,7 +21,7 @@ internal val SystemAccentPolicy.settingsLabel: String
 
 /** Native Theme & System controls. Rendering updates the local view without emitting edits. */
 internal class StudioThemeControls(
-    profileAccent: JBCheckBox?,
+    private val profileAccent: JBCheckBox?,
     disclosure: StudioDisclosureBinding,
     private val onEdit: (StudioThemeEdit) -> Unit,
     private val onPolicyChanged: (SystemAccentPolicy) -> Unit,
@@ -34,28 +32,16 @@ internal class StudioThemeControls(
     private val nightTheme = ComboBox(StudioNightTheme.entries.map { it.label }.toTypedArray())
     private val accentRule = ComboBox(SystemAccentPolicy.entries.map { it.settingsLabel }.toTypedArray())
     private var nightThemeRow: Row? = null
-    private var systemGroup: CollapsibleRow? = null
-    private val systemSaveNotice = JBLabel()
-    private var systemSaveRow: Row? = null
 
     val component =
-        panel {
-            systemGroup =
-                collapsibleGroup("Theme \\& System") {
-                    row { cell(syncScheme).comment("Turn off to keep your custom color scheme.") }
-                    if (profileAccent != null) {
-                        row { cell(followAppearance) }
-                        nightThemeRow = row("Night theme:") { cell(nightTheme) }
-                        row { cell(profileAccent) }
-                        row("System accent rule:") { cell(accentRule) }
-                    }
-                }.apply {
-                    expanded = disclosure.initial
-                    addExpandedListener { expanded ->
-                        if (!rendering) disclosure.save(expanded, ::renderSystemSave)
-                    }
-                }
-            systemSaveRow = row { cell(systemSaveNotice) }.visible(false)
+        StudioAccentGroup("Theme and system", disclosure) {
+            row { cell(syncScheme).comment("Turn off to keep your custom color scheme.") }
+            if (profileAccent != null) {
+                row { cell(followAppearance) }
+                nightThemeRow = row("Night theme:") { cell(nightTheme) }
+                row { cell(profileAccent) }
+                row("System accent rule:") { cell(accentRule) }
+            }
         }
 
     init {
@@ -77,9 +63,17 @@ internal class StudioThemeControls(
 
     fun render(
         settings: StudioThemeSettings,
-        policy: SystemAccentPolicy,
-        editable: Boolean,
+        view: StudioAccentView,
     ) {
+        val editable = view.isEditable
+        val policy = view.systemPolicy
+        val state =
+            when {
+                profileAccent == null -> if (settings.syncEditorScheme) "Scheme sync on" else "Scheme sync off"
+                StudioAccentPolicy.followsSystem(view.draft.appearance, policy) -> "System accent on"
+                else -> "System accent off"
+            }
+        component.summarize(state)
         rendering = true
         try {
             syncScheme.isSelected = settings.syncEditorScheme
@@ -97,26 +91,10 @@ internal class StudioThemeControls(
     }
 
     fun focusAccentRule() {
-        systemGroup?.expanded = true
+        component.expand()
         SwingUtilities.invokeLater {
             accentRule.scrollRectToVisible(Rectangle(0, 0, accentRule.width, accentRule.height))
             accentRule.requestFocusInWindow()
-        }
-    }
-
-    private fun renderSystemSave(
-        message: String?,
-        restore: Boolean?,
-    ) {
-        systemSaveNotice.text = message.orEmpty()
-        systemSaveRow?.visible(message != null)
-        if (restore != null) {
-            rendering = true
-            try {
-                systemGroup?.expanded = restore
-            } finally {
-                rendering = false
-            }
         }
     }
 }

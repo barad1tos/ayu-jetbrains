@@ -4,11 +4,9 @@ import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.observable.properties.AtomicProperty
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
-import com.intellij.ui.dsl.builder.CollapsibleRow
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.Row
 import com.intellij.ui.dsl.builder.SegmentedButton
-import com.intellij.ui.dsl.builder.panel
 import dev.ayuislands.accent.AccentElementId
 import dev.ayuislands.accent.AccentGroup
 import dev.ayuislands.accent.AyuVariant
@@ -17,7 +15,6 @@ import dev.ayuislands.accent.conflict.ConflictType
 import dev.ayuislands.glow.GlowTabMode
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.studio.model.DraftRecord
-import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioElementEditing
 import dev.ayuislands.studio.session.StudioElementSettings
 import dev.ayuislands.studio.session.StudioGlowProjection
@@ -62,9 +59,6 @@ internal class StudioElementControls(
                 if (isEnabled) edit { current -> StudioElementEditing.showBracketScope(current, isSelected) }
             }
         }
-    private val notice = JBLabel()
-    private lateinit var group: CollapsibleRow
-    private lateinit var noticeRow: Row
     private lateinit var modeRow: Row
     private lateinit var heightRow: Row
     private lateinit var syncRow: Row
@@ -72,35 +66,26 @@ internal class StudioElementControls(
     private lateinit var thickness: SegmentedButton<Int?>
 
     val component =
-        panel {
-            group =
-                collapsibleGroup(StudioDisclosure.ACCENT_ELEMENTS.title) {
-                    row { comment("Accent elements are a Pro feature.") }.visibleIf(locked)
-                    row {
-                        link("Unlock accent elements") { LicenseChecker.requestLicense("Unlock accent elements") }
-                    }.visibleIf(locked)
-                    row { label("Per-element toggles").bold() }
-                    twoColumnsRow(
-                        { panel { buildToggles(AccentGroup.VISUAL, "Visual") } },
-                        { panel { buildToggles(AccentGroup.INTERACTIVE, "Interactive") } },
-                    )
-                    row {
-                        link("Enable all") { selectAll(enabled = true) }
-                        link("Disable all") { selectAll(enabled = false) }
-                    }.enabledIf(editable)
-                    separator()
-                    row { label("Tab underline").bold() }
-                    buildTabControls()
-                    separator()
-                    row { label("Bracket scope").bold() }
-                    row { cell(bracketScope) }
-                }.apply {
-                    expanded = disclosure.initial
-                    addExpandedListener { expanded ->
-                        if (!rendering) disclosure.save(expanded, ::renderSave)
-                    }
-                }
-            noticeRow = row { cell(notice) }.visible(false)
+        StudioAccentGroup("Accent elements", disclosure) {
+            row { comment("Accent elements are a Pro feature.") }.visibleIf(locked)
+            row {
+                link("Unlock accent elements") { LicenseChecker.requestLicense("Unlock accent elements") }
+            }.visibleIf(locked)
+            row { label("Per-element toggles").bold() }
+            twoColumnsRow(
+                { panel { buildToggles(AccentGroup.VISUAL, "Visual") } },
+                { panel { buildToggles(AccentGroup.INTERACTIVE, "Interactive") } },
+            )
+            row {
+                link("Enable all") { selectAll(enabled = true) }
+                link("Disable all") { selectAll(enabled = false) }
+            }.enabledIf(editable)
+            separator()
+            row { label("Tab underline").bold() }
+            buildTabControls()
+            separator()
+            row { label("Bracket scope").bold() }
+            row { cell(bracketScope) }
         }
 
     init {
@@ -125,6 +110,15 @@ internal class StudioElementControls(
         draft = selected
         val settings = StudioElementEditing.settings(selected.appearance)
         val glowWidth = StudioGlowProjection.settings(selected.appearance).run { if (enabled) width[style] else null }
+        val enabled = toggles.keys.count { it !in blockedElements && settings.toggles.getValue(it) }
+        val state =
+            when {
+                !isLicensed -> "Pro"
+                enabled == 0 -> "All off"
+                enabled == settings.toggles.size -> "All on"
+                else -> "$enabled of ${settings.toggles.size} on"
+            }
+        component.summarize(state)
         val allowed = isEditable && isLicensed
         locked.set(!isLicensed)
         editable.set(allowed)
@@ -221,22 +215,6 @@ internal class StudioElementControls(
         val before = draft ?: return
         val after = transform(before)
         if (after != before) onDraftChanged(after)
-    }
-
-    private fun renderSave(
-        message: String?,
-        restore: Boolean?,
-    ) {
-        notice.text = message.orEmpty()
-        noticeRow.visible(message != null)
-        if (restore != null) {
-            rendering = true
-            try {
-                group.expanded = restore
-            } finally {
-                rendering = false
-            }
-        }
     }
 
     private companion object {

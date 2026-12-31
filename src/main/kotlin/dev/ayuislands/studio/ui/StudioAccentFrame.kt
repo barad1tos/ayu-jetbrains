@@ -2,24 +2,18 @@ package dev.ayuislands.studio.ui
 
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.panels.VerticalLayout
-import com.intellij.ui.dsl.builder.AlignX
-import com.intellij.ui.dsl.builder.CollapsibleRow
-import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.studio.model.StudioProfileKind
 import dev.ayuislands.studio.model.StudioProfileRow
 import java.awt.Color
 import java.awt.Dimension
 import java.awt.Font
-import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
 
 /** Use the available Settings width and keep the profile's editing scope visible. */
 internal class StudioAccentFrame : JPanel(VerticalLayout(StudioUiTokens.spacing().groupGap)) {
     private val scope = accentCaption("").apply { isVisible = false }
-    private var details: CollapsibleRow? = null
-    val detailsVisible: Boolean get() = details?.expanded == true
 
     init {
         minimumSize = Dimension()
@@ -31,26 +25,15 @@ internal class StudioAccentFrame : JPanel(VerticalLayout(StudioUiTokens.spacing(
         scope.text = if (profile?.isEnabled == true) "Factory profile · editable draft" else "Factory profile"
     }
 
-    fun addSettings(
-        groups: List<JComponent>,
-        initiallyExpanded: Boolean,
-        onExpanded: () -> Unit,
-    ) {
-        val settings =
-            panel {
-                details =
-                    collapsibleGroup("More Settings") {
-                        for (group in groups) row { cell(group).align(AlignX.FILL) }
-                    }.apply {
-                        expanded = initiallyExpanded
-                        addExpandedListener { if (it) onExpanded() }
-                    }
+    fun addSettings(groups: List<StudioAccentGroup>) {
+        val sections =
+            JPanel(VerticalLayout(0)).apply {
+                isOpaque = false
+                minimumSize = Dimension()
+                border = JBUI.Borders.customLineBottom(accentFrameLine())
+                for (group in groups) add(group)
             }
-        add(settings)
-    }
-
-    fun revealSettings() {
-        details?.expanded = true
+        add(sections)
     }
 }
 

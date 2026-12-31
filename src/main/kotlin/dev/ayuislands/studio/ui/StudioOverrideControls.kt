@@ -7,11 +7,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.project.Project
 import com.intellij.ui.components.JBCheckBox
-import com.intellij.ui.components.JBLabel
 import com.intellij.ui.dsl.builder.Align
-import com.intellij.ui.dsl.builder.CollapsibleRow
-import com.intellij.ui.dsl.builder.Row
-import com.intellij.ui.dsl.builder.panel
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AccentResolver
 import dev.ayuislands.accent.SystemAccentProvider
@@ -61,20 +57,14 @@ internal class StudioOverrideControls(
     disclosure: StudioDisclosureBinding,
     private val edit: (StudioOverrideEdit) -> Unit,
     setProjectIconAccent: (Boolean) -> Unit,
-    private val revealSettings: () -> Unit,
-    private val onExpanded: () -> Unit,
+    onExpanded: () -> Unit,
 ) : AutoCloseable {
     private val tables = StudioPinKind.entries.associateWith(::StudioPinTable)
     private val projects = JRadioButton("Projects", true)
     private val projectKey =
         context.project?.takeUnless { it.isDefault || it.isDisposed }?.let(AccentResolver::projectKey)
     private val locked = AtomicBooleanProperty(false)
-    private val notice = JBLabel()
     private val projectIconBadge = newFeatureBadgeLabel(pending = false)
-    private lateinit var group: CollapsibleRow
-    private lateinit var noticeRow: Row
-    private var updatingExpansion = false
-    private var showingSource = false
     private var view: StudioOverrideView? = null
     val source = StudioAccentSource(::revealSource)
     private val projectDetails =
@@ -104,36 +94,20 @@ internal class StudioOverrideControls(
     private val selectors = tableSelector()
 
     val component =
-        panel {
-            group =
-                collapsibleGroup("Overrides") {
-                    row { comment("Project pins take precedence over language pins and the global accent.") }
-                    row { comment("Accent overrides are a Pro feature.") }.visibleIf(locked)
-                    row { link("Unlock") { context.unlock() } }.visibleIf(locked)
-                    row { cell(selectors) }
-                    row { cell(cards).resizableColumn().align(Align.FILL) }
-                    projectDetails?.let { details ->
-                        row { cell(details.component).resizableColumn().align(Align.FILL) }
-                    }
-                    row {
-                        cell(projectIcon).comment("Projects without a pin use .idea/icon.png when they open.")
-                        cell(projectIconBadge)
-                    }
-                }.apply {
-                    expanded = disclosure.initial
-                    addExpandedListener { expanded ->
-                        if (!updatingExpansion) {
-                            showingSource = false
-                            disclosure.save(expanded, ::renderSave)
-                            if (expanded) onExpanded()
-                        }
-                    }
-                }
-            noticeRow = row { cell(notice) }.visible(false)
+        StudioAccentGroup("Overrides", disclosure, onExpanded) {
+            row { comment("Project pins take precedence over language pins and the global accent.") }
+            row { comment("Accent overrides are a Pro feature.") }.visibleIf(locked)
+            row { link("Unlock") { context.unlock() } }.visibleIf(locked)
+            row { cell(selectors) }
+            row { cell(cards).resizableColumn().align(Align.FILL) }
+            projectDetails?.let { details ->
+                row { cell(details.component).resizableColumn().align(Align.FILL) }
+            }
+            row {
+                cell(projectIcon).comment("Projects without a pin use .idea/icon.png when they open.")
+                cell(projectIconBadge)
+            }
         }
-
-    val isExpanded: Boolean
-        get() = group.expanded
 
     fun render(
         next: StudioOverrideView,
@@ -141,8 +115,18 @@ internal class StudioOverrideControls(
     ) {
         view = next
         projectIconBadge.isVisible = iconBadgePending
-        locked.set(!context.isLicensed())
-        for (kind in tables.keys) tables.getValue(kind).render(next.mappings.rows(kind))
+        val licensed = context.isLicensed()
+        locked.set(!licensed)
+        val projectRows = next.mappings.rows(StudioPinKind.PROJECT)
+        val languageRows = next.mappings.rows(StudioPinKind.LANGUAGE)
+        tables.getValue(StudioPinKind.PROJECT).render(projectRows)
+        tables.getValue(StudioPinKind.LANGUAGE).render(languageRows)
+        val pin = projectKey?.let(next.mappings::projectAccent)?.let(AccentHex::of)
+        if (!licensed) {
+            component.summarize("Pro")
+        } else {
+            component.summarize(pinCounts(projectRows.size, languageRows.size), pin)
+        }
         if (projectDetails == null) source.render(null, null, next.draftAccent) else projectDetails.refresh()
         projectIcon.isSelected = next.projectIconAccent
         projectIcon.isEnabled = canEdit()
@@ -153,12 +137,7 @@ internal class StudioOverrideControls(
     }
 
     private fun revealSource() {
-        showingSource = true
-        revealSettings()
-        if (!group.expanded) {
-            setExpandedWithoutSaving(true)
-            onExpanded()
-        }
+        component.reveal()
         val projectTable = tables.getValue(StudioPinKind.PROJECT)
         val selectProject =
             projectKey != null &&
@@ -170,7 +149,7 @@ internal class StudioOverrideControls(
             projectTable.selectKey(projectKey)
         }
         SwingUtilities.invokeLater {
-            if (!group.expanded) return@invokeLater
+            if (!component.expanded) return@invokeLater
             if (selectProject && projects.isSelected && projectTable.selectedRow >= 0) {
                 // The table and the entire Accent page have separate viewports.
                 val cell = projectTable.getCellRect(projectTable.selectedRow, 0, true)
@@ -288,22 +267,13 @@ internal class StudioOverrideControls(
     private fun submit(change: StudioOverrideEdit) {
         if (canEdit()) edit(change)
     }
-
-    private fun renderSave(
-        message: String?,
-        restore: Boolean?,
-    ) {
-        notice.text = message.orEmpty()
-        noticeRow.visible(message != null)
-        if (restore != null && !showingSource) setExpandedWithoutSaving(restore)
-    }
-
-    private fun setExpandedWithoutSaving(expanded: Boolean) {
-        updatingExpansion = true
-        try {
-            group.expanded = expanded
-        } finally {
-            updatingExpansion = false
-        }
-    }
 }
+
+private fun pinCounts(
+    projects: Int,
+    languages: Int,
+): String =
+    buildList {
+        if (projects > 0) add(if (projects == 1) "1 project" else "$projects projects")
+        if (languages > 0) add(if (languages == 1) "1 language" else "$languages languages")
+    }.joinToString(" · ").ifEmpty { "No pins" }

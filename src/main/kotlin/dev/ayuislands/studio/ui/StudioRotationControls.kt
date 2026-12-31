@@ -4,15 +4,12 @@ import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.ui.components.JBCheckBox
 import com.intellij.ui.components.JBLabel
-import com.intellij.ui.dsl.builder.CollapsibleRow
 import com.intellij.ui.dsl.builder.Row
-import com.intellij.ui.dsl.builder.panel
 import dev.ayuislands.licensing.LicenseChecker
 import dev.ayuislands.rotation.AccentRotationMode
 import dev.ayuislands.studio.model.DraftRecord
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.session.StudioAccentPolicy
-import dev.ayuislands.studio.session.StudioDisclosure
 import dev.ayuislands.studio.session.StudioRotationEditing
 
 /** Shared toolbar visibility and profile rotation choices in the Accent tab. */
@@ -37,34 +34,20 @@ internal class StudioRotationControls(
     private val mode = ComboBox(MODES.values.toTypedArray())
     private val interval = ComboBox(INTERVALS.map { if (it == 1) "1 hour" else "$it hours" }.toTypedArray())
     private val paused = JBLabel("Paused while following system accent")
-    private val notice = JBLabel()
     private lateinit var modeRow: Row
     private lateinit var intervalRow: Row
     private lateinit var pauseRow: Row
-    private lateinit var noticeRow: Row
-    private lateinit var group: CollapsibleRow
 
+    val quickSwitcher = StudioAccentGroup("Quick switcher") { row { cell(widget) } }
     val component =
-        panel {
-            collapsibleGroup("Quick Switcher") {
-                row { cell(widget) }
-            }
-            group =
-                collapsibleGroup(StudioDisclosure.ACCENT_ROTATION.title) {
-                    row { comment("Accent rotation is a Pro feature.") }.visibleIf(locked)
-                    row { link("Unlock accent rotation") { LicenseChecker.requestLicense("Unlock accent rotation") } }
-                        .visibleIf(locked)
-                    row { cell(rotate) }
-                    pauseRow = row { cell(paused) }.visible(false)
-                    modeRow = row("Mode:") { cell(mode) }
-                    intervalRow = row("Interval:") { cell(interval) }
-                }.apply {
-                    expanded = disclosure.initial
-                    addExpandedListener { expanded ->
-                        if (!rendering) disclosure.save(expanded, ::renderSave)
-                    }
-                }
-            noticeRow = row { cell(notice) }.visible(false)
+        StudioAccentGroup("Accent rotation", disclosure) {
+            row { comment("Accent rotation is a Pro feature.") }.visibleIf(locked)
+            row { link("Unlock accent rotation") { LicenseChecker.requestLicense("Unlock accent rotation") } }
+                .visibleIf(locked)
+            row { cell(rotate) }
+            pauseRow = row { cell(paused) }.visible(false)
+            modeRow = row("Mode:") { cell(mode) }
+            intervalRow = row("Interval:") { cell(interval) }
         }
 
     init {
@@ -91,6 +74,15 @@ internal class StudioRotationControls(
     ) {
         draft = selected
         val preferences = StudioAccentPolicy.rotationPreferences(selected.appearance, policy)
+        quickSwitcher.summarize(if (widgetVisible) "On" else "Off")
+        val state =
+            when {
+                !licensed -> "Pro"
+                !preferences.intent.enabled -> "Off"
+                preferences.followsSystem -> "Paused"
+                else -> "On"
+            }
+        component.summarize(state)
         rendering = true
         try {
             widget.isSelected = widgetVisible
@@ -116,22 +108,6 @@ internal class StudioRotationControls(
         val before = draft ?: return
         val after = transform(before)
         if (after != before) onDraftChanged(after)
-    }
-
-    private fun renderSave(
-        message: String?,
-        restore: Boolean?,
-    ) {
-        notice.text = message.orEmpty()
-        noticeRow.visible(message != null)
-        if (restore != null) {
-            rendering = true
-            try {
-                group.expanded = restore
-            } finally {
-                rendering = false
-            }
-        }
     }
 
     private companion object {
