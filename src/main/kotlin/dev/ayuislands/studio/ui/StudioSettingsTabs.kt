@@ -4,6 +4,7 @@ import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBTabbedPane
 import com.intellij.util.ui.JBUI
+import dev.ayuislands.settings.BadgedTab
 import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
@@ -148,6 +149,12 @@ private class StudioTabUi(
 
     override fun getSelectedTabPadInsets(tabPlacement: Int) = JBUI.emptyInsets()
 
+    override fun getTabLabelShiftX(
+        tabPlacement: Int,
+        tabIndex: Int,
+        isSelected: Boolean,
+    ): Int = if (rects[tabIndex].x == tabPane.insets.left) -getTabInsets(tabPlacement, tabIndex).left else 0
+
     override fun getTabLabelShiftY(
         tabPlacement: Int,
         tabIndex: Int,
@@ -157,7 +164,12 @@ private class StudioTabUi(
     override fun getTabInsets(
         tabPlacement: Int,
         tabIndex: Int,
-    ) = JBUI.insets(VERTICAL_PADDING, HORIZONTAL_PADDING)
+    ) = JBUI.insets(
+        VERTICAL_PADDING,
+        if (tabIndex == 0) 0 else HORIZONTAL_PADDING,
+        VERTICAL_PADDING,
+        HORIZONTAL_PADDING,
+    )
 
     override fun getContentBorderInsets(tabPlacement: Int) = JBUI.insetsTop(CONTENT_GAP)
 
@@ -166,6 +178,15 @@ private class StudioTabUi(
         tabIndex: Int,
         fontHeight: Int,
     ): Int = maxOf(JBUI.scale(TAB_HEIGHT), super.calculateTabHeight(tabPlacement, tabIndex, fontHeight))
+
+    override fun setRolloverTab(index: Int) {
+        val previous = rolloverTab
+        if (previous == index) return
+        super.setRolloverTab(index)
+        // BasicTabbedPaneUI tracks the pointer but leaves repainting to the delegate.
+        rects.getOrNull(previous)?.let(tabPane::repaint)
+        rects.getOrNull(index)?.let(tabPane::repaint)
+    }
 
     override fun paintTabBackground(
         g: Graphics,
@@ -177,14 +198,9 @@ private class StudioTabUi(
         height: Int,
         isSelected: Boolean,
     ) {
-        val tint =
-            when {
-                isSelected -> SELECTED_TINT
-                tabIndex == rolloverTab -> HOVER_TINT
-                else -> return
-            }
-        g.color = ColorUtil.withAlpha(accent(), tint)
-        g.fillRect(x, y, width - JBUI.scale(TAB_GAP), height)
+        if (tabIndex != rolloverTab) return
+        g.color = ColorUtil.withAlpha(accent(), HOVER_TINT)
+        g.fillRect(x, y, width, height)
     }
 
     override fun paintTabBorder(
@@ -199,8 +215,11 @@ private class StudioTabUi(
     ) {
         if (!isSelected) return
         val underline = JBUI.scale(UNDERLINE_HEIGHT)
-        g.color = accent()
-        g.fillRect(x, y + height - underline, width - JBUI.scale(TAB_GAP), underline)
+        val tab = tabPane.getTabComponentAt(tabIndex)
+        val label = (tab as? BadgedTab)?.label ?: tab
+        val start = label?.let { SwingUtilities.convertPoint(it, 0, 0, tabPane).x } ?: x
+        g.color = headerInk(accent(), tabPane.background)
+        g.fillRect(start, y + height - underline, label?.width ?: width, underline)
     }
 
     override fun paintContentBorder(
@@ -226,8 +245,9 @@ private class StudioTabUi(
         if (!tabPane.hasFocus() || tabIndex != focusIndex) return
         val bounds = rects[tabIndex]
         val inset = JBUI.scale(FOCUS_INSET)
+        val left = if (bounds.x == tabPane.insets.left) 0 else inset
         g.color = JBColor.namedColor("Component.focusColor", tabPane.foreground)
-        g.drawRect(bounds.x + inset, bounds.y + inset, bounds.width - inset * 2, bounds.height - inset * 2)
+        g.drawRect(bounds.x + left, bounds.y + inset, bounds.width - left - inset, bounds.height - inset * 2)
     }
 
     private companion object {
@@ -244,13 +264,11 @@ private class StudioTabUi(
             )
         val PAGE_KEYS = mapOf(KeyEvent.VK_PAGE_UP to WEST, KeyEvent.VK_PAGE_DOWN to EAST)
         const val TAB_HEIGHT = 35
-        const val TAB_GAP = 2
-        const val HORIZONTAL_PADDING = 17
+        const val HORIZONTAL_PADDING = 11
         const val VERTICAL_PADDING = 7
         const val CONTENT_GAP = 6
         const val FOCUS_INSET = 3
         const val UNDERLINE_HEIGHT = 2
-        const val SELECTED_TINT = 0.06
         const val HOVER_TINT = 0.09
     }
 }

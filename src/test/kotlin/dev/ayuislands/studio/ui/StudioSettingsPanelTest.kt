@@ -5,6 +5,8 @@ import com.intellij.ui.components.ActionLink
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
+import dev.ayuislands.accent.WcagForeground
+import dev.ayuislands.accent.toolbar.popup.AccentStripe
 import dev.ayuislands.font.FontWeight
 import dev.ayuislands.glow.GlowShape
 import dev.ayuislands.glow.GlowStyle
@@ -34,8 +36,11 @@ import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.DefaultKeyboardFocusManager
 import java.awt.Dimension
+import java.awt.KeyboardFocusManager
 import java.awt.Point
+import java.awt.Rectangle
 import java.awt.event.ActionEvent
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
@@ -51,6 +56,7 @@ import javax.swing.JPopupMenu
 import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
 import javax.swing.KeyStroke
+import javax.swing.RepaintManager
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.test.assertEquals
@@ -93,7 +99,7 @@ class StudioSettingsPanelTest {
                     .first()
                     .copy(label = longName)
             val draftView = current.profiles.copy(preview = PreviewMode.DRAFT, rows = StudioList(listOf(named)))
-            fixture.panel.render(current.copy(profiles = draftView))
+            fixture.panel.render(current.copy(profiles = draftView, previewAccent = AccentHex.require("#5CCFE6")))
             assertEquals("Global accent sample · #5CCFE6", caption.accessibleContext.accessibleName)
             assertTrue(fixture.events.previews.isEmpty())
 
@@ -210,16 +216,93 @@ class StudioSettingsPanelTest {
             val landscape = labels(identity).mapNotNull(JLabel::getIcon).single()
             assertEquals(JBUI.scale(44), landscape.iconWidth)
             assertEquals(JBUI.scale(29), landscape.iconHeight)
-            assertEquals(1, labels(fixture.panel).count { it.text == "v3.0.0" })
+            val version = labels(identity).single { it.text == "3.0.0" }
+            val title = wordmark(fixture.panel)
+            identity.size = identity.preferredSize
+            layoutTree(identity)
+            val titleBox = SwingUtilities.convertRectangle(title.parent, title.bounds, identity)
+            val versionBox = SwingUtilities.convertRectangle(version.parent, version.bounds, identity)
+            assertTrue(title.font.isBold)
+            assertTrue(versionBox.x >= titleBox.x + titleBox.width, "The version belongs beside the title")
+            assertEquals(
+                titleBox.y + title.getBaseline(title.width, title.height),
+                versionBox.y + version.getBaseline(version.width, version.height),
+            )
             assertEquals(1, labels(fixture.panel).count { it.text == "No pending changes" })
             assertEquals(1, descendants(fixture.panel).filterIsInstance<StudioProfileControls>().size)
             assertFalse(labels(fixture.panel).any { it.text == "Quick Switcher" })
         }
 
     @Test
+    fun `the first word follows the accent while the second word keeps its neutral color`() =
+        onEdt {
+            val panel = fixture().panel
+            val title = wordmark(panel)
+            val initial = view()
+            val surface = Color(0x242936)
+            descendants(panel).filterIsInstance<JPanel>().forEach { it.background = surface }
+            panel.render(initial)
+            val gold = previewPixels(title)
+            val coral = AccentHex.require("#F28779")
+            panel.render(initial.copy(previewAccent = coral))
+            val changed = previewPixels(title)
+            assertTrue(initial.acceptedAccent.toColor().rgb in gold, "Ayu should use Gold")
+            assertTrue(coral.toColor().rgb in changed, "Ayu should follow Coral")
+            val split = title.width / 2
+            val right = gold.indices.filter { it % title.width >= split }
+            assertTrue(right.any { gold[it] ushr 24 == 255 }, "Islands must remain visible")
+            assertTrue(right.all { gold[it] == changed[it] }, "Islands should stay neutral")
+        }
+
+    @Test
+    fun `a custom accent matching the surface keeps the title legible after a theme change`() =
+        onEdt {
+            val panel = fixture().panel
+            val title = wordmark(panel)
+            for (hex in listOf("#242936", "#FAFAFA")) {
+                val surface = Color.decode(hex)
+                descendants(panel).filterIsInstance<JPanel>().forEach { it.background = surface }
+                panel.render(view().copy(previewAccent = AccentHex.require(hex)))
+                val pixels = previewPixels(title)
+                val letters =
+                    pixels.indices.filter { it % title.width < title.width / 4 && pixels[it] ushr 24 == 255 }
+                assertTrue(letters.isNotEmpty(), "Ayu should paint on $hex")
+                assertTrue(
+                    letters.any { WcagForeground.contrastRatio(Color(pixels[it]), surface) >= 3.0 },
+                    "The large title should contrast with $hex",
+                )
+            }
+        }
+
+    private fun wordmark(panel: StudioSettingsPanel): JComponent =
+        descendants(panel).filterIsInstance<JComponent>().single {
+            it.accessibleContext?.accessibleName == "Ayu Islands"
+        }
+
+    @Test
+    fun `light surface retains the literal stripe and a visible selection indicator`() =
+        onEdt {
+            val panel = fixture().panel
+            val surface = Color(0xFAFAFA)
+            val stripe = descendants(panel).filterIsInstance<AccentStripe>().single()
+            val tabs = tabs(panel)
+            stripe.background = surface
+            tabs.background = surface
+            panel.render(view().copy(previewAccent = AccentHex.require("#FAFAFA")))
+            val line = previewPixels(stripe, Dimension(100, stripe.preferredSize.height))
+            assertEquals(surface.rgb, line.first())
+            assertTrue(WcagForeground.contrastRatio(Color(line.last()), surface) >= 3.0, "Stripe edge")
+            val sample = previewPixels(tabs, Dimension(800, 300))
+            val tab = tabs.getBoundsAt(tabs.selectedIndex)
+            val underline = sample[(tab.y + tab.height - 1) * tabs.width + tab.x + tab.width / 2]
+            assertTrue(WcagForeground.contrastRatio(Color(underline), surface) >= 3.0, "Tab underline")
+        }
+
+    @Test
     fun `Mirage landscape shows the sun and green island in the header crop`() =
         onEdt {
-            val thumbnail = labels(StudioSettingsIdentity("3.0.0", AyuVariant.MIRAGE)).single { it.icon != null }
+            val identity = StudioSettingsIdentity("3.0.0", AyuVariant.MIRAGE) { null }
+            val thumbnail = labels(identity).single { it.icon != null }
             val landscape = thumbnail.icon
             val pixels = BufferedImage(landscape.iconWidth, landscape.iconHeight, BufferedImage.TYPE_INT_ARGB)
             val canvas = pixels.createGraphics()
@@ -241,11 +324,13 @@ class StudioSettingsPanelTest {
     @Test
     fun `brand and profile share a header until the whole profile group needs to wrap`() =
         onEdt {
-            val fixture = fixture(profileActions = JPopupMenu())
+            val version = "3.0.0-preview"
+            val fixture = fixture(profileActions = JPopupMenu(), version = version)
             val panel = fixture.panel
             panel.render(view())
             val components = descendants(panel)
-            val wordmark = components.single { it.accessibleContext?.accessibleName == "Ayu Islands" }
+            val wordmark = wordmark(panel)
+            val caption = labels(panel).single { it.text == version }
             val picker = components.filterIsInstance<JComboBox<*>>().single()
             val actions =
                 components.filterIsInstance<JButton>().single {
@@ -253,18 +338,28 @@ class StudioSettingsPanelTest {
                 }
             val current = components.filterIsInstance<JToggleButton>().single { it.text == "Current" }
 
-            for (width in listOf(679, 519, 402, 519)) {
+            for (width in listOf(833, 679, 616, 519, 402, 519, 833)) {
                 panel.setSize(width, 955)
                 layoutTree(panel)
                 layoutTree(panel)
                 val brand = SwingUtilities.convertRectangle(wordmark.parent, wordmark.bounds, panel)
+                val subtitle = SwingUtilities.convertRectangle(caption.parent, caption.bounds, panel)
+                assertEquals(caption.preferredSize, subtitle.size)
+                assertFalse(brand.intersects(subtitle), "Version overlaps the title at $width px")
                 val profile = SwingUtilities.convertPoint(picker, Point(), panel)
                 val menu = SwingUtilities.convertPoint(actions, Point(), panel)
                 val preview = SwingUtilities.convertPoint(current, Point(), panel)
                 if (width >= 519) {
                     assertTrue(profile.y < brand.y + brand.height, "Profile must align with the brand at $width px")
+                    assertTrue(maxOf(brand.maxX, subtitle.maxX) <= profile.x)
                 } else {
                     assertTrue(profile.y >= brand.y + brand.height, "Profile must wrap below the brand at $width px")
+                }
+                if (width == 519) {
+                    assertEquals(brand.x, subtitle.x)
+                    assertTrue(subtitle.y >= brand.maxY)
+                } else {
+                    assertTrue(subtitle.x >= brand.maxX)
                 }
                 assertTrue(menu.x >= profile.x + picker.width, "Profile actions must stay next to the picker")
                 assertEquals(actions.width, actions.height, "Profile actions must keep a square target")
@@ -420,6 +515,8 @@ class StudioSettingsPanelTest {
                         .toList()
                 assertEquals(bounds, rows.flatten(), "Tabs must keep reading order at $width px")
                 assertTrue(rows.all { it.first().x == tabs.insets.left }, "Tabs must align to the leading edge")
+                val starts = rows.map { row -> tabs.getTabComponentAt(bounds.indexOf(row.first())) }
+                assertEquals(1, starts.map { SwingUtilities.convertPoint(it, Point(), tabs).x }.distinct().size)
                 rows.zipWithNext { row, next ->
                     val remaining = width - tabs.insets.right - row.last().maxX
                     assertTrue(remaining < next.first().width, "Tab wrapped with room to spare at $width px")
@@ -435,20 +532,151 @@ class StudioSettingsPanelTest {
                 return rows.map { it.size }
             }
 
-            for (width in listOf(639, 491, 378)) checkLayout(JBUI.scale(width))
+            for (width in listOf(639, 491, 378)) {
+                val available = JBUI.scale(width)
+                val fitting = rowWidths.count { it <= available }
+                assertEquals(fitting, checkLayout(available).first(), "Native labels at $width px")
+            }
             assertEquals(listOf(7), checkLayout(rowWidths.last()))
             assertEquals(listOf(6, 1), checkLayout(rowWidths.last() - 1))
             assertEquals(listOf(5, 2), checkLayout(rowWidths[StudioSettingsSection.WORKSPACE.ordinal] - 1))
             assertEquals(listOf(7), checkLayout(rowWidths.last()))
+
+            // The 519 px reference panel leaves 491 px for tabs. Other native fonts can be wider.
+            val referenceWidths = listOf(45, 30, 33, 44, 26, 70, 48)
+            referenceWidths.forEachIndexed { index, width ->
+                val label = tabs.getTabComponentAt(index)
+                label.preferredSize = Dimension(JBUI.scale(width), label.preferredSize.height)
+            }
+            assertEquals(listOf(7), checkLayout(JBUI.scale(491)))
+        }
+
+    @Test
+    fun `a new settings dot does not move the Accent label or extend its underline`() =
+        onEdt {
+            val panel = fixture().panel
+            val tabs = tabs(panel)
+            tabs.background = Color(0x242936)
+            val clear = view()
+            val pending = clear.copy(pendingBadgeIds = StudioList(listOf("accent-from-project-icon")))
+
+            fun underline(state: StudioSettingsView): List<Int> {
+                panel.render(state)
+                val width = measureRowWidths(tabs)[StudioSettingsSection.VCS.ordinal]
+                val image = previewPixels(tabs, Dimension(width, JBUI.scale(400)))
+                val accent = tabs.getTabComponentAt(0)
+                val label = accent as? JLabel ?: labels(accent as Container).single { it.text == "Accent" }
+                val start = SwingUtilities.convertPoint(label, Point(), tabs).x
+                val workspace = tabs.getTabComponentAt(StudioSettingsSection.WORKSPACE.ordinal)
+                assertEquals(SwingUtilities.convertPoint(workspace, Point(), tabs).x, start)
+                val bounds = tabs.getBoundsAt(0)
+                val row = (bounds.y + bounds.height - 1) * width
+                val line = (0 until width).filter { image[row + it] == state.acceptedAccent.toColor().rgb }
+                assertEquals((start until start + label.width).toList(), line)
+                return line
+            }
+
+            assertEquals(underline(pending), underline(clear))
+        }
+
+    @Test
+    fun `hover repaints both affected tabs and clears on exit without selecting a section`() =
+        onEdt {
+            val tabs = StudioSettingsTabs { Color(0xFFCD66) }
+            for (section in StudioSettingsSection.entries) tabs.addSection(section.title, JPanel())
+            val stripWidth = measureRowWidths(tabs)[StudioSettingsSection.VCS.ordinal]
+            tabs.setSize(stripWidth, JBUI.scale(300))
+            val previous = RepaintManager.currentManager(tabs)
+            val dirty = mutableListOf<Rectangle>()
+            val observer =
+                object : RepaintManager() {
+                    override fun addDirtyRegion(
+                        component: JComponent,
+                        x: Int,
+                        y: Int,
+                        width: Int,
+                        height: Int,
+                    ) {
+                        if (component === tabs) dirty.add(Rectangle(x, y, width, height))
+                        previous.addDirtyRegion(component, x, y, width, height)
+                    }
+                }
+            // A detached strip relays out on every paint, which clears Swing's rollover state.
+            tabs.addNotify()
+            try {
+                tabs.validate()
+                val fontTab = tabs.getBoundsAt(StudioSettingsSection.FONT.ordinal)
+                val workspace = tabs.getBoundsAt(StudioSettingsSection.WORKSPACE.ordinal)
+                val fontPixel = (fontTab.y + 1) * stripWidth + fontTab.x + 1
+                val workspacePixel = (workspace.y + 1) * stripWidth + workspace.x + 1
+                val idle = paintedPixels(tabs)
+                RepaintManager.setCurrentManager(observer)
+
+                fun move(
+                    event: Int,
+                    x: Int,
+                    y: Int,
+                ) {
+                    dirty.clear()
+                    tabs.dispatchEvent(MouseEvent(tabs, event, 0, 0, x, y, x, y, 0, false, MouseEvent.NOBUTTON))
+                }
+
+                move(MouseEvent.MOUSE_MOVED, fontTab.x + 1, fontTab.y + 1)
+                assertTrue(dirty.any { it.contains(fontTab) }, "Entering the tab must repaint it")
+                assertTrue(idle[fontPixel] != paintedPixels(tabs)[fontPixel])
+                move(MouseEvent.MOUSE_MOVED, workspace.x + 1, workspace.y + 1)
+                assertTrue(dirty.any { it.contains(fontTab) } && dirty.any { it.contains(workspace) })
+                val moved = paintedPixels(tabs)
+                assertEquals(idle[fontPixel], moved[fontPixel])
+                assertTrue(idle[workspacePixel] != moved[workspacePixel])
+                move(MouseEvent.MOUSE_EXITED, -1, -1)
+                assertTrue(dirty.any { it.contains(workspace) })
+                assertEquals(idle[workspacePixel], paintedPixels(tabs)[workspacePixel])
+                assertEquals(StudioSettingsSection.ACCENT.ordinal, tabs.selectedIndex)
+            } finally {
+                RepaintManager.setCurrentManager(previous)
+                tabs.removeNotify()
+            }
+        }
+
+    @Test
+    fun `keyboard focus reaches the leading edge of a wrapped row and stays inset between tabs`() =
+        onEdt {
+            val fixture = fixture()
+            val tabs = tabs(fixture.panel)
+            val width = measureRowWidths(tabs)[StudioSettingsSection.VCS.ordinal]
+            val previous = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+            val focus =
+                object : DefaultKeyboardFocusManager() {
+                    override fun getFocusOwner(): Component = tabs
+                }
+            try {
+                KeyboardFocusManager.setCurrentKeyboardFocusManager(focus)
+                for (section in listOf(StudioSettingsSection.WORKSPACE, StudioSettingsSection.PLUGINS)) {
+                    fixture.panel.render(view().copy(section = section))
+                    val image = previewPixels(tabs, Dimension(width, JBUI.scale(400)))
+                    val bounds = tabs.getBoundsAt(section.ordinal)
+                    val inset = JBUI.scale(3)
+                    val left = if (section == StudioSettingsSection.WORKSPACE) 0 else inset
+                    val row = (bounds.y + inset) * width + bounds.x
+                    val focusColor = UIManager.getColor("Component.focusColor") ?: tabs.foreground
+                    assertEquals(focusColor.rgb, image[row + left])
+                    if (left > 0) assertTrue(image[row] != focusColor.rgb)
+                }
+                assertTrue(fixture.events.navigation.isEmpty())
+            } finally {
+                KeyboardFocusManager.setCurrentKeyboardFocusManager(previous)
+            }
         }
 
     @Test
     fun `a wrapped tab keeps its badge and responds to pointer and arrow navigation`() =
         onEdt {
             val fixture = fixture()
-            val initial = view()
+            val initial = view().copy(previewAccent = AccentHex.require("#F28779"))
             fixture.panel.render(initial.copy(pendingBadgeIds = StudioList(listOf("chrome-tint-external-themes"))))
             val tabs = tabs(fixture.panel)
+            tabs.background = Color(0x242936)
             val widthThroughVcs = measureRowWidths(tabs)[StudioSettingsSection.VCS.ordinal]
             tabs.setSize(widthThroughVcs, JBUI.scale(400))
             layoutTree(tabs)
@@ -597,14 +825,16 @@ class StudioSettingsPanelTest {
             ),
             StudioSettingsSection.ACCENT,
             AuthorityStatus.READY,
-            AccentHex.require("#FFCD66"),
-            StudioList(emptyList()),
+            acceptedAccent = AccentHex.require("#FFCD66"),
+            previewAccent = AccentHex.require("#FFCD66"),
+            pendingBadgeIds = StudioList(emptyList()),
         )
     }
 
     private fun fixture(
         accent: StudioSectionContent? = null,
         profileActions: JPopupMenu? = null,
+        version: String = "3.0.0",
         beforePreview: (StudioSettingsSection, PreviewMode) -> Unit = { _, _ -> },
     ): Fixture {
         val selections = mutableListOf<StudioProfileChoice>()
@@ -651,7 +881,7 @@ class StudioSettingsPanelTest {
         val panel =
             StudioSettingsPanel(
                 sections.reversed(),
-                "3.0.0",
+                version,
                 selections::add,
                 previews::add,
                 navigation::add,
@@ -762,6 +992,11 @@ class StudioSettingsPanelTest {
     ): IntArray {
         component.size = size
         layoutTree(component)
+        return paintedPixels(component)
+    }
+
+    private fun paintedPixels(component: JComponent): IntArray {
+        val size = component.size
         val image = BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
         try {

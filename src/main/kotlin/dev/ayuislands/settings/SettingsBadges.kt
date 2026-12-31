@@ -4,10 +4,10 @@ import com.intellij.ui.TitledSeparator
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBTabbedPane
 import com.intellij.util.ui.JBUI
+import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
-import java.awt.FlowLayout
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Insets
@@ -312,19 +312,20 @@ private fun findTitledSeparator(
     return null
 }
 
-internal fun badgeTabComponent(
+internal class BadgedTab(
     defaultComponent: Component?,
     title: String,
     accent: Color,
-): JComponent {
-    val panel = JPanel(FlowLayout(FlowLayout.LEADING, JBUI.scale(BADGE_GAP), 0))
-    panel.isOpaque = false
-    // Reuse the platform's own tab label when it exists — it carries the
-    // selected/unselected foreground styling a hand-made label would lose.
-    panel.add(defaultComponent ?: JBLabel(title).apply { isOpaque = false })
-    panel.add(BadgeDot(accent))
-    panel.accessibleContext.accessibleName = "$title, contains new settings"
-    return panel
+) : JPanel(BorderLayout(JBUI.scale(BADGE_GAP), 0)) {
+    // Keep the native label's selected color and underline independent of the dot.
+    val label: Component = defaultComponent ?: JBLabel(title).apply { isOpaque = false }
+
+    init {
+        isOpaque = false
+        add(label, BorderLayout.CENTER)
+        add(BadgeDot(accent), BorderLayout.LINE_END)
+        getAccessibleContext().accessibleName = "$title, contains new settings"
+    }
 }
 
 private const val BADGE_GAP = 4
