@@ -95,7 +95,6 @@ def compare_sets(data: dict[str, set[str]]) -> int:
     errors = 0
 
     for name in names:
-        # noinspection PyTypeChecker
         print(f"{name}: {len(data[name])} attributes")
 
     for name in names[1:]:
