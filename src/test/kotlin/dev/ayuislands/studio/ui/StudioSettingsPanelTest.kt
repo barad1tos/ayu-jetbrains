@@ -832,10 +832,10 @@ class StudioSettingsPanelTest {
                     assertEquals(bounds(pages).y + pages.getBoundsAt(0).centerY, menu.centerY, 1.0)
                 } else if (panel.width == 402) {
                     assertTrue(message.y >= bounds(profile).maxY)
-                    if (message.maxX <= menu.x) {
+                    if (message.maxX + StudioUiTokens.spacing().pairedGap <= menu.x) {
                         assertEquals(message.centerY, menu.centerY, 1.0)
                     } else {
-                        assertTrue(message.maxY <= menu.y)
+                        assertTrue(message.maxY + StudioUiTokens.spacing().fieldGap <= menu.y)
                     }
                 }
                 return page
@@ -855,19 +855,29 @@ class StudioSettingsPanelTest {
                     acceptedCleanupPending = true,
                     pendingBadgeIds = StudioList(listOf("accent-from-project-icon")),
                 )
+            val notice = "Applied; cleanup needs attention"
+            val twoLines = "Applied;\ncleanup needs attention"
+            val margins = panel.insets.left + panel.insets.right
+
+            fun oneLineWidth() = status.getFontMetrics(status.font).stringWidth(notice) + margins
+
             status.font = status.font.deriveFont(20f)
             checkHeader(recovery)
-            assertEquals("Applied; cleanup needs attention", status.text)
+            assertEquals(if (panel.width >= oneLineWidth()) notice else twoLines, status.text)
             val review = descendants(panel).filterIsInstance<ActionLink>().single { it.text == "Review new settings" }
             assertTrue(review.isVisible)
             assertTrue(bounds(review).maxY <= bounds(status).y)
             status.font = status.font.deriveFont(26f)
             checkHeader(recovery)
-            assertEquals("Applied; cleanup needs attention", status.accessibleContext.accessibleName)
+            assertEquals(notice, status.accessibleContext.accessibleName)
+            val fittingWidth = oneLineWidth()
+            panel.setSize(fittingWidth - 1, 550)
+            checkHeader(recovery)
+            assertEquals(twoLines, status.text)
             val wrapped = status.height
-            panel.setSize(616, 550)
+            panel.setSize(fittingWidth, 550)
             repeat(4) { layoutTree(panel) }
-            assertEquals("Applied; cleanup needs attention", status.text)
+            assertEquals(notice, status.text)
             assertTrue(status.height < wrapped)
             assertTrue(fixture.events.navigation.isEmpty())
         }
