@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.ui.ColorUtil
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.ui.scale.JBUIScale
@@ -32,15 +33,18 @@ import org.junit.Test
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
-import java.awt.Point
+import java.awt.DefaultKeyboardFocusManager
+import java.awt.KeyboardFocusManager
+import java.awt.event.ActionEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JToggleButton
+import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
-import kotlin.math.abs
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -49,21 +53,33 @@ import kotlin.test.assertTrue
 
 class StudioAccentSectionTest {
     @Test
-    fun `the custom tile has a separate clickable label beside the shuffle link`() {
+    fun `Custom opens the color chip and the global palette keeps both actions by its title`() {
         SwingUtilities.invokeAndWait {
             val editor = AccentFixture()
             val panel = editor.section.content.component
             pixels(panel, 720)
             val label = descendants(panel).filterIsInstance<JLabel>().single { it.text == "Custom" }
             val tile = label.labelFor as JButton
-            assertTrue(tile.isFocusable && tile.text.isNullOrEmpty())
+            assertTrue(tile.isFocusable)
+            assertEquals(7, tile.text.length)
+            assertEquals(18, tile.icon.iconWidth)
             assertEquals("Choose custom accent color", tile.accessibleContext.accessibleName)
-            assertEquals(39, tile.width)
-            assertEquals(29, tile.height)
-            assertEquals(8, label.x - tile.x - tile.width)
+            assertTrue(tile.width >= 110)
+            assertEquals(8, tile.x - label.x - label.width)
             val shuffle = editor.button("Shuffle")
-            assertTrue(shuffle is ActionLink)
-            assertEquals(16, shuffle.x - label.x - label.width)
+            val reset = editor.button("Reset to default")
+            assertTrue(shuffle is ActionLink && reset is ActionLink)
+            val title = descendants(panel).filterIsInstance<JLabel>().single { it.text == "Global accent" }
+
+            fun bounds(c: Component) = SwingUtilities.convertRectangle(c.parent, c.bounds, panel)
+            assertTrue(bounds(title).maxX < bounds(shuffle).x)
+            assertTrue(bounds(shuffle).maxX < bounds(reset).x)
+            assertEquals(panel.width, bounds(reset).x + reset.width)
+            assertTrue(bounds(shuffle).maxY <= bounds(editor.swatches.first()).y)
+            assertTrue(bounds(tile).y >= bounds(editor.swatches.last()).maxY)
+            repeat(3) { pixels(panel, 245) }
+            assertTrue(bounds(title).maxY <= bounds(shuffle).y)
+            assertTrue(bounds(reset).maxX <= panel.width)
             label.dispatchEvent(MouseEvent(label, MouseEvent.MOUSE_CLICKED, 0, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
             assertEquals(1, editor.pickerStarts.size)
             assertTrue(editor.edits.isEmpty())
@@ -79,6 +95,7 @@ class StudioAccentSectionTest {
             editor.custom = { AccentHex.require("#123abc") }
             editor.customTile.doClick()
             assertTrue(editor.showsHistory())
+            assertEquals("#123ABC", editor.customTile.text)
             editor.button("Shuffle").doClick()
             editor.swatches.first().doClick()
             val saved = editor.button("Saved custom · #123ABC")
@@ -223,21 +240,21 @@ class StudioAccentSectionTest {
     }
 
     @Test
-    fun `the rounded editor and the section edge follow the same preview without changing the draft`() {
+    fun `the rounded editor follows the comparison independently of the draft palette`() {
         SwingUtilities.invokeAndWait {
             val editor = AccentFixture()
             val section = editor.section.content
             val sample = editor.sample
-            val before = pixels(section.component, 720)
+            pixels(section.component, 720)
             val initial = pixels(sample)
             editor.swatches.first { !it.isSelected }.doClick()
             val draft = editor.view.draft
             section.preview(PreviewMode.DRAFT)
-            val after = pixels(section.component, 720)
+            val draftHex = editor.customTile.text
+            assertEquals(RawValue.Text(draftHex), editor.raw("mirageAccent"))
             val changed = pixels(sample)
             assertEquals(JBUI.scale(132), sample.height)
             assertTrue(changed.first() != changed[sample.width * 12 + 12])
-            assertTrue(before[360] != after[360])
             assertTrue(initial.indices.any { it < sample.width * 32 && initial[it] != changed[it] })
             val statusStart = initial.size - sample.width * JBUI.scale(18)
             assertTrue(
@@ -245,7 +262,7 @@ class StudioAccentSectionTest {
                 "The global HEX should change independently of the progress bar",
             )
             section.preview(PreviewMode.CURRENT)
-            assertEquals(before[360], pixels(section.component, 720)[360])
+            assertEquals(draftHex, editor.customTile.text)
             assertContentEquals(initial, pixels(sample))
             assertEquals(draft, editor.view.draft)
             assertEquals(1, editor.edits.size)
@@ -258,8 +275,7 @@ class StudioAccentSectionTest {
             val editor = AccentFixture()
             val sample = editor.sample
             val accepted = editor.view.accepted
-            val frame = editor.section.content.component
-            val acceptedEdge = pixels(frame, 720)[360]
+            val acceptedHex = editor.customTile.text
             val acceptedPixels = pixels(sample)
             val preset = AYU_ACCENT_PRESETS.single { it.name == "Gold" }
             val custom = editor.customTile
@@ -276,18 +292,19 @@ class StudioAccentSectionTest {
                 assertEquals(RotationAcceptanceOrigin.LOCAL_APPEARANCE_EDIT, rotationOrigin)
             }
             assertEquals(accepted, editor.view.accepted)
-            assertTrue(acceptedEdge != pixels(frame, 720)[360])
+            assertEquals(preset.hex, custom.text)
             assertFalse(acceptedPixels.contentEquals(pixels(sample)))
             assertTrue(editor.swatch(preset.hex).isSelected)
             assertFalse(custom.isSelected)
 
             editor.section.content.preview(PreviewMode.CURRENT)
-            assertEquals(acceptedEdge, pixels(frame, 720)[360])
+            assertEquals(preset.hex, custom.text)
             assertContentEquals(acceptedPixels, pixels(sample))
             editor.render(editor.view.copy(draft = StudioDraftPolicy.discard(editor.view.draft)))
             editor.section.content.preview(PreviewMode.DRAFT)
             assertContentEquals(acceptedPixels, pixels(sample))
             assertSame(sample, editor.sample)
+            assertEquals(acceptedHex, custom.text)
             assertTrue(custom.isSelected)
             assertEquals(1, editor.edits.size)
             val discarded = editor.view.draft
@@ -330,6 +347,7 @@ class StudioAccentSectionTest {
             assertTrue(editor.swatches.none { it.isEnabled })
             editor.customTile.doClick()
             assertFalse(editor.button("Shuffle").isEnabled)
+            assertFalse(editor.button("Reset to default").isEnabled)
             assertTrue(editor.pickerStarts.isEmpty())
 
             editor.render(editor.view.copy(isEditable = true, systemPolicy = SystemAccentPolicy.FORCE_ON))
@@ -337,6 +355,7 @@ class StudioAccentSectionTest {
             val controls = descendants(editor.section.frame)
             val notice = controls.filterIsInstance<JLabel>().single { it.text == "Following system accent" }
             assertFalse(notice.isVisible)
+            assertTrue(editor.button("Reset to default").isEnabled)
             editor.section.content.preview(PreviewMode.DRAFT)
             assertTrue(notice.isVisible)
             editor.swatches.first().doClick()
@@ -381,7 +400,7 @@ class StudioAccentSectionTest {
     }
 
     @Test
-    fun `the sample falls back safely and every named swatch fits in two rows`() {
+    fun `an unknown preset keeps its raw value and exposes the fallback without selecting a swatch`() {
         SwingUtilities.invokeAndWait {
             val editor = AccentFixture()
             val fallback = pixels(editor.sample)
@@ -394,85 +413,142 @@ class StudioAccentSectionTest {
             val content = editor.section.content.component
             val fallbackLabel = "Default · ${AyuVariant.MIRAGE.defaultAccent}"
             assertTrue(descendants(content).filterIsInstance<JLabel>().any { it.text == fallbackLabel })
-            for (width in listOf(340, 720)) {
-                content.setSize(width, content.preferredSize.height)
-                layout(content)
-                val swatches = editor.swatches
-                val rows = swatches.groupBy { it.y }
-                assertEquals(listOf(6, 6), rows.values.map { it.size })
-                assertTrue(swatches.all { it.width > 0 && it.x + it.width <= it.parent.width })
-                assertTrue(swatches.all { it.isFocusable && it.accessibleContext.accessibleName.isNotBlank() })
-                assertTrue(editor.sample.width in 1..width)
-            }
+            assertEquals(AyuVariant.MIRAGE.defaultAccent, editor.customTile.text)
+            assertTrue(editor.swatches.none { it.isSelected })
+            assertFalse(editor.customTile.isSelected)
         }
     }
 
     @Test
-    fun `the Accent palette moves alongside the preview and below it without losing the draft`() {
+    fun `the named palette reflows above the sample without changing the draft or losing labels`() {
         SwingUtilities.invokeAndWait {
             val editor = AccentFixture()
             val content = editor.section.content.component
-            val preset = AYU_ACCENT_PRESETS.first()
-            val swatch = editor.swatch(preset.hex)
-            swatch.doClick()
-            val draft = editor.view.draft
+            val swatches = editor.swatches
             val sample = editor.sample
+            assertEquals(AYU_ACCENT_PRESETS.map { it.name }, swatches.map { it.text })
+            val first = swatches.first()
+            first.doClick()
+            val draft = editor.view.draft
 
-            val wideWidth = 614
-            for (width in listOf(wideWidth, 454, 337, wideWidth)) {
-                content.setSize(width, content.preferredSize.height)
-                layout(content)
-                content.setSize(width, content.preferredSize.height)
-                layout(content)
-                val preview = SwingUtilities.convertRectangle(sample.parent, sample.bounds, content)
-                val swatchOrigin = SwingUtilities.convertPoint(swatch, Point(), content)
-                if (width == wideWidth) {
-                    assertTrue(
-                        swatchOrigin.x >= preview.x + preview.width,
-                        "Palette must sit right of the preview at $width px",
-                    )
-                    assertTrue(
-                        swatchOrigin.y < preview.y + preview.height,
-                        "Palette and preview should share a row at $width px",
-                    )
-                } else {
-                    assertTrue(
-                        abs(swatchOrigin.x - preview.x) <= 2,
-                        "Palette and preview should share a left edge at $width px",
-                    )
-                    assertTrue(
-                        swatchOrigin.y >= preview.y + preview.height,
-                        "Palette must fit below the preview at $width px",
-                    )
+            fun bounds(c: Component) = SwingUtilities.convertRectangle(c.parent, c.bounds, content)
+            for (width in listOf(896, 651, 588, 491, 374, 896)) {
+                repeat(3) {
+                    content.setSize(width, content.preferredSize.height)
+                    layout(content)
                 }
+                val columns =
+                    when (width) {
+                        896 -> 12
+                        374 -> 4
+                        else -> 6
+                    }
+                val rows = swatches.groupBy { it.y }.values
+                assertEquals(12 / columns, rows.size, "Grid at $width")
+                for (row in rows) {
+                    assertEquals(columns, row.size)
+                    assertEquals(bounds(sample).x, bounds(row.first()).x)
+                    assertEquals(bounds(sample).maxX, bounds(row.last()).maxX)
+                }
+                for (button in swatches) {
+                    assertTrue(button.isFocusable && button.accessibleContext.accessibleName.contains(button.text))
+                    assertTrue(button.width >= button.getFontMetrics(button.font).stringWidth(button.text))
+                }
+                assertTrue(bounds(sample).y > bounds(swatches.last()).maxY)
                 assertSame(sample, editor.sample)
-                assertSame(swatch, editor.swatch(preset.hex))
+                assertSame(first, editor.swatches.first())
                 assertSame(draft, editor.view.draft)
-                assertTrue(swatch.isSelected)
+                assertTrue(first.isSelected)
                 assertEquals(1, editor.edits.size)
             }
         }
     }
 
     @Test
-    fun `the swatch fills its button and marks the selected preset without tinting its color`() {
+    fun `arrows move the active preset by the visible grid stride and never edit disabled colors`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            val panel = editor.section.content.component
+            val presets = editor.swatches
+
+            fun move(
+                at: Int,
+                key: Int,
+            ) {
+                val button = presets[at]
+                val binding = button.inputMap[KeyStroke.getKeyStroke(key, 0)]
+                val action = checkNotNull(button.actionMap[binding]) { "Missing palette binding for key $key" }
+                action.actionPerformed(ActionEvent(button, ActionEvent.ACTION_PERFORMED, "key"))
+            }
+            repeat(3) { pixels(panel, 374) }
+            presets.first().doClick()
+            move(0, KeyEvent.VK_DOWN)
+            assertEquals(RawValue.Text(AYU_ACCENT_PRESETS[4].hex), editor.raw("mirageAccent"))
+            move(4, KeyEvent.VK_RIGHT)
+            assertTrue(presets[5].isSelected)
+            repeat(3) { pixels(panel, 600) }
+            move(5, KeyEvent.VK_UP)
+            assertTrue(presets[11].isSelected)
+            move(11, KeyEvent.VK_LEFT)
+            assertEquals(RawValue.Text(AYU_ACCENT_PRESETS[10].hex), editor.raw("mirageAccent"))
+            editor.render(editor.view.copy(isEditable = false))
+            move(10, KeyEvent.VK_LEFT)
+            assertTrue(presets[10].isSelected)
+            assertEquals(5, editor.edits.size)
+        }
+    }
+
+    @Test
+    fun `a selected preset marks the chip without tinting its color or shifting its label`() {
         SwingUtilities.invokeAndWait {
             val editor = AccentFixture()
             val preset = AYU_ACCENT_PRESETS.first { !editor.swatch(it.hex).isSelected }
             val swatch = editor.swatch(preset.hex)
             val width = 70
             val height = swatch.preferredSize.height
+            assertTrue(height > 40)
+            val centerY = 21
             val fill = AccentHex.require(preset.hex).toColor().rgb
             val idlePixels = pixels(swatch, width)
-            assertEquals(fill, idlePixels[height / 2 * width + width / 4])
+            assertEquals(fill, idlePixels[centerY * width + width / 4])
 
             swatch.doClick()
 
             assertTrue(swatch.isSelected)
             val selectedPixels = pixels(swatch, width)
-            assertEquals(fill, selectedPixels[height / 2 * width + width / 4])
-            val center = height / 2 * width + width / 2
+            assertEquals(fill, selectedPixels[centerY * width + width / 4])
+            assertEquals(height, swatch.preferredSize.height)
+            val ring = centerY * width + 1
+            assertEquals(0, idlePixels[ring])
+            assertEquals(swatch.foreground.rgb, selectedPixels[ring])
+            val center = centerY * width + width / 2
             assertTrue((center - 4..center + 4).any { selectedPixels[it] != idlePixels[it] })
+        }
+    }
+
+    @Test
+    fun `the chip stays distinct on a matching surface and the hex label remains legible`() {
+        SwingUtilities.invokeAndWait {
+            val editor = AccentFixture()
+            val tile = editor.customTile
+            val color = tile.background
+            editor.custom = { AccentHex.require("#${ColorUtil.toHex(color)}") }
+            tile.doClick()
+            val icon = tile.icon
+            val image = BufferedImage(icon.iconWidth, icon.iconHeight, BufferedImage.TYPE_INT_ARGB)
+            val canvas = image.createGraphics()
+            try {
+                icon.paintIcon(tile, canvas, 0, 0)
+            } finally {
+                canvas.dispose()
+            }
+            val center = image.height / 2
+            assertEquals(color.rgb, image.getRGB(center, center))
+            assertTrue(WcagForeground.contrastRatio(color, Color(image.getRGB(0, center))) >= 3.0)
+            assertTrue(WcagForeground.contrastRatio(color, tile.foreground) >= 4.5)
+            val idle = pixels(tile, tile.preferredSize.width)
+            tile.model.isRollover = true
+            assertFalse(idle.contentEquals(pixels(tile, tile.preferredSize.width)))
         }
     }
 
@@ -496,6 +572,33 @@ class StudioAccentSectionTest {
     }
 
     @Test
+    fun `both palettes distinguish focus from pressing Space before selection`() {
+        SwingUtilities.invokeAndWait {
+            val compact = StudioAccentPalette({}, {}).apply { render(null, editable = true) }
+            val preset = descendants(compact).filterIsInstance<JToggleButton>().first()
+            val previous = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+            try {
+                for (button in listOf(preset, AccentFixture().swatches.first { !it.isSelected })) {
+                    val idle = pixels(button, 70)
+                    val focus =
+                        object : DefaultKeyboardFocusManager() {
+                            override fun getFocusOwner(): Component = button
+                        }
+                    KeyboardFocusManager.setCurrentKeyboardFocusManager(focus)
+                    val focused = pixels(button, 70)
+                    assertFalse(idle.contentEquals(focused))
+                    button.model.isArmed = true
+                    button.model.isPressed = true
+                    assertFalse(focused.contentEquals(pixels(button, 70)))
+                    assertFalse(button.isSelected)
+                }
+            } finally {
+                KeyboardFocusManager.setCurrentKeyboardFocusManager(previous)
+            }
+        }
+    }
+
+    @Test
     fun `the swatch and custom color chip scale once with the native IDE scale`() {
         SwingUtilities.invokeAndWait {
             val originalScale = JBUIScale.scale(1f)
@@ -507,10 +610,13 @@ class StudioAccentSectionTest {
                 standardSwatch.doClick()
                 val standardChipWidth = standard.customTile.icon.iconWidth
                 JBUIScale.setUserScaleFactorForTest(2f)
-                assertEquals(25, standardHeight)
+                assertTrue(standardHeight >= 54)
                 val editor = AccentFixture()
                 val swatch = editor.swatches.first()
-                assertEquals(standardHeight * 2, swatch.preferredSize.height)
+                assertEquals(
+                    2 * (standardHeight - standardSwatch.getFontMetrics(standardSwatch.font).height),
+                    swatch.preferredSize.height - swatch.getFontMetrics(swatch.font).height,
+                )
                 swatch.doClick()
                 val customIcon = editor.customTile.icon
                 assertEquals(standardChipWidth * 2, customIcon.iconWidth)
@@ -629,7 +735,7 @@ private fun pixels(
     val height = component.preferredSize.height
     component.setSize(width, height)
     layout(component)
-    val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
+    val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
     val graphics = image.createGraphics()
     try {
         component.paint(graphics)

@@ -98,7 +98,12 @@ internal class StudioSettingsPanel(
         for (entry in content) {
             val page = studioPreviewColumn(entry.component)
             comparisonHosts.add(entry.comparisonHost ?: page)
-            defaultTabs.add(tabs.addSection(entry.section.title, createScrollableTabContent(page)))
+            val scroll = createScrollableTabContent(page)
+            defaultTabs.add(tabs.addSection(entry.section.title, scroll))
+            if (entry.section == StudioSettingsSection.ACCENT) {
+                // JBTabbedPane pads the scroll pane when it inserts the tab.
+                scroll.border = BorderFactory.createEmptyBorder(spacing.groupGap, 0, spacing.fieldGap, 0)
+            }
         }
         showComparison(tabs.selectedIndex)
         tabs.addChangeListener {

@@ -21,7 +21,6 @@ import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentPolicy
 import dev.ayuislands.studio.session.StudioElementEditing
 import java.awt.BorderLayout
-import java.awt.Color
 import javax.swing.JLabel
 import javax.swing.JPanel
 
@@ -52,7 +51,9 @@ internal class StudioAccentSection(
             accessibleContext.accessibleName = "Global accent sample"
         }
     private val previewColor = accentCaption("Global accent sample")
-    private val paletteHex = accentCaption("")
+    private val fallback = accentCaption("")
+    private val shuffle = accentAction("Shuffle") { edit(RecentAccent.GENERATED) { shuffleColor(it.variant) } }
+    private val reset = accentAction("Reset to default", ::resetAccent)
     private val sampleColumn = studioPreviewColumn(sampleView)
     private val systemNotice = JLabel("Following system accent").apply { isVisible = false }
     val followSystem =
@@ -66,7 +67,8 @@ internal class StudioAccentSection(
     private val ruleLink = accentAction("", revealSystemRule).apply { font = JBUI.Fonts.smallFont() }
     private val recent = StudioRecentColors { color -> edit { color } }
     private val details =
-        JPanel(VerticalLayout(StudioUiTokens.spacing { it }.fieldGap)).apply {
+        JPanel(VerticalLayout(spacing.fieldGap)).apply {
+            add(fallback)
             add(recent.component)
             add(systemNotice)
             if (followSystem != null) add(ruleLink, VerticalLayout.BOTTOM)
@@ -81,12 +83,17 @@ internal class StudioAccentSection(
                     pickAccent(current)
                 }
             },
-            onShuffle = { edit(RecentAccent.GENERATED) { shuffleColor(it.variant) } },
-            profilePalette = true,
+            heading = GlobalAccentHeading(shuffle, reset),
         )
     private var rendered: StudioAccentView? = null
     private var mode = PreviewMode.CURRENT
-    val frame = StudioAccentFrame(overview()) { Color.decode(sample.previewAccentHex) }
+    val frame =
+        StudioAccentFrame().apply {
+            add(palette)
+            add(details)
+            sampleColumn.add(previewColor, BorderLayout.SOUTH)
+            add(sampleColumn)
+        }
     val content = StudioSectionContent(StudioSettingsSection.ACCENT, frame, ::preview, sampleColumn)
 
     private fun chooseProfileAccent(current: AccentHex): AccentHex? =
@@ -100,12 +107,10 @@ internal class StudioAccentSection(
         val editable = view.isEditable && !followsSystem
         palette.render(selected, editable, sampleColor)
         recent.render(view, editable)
-        paletteHex.text =
-            when {
-                selected == null -> "Default · ${sampleColor.value.uppercase()}"
-                palette.customSelected -> "Custom · ${selected.value.uppercase()}"
-                else -> selected.value.uppercase()
-            }
+        shuffle.isEnabled = editable
+        reset.isEnabled = view.isEditable
+        fallback.isVisible = selected == null
+        fallback.text = if (selected == null) "Default · ${sampleColor.value.uppercase()}" else ""
         followSystem?.isSelected = StudioAccentPolicy.profileFollowsSystem(view.draft.appearance)
         followSystem?.isEnabled = view.isEditable
         ruleLink.text = "System accent rule · ${view.systemPolicy.settingsLabel}"
@@ -118,7 +123,7 @@ internal class StudioAccentSection(
         sample.updatePreview()
     }
 
-    fun reset() {
+    private fun resetAccent() {
         val before = rendered?.takeIf { it.isEditable } ?: return
         val answer =
             Messages.showYesNoDialog(
@@ -146,28 +151,6 @@ internal class StudioAccentSection(
         details.add(source)
     }
 
-    private fun overview(): StudioPreviewInspector =
-        StudioPreviewInspector(
-            JPanel(BorderLayout(0, spacing.fieldGap)).apply {
-                add(sampleColumn, BorderLayout.CENTER)
-                add(previewColor, BorderLayout.SOUTH)
-            },
-            paletteControls(),
-        )
-
-    private fun paletteControls(): JPanel =
-        JPanel(BorderLayout(0, spacing.fieldGap)).apply {
-            add(
-                JPanel(BorderLayout()).apply {
-                    add(JLabel("Accent color"), BorderLayout.LINE_START)
-                    add(paletteHex, BorderLayout.LINE_END)
-                },
-                BorderLayout.NORTH,
-            )
-            add(palette, BorderLayout.CENTER)
-            add(details, BorderLayout.SOUTH)
-        }
-
     private fun preview(selected: PreviewMode) {
         mode = selected
         val view = rendered ?: return
@@ -185,7 +168,6 @@ internal class StudioAccentSection(
         previewColor.accessibleContext.accessibleName = description
         sampleView.accessibleContext.accessibleDescription = description
         sample.updatePreview()
-        frame.repaint()
     }
 
     private fun editSystemFollow(selected: Boolean) {

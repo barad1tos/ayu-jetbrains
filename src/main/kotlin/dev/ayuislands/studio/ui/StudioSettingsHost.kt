@@ -1,7 +1,6 @@
 package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.ui.Messages
-import com.intellij.ui.components.ActionLink
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.ChromeDecorationsProbe
 import dev.ayuislands.accent.ChromeSupport
@@ -289,7 +288,6 @@ internal class StudioSettingsHost(
             ::replaceDraft,
             accent::highlightElement,
         )
-    private val resetAccent = ActionLink("Reset accent to default…") { accent.reset() }
     private val profileSections =
         StudioProfileSections(::replaceDraft, ::stageDraft, ::disclosure) { id ->
             if (section == StudioSettingsSection.GLOW) badges.seen(id)
@@ -320,7 +318,6 @@ internal class StudioSettingsHost(
                 chromeTinting.component,
                 rotation.component,
                 elements.component,
-                resetAccent,
             ),
             previouslyOpen,
         ) { if (section == StudioSettingsSection.ACCENT) visitSettings() }
@@ -661,7 +658,6 @@ internal class StudioSettingsHost(
         val selected = work.drafts.single { it.id == work.selected }
         val accepted = acceptedAppearance
         val isEditable = canEdit
-        resetAccent.isEnabled = isEditable
         val retainedAccent = StudioAccentContinuationPolicy.retainedColor(document, capturedTarget.target, variant)
         val acceptedPolicy = document.shared.systemAccentPolicy
         val draftPolicy = StudioAccentPolicy.draftPolicy(acceptedPolicy, work.shared)
