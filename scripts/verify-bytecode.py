@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
-"""Verify that every plugin.xml-referenced class is present in the shipped JAR.
+"""Check the selected JAR for classes listed in the local plugin descriptor.
 
-Runs AFTER `./gradlew buildPlugin` in the CI JAR integrity job. Checks the
-COMPOSED JAR (not `-base.jar` or `-instrumented.jar`) because that's what
-actually ships to the Marketplace — if ProGuard strips a class from the
-composed JAR while leaving it in `-base.jar`, the dist ZIP ships broken
-while the raw-source jar still reports pass.
-
-CLI:
-  scripts/verify-bytecode.py                     # auto-detect composed JAR
-  scripts/verify-bytecode.py path/to/plugin.jar  # explicit JAR path
+Pass an absolute path or a path relative to the current working directory.
+Without a path, the check selects the composed JAR from the build output.
+Intermediate archives can still contain classes that ProGuard removed
+from the final plugin.
 """
 
 from __future__ import annotations
@@ -26,22 +21,19 @@ _EXCLUDED_SUFFIXES = ("-base", "-instrumented", "-sources")
 
 
 def find_composed_jar() -> Path | None:
-    """Return the composed JAR path, excluding -base / -instrumented / -sources.
-
-    Picks the largest matching candidate as a tiebreaker in case Gradle's
-    dist-output layout changes — the composed JAR is always the biggest one
-    (it bundles obfuscated classes + resources that the -base jar lacks).
-    """
+    """Select the largest plugin JAR after excluding intermediate and source archives."""
     candidates = [
         path
         for path in BUILD_LIBS.glob("ayu-jetbrains-*.jar")
         if not any(path.stem.endswith(sfx) for sfx in _EXCLUDED_SUFFIXES)
     ]
-    return max(candidates, key=lambda path: path.stat().st_size, default=None)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: path.stat().st_size)
 
 
 def class_in_jar(jar: Path, fqn: str) -> bool:
-    """Return True if `fqn` is a public class inside `jar` (checked via javap)."""
+    """Return whether the Java class inspector can read the named class in the JAR."""
     result = subprocess.run(
         ["javap", "-public", "-cp", str(jar), fqn],
         capture_output=True,
@@ -52,7 +44,7 @@ def class_in_jar(jar: Path, fqn: str) -> bool:
 
 
 def main() -> int:
-    """Entry point: locate the composed JAR and verify every plugin.xml class is in it."""
+    """Verify class references in the selected archive."""
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -72,7 +64,8 @@ def main() -> int:
     if not jar.is_file():
         print(f"ERROR: JAR not found: {jar}", file=sys.stderr)
         return 1
-    print(f"JAR: {jar.relative_to(REPO_ROOT)}")
+    display_path = jar.relative_to(REPO_ROOT) if jar.is_relative_to(REPO_ROOT) else jar
+    print(f"JAR: {display_path}")
 
     classes = extract_plugin_classes()
     if not classes:
