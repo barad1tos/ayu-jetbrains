@@ -9,7 +9,7 @@ description = "Ayu Islands maintenance scripts — docs drift lint, campaign dra
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "pyyaml>=6.0.2",
+    "pyyaml==6.0.5",
     # Harden XML parsing against entity expansion, even for trusted theme files.
     "defusedxml>=0.7.1",
 ]
