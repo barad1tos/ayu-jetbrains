@@ -36,8 +36,11 @@ import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.DefaultKeyboardFocusManager
 import java.awt.Dimension
+import java.awt.KeyboardFocusManager
 import java.awt.Point
+import java.awt.Rectangle
 import java.awt.event.ActionEvent
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
@@ -53,6 +56,7 @@ import javax.swing.JPopupMenu
 import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
 import javax.swing.KeyStroke
+import javax.swing.RepaintManager
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import kotlin.test.assertEquals
@@ -576,6 +580,96 @@ class StudioSettingsPanelTest {
         }
 
     @Test
+    fun `hover repaints both affected tabs and clears on exit without selecting a section`() =
+        onEdt {
+            val tabs = StudioSettingsTabs { Color(0xFFCD66) }
+            for (section in StudioSettingsSection.entries) tabs.addSection(section.title, JPanel())
+            val stripWidth = measureRowWidths(tabs)[StudioSettingsSection.VCS.ordinal]
+            tabs.setSize(stripWidth, JBUI.scale(300))
+            val previous = RepaintManager.currentManager(tabs)
+            val dirty = mutableListOf<Rectangle>()
+            val observer =
+                object : RepaintManager() {
+                    override fun addDirtyRegion(
+                        component: JComponent,
+                        x: Int,
+                        y: Int,
+                        width: Int,
+                        height: Int,
+                    ) {
+                        if (component === tabs) dirty.add(Rectangle(x, y, width, height))
+                        previous.addDirtyRegion(component, x, y, width, height)
+                    }
+                }
+            // A detached strip relays out on every paint, which clears Swing's rollover state.
+            tabs.addNotify()
+            try {
+                tabs.validate()
+                val fontTab = tabs.getBoundsAt(StudioSettingsSection.FONT.ordinal)
+                val workspace = tabs.getBoundsAt(StudioSettingsSection.WORKSPACE.ordinal)
+                val fontPixel = (fontTab.y + 1) * stripWidth + fontTab.x + 1
+                val workspacePixel = (workspace.y + 1) * stripWidth + workspace.x + 1
+                val idle = paintedPixels(tabs)
+                RepaintManager.setCurrentManager(observer)
+
+                fun move(
+                    event: Int,
+                    x: Int,
+                    y: Int,
+                ) {
+                    dirty.clear()
+                    tabs.dispatchEvent(MouseEvent(tabs, event, 0, 0, x, y, x, y, 0, false, MouseEvent.NOBUTTON))
+                }
+
+                move(MouseEvent.MOUSE_MOVED, fontTab.x + 1, fontTab.y + 1)
+                assertTrue(dirty.any { it.contains(fontTab) }, "Entering the tab must repaint it")
+                assertTrue(idle[fontPixel] != paintedPixels(tabs)[fontPixel])
+                move(MouseEvent.MOUSE_MOVED, workspace.x + 1, workspace.y + 1)
+                assertTrue(dirty.any { it.contains(fontTab) } && dirty.any { it.contains(workspace) })
+                val moved = paintedPixels(tabs)
+                assertEquals(idle[fontPixel], moved[fontPixel])
+                assertTrue(idle[workspacePixel] != moved[workspacePixel])
+                move(MouseEvent.MOUSE_EXITED, -1, -1)
+                assertTrue(dirty.any { it.contains(workspace) })
+                assertEquals(idle[workspacePixel], paintedPixels(tabs)[workspacePixel])
+                assertEquals(StudioSettingsSection.ACCENT.ordinal, tabs.selectedIndex)
+            } finally {
+                RepaintManager.setCurrentManager(previous)
+                tabs.removeNotify()
+            }
+        }
+
+    @Test
+    fun `keyboard focus reaches the leading edge of a wrapped row and stays inset between tabs`() =
+        onEdt {
+            val fixture = fixture()
+            val tabs = tabs(fixture.panel)
+            val width = measureRowWidths(tabs)[StudioSettingsSection.VCS.ordinal]
+            val previous = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+            val focus =
+                object : DefaultKeyboardFocusManager() {
+                    override fun getFocusOwner(): Component = tabs
+                }
+            try {
+                KeyboardFocusManager.setCurrentKeyboardFocusManager(focus)
+                for (section in listOf(StudioSettingsSection.WORKSPACE, StudioSettingsSection.PLUGINS)) {
+                    fixture.panel.render(view().copy(section = section))
+                    val image = previewPixels(tabs, Dimension(width, JBUI.scale(400)))
+                    val bounds = tabs.getBoundsAt(section.ordinal)
+                    val inset = JBUI.scale(3)
+                    val left = if (section == StudioSettingsSection.WORKSPACE) 0 else inset
+                    val row = (bounds.y + inset) * width + bounds.x
+                    val focusColor = UIManager.getColor("Component.focusColor") ?: tabs.foreground
+                    assertEquals(focusColor.rgb, image[row + left])
+                    if (left > 0) assertTrue(image[row] != focusColor.rgb)
+                }
+                assertTrue(fixture.events.navigation.isEmpty())
+            } finally {
+                KeyboardFocusManager.setCurrentKeyboardFocusManager(previous)
+            }
+        }
+
+    @Test
     fun `a wrapped tab keeps its badge and responds to pointer and arrow navigation`() =
         onEdt {
             val fixture = fixture()
@@ -898,6 +992,11 @@ class StudioSettingsPanelTest {
     ): IntArray {
         component.size = size
         layoutTree(component)
+        return paintedPixels(component)
+    }
+
+    private fun paintedPixels(component: JComponent): IntArray {
+        val size = component.size
         val image = BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
         try {

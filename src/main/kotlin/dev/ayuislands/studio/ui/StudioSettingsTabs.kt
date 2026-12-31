@@ -179,6 +179,15 @@ private class StudioTabUi(
         fontHeight: Int,
     ): Int = maxOf(JBUI.scale(TAB_HEIGHT), super.calculateTabHeight(tabPlacement, tabIndex, fontHeight))
 
+    override fun setRolloverTab(index: Int) {
+        val previous = rolloverTab
+        if (previous == index) return
+        super.setRolloverTab(index)
+        // BasicTabbedPaneUI tracks the pointer but leaves repainting to the delegate.
+        rects.getOrNull(previous)?.let(tabPane::repaint)
+        rects.getOrNull(index)?.let(tabPane::repaint)
+    }
+
     override fun paintTabBackground(
         g: Graphics,
         tabPlacement: Int,
