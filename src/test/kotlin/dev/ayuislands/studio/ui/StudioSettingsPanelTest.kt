@@ -528,12 +528,23 @@ class StudioSettingsPanelTest {
                 return rows.map { it.size }
             }
 
-            for (width in listOf(639, 491)) assertEquals(listOf(7), checkLayout(JBUI.scale(width)))
-            checkLayout(JBUI.scale(378))
+            for (width in listOf(639, 491, 378)) {
+                val available = JBUI.scale(width)
+                val fitting = rowWidths.count { it <= available }
+                assertEquals(fitting, checkLayout(available).first(), "Native labels at $width px")
+            }
             assertEquals(listOf(7), checkLayout(rowWidths.last()))
             assertEquals(listOf(6, 1), checkLayout(rowWidths.last() - 1))
             assertEquals(listOf(5, 2), checkLayout(rowWidths[StudioSettingsSection.WORKSPACE.ordinal] - 1))
             assertEquals(listOf(7), checkLayout(rowWidths.last()))
+
+            // The 519 px reference panel leaves 491 px for tabs. Other native fonts can be wider.
+            val referenceWidths = listOf(45, 30, 33, 44, 26, 70, 48)
+            referenceWidths.forEachIndexed { index, width ->
+                val label = tabs.getTabComponentAt(index)
+                label.preferredSize = Dimension(JBUI.scale(width), label.preferredSize.height)
+            }
+            assertEquals(listOf(7), checkLayout(JBUI.scale(491)))
         }
 
     @Test
