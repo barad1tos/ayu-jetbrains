@@ -6,6 +6,8 @@ import com.intellij.openapi.options.Configurable
 import com.intellij.platform.ide.progress.ModalTaskOwner
 import com.intellij.platform.ide.progress.TaskCancellation
 import com.intellij.platform.ide.progress.runWithModalProgressBlocking
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentHex
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.onboarding.OnboardingUrls
@@ -14,14 +16,25 @@ import dev.ayuislands.settings.SettingsOpenContextSource
 import dev.ayuislands.studio.StudioService
 import javax.swing.JComponent
 
-internal class StudioSettingsConfigurable : Configurable {
+// Each tab has its own scroll pane. An outer pane would scroll past the end of shorter tabs.
+internal class StudioSettingsConfigurable :
+    Configurable,
+    Configurable.NoScroll {
     private var settings: StudioNativeSettings? = null
+    private var noticePane: JBScrollPane? = null
 
     override fun getDisplayName(): String = "Ayu Islands"
 
     override fun createComponent(): JComponent {
         val opened = settings ?: openSettings().also { settings = it }
-        return opened.createComponent()
+        val content = opened.createComponent()
+        if (content is StudioSettingsPanel) return content
+
+        // Unavailable and migration notices have no tab to scroll long messages into view.
+        return noticePane ?: JBScrollPane(content).apply {
+            border = JBUI.Borders.empty()
+            noticePane = this
+        }
     }
 
     override fun isModified(): Boolean = settings?.isModified == true
@@ -41,6 +54,7 @@ internal class StudioSettingsConfigurable : Configurable {
     override fun disposeUIResources() {
         settings?.disposeUIResources()
         settings = null
+        noticePane = null
     }
 
     private fun openSettings(): StudioNativeSettings {

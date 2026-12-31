@@ -28,9 +28,11 @@ internal class StudioSettingsIdentity(
     variant: AyuVariant,
     preview: () -> Color?,
 ) : JPanel(BorderLayout()) {
+    private val wordmark: SimpleColoredComponent
+
     init {
         val ink = JBColor.lazy { preview()?.let { headerInk(it, background) } ?: foreground }
-        val wordmark =
+        wordmark =
             SimpleColoredComponent().apply {
                 isOpaque = false
                 font = JBUI.Fonts.label().deriveFont(Font.BOLD, JBUIScale.scale(TITLE_SIZE))
@@ -57,6 +59,14 @@ internal class StudioSettingsIdentity(
         labels.add(caption)
         add(JLabel("").apply { icon = landscape(variant) }, BorderLayout.WEST)
         add(labels, BorderLayout.CENTER)
+    }
+
+    override fun getBaseline(
+        width: Int,
+        height: Int,
+    ): Int {
+        val title = wordmark.preferredSize
+        return wordmark.getBaseline(title.width, title.height)
     }
 
     private fun landscape(variant: AyuVariant): Icon {
@@ -109,8 +119,9 @@ private const val CONTRAST_BLEND = 0.5
 internal fun headerInk(
     accent: Color,
     surface: Color,
+    target: WcagForeground.TextTarget = WcagForeground.TextTarget.SECONDARY_TEXT,
 ): Color {
-    val minimum = WcagForeground.TextTarget.SECONDARY_TEXT.minRatio
+    val minimum = target.minRatio
     if (WcagForeground.contrastRatio(accent, surface) >= minimum) return accent
     val ink = WcagForeground.pickForeground(surface, WcagForeground.TextTarget.PRIMARY_TEXT)
     val tinted = ColorUtil.mix(accent, ink, CONTRAST_BLEND)
