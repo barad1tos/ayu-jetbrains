@@ -16,6 +16,7 @@ import dev.ayuislands.studio.model.StudioSettingsView
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.FlowLayout
+import java.awt.Font
 import javax.swing.BorderFactory
 import javax.swing.JComponent
 import javax.swing.JLabel
@@ -63,10 +64,12 @@ internal class StudioSettingsPanel(
         }.apply { isVisible = false }
     private val status = JLabel()
     private val sharedCaption = JLabel("Shared across profiles")
+    private val accentTitle = JLabel("Preview").apply { font = font.deriveFont(Font.BOLD) }
     private val comparison =
-        JPanel(BorderLayout(0, StudioUiTokens.spacing().fieldGap)).apply {
+        JPanel(BorderLayout(StudioUiTokens.spacing().groupGap, StudioUiTokens.spacing().fieldGap)).apply {
             isOpaque = false
             add(sharedCaption, BorderLayout.NORTH)
+            add(accentTitle, BorderLayout.WEST)
             add(profiles.comparison, BorderLayout.CENTER)
         }
     private val comparisonHosts = mutableListOf<JPanel>()
@@ -143,6 +146,7 @@ internal class StudioSettingsPanel(
 
     private fun showComparison(index: Int) {
         sharedCaption.isVisible = content[index].section.isShared
+        accentTitle.isVisible = content[index].section == StudioSettingsSection.ACCENT
         val host = comparisonHosts[index]
         if (comparison.parent !== host) {
             host.add(comparison, BorderLayout.NORTH)

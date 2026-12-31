@@ -83,6 +83,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.imageio.ImageIO
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JTabbedPane
 import javax.swing.SwingUtilities
@@ -649,24 +650,26 @@ class SettingsConfigurableIntegrationTest : BasePlatformTestCase() {
                 ColorPicker.showDialog(any(), "Choose Accent Color", any(), false, emptyList(), false)
             } returnsMany listOf(null, Color(0x5CCFE6))
             val accentSample =
-                descendants(content, JLabel::class.java).single { it.text == "Global accent sample" }.accessibleContext
-            val current = accentSample.accessibleName
+                descendants(content, JComponent::class.java)
+                    .single { it.accessibleContext?.accessibleName == "Global accent sample" }
+                    .accessibleContext
+            val current = accentSample.accessibleDescription
             custom.doClick()
             assertFalse(configurable.isModified)
-            assertEquals(current, accentSample.accessibleName)
+            assertEquals(current, accentSample.accessibleDescription)
             custom.doClick()
             assertTrue(configurable.isModified)
-            assertTrue("Global accent sample · #5CCFE6".equals(accentSample.accessibleName, ignoreCase = true))
+            assertEquals("Global accent sample · #5CCFE6", accentSample.accessibleDescription)
             mockkObject(ContrastAwareColorGenerator) {
                 every { ContrastAwareColorGenerator.generate(AyuVariant.MIRAGE) } returns "#FFA659"
                 descendants(palette, ActionLink::class.java).single { it.text == "Shuffle" }.doClick()
-                assertEquals("Global accent sample · #FFA659", accentSample.accessibleName)
+                assertEquals("Global accent sample · #FFA659", accentSample.accessibleDescription)
             }
             verifyExternalAccentPicker(content, palette)
             val saved = descendants(content, ActionLink::class.java).single { it.text == "Saved custom · #5CCFE6" }
             configurable.reset()
             assertFalse(configurable.isModified)
-            assertEquals(current, accentSample.accessibleName)
+            assertEquals(current, accentSample.accessibleDescription)
             assertFalse(saved.isEnabled)
         } finally {
             configurable.disposeUIResources()

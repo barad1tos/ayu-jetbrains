@@ -9,7 +9,6 @@ import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.glow.GlowRenderer
 import dev.ayuislands.glow.GlowStyle
-import java.awt.AlphaComposite
 import java.awt.Color
 import java.awt.Dimension
 import java.awt.FlowLayout
@@ -74,16 +73,6 @@ class AyuIslandsPreviewPanel {
         mockupComponent?.repaint()
     }
 
-    private data class EditorLayout(
-        val width: Int,
-        val height: Int,
-        val editorTop: Int,
-        val editorBottom: Int,
-        val line1Y: Int,
-        val line2Y: Int,
-        val scrollbarWidth: Int,
-    )
-
     private inner class AccentPreviewComponent : JComponent() {
         private val glowRenderer = GlowRenderer()
 
@@ -97,167 +86,255 @@ class AyuIslandsPreviewPanel {
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
                 g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
 
-                val panel =
-                    UIManager.getColor("Panel.background")
-                        ?: darculaAwareColor(FALLBACK_BG_RED, FALLBACK_BG_GREEN, FALLBACK_BG_BLUE)
-                val text =
-                    UIManager.getColor("Label.foreground")
-                        ?: darculaAwareColor(MUTED_FG_CHANNEL, MUTED_FG_CHANNEL, MUTED_FG_CHANNEL)
-                val background = if (ColorUtil.isDark(panel)) darken(panel) else ColorUtil.mix(panel, text, LIGHT_TINT)
-                val muted = readableInk(ColorUtil.mix(text, background, MUTED_TINT), background, text)
-                val line = ColorUtil.mix(background, text, LINE_TINT)
-                val accent = parseColor(previewAccentHex)
-                val dimmed = ColorUtil.mix(background, accent, DIMMED_ALPHA / MAX_COLOR_VALUE)
-                val ink = readableInk(accent, background, text)
-                val editorTop = JBUI.scale(TAB_HEIGHT)
-                val editorBottom = height - JBUI.scale(STATUS_HEIGHT)
-                val scrollbarWidth = JBUI.scale(SCROLLBAR_WIDTH)
-                val padding = JBUI.scale(CODE_INDENT)
-                val lineHeight = JBUI.scale(LINE_HEIGHT)
-                val line1Y = editorTop + JBUI.scale(LINE_START_OFFSET)
-                val line2Y = line1Y + lineHeight
-                val codeFont = JBUI.Fonts.smallFont()
-                val arc = JBUI.scale(EDITOR_ARC)
-
-                g2.color = background
-                g2.fillRoundRect(0, 0, width, height, arc, arc)
-                g2.color = line
-                g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
-                g2.drawLine(0, editorTop, width, editorTop)
-                g2.drawLine(0, editorBottom, width, editorBottom)
-
-                g2.font = codeFont
-                val tabY = editorTop - JBUI.scale(TAB_BOTTOM_MARGIN)
-                val title = "Studio.kt"
-                val tabStart = JBUI.scale(TAB_PADDING)
-                val tabEnd = tabStart + g2.fontMetrics.stringWidth(title)
-                g2.color = ink
-                g2.drawString(title, tabStart, tabY)
-                g2.color = accent
-                val mark = JBUI.scale(TAB_MARK)
-                g2.fillRect(tabStart, editorTop - mark, tabEnd - tabStart, mark)
-                g2.color = muted
-                val nextTab = maxOf(JBUI.scale(TAB_WIDTH), tabEnd + JBUI.scale(TAB_GAP))
-                g2.drawString("theme.json", nextTab, tabY)
-                val statusY = height - JBUI.scale(STATUS_BOTTOM)
-                g2.drawString("Global $previewAccentHex", padding, statusY)
-                g2.drawString("Kotlin", width - padding - g2.fontMetrics.stringWidth("Kotlin"), statusY)
-
-                val filesEnd = JBUI.scale(FILE_COLUMN_WIDTH)
-                val indent = filesEnd + padding
-                val baseline = line1Y + JBUI.scale(TEXT_OFFSET_Y)
-                g2.color = line
-                g2.drawLine(filesEnd, line1Y, filesEnd, line2Y + lineHeight)
-                drawWithAlpha(g2, AccentElementId.SEARCH_RESULTS) {
-                    val color = elementColor(AccentElementId.SEARCH_RESULTS, accent, dimmed, muted)
-                    g2.color = ColorUtil.toAlpha(color, SEARCH_HIGHLIGHT_ALPHA)
-                    g2.fillRect(padding, line1Y, filesEnd - 2 * padding, lineHeight - JBUI.scale(LINE_GAP))
-                }
-                g2.color = text
-                g2.drawString("Palette.kt", padding + JBUI.scale(SEARCH_PADDING), baseline)
-                g2.color = muted
-                g2.drawString("Preview.kt", padding + JBUI.scale(SEARCH_PADDING), baseline + lineHeight)
-
-                drawWithAlpha(g2, AccentElementId.CARET_ROW) {
-                    val color = elementColor(AccentElementId.CARET_ROW, accent, dimmed, muted)
-                    g2.color = ColorUtil.toAlpha(color, CARET_ROW_ALPHA)
-                    g2.fillRect(indent, line1Y, width - indent - padding, lineHeight)
-                }
-                g2.font = Font(Font.MONOSPACED, Font.PLAIN, JBUI.scale(CODE_SIZE))
-                val codeX = indent + JBUI.scale(BRACKET_PADDING)
-                val hint = "3 uses"
-                val hintWidth = g2.getFontMetrics(codeFont).stringWidth(hint) + JBUI.scale(INLAY_HINT_GAP)
-                val codeWidth = width - codeX - padding - hintWidth
-                val fullCode = "val tone = accent"
-                val code = if (g2.fontMetrics.stringWidth("$fullCode()") <= codeWidth) fullCode else "val c = hue"
-                val bracketsX = codeX + g2.fontMetrics.stringWidth(code)
-                g2.color = text
-                g2.drawString(code, codeX, baseline)
-                drawWithAlpha(g2, AccentElementId.BRACKET_MATCH) {
-                    val color = elementColor(AccentElementId.BRACKET_MATCH, accent, dimmed, muted)
-                    g2.color = ColorUtil.toAlpha(color, BRACKET_ALPHA)
-                    g2.fillRect(bracketsX, line1Y, g2.fontMetrics.stringWidth("()"), lineHeight)
-                    g2.color = text
-                    g2.drawString("()", bracketsX, baseline)
-                }
-                val hintX = bracketsX + g2.fontMetrics.stringWidth("()") + JBUI.scale(INLAY_HINT_GAP)
-                val link = "Open declaration"
-                val linkY = baseline + lineHeight
-                drawWithAlpha(g2, AccentElementId.LINKS) {
-                    g2.color = elementColor(AccentElementId.LINKS, ink, dimmed, muted)
-                    g2.drawString(link, codeX, linkY)
-                    if (highlightedElement == AccentElementId.LINKS) {
-                        val y = linkY + JBUI.scale(LINK_UNDERLINE_OFFSET)
-                        g2.fillRect(codeX, y, g2.fontMetrics.stringWidth(link), JBUI.scale(LINK_UNDERLINE_HEIGHT))
-                    }
-                }
-                val tag = "</>"
-                val tagX = codeX + g2.fontMetrics.stringWidth(link) + JBUI.scale(INLAY_HINT_GAP)
-                val tagBounds = Rectangle(tagX, line2Y, g2.fontMetrics.stringWidth(tag), lineHeight)
-                paintTagHighlight(g2, tagBounds, elementColor(AccentElementId.MATCHING_TAG, accent, dimmed, muted))
-                g2.color = text
-                g2.drawString(tag, tagX, linkY)
-                g2.font = codeFont
-                drawWithAlpha(g2, AccentElementId.INLAY_HINTS) {
-                    val hintInk = ColorUtil.mix(text, ink, INLAY_HINT_ALPHA / MAX_COLOR_VALUE)
-                    g2.color = elementColor(AccentElementId.INLAY_HINTS, hintInk, dimmed, muted)
-                    g2.drawString(hint, hintX, baseline)
-                }
-
-                // Scrollbar thumb
-                drawWithAlpha(g2, AccentElementId.SCROLLBAR) {
-                    val scrollColor = elementColor(AccentElementId.SCROLLBAR, accent, dimmed, muted)
-                    g2.color = ColorUtil.toAlpha(scrollColor, SCROLLBAR_ALPHA)
-                    val scrollThumbY = editorTop + JBUI.scale(SCROLL_THUMB_OFFSET)
-                    val scrollThumbHeight = JBUI.scale(SCROLL_THUMB_HEIGHT)
-                    g2.fillRoundRect(
-                        width - scrollbarWidth + JBUI.scale(SCROLLBAR_PADDING),
-                        scrollThumbY,
-                        scrollbarWidth - JBUI.scale(SCROLLBAR_INSET),
-                        scrollThumbHeight,
-                        SCROLLBAR_ARC,
-                        SCROLLBAR_ARC,
-                    )
-                }
-
-                // Progress bar
-                drawWithAlpha(g2, AccentElementId.PROGRESS_BAR) {
-                    val progressColor =
-                        elementColor(AccentElementId.PROGRESS_BAR, accent, dimmed, muted)
-                    val track = JBUI.scale(PROGRESS_WIDTH)
-                    val progressHeight = JBUI.scale(PROGRESS_HEIGHT)
-                    val x = (width - track) / 2
-                    val y = (editorBottom + height - progressHeight) / 2
-                    g2.color = ColorUtil.toAlpha(progressColor, PROGRESS_TRACK_ALPHA)
-                    g2.fillRect(x, y, track, progressHeight)
-                    g2.color = progressColor
-                    g2.fillRect(x, y, (track * PROGRESS_WIDTH_FRACTION).toInt(), progressHeight)
-                }
-
-                // Annotation label when an element is highlighted
-                val target = highlightedElement
-                if (target != null) {
-                    val layout =
-                        EditorLayout(
-                            width,
-                            height,
-                            editorTop,
-                            editorBottom,
-                            line1Y,
-                            line2Y,
-                            scrollbarWidth,
-                        )
-                    paintAnnotationLabel(g2, target, codeFont, accent, layout)
-                }
-
-                // Glow effect around editor area
-                if (previewGlowEnabled) {
-                    val editorBounds = Rectangle(0, editorTop, width, editorBottom - editorTop)
-                    glowRenderer.ensureCache(accent, previewGlowStyle, previewGlowIntensity, previewGlowWidth)
-                    glowRenderer.paintGlow(g2, editorBounds, previewGlowWidth, GLOW_ARC_RADIUS * 2)
-                }
+                Miniature(g2).paint()
             } finally {
                 g2.dispose()
+            }
+        }
+
+        private inner class Miniature(
+            private val canvas: Graphics2D,
+        ) {
+            private val label = JBUI.Fonts.smallFont()
+            private val code = Font(Font.MONOSPACED, Font.PLAIN, JBUI.scale(CODE_SIZE))
+            private val metrics = canvas.getFontMetrics(label)
+            private val layout = AccentPreviewLayout(width, height, metrics, canvas.getFontMetrics(code))
+            private val gap = layout.gap
+            private val inset = layout.padding
+            private val panel = UIManager.getColor("Panel.background") ?: JBColor.background()
+            private val text = UIManager.getColor("Label.foreground") ?: JBColor.foreground()
+            private val surface = UIManager.getColor("TextField.background") ?: panel
+            private val muted = readableInk(ColorUtil.mix(text, surface, MUTED_TINT), surface, text)
+            private val line = ColorUtil.mix(surface, text, LINE_TINT)
+            private val accent = parseColor(previewAccentHex)
+            private val ink = readableInk(accent, surface, text)
+            private val needsOutline =
+                WcagForeground.contrastRatio(accent, surface) < WcagForeground.TextTarget.ICON.minRatio
+            private val marker = if (needsOutline) ink else accent
+            private val onAccent = WcagForeground.pickForeground(accent, WcagForeground.TextTarget.PRIMARY_TEXT)
+
+            fun paint() {
+                val frame = if (ColorUtil.isDark(surface)) darken(surface) else line
+                rounded(Rectangle(width, height), frame, JBUI.scale(OUTER_ARC))
+                layout.tree?.let { paintTree(it) }
+                paintEditor(layout.editor)
+                paintControls(layout.controls)
+                if (previewGlowEnabled) {
+                    glowRenderer.ensureCache(accent, previewGlowStyle, previewGlowIntensity, previewGlowWidth)
+                    glowRenderer.paintGlow(canvas, layout.editor, previewGlowWidth, GLOW_ARC_RADIUS * 2)
+                }
+                highlightedElement?.let { target ->
+                    val badge = ColorUtil.mix(surface, accent, LABEL_ALPHA / MAX_COLOR_VALUE)
+                    paintAnnotationLabel(canvas, target, label, badge, layout)
+                }
+            }
+
+            private fun rounded(
+                bounds: Rectangle,
+                fill: Color,
+                arc: Int = JBUI.scale(EDITOR_ARC),
+                outline: Boolean = false,
+            ) {
+                canvas.color = fill
+                canvas.fillRoundRect(bounds.x, bounds.y, bounds.width, bounds.height, arc, arc)
+                if (outline) {
+                    canvas.color = ink
+                    canvas.drawRoundRect(bounds.x, bounds.y, bounds.width - 1, bounds.height - 1, arc, arc)
+                }
+            }
+
+            private fun effect(
+                id: AccentElementId,
+                enabled: Color = accent,
+                alpha: Int = MAX_COLOR_CHANNEL,
+            ): Color {
+                val dimmed = ColorUtil.mix(surface, accent, DIMMED_ALPHA / MAX_COLOR_VALUE)
+                val base = elementColor(id, enabled, dimmed, muted)
+                return ColorUtil.toAlpha(base, (alpha * elementAlpha(id)).toInt())
+            }
+
+            private fun indicator(
+                id: AccentElementId,
+                track: Color,
+                alpha: Int = MAX_COLOR_CHANNEL,
+            ): Color {
+                val fill = ColorUtil.alphaBlending(ColorUtil.toAlpha(accent, alpha), track)
+                val visible = WcagForeground.contrastRatio(fill, track) >= WcagForeground.TextTarget.ICON.minRatio
+                return effect(id, if (visible) fill else readableInk(accent, track, text))
+            }
+
+            private fun paintTree(bounds: Rectangle) {
+                rounded(bounds, surface)
+                canvas.font = label.deriveFont(Font.BOLD)
+                canvas.color = text
+                val x = bounds.x + inset
+                val row = bounds.height / FILE_ROWS
+                val first = bounds.y + (row - metrics.height) / 2 + metrics.ascent
+                canvas.drawString("Project", x, first)
+                canvas.font = label
+                val selected = ColorUtil.mix(surface, marker, SEARCH_HIGHLIGHT_ALPHA / MAX_COLOR_VALUE)
+                rounded(Rectangle(bounds.x + gap, bounds.y + 2 * row, bounds.width - inset, row), selected, gap)
+                FILE_NAMES.forEachIndexed { index, name ->
+                    canvas.color = if (name == ACTIVE_TAB) readableInk(text, selected, text) else text
+                    canvas.drawString(name, if (index == 0) x else x + inset, first + (index + 1) * row)
+                }
+            }
+
+            private fun paintEditor(bounds: Rectangle) {
+                rounded(bounds, surface)
+                val top = bounds.y + layout.tabHeight
+                val tabX = bounds.x + inset
+                val tabY = top - (layout.tabHeight - metrics.height) / 2 - metrics.descent
+                canvas.font = label
+                canvas.color = text
+                canvas.drawString(ACTIVE_TAB, tabX, tabY)
+                val tabWidth = metrics.stringWidth(ACTIVE_TAB)
+                canvas.color = line
+                canvas.drawLine(bounds.x, top, bounds.x + bounds.width - 1, top)
+                canvas.color = marker
+                val mark = JBUI.scale(TAB_MARK)
+                canvas.fillRect(tabX, top - mark, tabWidth, mark)
+                val hexX = bounds.x + bounds.width - inset - metrics.stringWidth(previewAccentHex)
+                val tagX = hexX - gap - metrics.stringWidth(TAG)
+                val next = tabX + tabWidth + inset
+                canvas.color = muted
+                if (next + metrics.stringWidth(OTHER_TAB) + gap <= tagX) canvas.drawString(OTHER_TAB, next, tabY)
+                canvas.drawString(previewAccentHex, hexX, tabY)
+                val tag = effect(AccentElementId.MATCHING_TAG, marker, TAG_HIGHLIGHT_ALPHA)
+                val tagFill = ColorUtil.alphaBlending(tag, surface)
+                canvas.color = tagFill
+                canvas.fillRect(tagX, tabY - metrics.ascent, metrics.stringWidth(TAG), metrics.height)
+                canvas.color = readableInk(text, tagFill, text)
+                canvas.drawString(TAG, tagX, tabY)
+                paintCode(bounds, top)
+                val thumb = JBUI.scale(SCROLLBAR_WIDTH)
+                canvas.color = indicator(AccentElementId.SCROLLBAR, surface, SCROLLBAR_ALPHA)
+                val right = bounds.x + bounds.width - thumb - JBUI.scale(SCROLLBAR_PADDING)
+                canvas.fillRoundRect(right, top + inset, thumb, JBUI.scale(SCROLL_THUMB_HEIGHT), thumb, thumb)
+            }
+
+            private fun paintCode(
+                bounds: Rectangle,
+                top: Int,
+            ) {
+                canvas.font = code
+                val font = canvas.fontMetrics
+                val row = layout.lineHeight
+                val base = top + (row - font.height) / 2 + font.ascent
+                val gutter = bounds.x + inset
+                val start = layout.codeX
+                val tint = effect(AccentElementId.CARET_ROW, marker, CARET_ROW_ALPHA)
+                val caret = ColorUtil.alphaBlending(tint, surface)
+                canvas.color = caret
+                val trackWidth = JBUI.scale(SCROLLBAR_WIDTH + SCROLLBAR_PADDING) + gap
+                canvas.fillRect(bounds.x, top + row, bounds.width - trackWidth, row)
+                val number = effect(AccentElementId.CARET_ROW, ink)
+                repeat(AccentPreviewLayout.CODE_LINES) { index ->
+                    canvas.color = if (index == 1) readableInk(number, caret, text) else muted
+                    canvas.drawString((FIRST_LINE + index).toString(), gutter, base + row * index)
+                }
+                var x = start
+                var y = base
+
+                fun token(
+                    value: String,
+                    color: Color = text,
+                    fill: Color? = null,
+                ) {
+                    val length = font.stringWidth(value)
+                    val background = if (y == base + row) caret else surface
+                    val behind = if (fill == null) background else ColorUtil.alphaBlending(fill, background)
+                    if (fill != null) {
+                        canvas.color = behind
+                        canvas.fillRect(x, y - font.ascent, length, font.height)
+                    }
+                    canvas.color = readableInk(color, behind, text)
+                    canvas.drawString(value, x, y)
+                    x += length
+                }
+
+                token("fun ", KEYWORD)
+                token("accent", METHOD)
+                if (layout.fullCode) {
+                    token("(theme: ")
+                    token("Theme", TYPE)
+                    token(")")
+                } else {
+                    token("()")
+                }
+                val hintInk = ColorUtil.mix(text, ink, INLAY_HINT_ALPHA / MAX_COLOR_VALUE)
+                token(": Color", effect(AccentElementId.INLAY_HINTS, hintInk))
+                token(" {")
+                x = start
+                y += row
+                token("  val ", KEYWORD)
+                token("tone = ")
+                val search = effect(AccentElementId.SEARCH_RESULTS, marker, SEARCH_HIGHLIGHT_ALPHA)
+                token(if (layout.fullCode) "theme.color" else "hue", fill = search)
+                val bracket = effect(AccentElementId.BRACKET_MATCH, marker, BRACKET_ALPHA)
+                token("(", fill = bracket)
+                if (layout.fullCode) token("\"accent\"", STRING)
+                token(")", fill = bracket)
+                x = start
+                y += row
+                token("  return ", KEYWORD)
+                token("tone")
+                if (layout.fullCode) {
+                    token(".")
+                    token("withAlpha", METHOD)
+                    token("(")
+                    token("0.8", NUMBER)
+                    token(")")
+                }
+                canvas.drawString("}", start, y + row)
+            }
+
+            private fun paintControls(bounds: Rectangle) {
+                rounded(bounds, surface)
+                canvas.font = label
+                val side = JBUI.scale(AccentPreviewLayout.CHECKBOX_SIZE)
+                val start = bounds.x + inset
+                val end = bounds.x + bounds.width - inset
+                val pitch = if (layout.stacked) 0 else bounds.height / CONTROL_ROWS
+                val middle = if (layout.stacked) bounds.y + bounds.height / 2 else bounds.y + pitch / 2
+                val baseline = middle + (metrics.ascent - metrics.descent) / 2
+                val boxY = middle - side / 2
+                rounded(Rectangle(start, boxY, side, side), accent, gap, outline = needsOutline)
+                val arm = side / CHECK_DIVISOR
+                canvas.color = onAccent
+                canvas.drawLine(start + arm, middle, start + 2 * arm, middle + arm)
+                canvas.drawLine(start + 2 * arm, middle + arm, start + side - arm, middle - arm)
+                val buttonWidth = metrics.stringWidth("Button") + 2 * inset
+                val buttonX = if (layout.stacked) end - buttonWidth else start
+                val linkWidth = metrics.stringWidth("Link")
+                val checkLabel = start + side + gap
+                val checkEnd = checkLabel + metrics.stringWidth("Checkbox")
+                val showLabel = !layout.stacked || checkEnd + linkWidth + TRAY_SPACES * inset < buttonX
+                canvas.color = text
+                if (showLabel) canvas.drawString("Checkbox", checkLabel, baseline)
+                val afterCheck = if (showLabel) checkEnd else checkLabel
+                val linkX = if (layout.stacked) afterCheck + inset else start
+                val linkY = baseline + pitch
+                canvas.color = effect(AccentElementId.LINKS, ink)
+                canvas.drawString("Link", linkX, linkY)
+                if (highlightedElement == AccentElementId.LINKS) {
+                    val underline = linkY + JBUI.scale(LINK_UNDERLINE_OFFSET)
+                    canvas.fillRect(linkX, underline, linkWidth, JBUI.scale(LINK_UNDERLINE_HEIGHT))
+                }
+                val trackX = if (layout.stacked) linkX + linkWidth + inset else start
+                val track = if (layout.stacked) buttonX - trackX - inset else end - start
+                val bar = JBUI.scale(PROGRESS_HEIGHT)
+                val trackY = middle + 2 * pitch - bar / 2
+                canvas.color = line
+                canvas.fillRoundRect(trackX, trackY, track, bar, bar, bar)
+                canvas.color = indicator(AccentElementId.PROGRESS_BAR, line)
+                canvas.fillRoundRect(trackX, trackY, (track * PROGRESS_WIDTH_FRACTION).toInt(), bar, bar, bar)
+                val buttonY = middle + (CONTROL_ROWS - 1) * pitch
+                val buttonHeight = metrics.height + 2 * gap
+                val button = Rectangle(buttonX, buttonY - buttonHeight / 2, buttonWidth, buttonHeight)
+                rounded(button, accent, gap, outline = needsOutline)
+                canvas.color = onAccent
+                canvas.drawString("Button", buttonX + inset, baseline + (CONTROL_ROWS - 1) * pitch)
             }
         }
 
@@ -269,15 +346,17 @@ class AyuIslandsPreviewPanel {
             val target = WcagForeground.TextTarget.PRIMARY_TEXT
             if (WcagForeground.contrastRatio(accent, background) >= target.minRatio) return accent
             val tinted = ColorUtil.mix(accent, text, READABLE_TINT)
-            return if (WcagForeground.contrastRatio(tinted, background) >= target.minRatio) tinted else text
+            if (WcagForeground.contrastRatio(tinted, background) >= target.minRatio) return tinted
+            if (WcagForeground.contrastRatio(text, background) >= target.minRatio) return text
+            return WcagForeground.pickForeground(background, target)
         }
 
         private fun paintAnnotationLabel(
             g2: Graphics2D,
             target: AccentElementId,
             codeFont: Font,
-            accent: Color,
-            layout: EditorLayout,
+            badge: Color,
+            layout: AccentPreviewLayout,
         ) {
             val labelText = target.displayName
             val labelFont = codeFont.deriveFont(Font.BOLD)
@@ -288,44 +367,17 @@ class AyuIslandsPreviewPanel {
             val label = annotationPosition(target, layout)
             val clampMargin = JBUI.scale(LABEL_CLAMP_MARGIN)
             val clampedX =
-                label.x.coerceIn(clampMargin, maxOf(clampMargin, layout.width - labelWidth - clampMargin))
+                label.x.coerceIn(clampMargin, maxOf(clampMargin, width - labelWidth - clampMargin))
             val clampedY =
-                label.y.coerceIn(clampMargin, maxOf(clampMargin, layout.height - labelHeight - clampMargin))
-            g2.color = ColorUtil.toAlpha(accent, LABEL_ALPHA)
+                label.y.coerceIn(clampMargin, maxOf(clampMargin, height - labelHeight - clampMargin))
+            g2.color = badge
             g2.fillRoundRect(clampedX, clampedY, labelWidth, labelHeight, LABEL_ARC, LABEL_ARC)
-            g2.color = contrastTextColor(accent)
+            g2.color = WcagForeground.pickForeground(badge, WcagForeground.TextTarget.PRIMARY_TEXT)
             g2.drawString(
                 labelText,
                 clampedX + JBUI.scale(LABEL_TEXT_OFFSET_X),
                 clampedY + labelFm.ascent + JBUI.scale(LABEL_TEXT_OFFSET_Y),
             )
-        }
-
-        private fun paintTagHighlight(
-            g2: Graphics2D,
-            bounds: Rectangle,
-            tagColor: Color,
-        ) {
-            drawWithAlpha(g2, AccentElementId.MATCHING_TAG) {
-                g2.color = ColorUtil.toAlpha(tagColor, TAG_HIGHLIGHT_ALPHA)
-                g2.fillRect(bounds.x, bounds.y, bounds.width + JBUI.scale(TAG_PADDING), bounds.height)
-            }
-        }
-
-        private inline fun drawWithAlpha(
-            g2: Graphics2D,
-            id: AccentElementId,
-            block: () -> Unit,
-        ) {
-            val alpha = elementAlpha(id)
-            if (alpha >= 1.0f) {
-                block()
-            } else {
-                val saved = g2.composite
-                g2.composite = AlphaComposite.SrcOver.derive(alpha)
-                block()
-                g2.composite = saved
-            }
         }
 
         private fun elementAlpha(id: AccentElementId): Float {
@@ -347,31 +399,23 @@ class AyuIslandsPreviewPanel {
 
         private fun annotationPosition(
             id: AccentElementId,
-            layout: EditorLayout,
-        ): Point =
-            when (id) {
-                AccentElementId.INLAY_HINTS ->
-                    Point(JBUI.scale(LABEL_INLAY_X), layout.line1Y - JBUI.scale(LABEL_LINE_Y_OFFSET))
-                AccentElementId.CARET_ROW ->
-                    Point(JBUI.scale(LABEL_CARET_X), layout.line1Y - JBUI.scale(LABEL_CLAMP_MARGIN))
-                AccentElementId.SEARCH_RESULTS ->
-                    Point(JBUI.scale(LABEL_SEARCH_X), layout.line2Y - JBUI.scale(LABEL_LINE_Y_OFFSET))
-                AccentElementId.BRACKET_MATCH ->
-                    Point(JBUI.scale(LABEL_BRACKET_X), layout.line2Y - JBUI.scale(LABEL_LINE_Y_OFFSET))
-                AccentElementId.LINKS ->
-                    Point(JBUI.scale(LABEL_LINKS_X), layout.line2Y - JBUI.scale(LABEL_LINE_Y_OFFSET))
-                AccentElementId.MATCHING_TAG ->
-                    Point(JBUI.scale(LABEL_MATCHING_TAG_X), layout.line2Y - JBUI.scale(LABEL_LINE_Y_OFFSET))
-                AccentElementId.SCROLLBAR ->
-                    Point(
-                        layout.width - layout.scrollbarWidth - JBUI.scale(LABEL_SCROLLBAR_X_OFFSET),
-                        layout.editorTop + JBUI.scale(LABEL_SCROLLBAR_Y_OFFSET),
-                    )
-                AccentElementId.PROGRESS_BAR ->
-                    Point(
-                        JBUI.scale(LABEL_PROGRESS_X),
-                        layout.editorBottom - JBUI.scale(LABEL_PROGRESS_Y_OFFSET),
-                    )
+            layout: AccentPreviewLayout,
+        ): Point {
+            val editor = layout.editor
+            val actions = layout.controls
+            val left = editor.x + layout.padding
+            val bottom = editor.y + editor.height - layout.lineHeight
+            return when (id) {
+                AccentElementId.INLAY_HINTS -> Point(layout.codeX, bottom)
+                AccentElementId.CARET_ROW,
+                AccentElementId.SEARCH_RESULTS,
+                AccentElementId.BRACKET_MATCH,
+                -> Point(left, editor.y)
+                AccentElementId.MATCHING_TAG -> Point(editor.x + editor.width / 2, bottom)
+                AccentElementId.SCROLLBAR -> Point(left, editor.y + layout.tabHeight)
+                AccentElementId.LINKS,
+                AccentElementId.PROGRESS_BAR,
+                -> Point(actions.x, if (layout.stacked) bottom else actions.y)
                 // CHROME-group elements (phase 40) are not rendered in the editor preview.
                 // Callers must filter by group before invoking — treat as a programming
                 // error rather than silently drawing off-screen.
@@ -385,19 +429,6 @@ class AyuIslandsPreviewPanel {
                         "CHROME-group AccentElementId $id has no preview annotation — " +
                             "the preview panel shows VISUAL/INTERACTIVE elements only",
                     )
-            }
-
-        private fun contrastTextColor(background: Color): Color {
-            val luminance =
-                (
-                    RED_LUMINANCE_WEIGHT * background.red +
-                        GREEN_LUMINANCE_WEIGHT * background.green +
-                        BLUE_LUMINANCE_WEIGHT * background.blue
-                ) / MAX_COLOR_VALUE
-            return if (luminance > LUMINANCE_THRESHOLD) {
-                darculaAwareColor(DARK_TEXT_RGB, DARK_TEXT_RGB, DARK_TEXT_RGB)
-            } else {
-                darculaAwareColor(LIGHT_TEXT_RGB, LIGHT_TEXT_RGB, LIGHT_TEXT_RGB)
             }
         }
 
@@ -431,13 +462,24 @@ class AyuIslandsPreviewPanel {
 
         // Panel dimensions
         const val PANEL_WIDTH = 300
-        const val PANEL_HEIGHT = 132
+        const val PANEL_HEIGHT = 146
         private const val EDITOR_ARC = 14
-        private const val FILE_COLUMN_WIDTH = 100
         private const val CODE_SIZE = 12
-        private const val STATUS_HEIGHT = 28
-        private const val STATUS_BOTTOM = 9
-        private const val LIGHT_TINT = 0.025
+        private const val OUTER_ARC = 20
+        private const val FILE_ROWS = 5
+        private const val FIRST_LINE = 12
+        private const val CONTROL_ROWS = 4
+        private const val CHECK_DIVISOR = 4
+        private const val TRAY_SPACES = 4
+        private val KEYWORD = JBColor(0xA44300, 0xFFA659)
+        private val METHOD = JBColor(0x895000, 0xFFD580)
+        private val TYPE = JBColor(0x006099, 0x73D0FF)
+        private val STRING = JBColor(0x416000, 0xD5FF80)
+        private val NUMBER = JBColor(0x763E96, 0xDFBFFF)
+        private const val ACTIVE_TAB = "Palette.kt"
+        private const val OTHER_TAB = "theme.json"
+        private const val TAG = "</>"
+        private val FILE_NAMES = listOf("theme", ACTIVE_TAB, "Accent.kt", OTHER_TAB)
         private const val LINE_TINT = 0.12
         private const val MUTED_TINT = 0.24
         private const val READABLE_TINT = 0.62
@@ -445,24 +487,15 @@ class AyuIslandsPreviewPanel {
         // Tab dimensions
         const val TAB_HEIGHT = 32
         private const val TAB_MARK = 2
-        const val TAB_PADDING = 12
-        const val TAB_GAP = 20
-        const val TAB_BOTTOM_MARGIN = 11
-        const val TAB_WIDTH = 80
 
         // Scrollbar
         const val SCROLLBAR_WIDTH = 5
 
         // Progress
-        const val PROGRESS_HEIGHT = 2
-        private const val PROGRESS_WIDTH = 44
+        const val PROGRESS_HEIGHT = 4
 
         // Line layout
-        const val LINE_HEIGHT = 26
-        const val TEXT_OFFSET_Y = 17
         const val CODE_INDENT = 12
-        const val LINE_GAP = 4
-        const val LINE_START_OFFSET = 10
 
         // Alpha values
         const val DIMMED_ALPHA = 77
@@ -470,18 +503,13 @@ class AyuIslandsPreviewPanel {
         const val SEARCH_HIGHLIGHT_ALPHA = 60
         const val BRACKET_ALPHA = 30
         const val SCROLLBAR_ALPHA = 160
-        const val PROGRESS_TRACK_ALPHA = 40
 
         // Scrollbar geometry
         const val SCROLLBAR_PADDING = 1
-        const val SCROLLBAR_INSET = 2
-        const val SCROLLBAR_ARC = 4
         const val SCROLL_THUMB_HEIGHT = 36
-        const val SCROLL_THUMB_OFFSET = 6
 
         // Matching tag highlight
         const val TAG_HIGHLIGHT_ALPHA = 48
-        const val TAG_PADDING = 2
 
         // Annotation label
         const val LABEL_PADDING_H = 10
@@ -494,34 +522,14 @@ class AyuIslandsPreviewPanel {
 
         // Inlay hints preview
         const val INLAY_HINT_ALPHA = 140
-        const val INLAY_HINT_GAP = 12
-
-        // Annotation label positions
-        const val LABEL_INLAY_X = 170
-        const val LABEL_CARET_X = 170
-        const val LABEL_SEARCH_X = 10
-        const val LABEL_LINE_Y_OFFSET = 16
-        const val LABEL_BRACKET_X = 130
-        const val LABEL_LINKS_X = 100
-        const val LABEL_MATCHING_TAG_X = 180
-        const val LABEL_SCROLLBAR_X_OFFSET = 80
-        const val LABEL_SCROLLBAR_Y_OFFSET = 4
-        const val LABEL_PROGRESS_X = 10
-        const val LABEL_PROGRESS_Y_OFFSET = 20
 
         // Glow arc
         const val GLOW_ARC_RADIUS = 8
 
-        // Luminance weights
-        const val RED_LUMINANCE_WEIGHT = 0.299
-        const val GREEN_LUMINANCE_WEIGHT = 0.587
-        const val BLUE_LUMINANCE_WEIGHT = 0.114
-        const val LUMINANCE_THRESHOLD = 0.5
+        // Color conversion
         const val MAX_COLOR_VALUE = 255.0
 
-        // Dark/light text RGB values
-        const val DARK_TEXT_RGB = 0x1A
-        const val LIGHT_TEXT_RGB = 0xFF
+        // RGB channel shifts
         const val RED_SHIFT = 16
         const val GREEN_SHIFT = 8
 
@@ -533,22 +541,12 @@ class AyuIslandsPreviewPanel {
         // Editor background factor
         const val DARKEN_FACTOR = 0.15f
 
-        // Fallback panel background
-        const val FALLBACK_BG_RED = 0x1F
-        const val FALLBACK_BG_GREEN = 0x24
-        const val FALLBACK_BG_BLUE = 0x30
-
-        // Muted foreground
-        const val MUTED_FG_CHANNEL = 0x60
-
         // Element alpha
         const val DIMMED_ELEMENT_ALPHA = 0.25f
 
         // Stroke
         const val LINK_UNDERLINE_OFFSET = 1
         const val LINK_UNDERLINE_HEIGHT = 1
-        const val SEARCH_PADDING = 4
-        const val BRACKET_PADDING = 2
 
         // Progress width
         const val PROGRESS_WIDTH_FRACTION = 0.6

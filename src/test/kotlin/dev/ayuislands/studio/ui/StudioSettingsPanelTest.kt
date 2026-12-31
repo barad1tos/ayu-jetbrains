@@ -90,8 +90,11 @@ class StudioSettingsPanelTest {
             val current = view()
             fixture.panel.render(current)
             assertTrue(descendants(fixture.panel).contains(accent.content.component))
-            val caption = labels(fixture.panel).single { it.text == "Global accent sample" }
-            assertEquals("Global accent sample · #FFCC66", caption.accessibleContext.accessibleName)
+            val panel = fixture.panel
+            val sample = descendants(panel).single { it.accessibleContext?.accessibleName == "Global accent sample" }
+            val title = labels(panel).single { it.text == "Preview" }
+            assertTrue(title.font.isBold)
+            assertEquals("Global accent sample · #FFCC66", sample.accessibleContext.accessibleDescription)
 
             val longName = StudioProfileLabel("Current appearance in this project")
             val named =
@@ -100,11 +103,9 @@ class StudioSettingsPanelTest {
                     .copy(label = longName)
             val draftView = current.profiles.copy(preview = PreviewMode.DRAFT, rows = StudioList(listOf(named)))
             fixture.panel.render(current.copy(profiles = draftView, previewAccent = AccentHex.require("#5CCFE6")))
-            assertEquals("Global accent sample · #5CCFE6", caption.accessibleContext.accessibleName)
+            assertEquals("Global accent sample · #5CCFE6", sample.accessibleContext.accessibleDescription)
             assertTrue(fixture.events.previews.isEmpty())
 
-            val panel = fixture.panel
-            val sample = descendants(panel).single { it.accessibleContext?.accessibleName == "Global accent sample" }
             val comparison = descendants(panel).single { it.accessibleContext?.accessibleName == "Compare preview" }
             val palette = descendants(panel).filterIsInstance<StudioAccentPalette>().single()
             val swatch = descendants(palette).filterIsInstance<JToggleButton>().first()
@@ -115,8 +116,11 @@ class StudioSettingsPanelTest {
                 val row = SwingUtilities.convertRectangle(comparison.parent, comparison.bounds, panel)
                 val image = SwingUtilities.convertRectangle(sample.parent, sample.bounds, panel)
                 val colors = SwingUtilities.convertRectangle(swatch.parent, swatch.bounds, panel)
-                assertEquals(image.x, row.x)
-                assertEquals(image.width, row.width)
+                val heading = SwingUtilities.convertRectangle(title.parent, title.bounds, panel)
+                assertEquals(image.x, heading.x)
+                assertTrue(heading.maxX < row.x)
+                assertEquals(image.maxX, row.maxX)
+                assertEquals(heading.centerY, row.centerY, 1.0)
                 assertTrue(row.height > 0)
                 assertEquals(JBUI.scale(10), image.y - row.y - row.height)
                 val edge = SwingUtilities.convertRectangle(stripe.parent, stripe.bounds, panel)
@@ -128,8 +132,11 @@ class StudioSettingsPanelTest {
                 assertSame(swatch, descendants(palette).filterIsInstance<JToggleButton>().first())
             }
             fixture.panel.render(current)
-            assertEquals("Global accent sample · #FFCC66", caption.accessibleContext.accessibleName)
-            assertEquals(caption.accessibleContext.accessibleName, sample.accessibleContext.accessibleDescription)
+            assertEquals("Global accent sample · #FFCC66", sample.accessibleContext.accessibleDescription)
+            fixture.panel.render(current.copy(section = StudioSettingsSection.FONT))
+            assertFalse(title.isVisible)
+            fixture.panel.render(current)
+            assertTrue(title.isVisible)
             assertTrue(fixture.events.previews.isEmpty())
         }
 
