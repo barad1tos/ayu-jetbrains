@@ -18,7 +18,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 WORKFLOW = SCRIPTS_DIR.parent / ".github/workflows/build.yml"
 SUMMARIZER = SCRIPTS_DIR / "summarize-test-timings.py"
 TIMINGS_PATH = "build/reports/ci-test-timings.json"
-GATE_RESULT = re.compile(r"\$\{\{ needs\.([a-z-]+)\.result \}\}")
+GATE_RESULT = re.compile(r"\$\{\{ needs\.([a-z-]+)\.result }}")
 
 
 class Job(TypedDict):

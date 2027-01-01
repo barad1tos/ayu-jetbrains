@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """CLI-boundary tests for generate_campaign.py."""
 
 from __future__ import annotations
@@ -11,7 +10,7 @@ import tempfile
 import textwrap
 import unittest
 from collections.abc import Mapping, Sequence
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 
 SOURCE_SCRIPT = Path(__file__).resolve().parent.parent / "generate_campaign.py"
@@ -90,17 +89,17 @@ class GenerateCampaignTest(unittest.TestCase):
                 repository_root,
                 ["launch.md", "follow-up.md"],
                 {
-                    "launch.md": "Launch: {{ product.name }}\n",
+                    "launch.md": "Launch: {{ product.name }} on {{ campaign.generated_date }}\n",
                     "follow-up.md": "Follow-up: {{ facts.free_feature_summary_inline }}\n",
                 },
             )
 
-            self.assert_success_file_contains(repository_root, "launch.md", "Launch: Ayu Islands")
+            output_directory = self.assert_generation_succeeds(repository_root)
+            launch = read_generated_file(output_directory, "launch.md")
+            generated_date = output_directory.name.removesuffix("-launch-plan")
+            self.assertIn(f"Launch: Ayu Islands on {generated_date}", launch)
 
-            generated_files = {
-                file_path.name
-                for file_path in generated_directory(repository_root).iterdir()
-            }
+            generated_files = {file_path.name for file_path in output_directory.iterdir()}
             self.assertEqual(
                 {
                     "CHECKLIST.md",
@@ -114,10 +113,10 @@ class GenerateCampaignTest(unittest.TestCase):
             )
             self.assertIn(
                 "Follow-up: Accent overrides",
-                read_generated_file(repository_root, "follow-up.md"),
+                read_generated_file(output_directory, "follow-up.md"),
             )
-            readme = read_generated_file(repository_root, "README.md")
-            posting_plan = read_generated_file(repository_root, "POSTING_PLAN.md")
+            readme = read_generated_file(output_directory, "README.md")
+            posting_plan = read_generated_file(output_directory, "POSTING_PLAN.md")
             self.assertIn("- `launch.md`", readme)
             self.assertIn("- `follow-up.md`", readme)
             self.assertIn("- `launch.md`", posting_plan)
@@ -150,12 +149,12 @@ class GenerateCampaignTest(unittest.TestCase):
                 {"launch.md": "Ayu Islands has 10,000+ downloads.\n"},
             )
 
-            self.assert_success_file_contains(
-                repository_root,
-                "FACT_CHECK.md",
+            output_directory = self.assert_generation_succeeds(repository_root)
+            self.assertIn(
                 "metric claim `10,000+ downloads` needs a source",
+                read_generated_file(output_directory, "FACT_CHECK.md"),
             )
-            self.assertIn("- Hard blocks: 0", read_generated_file(repository_root, "README.md"))
+            self.assertIn("- Hard blocks: 0", read_generated_file(output_directory, "README.md"))
 
     def test_risky_phrases_are_written_as_warnings(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -420,12 +419,8 @@ class GenerateCampaignTest(unittest.TestCase):
                 "public trial requires confirmed launch status",
             )
 
-    def assert_success_file_contains(
-        self,
-        repository_root: Path,
-        file_name: str,
-        expected_text: str,
-    ) -> str:
+    def assert_generation_succeeds(self, repository_root: Path) -> Path:
+        expected_before = generated_directory(repository_root)
         result = run_generator(repository_root)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("", result.stderr)
@@ -433,7 +428,18 @@ class GenerateCampaignTest(unittest.TestCase):
         self.assertIn("Rendered drafts: ", result.stdout)
         self.assertIn("Warnings: ", result.stdout)
         self.assertIn("Hard blocks: 0", result.stdout)
-        content = read_generated_file_from_stdout(result, file_name)
+        output_directory = generated_directory_from_stdout(result)
+        self.assertIn(output_directory, (expected_before, generated_directory(repository_root)))
+        return output_directory
+
+    def assert_success_file_contains(
+        self,
+        repository_root: Path,
+        file_name: str,
+        expected_text: str,
+    ) -> str:
+        output_directory = self.assert_generation_succeeds(repository_root)
+        content = read_generated_file(output_directory, file_name)
         self.assertIn(expected_text, content)
         return content
 
@@ -460,7 +466,7 @@ class GenerateCampaignTest(unittest.TestCase):
         self.assertIn("Hard blocks: ", result.stdout)
         if expected_stderr is not None:
             self.assertIn(expected_stderr, result.stderr)
-        fact_check = read_generated_file_from_stdout(result, "FACT_CHECK.md")
+        fact_check = read_generated_file(generated_directory_from_stdout(result), "FACT_CHECK.md")
         self.assertIn(expected_text, fact_check)
         return fact_check
 
@@ -699,7 +705,7 @@ class GenerateCampaignTest(unittest.TestCase):
             result = run_generator(repository_root)
 
             self.assertEqual(0, result.returncode, result.stderr)
-            fact_check = read_generated_file(repository_root, "FACT_CHECK.md")
+            fact_check = read_generated_file(generated_directory_from_stdout(result), "FACT_CHECK.md")
             self.assertIn("failed to read CHANGELOG.md", fact_check)
             self.assertNotIn("Traceback", result.stderr)
 
@@ -967,18 +973,12 @@ def run_generator(repository_root: Path) -> subprocess.CompletedProcess[str]:
 
 
 def generated_directory(repository_root: Path) -> Path:
-    return repository_root / ".marketing" / "generated" / f"{date.today().isoformat()}-launch-plan"
+    local_date = datetime.now().astimezone().date().isoformat()
+    return repository_root.resolve() / ".marketing" / "generated" / f"{local_date}-launch-plan"
 
 
-def read_generated_file(repository_root: Path, file_name: str) -> str:
-    return (generated_directory(repository_root) / file_name).read_text(encoding="utf-8")
-
-
-def read_generated_file_from_stdout(
-    result: subprocess.CompletedProcess[str],
-    file_name: str,
-) -> str:
-    return (generated_directory_from_stdout(result) / file_name).read_text(encoding="utf-8")
+def read_generated_file(output_directory: Path, file_name: str) -> str:
+    return (output_directory / file_name).read_text(encoding="utf-8")
 
 
 def generated_directory_from_stdout(result: subprocess.CompletedProcess[str]) -> Path:

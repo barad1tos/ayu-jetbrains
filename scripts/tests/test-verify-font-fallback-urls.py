@@ -1,10 +1,9 @@
-#!/usr/bin/env python3
 """Tests for verify-font-fallback-urls.py."""
 
 from __future__ import annotations
 
-import importlib.util
 import http.client
+import importlib.util
 import io
 import sys
 import tempfile
@@ -12,10 +11,11 @@ import textwrap
 import unittest
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import TracebackType
-from typing import Callable
+from typing import Self
 
 SCRIPT = Path(__file__).resolve().parent.parent / "verify-font-fallback-urls.py"
 
@@ -167,9 +167,15 @@ class VerifyFontFallbackUrlsTest(unittest.TestCase):
         self.assertTrue(results[0].is_success)
 
     def test_checker_treats_http_204_as_success(self) -> None:
+        def no_content_opener(
+            _request: urllib.request.Request,
+            _timeout: float,
+        ) -> FakeResponse:
+            return FakeResponse(204)
+
         results = verifier.check_fallback_urls(
             [verifier.FallbackUrl("NO_BODY_URL", "https://example.com/no-body.zip")],
-            opener=lambda _request, _timeout: FakeResponse(204),
+            opener=no_content_opener,
             retries=0,
         )
 
@@ -188,11 +194,14 @@ class VerifyFontFallbackUrlsTest(unittest.TestCase):
             attempts += 1
             return FakeResponse(404)
 
+        def reject_retry(_delay: float) -> None:
+            self.fail("404 must not retry")
+
         results = verifier.check_fallback_urls(
             [verifier.FallbackUrl("MISSING_URL", "https://example.com/missing.zip")],
             opener=missing_opener,
             retries=2,
-            sleeper=lambda _delay: self.fail("404 must not retry"),
+            sleeper=reject_retry,
         )
 
         self.assertEqual(1, attempts)
@@ -268,7 +277,7 @@ class FakeResponse:
     def __init__(self, status_code: int) -> None:
         self.status_code = status_code
 
-    def __enter__(self) -> FakeResponse:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(
@@ -300,6 +309,10 @@ def successful_opener(
     return FakeResponse(200)
 
 
+def skip_sleep(_delay: float) -> None:
+    """Keep the CLI tests independent of real retry delays."""
+
+
 def run_main(
     font_catalog: str,
     *,
@@ -315,7 +328,7 @@ def run_main(
             exit_code = verifier.main(
                 ["--font-catalog", str(catalog_path), "--timeout", "3.0"],
                 opener=opener,
-                sleeper=lambda _delay: None,
+                sleeper=skip_sleep,
             )
 
     return exit_code, stdout.getvalue(), stderr.getvalue()
@@ -330,7 +343,7 @@ def run_main_args(
         exit_code = verifier.main(
             argv,
             opener=successful_opener,
-            sleeper=lambda _delay: None,
+            sleeper=skip_sleep,
         )
 
     return exit_code, stdout.getvalue(), stderr.getvalue()

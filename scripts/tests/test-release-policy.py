@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for verify-docs semantic release policy."""
 
 from __future__ import annotations
@@ -12,8 +11,8 @@ from pathlib import Path
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-from verify_docs import changelog  # noqa: E402
-from verify_docs.report import Report  # noqa: E402
+from verify_docs import changelog
+from verify_docs.report import Report
 
 
 class VerifyReleasePolicyTest(unittest.TestCase):

@@ -22,14 +22,12 @@ _EXCLUDED_SUFFIXES = ("-base", "-instrumented", "-sources")
 
 def find_composed_jar() -> Path | None:
     """Select the largest plugin JAR after excluding intermediate and source archives."""
-    candidates = [
+    candidates = (
         path
         for path in BUILD_LIBS.glob("ayu-jetbrains-*.jar")
-        if not any(path.stem.endswith(sfx) for sfx in _EXCLUDED_SUFFIXES)
-    ]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda path: path.stat().st_size)
+        if not path.stem.endswith(_EXCLUDED_SUFFIXES)
+    )
+    return max(candidates, key=lambda path: path.stat().st_size, default=None)
 
 
 def class_in_jar(jar: Path, fqn: str) -> bool:

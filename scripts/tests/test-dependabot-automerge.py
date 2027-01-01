@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Run the workflow's eligibility script against Dependabot update scenarios."""
 
 from __future__ import annotations

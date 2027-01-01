@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Gate IntelliJ Plugin Verifier API findings.
 
 Run after `./gradlew verifyPlugin`. The Gradle task can still exit 0 when
