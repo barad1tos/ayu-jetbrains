@@ -49,6 +49,7 @@ internal class StudioSyntaxControls(
     private val languageCombo =
         ComboBox(SyntaxLanguageRegistry.supportedLanguages().map { it.displayName }.toTypedArray())
     private val resetLanguage = JButton()
+    private val languageResetVisible = AtomicBooleanProperty(false)
     private val support = CapabilityStatus { onAction(StudioSyntaxAction.RecoverSupport) }
     private val grid =
         SyntaxControlGrid(
@@ -153,9 +154,9 @@ internal class StudioSyntaxControls(
             collapsibleGroup("Language Customization") {
                 row("Language:") {
                     cell(languageCombo)
-                    cell(resetLanguage)
+                    cell(resetLanguage).visibleIf(languageResetVisible)
                 }
-                row { cell(support.component).align(Align.FILL) }
+                row { cell(support.component).align(Align.FILL) }.visibleIf(support.hasMessage)
                 grid.buildSingleColumn(this)
             }
         languageGroup.expanded = languageExpanded
@@ -199,7 +200,7 @@ internal class StudioSyntaxControls(
             hasCustomizations = hasCustomizations || canReset
         }
         resetLanguage.text = "Reset $selectedLanguage customizations"
-        resetLanguage.isVisible = hasCustomizations
+        languageResetVisible.set(hasCustomizations)
         resetLanguage.isEnabled = hasCustomizations && canEditCustom()
     }
 

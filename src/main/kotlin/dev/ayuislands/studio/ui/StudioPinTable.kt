@@ -1,7 +1,9 @@
 package dev.ayuislands.studio.ui
 
+import com.intellij.openapi.util.io.FileUtil
 import com.intellij.ui.table.JBTable
 import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.SwingTextTrimmer
 import dev.ayuislands.accent.LanguageDetectionRules
 import dev.ayuislands.settings.mappings.LanguageMappingsTableModel
 import dev.ayuislands.settings.mappings.ProjectMappingsTableModel
@@ -13,10 +15,11 @@ import java.awt.Dimension
 import java.io.File
 import javax.swing.JTable
 import javax.swing.ListSelectionModel
+import javax.swing.plaf.basic.BasicHTML
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.DefaultTableCellRenderer
 
-/** Shows raw legacy rows and retains selection by stored key when the draft changes. */
+/** Keeps the stored key for selection and editing even when the displayed path is shorter. */
 internal class StudioPinTable(
     kind: StudioPinKind,
 ) : JBTable(StudioPinTableModel(kind)) {
@@ -69,13 +72,27 @@ internal class StudioPinTable(
             column: Int,
         ): Component {
             val raw = value?.toString().orEmpty()
-            if (table.convertColumnIndexToModel(column) == ProjectMappingsTableModel.COLUMN_COLOR &&
+            val modelColumn = table.convertColumnIndexToModel(column)
+            if (modelColumn == ProjectMappingsTableModel.COLUMN_COLOR &&
                 RoundedSwatchRenderer.safeDecodeColor(raw) != null
             ) {
                 return swatch.getTableCellRendererComponent(table, raw, isSelected, hasFocus, row, column)
             }
             // Leading space keeps names beginning with an HTML tag literal in Swing labels.
-            return super.getTableCellRendererComponent(table, " $raw", isSelected, hasFocus, row, column)
+            super.getTableCellRendererComponent(table, " $raw", isSelected, hasFocus, row, column)
+            toolTipText = null
+            if (modelColumn == ProjectMappingsTableModel.COLUMN_PATH) {
+                val path =
+                    if (FileUtil.pathsEqual(raw, System.getProperty("user.home"))) {
+                        "~"
+                    } else {
+                        FileUtil.getLocationRelativeToUserHome(raw, false)
+                    }
+                val available = table.getCellRect(row, column, false).width - insets.left - insets.right
+                text = SwingTextTrimmer.ELLIPSIS_AT_LEFT.trim(" $path", getFontMetrics(font), available)
+                toolTipText = if (BasicHTML.isHTMLString(raw)) " $raw" else raw
+            }
+            return this
         }
     }
 }
@@ -94,15 +111,15 @@ private class StudioPinTableModel(
 
     fun replace(next: List<StudioPinRow>) {
         rows = next
-        names =
-            next.map { pin ->
-                when (kind) {
-                    StudioPinKind.PROJECT -> pin.name ?: File(pin.key).name.ifEmpty { pin.key }
-                    StudioPinKind.LANGUAGE -> LanguageDetectionRules.displayNameForLanguageId(pin.key)
-                }
-            }
+        names = next.map(::displayName)
         fireTableDataChanged()
     }
+
+    private fun displayName(pin: StudioPinRow): String =
+        when (kind) {
+            StudioPinKind.PROJECT -> pin.name ?: File(pin.key).name.ifEmpty { pin.key }
+            StudioPinKind.LANGUAGE -> LanguageDetectionRules.displayNameForLanguageId(pin.key)
+        }
 
     override fun getRowCount(): Int = rows.size
 

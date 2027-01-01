@@ -456,11 +456,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/gitpanel
             - src/main/kotlin/dev/ayuislands/projectview
             - src/main/kotlin/dev/ayuislands/editor/EditorScrollbarManager.kt
-          last_verified_sha: "06c6e9e8"
+          last_verified_sha: "01ac002a"
           last_verified_date: "2026-12-25"
           content_sha256: 99ff64ba817bea2b643cda252cbf081466c9569aeb17952aee1c1026d5158ada
 
-          sources_sha256: "a3b47df6d44617280505408b01c3f1323947df674cef946beebd6ef25a85256c"
+          sources_sha256: "67c274445592bd3e45b326e494fda35842cf7ce22fc2075c2ee71e7e382998d8"
   tabs:
     title: "Tab styling"
     features:
@@ -510,11 +510,11 @@ categories:
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioPluginsControls.kt
             - src/main/kotlin/dev/ayuislands/studio/ui/StudioPluginsPreview.kt
             - src/main/kotlin/dev/ayuislands/indent
-          last_verified_sha: "06c6e9e8"
+          last_verified_sha: "01ac002a"
           last_verified_date: "2026-12-25"
           content_sha256: c3250e5c1eb6c281be7076f20d21b039def67972a1763b1b7db277d7545bf5cb
 
-          sources_sha256: "67e9a4612f4d71bf4b8e52e5aaa44a35e8a60e61b47ed7e3e98831ba53f96064"
+          sources_sha256: "a10f33b2bff46e427800f64c697225e350478402e86c174f0b46cd3815c03a5d"
 
       - id: bracket-scope
         title: "Bracket scope gutter stripe"

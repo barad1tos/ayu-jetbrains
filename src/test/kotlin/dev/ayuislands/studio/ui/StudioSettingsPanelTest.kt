@@ -54,6 +54,7 @@ import javax.swing.JLabel
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
+import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
 import javax.swing.JToggleButton
 import javax.swing.KeyStroke
@@ -498,6 +499,58 @@ class StudioSettingsPanelTest {
             assertEquals(StudioSettingsSection.FONT.ordinal, tabs(fixture.panel).selectedIndex)
             assertFalse(labels(fixture.panel).any { it.text == "Shared across profiles" && it.isVisible })
             assertTrue(fixture.events.navigation.isEmpty())
+        }
+
+    @Test
+    fun `unselected tab captions stay readable when the platform supplies a dim inactive color`() =
+        onEdt {
+            val bright = JBColor.isBright()
+            val key = "TabbedPane.inactiveForeground"
+            val previous = UIManager.put(key, Color(0x4C4F56))
+            try {
+                val tabs = StudioSettingsTabs { null }
+                val accent = requireNotNull(tabs.addSection("Accent", JPanel()))
+                val font = requireNotNull(tabs.addSection("Font", JPanel()))
+                for (surface in listOf(0x242936, 0x10141C, 0xF8F9FA)) {
+                    JBColor.setDark(surface != 0xF8F9FA)
+                    for (index in 0..1) {
+                        tabs.selectedIndex = index
+                        val idle = if (index == 0) font else accent
+                        val contrast = WcagForeground.contrastRatio(idle.foreground, Color(surface))
+                        assertTrue(contrast >= WcagForeground.TextTarget.PRIMARY_TEXT.minRatio, "Contrast: $contrast")
+                        assertEquals(tabs.foreground.rgb, tabs.getTabComponentAt(index).foreground.rgb)
+                    }
+                }
+            } finally {
+                JBColor.setDark(!bright)
+                UIManager.put(key, previous)
+            }
+        }
+
+    @Test
+    fun `each Studio page leaves room for an overlay scrollbar exactly once`() =
+        onEdt {
+            val fixture = fixture()
+            val tabs = tabs(fixture.panel)
+            for (index in 0 until tabs.tabCount) {
+                tabs.selectedIndex = index
+                val page = tabs.selectedComponent as JScrollPane
+                val column = fixture.sections.single { it.section.ordinal == index }.component
+                val bar = page.verticalScrollBar
+                page.setSize(600, 300)
+                for (opaque in listOf(false, true)) {
+                    bar.isOpaque = opaque
+                    column.preferredSize = Dimension(600, 500)
+                    repeat(3) { layoutTree(page) }
+                    assertTrue(bar.isVisible && bar.width > 0)
+                    val right = SwingUtilities.convertPoint(column, column.width, 0, page).x
+                    assertEquals(bar.x, right, tabs.getTitleAt(index))
+                    column.preferredSize = Dimension(600, 100)
+                    repeat(3) { layoutTree(page) }
+                    assertFalse(bar.isVisible)
+                    assertEquals(page.viewport.width, column.width)
+                }
+            }
         }
 
     @Test

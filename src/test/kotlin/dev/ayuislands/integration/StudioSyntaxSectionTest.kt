@@ -50,6 +50,7 @@ import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
 import javax.swing.JComponent
+import javax.swing.JLabel
 import javax.swing.JSlider
 import javax.swing.JToggleButton
 import javax.swing.KeyStroke
@@ -97,6 +98,53 @@ class StudioSyntaxSectionTest {
         }
 
     @Test
+    fun `only Custom shows language category labels alongside their sliders`() =
+        inSection { fixture ->
+            val categories =
+                setOf(PrimitiveCategory.KEYWORD, PrimitiveCategory.COMMENT, PrimitiveCategory.DOCUMENTATION)
+            val names = categories.map { it.displayName }.toSet()
+            fixture.selectCustom()
+            fixture.edit(StudioSyntaxEdit.Intensity("Kotlin", PrimitiveCategory.KEYWORD, 68))
+            for (preset in SyntaxPreset.entries.filterNot { it == SyntaxPreset.CUSTOM }) {
+                fixture.render(categories = categories)
+                assertEquals(names, fixture.visibleCategoryNames())
+                val reset = fixture.button("Reset Kotlin customizations")
+                assertTrue(fixture.isVisibleInSection(reset))
+                val sliders = fixture.visibleSliders()
+                assertEquals(names.size, sliders.size)
+                assertEquals(68, sliders.single { it.accessibleContext.accessibleName.startsWith("Keyword ") }.value)
+
+                fixture.preset(preset).doClick(0)
+                fixture.render(categories = categories)
+                assertTrue(fixture.visibleSliders().isEmpty())
+                assertEquals(emptySet(), fixture.visibleCategoryNames(), preset.displayName)
+                assertFalse(fixture.isVisibleInSection(reset), preset.displayName)
+                fixture.preset(SyntaxPreset.CUSTOM).doClick(0)
+            }
+        }
+
+    @Test
+    fun `language support follows its group when the capability changes while hidden`() =
+        inSection { fixture ->
+            val unavailable = SyntaxCapabilityState.SupportUnavailable("Kotlin")
+            fixture.edit(StudioSyntaxEdit.Preset(SyntaxPreset.AMBIENT))
+            fixture.render(capability = unavailable)
+            val recover = fixture.button("Open Marketplace")
+            assertFalse(fixture.isVisibleInSection(recover))
+            fixture.selectCustom()
+            fixture.render(capability = unavailable)
+            assertTrue(fixture.isVisibleInSection(recover))
+            fixture.toggleLanguageGroup()
+            fixture.render()
+            fixture.render(capability = unavailable)
+            assertFalse(fixture.isVisibleInSection(recover))
+            fixture.toggleLanguageGroup()
+            assertTrue(fixture.isVisibleInSection(recover))
+            fixture.render()
+            assertFalse(fixture.isVisibleInSection(recover))
+        }
+
+    @Test
     fun `successive keyboard and readability edits preserve hidden cells through a scoped reset`() =
         inSection { fixture ->
             fixture.selectCustom()
@@ -128,13 +176,12 @@ class StudioSyntaxSectionTest {
         inSection { fixture ->
             fixture.selectCustom()
             fixture.render(language = "Java")
-            val group =
-                fixture.components.filterIsInstance<TitledSeparator>().single { it.text == "Language Customization" }
             assertTrue(fixture.visibleSliders().isNotEmpty())
-            group.dispatchEvent(MouseEvent(group, MouseEvent.MOUSE_RELEASED, 0L, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
+            fixture.toggleLanguageGroup()
             fixture.render(language = "Java")
             assertTrue(fixture.visibleSliders().isEmpty())
-            group.dispatchEvent(MouseEvent(group, MouseEvent.MOUSE_RELEASED, 0L, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
+            assertTrue(fixture.visibleCategoryNames().isEmpty())
+            fixture.toggleLanguageGroup()
 
             val language = fixture.components.filterIsInstance<JComboBox<*>>().single()
             language.selectedItem = "Kotlin"
@@ -372,11 +419,24 @@ class StudioSyntaxSectionTest {
 
         fun link(text: String) = components.filterIsInstance<ActionLink>().single { it.text == text }
 
-        fun visibleSliders() =
-            components
-                .filterIsInstance<JSlider>()
-                .filter { slider -> generateSequence<Component>(slider) { it.parent }.all(Component::isVisible) }
-                .toList()
+        fun visibleSliders() = components.filterIsInstance<JSlider>().filter(::isVisibleInSection).toList()
+
+        fun visibleCategoryNames(): Set<String> {
+            val names = PrimitiveCategory.entries.map { it.displayName }.toSet()
+            return components
+                .filterIsInstance<JLabel>()
+                .filter { it.text in names && isVisibleInSection(it) }
+                .map { it.text }
+                .toSet()
+        }
+
+        fun toggleLanguageGroup() {
+            val group = components.filterIsInstance<TitledSeparator>().single { it.text == "Language Customization" }
+            group.dispatchEvent(MouseEvent(group, MouseEvent.MOUSE_RELEASED, 0L, 0, 1, 1, 1, false, MouseEvent.BUTTON1))
+        }
+
+        fun isVisibleInSection(component: Component): Boolean =
+            generateSequence(component) { it.parent }.all(Component::isVisible)
     }
 }
 

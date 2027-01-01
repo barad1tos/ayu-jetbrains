@@ -27,6 +27,7 @@ import org.junit.Test
 import java.awt.Color
 import java.awt.Component
 import java.awt.Container
+import java.awt.RenderingHints
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import javax.swing.AbstractButton
@@ -246,7 +247,14 @@ class StudioPluginsSectionTest {
             assertEquals(3, samples.size)
             assertTrue(samples.all { visibleWithin(it, root) })
             assertTrue(checkbox(root, ".ignore syntax colors").isSelected)
-            val currentPixels = samples.map(::pixels)
+            val currentPixels =
+                samples.map { sample ->
+                    sample.background = Color.BLACK
+                    sample.foreground = Color.MAGENTA
+                    val rendered = pixels(sample)
+                    assertTrue(rendered.any(::isBlendedMagenta), sample.accessibleContext.accessibleName)
+                    rendered
+                }
 
             section.content.preview(PreviewMode.DRAFT)
             assertTrue(hasReadableStatus(".ignore preview: On"))
@@ -381,12 +389,18 @@ class StudioPluginsSectionTest {
         assertTrue(expectedRgb in pixels(sample), "$accessibleName is missing the expected draft color")
     }
 
+    private fun isBlendedMagenta(pixel: Int): Boolean {
+        val ink = Color(pixel)
+        return ink.green == 0 && ink.red == ink.blue && ink.red in 1..<Color.MAGENTA.red
+    }
+
     private fun pixels(component: JComponent): IntArray {
         val size = component.preferredSize
         component.size = size
         val image = BufferedImage(size.width, size.height, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
         try {
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF)
             component.paint(graphics)
         } finally {
             graphics.dispose()
