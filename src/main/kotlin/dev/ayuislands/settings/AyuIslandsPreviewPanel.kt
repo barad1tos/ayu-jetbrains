@@ -134,7 +134,7 @@ class AyuIslandsPreviewPanel {
                 canvas.color = fill
                 canvas.fillRoundRect(bounds.x, bounds.y, bounds.width, bounds.height, arc, arc)
                 if (outline) {
-                    canvas.color = ink
+                    canvas.color = marker
                     canvas.drawRoundRect(bounds.x, bounds.y, bounds.width - 1, bounds.height - 1, arc, arc)
                 }
             }
@@ -249,6 +249,22 @@ class AyuIslandsPreviewPanel {
                 return keepTab
             }
 
+            private fun paintTokenBackground(
+                bounds: Rectangle,
+                id: AccentElementId,
+                fill: Color,
+                outlined: Boolean,
+            ) {
+                val arc = if (id == AccentElementId.INLAY_HINTS) gap else 0
+                val enabled = active(id)
+                rounded(bounds, fill, arc, outline = enabled && outlined)
+                if (enabled && !outlined) {
+                    val thickness = JBUI.scale(1)
+                    canvas.color = marker
+                    canvas.fillRect(bounds.x, bounds.y + bounds.height - thickness, bounds.width, thickness)
+                }
+            }
+
             private fun paintCode(
                 bounds: Rectangle,
                 top: Int,
@@ -288,23 +304,14 @@ class AyuIslandsPreviewPanel {
                     tint: Int,
                     color: Color,
                 ) {
-                    val hint = id == AccentElementId.INLAY_HINTS
                     val bracket = id == AccentElementId.BRACKET_MATCH
-                    val pad = if (hint || bracket) layout.markPadding else 0
-                    val arc = if (hint) gap else 0
+                    val outlined = bracket || id == AccentElementId.INLAY_HINTS
+                    val pad = if (outlined) layout.markPadding else 0
                     val length = font.stringWidth(value) + 2 * pad
                     val box = Rectangle(x, y - font.ascent, length, font.height)
                     val fill = highlight(id, tint)
-                    rounded(box, fill, arc)
-                    if (active(id)) {
-                        canvas.color = marker
-                        if (pad > 0) {
-                            canvas.drawRoundRect(x, box.y, length - 1, box.height - 1, arc, arc)
-                        } else {
-                            canvas.fillRect(x, box.y + box.height - JBUI.scale(1), length, JBUI.scale(1))
-                        }
-                        if (bracket) canvas.font = code.deriveFont(Font.BOLD)
-                    }
+                    paintTokenBackground(box, id, fill, outlined)
+                    if (bracket && active(id)) canvas.font = code.deriveFont(Font.BOLD)
                     x += pad
                     token(value, effect(id, color), fill)
                     x += pad

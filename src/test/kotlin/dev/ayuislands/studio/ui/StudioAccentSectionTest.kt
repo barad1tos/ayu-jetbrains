@@ -420,7 +420,7 @@ class StudioAccentSectionTest {
         surface: Int,
     ): List<String> {
         val failures = mutableListOf<String>()
-        val changed = mutableSetOf<Int>()
+        val owners = mutableMapOf<Int, AccentElementId>()
         for (target in AccentElementId.entries.filter { it.group != AccentGroup.CHROME }) {
             for (hovered in listOf(false, true)) {
                 preview.highlightedElement = target.takeIf { hovered }
@@ -438,7 +438,15 @@ class StudioAccentSectionTest {
                     val palette = "${surface.toString(16)} with ${preview.previewAccentHex}"
                     failures += "$target on $palette, $width px, hover=$hovered"
                 }
-                if (!hovered) assertTrue(difference.all { changed.add(it) }, "$target repainted another effect")
+                if (hovered) {
+                    assertTrue(
+                        difference.all { owners[it] == target },
+                        "$target changed pixels outside its mark on hover",
+                    )
+                } else {
+                    assertTrue(difference.none { it in owners }, "$target repainted another effect")
+                    difference.forEach { owners[it] = target }
+                }
                 assertContentEquals(enabled, pixels(sample, width))
             }
         }
