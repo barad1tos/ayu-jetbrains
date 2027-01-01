@@ -27,8 +27,6 @@ import javax.swing.plaf.basic.BasicTabbedPaneUI
 internal class StudioSettingsTabs(
     private val accent: () -> Color?,
 ) : JBTabbedPane(TOP, WRAP_TAB_LAYOUT) {
-    private val idleText = JBColor.namedColor("TabbedPane.inactiveForeground", INACTIVE_LABEL_COLOR)
-
     init {
         minimumSize = Dimension()
     }
@@ -41,17 +39,13 @@ internal class StudioSettingsTabs(
         addTab(title, page)
         val label = getTabComponentAt(index)
         // The same native label can move into a badge wrapper without losing its selection color.
-        label?.foreground = JBColor.lazy { if (selectedIndex == index) foreground else idleText }
+        label?.foreground = JBColor.lazy { if (selectedIndex == index) foreground else captionColor }
         return label
     }
 
     override fun updateUI() {
         super.updateUI()
         setUI(StudioTabUi { accent() ?: JBUI.CurrentTheme.Link.Foreground.ENABLED })
-    }
-
-    private companion object {
-        val INACTIVE_LABEL_COLOR = JBColor(0x596373, 0x9BA4B5)
     }
 }
 

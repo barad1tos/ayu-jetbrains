@@ -22,7 +22,9 @@ import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FontMetrics
 import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.Rectangle
+import java.awt.RenderingHints
 import java.awt.event.MouseEvent
 import javax.swing.DefaultComboBoxModel
 import javax.swing.JCheckBox
@@ -365,8 +367,9 @@ private class WorkspaceSample : JPanel() {
         detail: String,
         path: String? = null,
     ) {
-        val pane = graphics.create(bounds.x, bounds.y, bounds.width, bounds.height)
+        val pane = graphics.create(bounds.x, bounds.y, bounds.width, bounds.height) as Graphics2D
         try {
+            pane.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
             pane.color = UIManager.getColor("Separator.foreground") ?: foreground
             pane.drawRect(0, 0, bounds.width - 1, bounds.height - 1)
             pane.color = foreground

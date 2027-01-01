@@ -1,9 +1,7 @@
 package dev.ayuislands.settings
 
 import com.intellij.ui.InplaceButton
-import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.syntax.PrimitiveCategory
-import dev.ayuislands.syntax.SyntaxIntensityService
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JSlider
@@ -18,15 +16,6 @@ internal class SyntaxCategoryAvailability(
     private val visibilityChanged: (Set<PrimitiveCategory>) -> Unit = {},
 ) {
     private var snapshot = SyntaxAvailabilitySnapshot()
-
-    fun refreshCapabilities(variant: AyuVariant) {
-        val actuatedByLanguage =
-            SyntaxIntensityService
-                .getInstance()
-                .tunableCategories(variant)
-                ?.mapValues { (_, categories) -> categories.toSet() }
-        snapshot = snapshot.copy(actuatedByLanguage = actuatedByLanguage)
-    }
 
     fun refreshRows(
         language: String,
@@ -45,26 +34,12 @@ internal class SyntaxCategoryAvailability(
             applyAvailability(categoryLabels[category], isAvailable, reason)
             applyAvailability(sliders[category], isAvailable, reason, isEditable = isEditable)
             applyAvailability(sliderLabels[category], isAvailable, reason)
-            applyAvailability(
-                resetButtons[category],
-                isAvailable,
-                reason,
-                updateVisibility = false,
-                isEditable = isEditable,
-            )
-            styleControls[category]?.let { control ->
-                control.setAvailable(isAvailable && isEditable, reason)
-                control.component.isVisible = isAvailable
-            }
+            applyAvailability(resetButtons[category], isAvailable, reason, isEditable = isEditable)
+            styleControls[category]?.setAvailable(isAvailable && isEditable, reason)
         }
     }
 
     fun availableFor(language: String): Set<PrimitiveCategory> = snapshot.availableFor(language)
-
-    fun showCapability(state: SyntaxCapabilityState?) {
-        snapshot = snapshot.copy(nativeConfirmed = state.confirmedCategories())
-        state?.languageId?.let(::refreshRows)
-    }
 
     fun render(
         language: String,
@@ -84,11 +59,9 @@ internal class SyntaxCategoryAvailability(
         component: JComponent?,
         isAvailable: Boolean,
         reason: String?,
-        updateVisibility: Boolean = true,
         isEditable: Boolean = true,
     ) {
         component?.isEnabled = isAvailable && isEditable
-        if (updateVisibility) component?.isVisible = isAvailable
         component?.toolTipText = reason
     }
 }

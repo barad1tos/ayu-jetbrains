@@ -1,6 +1,7 @@
 package dev.ayuislands.studio.ui
 
 import com.intellij.openapi.util.SystemInfo
+import com.intellij.openapi.util.io.FileUtil
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.Graphics2DDelegate
 import com.intellij.ui.components.ActionLink
@@ -17,6 +18,7 @@ import dev.ayuislands.accent.ResolvedAccent
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.rotation.RotationAcceptanceOrigin
 import dev.ayuislands.settings.AyuIslandsPreviewPanel
+import dev.ayuislands.settings.mappings.ProjectMappingsTableModel
 import dev.ayuislands.studio.catalogTestDocument
 import dev.ayuislands.studio.catalogTestWork
 import dev.ayuislands.studio.model.DraftId
@@ -27,6 +29,8 @@ import dev.ayuislands.studio.model.FieldValue
 import dev.ayuislands.studio.model.PreviewMode
 import dev.ayuislands.studio.model.RawValue
 import dev.ayuislands.studio.model.StudioField
+import dev.ayuislands.studio.model.StudioPinKind
+import dev.ayuislands.studio.model.StudioPinRow
 import dev.ayuislands.studio.model.StudioSettingsSection
 import dev.ayuislands.studio.model.SystemAccentPolicy
 import dev.ayuislands.studio.session.StudioDraftPolicy
@@ -49,9 +53,11 @@ import javax.swing.JToggleButton
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
+import javax.swing.plaf.basic.BasicHTML
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -175,6 +181,58 @@ class StudioAccentSectionTest {
                 val contrast = WcagForeground.contrastRatio(shuffle.foreground, surface)
                 assertTrue(contrast >= WcagForeground.TextTarget.PRIMARY_TEXT.minRatio, "Contrast was $contrast")
             }
+        }
+    }
+
+    @Test
+    fun `project paths keep the folder visible and the full key available on resize`() {
+        SwingUtilities.invokeAndWait {
+            val home = System.getProperty("user.home")
+            val project = StudioPinRow("$home/git/github.com/barad1tos/noxctl", "noxctl", "#FFCC66")
+            val other = project.copy(key = "${home}2/git/noxctl")
+            val homeProject = project.copy(key = home, name = null)
+            val literal = project.copy(key = "<html><b>literal</b>/noxctl")
+            val table = StudioPinTable(StudioPinKind.PROJECT)
+            table.render(listOf(project, other, homeProject, literal))
+            table.selectKey(project.key)
+
+            fun cell(
+                row: Int,
+                column: Int,
+            ): JLabel = table.prepareRenderer(table.getCellRenderer(row, column), row, column) as JLabel
+
+            val path = ProjectMappingsTableModel.COLUMN_PATH
+            for (width in listOf(760, 315, 760)) {
+                table.setSize(width, table.rowHeight * table.rowCount)
+                table.doLayout()
+                val label = cell(0, path)
+                val text = FileUtil.toSystemIndependentName(label.text.trim())
+                assertEquals(project.key, label.toolTipText)
+                assertEquals(project.key, table.getValueAt(0, path))
+                assertEquals(project, table.selectedPin())
+                assertTrue(label.preferredSize.width <= table.getCellRect(0, path, false).width, text)
+                if (width == 760) {
+                    assertEquals("~/git/github.com/barad1tos/noxctl", text)
+                } else {
+                    assertTrue(text.startsWith("…") && text.endsWith("/noxctl"), text)
+                }
+                val name = cell(0, ProjectMappingsTableModel.COLUMN_PROJECT)
+                assertEquals("noxctl", name.text.trim())
+                assertNull(name.toolTipText)
+            }
+            table.setSize(1800, table.height)
+            table.doLayout()
+            assertEquals(other.key, cell(1, path).text.trim())
+            val homeCell = cell(2, path)
+            assertEquals("~", homeCell.text.trim())
+            assertEquals(home, homeCell.toolTipText)
+            assertEquals(home, table.getValueAt(2, path))
+            val bounds = table.getCellRect(3, path, false)
+            val hover = MouseEvent(table, MouseEvent.MOUSE_MOVED, 0L, 0, bounds.x + 1, bounds.y + 1, 0, false)
+            val tooltip = requireNotNull(table.getToolTipText(hover))
+            assertFalse(BasicHTML.isHTMLString(tooltip))
+            assertEquals(literal.key, tooltip.trimStart())
+            assertEquals(literal.key, table.getValueAt(3, path))
         }
     }
 

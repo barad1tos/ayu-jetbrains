@@ -23,6 +23,7 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Rectangle
+import java.awt.RenderingHints
 import javax.swing.JPanel
 
 internal data class StudioPluginCodeLine(
@@ -153,6 +154,7 @@ internal class StudioPluginSample(
         val sample = view ?: return
         val canvas = graphics.create(0, 0, width, height) as Graphics2D
         try {
+            canvas.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
             PreviewChromePainter.paintPanelFrame(
                 canvas,
                 Rectangle(0, 0, width, height),

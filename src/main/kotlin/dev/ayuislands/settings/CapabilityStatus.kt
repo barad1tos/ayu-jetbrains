@@ -1,5 +1,6 @@
 package dev.ayuislands.settings
 
+import com.intellij.openapi.observable.properties.AtomicBooleanProperty
 import com.intellij.util.ui.JBUI
 import java.awt.FlowLayout
 import javax.swing.JButton
@@ -11,18 +12,18 @@ internal class CapabilityStatus(
 ) {
     private val message = JLabel()
     private val action = JButton().apply { addActionListener { onAction() } }
+    val hasMessage = AtomicBooleanProperty(false)
 
     val component =
         JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(CAPABILITY_GAP), 0)).apply {
             isOpaque = false
-            isVisible = false
             add(message)
             add(action)
         }
 
     fun render(state: SyntaxCapabilityState?) {
         val presentation = state?.presentation()
-        component.isVisible = presentation != null
+        hasMessage.set(presentation != null)
         if (presentation == null) return
         message.text = presentation.message
         action.text = presentation.action.orEmpty()
@@ -43,12 +44,14 @@ internal fun SyntaxCapabilityState.presentation(): CapabilityPresentation? =
         is SyntaxCapabilityState.SupportUnavailable ->
             CapabilityPresentation(LANGUAGE_SUPPORT_INSTRUCTION, "Open Marketplace")
         is SyntaxCapabilityState.TemporarilyUnavailable -> CapabilityPresentation(reason, "Retry")
-        is SyntaxCapabilityState.Incompatible ->
+        is SyntaxCapabilityState.Incompatible -> {
+            val details = mismatches.joinToString("; ", transform = CapabilityMismatch::describe)
             CapabilityPresentation(
-                "Some controls could not be verified — ${mismatches.describe()}. " +
+                "Some controls could not be verified — $details. " +
                     "Update or enable $languageId language support, then Retry.",
                 "Retry",
             )
+        }
         is SyntaxCapabilityState.Confirmed ->
             evidence.conditionalAbsences
                 .takeIf { it.isNotEmpty() }
@@ -62,10 +65,7 @@ internal fun SyntaxCapabilityState.presentation(): CapabilityPresentation? =
                 }
     }
 
-private fun List<CapabilityMismatch>.describe(): String =
-    joinToString("; ") { mismatch ->
-        "${mismatch.primitive.displayName}: ${mismatch.reason}"
-    }
+private fun CapabilityMismatch.describe(): String = "${primitive.displayName}: $reason"
 
 private fun List<ConditionalAbsence>.categories(): String =
     joinToString(", ") { absence -> absence.primitive.displayName }

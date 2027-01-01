@@ -20,6 +20,7 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.Font
+import java.awt.Insets
 import java.awt.event.ActionEvent
 import java.awt.event.FocusEvent
 import java.awt.event.KeyEvent
@@ -31,9 +32,11 @@ import javax.swing.JLayeredPane
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
+import javax.swing.JScrollPane
 import javax.swing.JViewport
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
+import javax.swing.border.AbstractBorder
 
 /** An already-created native section; its preview binding consumes explicit local view inputs. */
 internal class StudioSectionContent(
@@ -108,6 +111,7 @@ internal class StudioSettingsPanel(
             val page = studioPreviewColumn(entry.component)
             comparisonHosts.add(entry.comparisonHost ?: page)
             val scroll = createScrollableTabContent(page)
+            page.border = StudioScrollInset(scroll)
             StudioTabFocus(scroll.viewport).install(page)
             defaultTabs.add(tabs.addSection(entry.section.title, scroll))
             if (entry.section == StudioSettingsSection.ACCENT) {
@@ -179,6 +183,24 @@ internal class StudioSettingsPanel(
         badgeReview.toolTipText = availableSettings
         badgeReview.accessibleContext.accessibleDescription = availableSettings
         badgeReview.isVisible = reviewTarget != null
+    }
+}
+
+/** Reserve only the part of the scrollbar that the platform draws over the settings column. */
+private class StudioScrollInset(
+    private val scroll: JScrollPane,
+) : AbstractBorder() {
+    override fun getBorderInsets(
+        component: Component,
+        insets: Insets,
+    ): Insets {
+        val bar = scroll.verticalScrollBar
+        insets.set(0, 0, 0, 0)
+        if (bar.isVisible && bar.width > 0) {
+            val start = SwingUtilities.convertPoint(scroll, bar.x, 0, component).x
+            if (start > 0) insets.right = (component.width - start).coerceIn(0, bar.width)
+        }
+        return insets
     }
 }
 

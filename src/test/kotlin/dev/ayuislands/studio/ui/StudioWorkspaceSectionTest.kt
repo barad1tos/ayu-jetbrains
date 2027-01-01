@@ -33,6 +33,7 @@ import org.junit.Test
 import java.awt.Component
 import java.awt.Container
 import java.awt.Font
+import java.awt.RenderingHints
 import java.awt.event.MouseEvent
 import java.awt.image.BufferedImage
 import javax.swing.AbstractButton
@@ -349,7 +350,9 @@ class StudioWorkspaceSectionTest {
         val image = BufferedImage(sample.width, sample.height, BufferedImage.TYPE_INT_ARGB)
         val graphics = image.createGraphics()
         try {
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF)
             sample.paint(graphics)
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
             graphics.font = sample.font
             val metrics = graphics.fontMetrics
             val gap = StudioUiTokens.spacing().fieldGap
