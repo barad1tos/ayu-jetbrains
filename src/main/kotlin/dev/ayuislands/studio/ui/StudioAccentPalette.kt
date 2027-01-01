@@ -50,9 +50,9 @@ internal class StudioAccentPalette(
         AYU_ACCENT_PRESETS.associate { (hex, name) ->
             val accent = AccentHex.unsafeOf(hex)
             accent to
-                StudioSwatch(accent.toColor(), name.takeIf { profilePalette }).apply {
+                StudioSwatch(accent.toColor(), inProfile = profilePalette).apply {
                     val description = "$name ($hex)"
-                    toolTipText = description
+                    toolTipText = if (profilePalette) hex else description
                     accessibleContext.accessibleName = description
                     addActionListener { onSelect(accent) }
                     selection.add(this)
@@ -114,7 +114,7 @@ internal class StudioAccentPalette(
         if (heading != null) add(heading, BorderLayout.NORTH)
         val grid =
             if (profilePalette) {
-                NamedSwatches(swatches.values.toList())
+                ColorGrid(swatches.values.toList())
             } else {
                 JPanel(GridLayout(0, COLUMNS, paletteGap, paletteGap)).apply {
                     swatches.values.forEach { add(it) }
@@ -219,7 +219,7 @@ internal class GlobalAccentHeading(
 }
 
 /** Resize the existing buttons in place, keeping keyboard navigation on the same grid. */
-private class NamedSwatches(
+private class ColorGrid(
     private val buttons: List<JToggleButton>,
 ) : JPanel(GridLayout(0, buttons.size, 0, StudioUiTokens.spacing().fieldGap)) {
     private val grid = layout as GridLayout
@@ -321,8 +321,8 @@ private fun customLabel(tile: JButton): JLabel =
 /** Uses the native toggle model, keyboard bindings and accessible selection for a full-color swatch. */
 private class StudioSwatch(
     private val fill: Color,
-    name: String?,
-) : JToggleButton(name) {
+    private val inProfile: Boolean,
+) : JToggleButton() {
     private val marker = WcagForeground.pickForeground(fill, WcagForeground.TextTarget.PRIMARY_TEXT)
 
     init {
@@ -331,16 +331,11 @@ private class StudioSwatch(
         isFocusPainted = false
         isRolloverEnabled = true
         isOpaque = false
-        if (name != null) font = JBUI.Fonts.smallFont()
         minimumSize = Dimension(0, preferredSize.height)
     }
 
-    override fun getPreferredSize(): Dimension {
-        if (text.isNullOrEmpty()) return JBUI.size(WIDTH, HEIGHT)
-        val metrics = getFontMetrics(font.deriveFont(Font.BOLD))
-        val pitch = maxOf(JBUI.scale(MIN_PITCH), metrics.stringWidth(text) + JBUI.scale(RING_INSET))
-        return Dimension(pitch, JBUI.scale(CHIP_AREA) + metrics.height)
-    }
+    override fun getPreferredSize(): Dimension =
+        if (inProfile) JBUI.size(MIN_PITCH, CHIP_AREA) else JBUI.size(WIDTH, HEIGHT)
 
     override fun paintComponent(graphics: Graphics) {
         val canvas = graphics.create() as Graphics2D
@@ -348,26 +343,21 @@ private class StudioSwatch(
             val arc = JBUI.scale(ARC)
             canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             if (!isEnabled) canvas.composite = AlphaComposite.SrcOver.derive(DISABLED_ALPHA)
-            val named = !text.isNullOrEmpty()
-            val padding = if (named) JBUI.scale(RING_INSET) else 0
-            val chipArea = if (named) JBUI.scale(CHIP_AREA) else height
+            val padding = if (inProfile) JBUI.scale(RING_INSET) else 0
             canvas.color = fill
-            canvas.fillRoundRect(padding, padding, width - 2 * padding, chipArea - 2 * padding, arc, arc)
-            if (named) paintLabel(canvas, chipArea)
+            canvas.fillRoundRect(padding, padding, width - 2 * padding, height - 2 * padding, arc, arc)
 
-            paintInteraction(canvas, padding, chipArea, arc)
+            paintInteraction(canvas, padding, arc)
             if (isSelected) {
-                val edge = if (named) JBUI.scale(1) else 0
                 canvas.color = foreground
-                if (named) canvas.stroke = BasicStroke(JBUIScale.scale(2f))
-                canvas.drawRoundRect(edge, edge, width - 2 * edge - 1, chipArea - 2 * edge - 1, arc, arc)
-                paintCheck(canvas, chipArea)
+                if (inProfile) canvas.stroke = BasicStroke(JBUIScale.scale(2f))
+                canvas.drawRing(if (inProfile) JBUI.scale(1) else 0, arc)
+                paintCheck(canvas)
             }
             if (hasFocus()) {
-                val inset = padding + JBUI.scale(1)
-                canvas.color = if (named) marker else JBColor.namedColor("Component.focusColor", foreground)
+                canvas.color = if (inProfile) marker else JBColor.namedColor("Component.focusColor", foreground)
                 canvas.stroke = BasicStroke(JBUIScale.scale(2f))
-                canvas.drawRoundRect(inset, inset, width - 2 * inset - 1, chipArea - 2 * inset - 1, arc, arc)
+                canvas.drawRing(padding + JBUI.scale(1), arc)
             }
         } finally {
             canvas.dispose()
@@ -377,36 +367,28 @@ private class StudioSwatch(
     private fun paintInteraction(
         canvas: Graphics2D,
         padding: Int,
-        chipArea: Int,
         arc: Int,
     ) {
         val isPressed = model.isArmed && model.isPressed
-        val compactSelection = padding == 0 && isSelected
+        val compactSelection = !inProfile && isSelected
         if (compactSelection || model.isRollover || isPressed) {
             val stroke = JBUI.scale(if (isPressed) 2 else 1)
-            val inset = padding + stroke
             canvas.color = marker
             canvas.stroke = BasicStroke(stroke.toFloat())
-            canvas.drawRoundRect(inset, inset, width - 2 * inset - 1, chipArea - 2 * inset - 1, arc, arc)
+            canvas.drawRing(padding + stroke, arc)
         }
     }
 
-    private fun paintLabel(
-        canvas: Graphics2D,
-        top: Int,
+    private fun Graphics2D.drawRing(
+        inset: Int,
+        arc: Int,
     ) {
-        canvas.font = if (isSelected) font.deriveFont(Font.BOLD) else font
-        canvas.color = if (isSelected) foreground else captionColor
-        val metrics = canvas.fontMetrics
-        canvas.drawString(text, (width - metrics.stringWidth(text)) / 2, top + metrics.ascent)
+        drawRoundRect(inset, inset, width - 2 * inset - 1, height - 2 * inset - 1, arc, arc)
     }
 
-    private fun paintCheck(
-        canvas: Graphics2D,
-        chipArea: Int,
-    ) {
+    private fun paintCheck(canvas: Graphics2D) {
         val centerX = width / 2f
-        val centerY = chipArea / 2f
+        val centerY = height / 2f
         val unit = JBUIScale.scale(1f)
         val checkSpan = CHECK_HALF_SPAN * unit
         val check =

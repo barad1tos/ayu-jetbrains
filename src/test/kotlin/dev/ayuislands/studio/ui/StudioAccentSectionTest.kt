@@ -656,13 +656,18 @@ class StudioAccentSectionTest {
     }
 
     @Test
-    fun `the named palette reflows above the sample without changing the draft or losing labels`() {
+    fun `swatches reflow without visible names and keep accessible colors and the draft`() {
         SwingUtilities.invokeAndWait {
             val editor = AccentFixture()
             val content = editor.section.content.component
             val swatches = editor.swatches
             val sample = editor.sample
-            assertEquals(AYU_ACCENT_PRESETS.map { it.name }, swatches.map { it.text })
+            assertTrue(swatches.all { it.text.isNullOrEmpty() })
+            assertEquals(AYU_ACCENT_PRESETS.map { it.hex }, swatches.map { it.toolTipText })
+            assertEquals(
+                AYU_ACCENT_PRESETS.map { (hex, name) -> "$name ($hex)" },
+                swatches.map { it.accessibleContext.accessibleName },
+            )
             val first = swatches.first()
             first.doClick()
             val draft = editor.view.draft
@@ -687,8 +692,9 @@ class StudioAccentSectionTest {
                     assertEquals(bounds(sample).maxX, bounds(row.last()).maxX)
                 }
                 for (button in swatches) {
-                    assertTrue(button.isFocusable && button.accessibleContext.accessibleName.contains(button.text))
-                    assertTrue(button.width >= button.getFontMetrics(button.font).stringWidth(button.text))
+                    assertTrue(button.isFocusable)
+                    assertTrue(button.width >= JBUI.scale(64))
+                    assertEquals(JBUI.scale(42), button.height)
                 }
                 assertTrue(bounds(sample).y > bounds(swatches.last()).maxY)
                 assertSame(sample, editor.sample)
@@ -735,15 +741,14 @@ class StudioAccentSectionTest {
     }
 
     @Test
-    fun `a selected preset marks the chip without tinting its color or shifting its label`() {
+    fun `a selected preset marks the chip without tinting its color or changing its size`() {
         SwingUtilities.invokeAndWait {
             val editor = AccentFixture()
             val preset = AYU_ACCENT_PRESETS.first { !editor.swatch(it.hex).isSelected }
             val swatch = editor.swatch(preset.hex)
-            val width = 70
-            val height = swatch.preferredSize.height
-            assertTrue(height > 40)
-            val centerY = 21
+            val initialSize = swatch.preferredSize
+            val width = initialSize.width
+            val centerY = initialSize.height / 2
             val fill = AccentHex.require(preset.hex).toColor().rgb
             val idlePixels = pixels(swatch, width)
             assertEquals(fill, idlePixels[centerY * width + width / 4])
@@ -753,7 +758,8 @@ class StudioAccentSectionTest {
             assertTrue(swatch.isSelected)
             val selectedPixels = pixels(swatch, width)
             assertEquals(fill, selectedPixels[centerY * width + width / 4])
-            assertEquals(height, swatch.preferredSize.height)
+            assertEquals(width, swatch.preferredSize.width)
+            assertEquals(initialSize.height, swatch.preferredSize.height)
             val ring = centerY * width + 1
             assertEquals(0, idlePixels[ring])
             assertEquals(swatch.foreground.rgb, selectedPixels[ring])
@@ -812,6 +818,11 @@ class StudioAccentSectionTest {
         SwingUtilities.invokeAndWait {
             val compact = StudioAccentPalette({}, {}).apply { render(null, editable = true) }
             val preset = descendants(compact).filterIsInstance<JToggleButton>().first()
+            val description = AYU_ACCENT_PRESETS.first().let { (hex, name) -> "$name ($hex)" }
+            assertEquals(JBUI.scale(34), preset.preferredSize.width)
+            assertEquals(JBUI.scale(25), preset.preferredSize.height)
+            assertEquals(description, preset.toolTipText)
+            assertEquals(description, preset.accessibleContext.accessibleName)
             val previous = KeyboardFocusManager.getCurrentKeyboardFocusManager()
             try {
                 for (button in listOf(preset, AccentFixture().swatches.first { !it.isSelected })) {
@@ -842,17 +853,13 @@ class StudioAccentSectionTest {
                 JBUIScale.setUserScaleFactorForTest(1f)
                 val standard = AccentFixture()
                 val standardSwatch = standard.swatches.first()
-                val standardHeight = standardSwatch.preferredSize.height
+                assertEquals(42, standardSwatch.preferredSize.height)
                 standardSwatch.doClick()
                 val standardChipWidth = standard.customTile.icon.iconWidth
                 JBUIScale.setUserScaleFactorForTest(2f)
-                assertTrue(standardHeight >= 54)
                 val editor = AccentFixture()
                 val swatch = editor.swatches.first()
-                assertEquals(
-                    2 * (standardHeight - standardSwatch.getFontMetrics(standardSwatch.font).height),
-                    swatch.preferredSize.height - swatch.getFontMetrics(swatch.font).height,
-                )
+                assertEquals(84, swatch.preferredSize.height)
                 swatch.doClick()
                 val customIcon = editor.customTile.icon
                 assertEquals(standardChipWidth * 2, customIcon.iconWidth)
