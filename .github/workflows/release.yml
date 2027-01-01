@@ -2,7 +2,7 @@ name: Release to Marketplace
 
 on:
   push:
-    tags: ['v*']
+    tags: ["v*"]
 
 permissions:
   contents: read

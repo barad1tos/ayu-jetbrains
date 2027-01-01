@@ -37,7 +37,9 @@ PLACEHOLDER_PATTERN: re.Pattern[str] = re.compile(r"{{\s*([a-zA-Z0-9_.-]+)\s*}}"
 RAW_PLACEHOLDER_PATTERN: re.Pattern[str] = re.compile(r"{{[^{}]*}}")
 MARKDOWN_HEADING_PATTERN: re.Pattern[str] = re.compile(r"^## \[?([^]\s]+)]?")
 METRIC_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b\d[\d,.]*\+?\s+(downloads|installs|reviews|users|stars)\b", re.IGNORECASE),
+    re.compile(
+        r"\b\d[\d,.]*\+?\s+(downloads|installs|reviews|users|stars)\b", re.IGNORECASE
+    ),
     re.compile(r"\b(revenue|conversion)\b.{0,48}\b\d[\d,.%]*", re.IGNORECASE),
 )
 SUPPORT_FILE_NAMES: frozenset[str] = frozenset(
@@ -92,7 +94,9 @@ def main() -> int:
     features_data = load_yaml_mapping(FEATURES_PATH)
     campaign_mode = get_campaign_mode(config_data, arguments.mode)
     template_names = read_template_names(campaign_mode, arguments.mode)
-    context = build_context(config_data, features_data, campaign_mode, arguments.mode, campaign_name)
+    context = build_context(
+        config_data, features_data, campaign_mode, arguments.mode, campaign_name
+    )
 
     rendered_files = render_templates(template_names, context)
     guard_report = evaluate_guardrails(config_data, features_data, rendered_files)
@@ -164,9 +168,13 @@ def load_yaml_mapping(path: Path) -> YamlMapping:
         raw_yaml: object = loaded_yaml if loaded_yaml is not None else {}
         normalized_yaml = normalize_yaml(raw_yaml, path.name)
     except (OSError, UnicodeError) as file_error:
-        raise SystemExit(f"Failed to read YAML file {path}: {file_error}") from file_error
+        raise SystemExit(
+            f"Failed to read YAML file {path}: {file_error}"
+        ) from file_error
     except yaml.YAMLError as yaml_error:
-        raise SystemExit(f"Failed to parse YAML file {path}: {yaml_error}") from yaml_error
+        raise SystemExit(
+            f"Failed to parse YAML file {path}: {yaml_error}"
+        ) from yaml_error
     except RecursionError as recursion_error:
         raise SystemExit(
             f"Failed to parse YAML file {path}: recursive aliases are not supported."
@@ -181,7 +189,9 @@ def load_yaml_mapping(path: Path) -> YamlMapping:
 def ensure_generated_output_root_is_safe() -> None:
     for output_root in (MARKETING_ROOT, GENERATED_DIR):
         if output_root.is_symlink():
-            raise SystemExit(f"Campaign output root must not be a symlink: {output_root}")
+            raise SystemExit(
+                f"Campaign output root must not be a symlink: {output_root}"
+            )
 
 
 def reject_duplicate_yaml_keys(
@@ -251,8 +261,12 @@ def normalize_yaml(
             normalized_mapping: YamlMapping = {}
             for key, item_value in value.items():
                 if not isinstance(key, str):
-                    raise SystemExit(f"Expected string YAML keys in {source_name}: {key!r}")
-                normalized_mapping[key] = normalize_yaml(item_value, source_name, value_stack)
+                    raise SystemExit(
+                        f"Expected string YAML keys in {source_name}: {key!r}"
+                    )
+                normalized_mapping[key] = normalize_yaml(
+                    item_value, source_name, value_stack
+                )
             return normalized_mapping
         finally:
             value_stack.remove(id(value))
@@ -278,7 +292,9 @@ def get_campaign_mode(config_data: YamlMapping, mode: str) -> YamlMapping:
         return selected_mode
 
     available_modes = ", ".join(sorted(campaign_modes))
-    raise SystemExit(f"Unknown campaign mode `{mode}`. Available modes: {available_modes}")
+    raise SystemExit(
+        f"Unknown campaign mode `{mode}`. Available modes: {available_modes}"
+    )
 
 
 def read_template_names(campaign_mode: YamlMapping, mode: str) -> list[str]:
@@ -290,13 +306,17 @@ def read_template_names(campaign_mode: YamlMapping, mode: str) -> list[str]:
     template_name_keys: set[str] = set()
     for raw_template_name in raw_templates:
         if not isinstance(raw_template_name, str):
-            raise SystemExit(f"Campaign mode `{mode}` contains a non-string template name.")
+            raise SystemExit(
+                f"Campaign mode `{mode}` contains a non-string template name."
+            )
         template_name = validate_template_name(raw_template_name)
         template_name_key = template_name.casefold()
         if template_name_key in template_name_keys:
             raise SystemExit(f"Template `{template_name}` is selected more than once.")
         if template_name_key in SUPPORT_FILE_NAME_KEYS:
-            raise SystemExit(f"Template `{template_name}` conflicts with a generated support file.")
+            raise SystemExit(
+                f"Template `{template_name}` conflicts with a generated support file."
+            )
         template_name_keys.add(template_name_key)
         template_names.append(template_name)
 
@@ -313,7 +333,9 @@ def validate_template_name(template_name: str) -> str:
         or template_name != template_path.name
         or "\\" in template_name
     ):
-        raise SystemExit(f"Template `{template_name}` must be a file name in .marketing/templates.")
+        raise SystemExit(
+            f"Template `{template_name}` must be a file name in .marketing/templates."
+        )
     if template_path.suffix != ".md":
         raise SystemExit(f"Template `{template_name}` must be a Markdown file.")
     if not template_path.stem:
@@ -506,7 +528,10 @@ def read_conditional_claims(guardrails: YamlMapping) -> list[YamlMapping]:
             read_required_string(conditional_claim, "message", location)
         if "requires_feature_id" in conditional_claim:
             read_required_string(conditional_claim, "requires_feature_id", location)
-        if "requires_feature_id" in conditional_claim and "requires" in conditional_claim:
+        if (
+            "requires_feature_id" in conditional_claim
+            and "requires" in conditional_claim
+        ):
             raise SystemExit(
                 f"Expected `{location}` to define only one requirement type."
             )
@@ -522,10 +547,14 @@ def read_conditional_claims(guardrails: YamlMapping) -> list[YamlMapping]:
 def summarize_features(features_data: YamlMapping) -> StringMapping:
     feature_records = flatten_features(features_data)
     free_features = [
-        feature_record for feature_record in feature_records if feature_record.tier == "free"
+        feature_record
+        for feature_record in feature_records
+        if feature_record.tier == "free"
     ]
     paid_features = [
-        feature_record for feature_record in feature_records if feature_record.tier == "paid"
+        feature_record
+        for feature_record in feature_records
+        if feature_record.tier == "paid"
     ]
 
     return {
@@ -533,7 +562,9 @@ def summarize_features(features_data: YamlMapping) -> StringMapping:
         "paid_feature_summary": format_feature_bullets(paid_features),
         "free_feature_summary_inline": format_inline_features(free_features),
         "paid_feature_summary_inline": format_inline_features(paid_features),
-        "released_feature_ids": ", ".join(feature_record.feature_id for feature_record in feature_records),
+        "released_feature_ids": ", ".join(
+            feature_record.feature_id for feature_record in feature_records
+        ),
     }
 
 
@@ -543,13 +574,17 @@ def flatten_features(features_data: YamlMapping) -> list[FeatureRecord]:
 
     for category_name, category_data in categories.items():
         if not isinstance(category_data, dict):
-            raise SystemExit(f"Expected category `{category_name}` to be a YAML mapping.")
+            raise SystemExit(
+                f"Expected category `{category_name}` to be a YAML mapping."
+            )
 
         raw_features = category_data.get("features")
         if raw_features is None:
             continue
         if not isinstance(raw_features, list):
-            raise SystemExit(f"Expected category `{category_name}` features to be a YAML list.")
+            raise SystemExit(
+                f"Expected category `{category_name}` features to be a YAML list."
+            )
 
         for index, raw_feature in enumerate(raw_features):
             if not isinstance(raw_feature, dict):
@@ -557,7 +592,9 @@ def flatten_features(features_data: YamlMapping) -> list[FeatureRecord]:
                     f"Expected feature `{category_name}.features[{index}]` to be a YAML mapping."
                 )
             feature_records.append(
-                normalize_feature_entry(raw_feature, f"{category_name}.features[{index}]")
+                normalize_feature_entry(
+                    raw_feature, f"{category_name}.features[{index}]"
+                )
             )
 
     return feature_records
@@ -608,7 +645,9 @@ def read_latest_changelog() -> LatestChangelog:
     try:
         changelog_content = CHANGELOG_PATH.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as changelog_error:
-        failed_changelog = f"TODO_VERIFY: failed to read CHANGELOG.md: {changelog_error}"
+        failed_changelog = (
+            f"TODO_VERIFY: failed to read CHANGELOG.md: {changelog_error}"
+        )
         return LatestChangelog(failed_changelog, f"- {failed_changelog}")
 
     for line in changelog_content.splitlines():
@@ -622,7 +661,9 @@ def read_latest_changelog() -> LatestChangelog:
 
     return LatestChangelog(
         latest_version or "TODO_VERIFY: no changelog version heading found",
-        "\n".join(summary_lines) if summary_lines else "- TODO_VERIFY: no latest changelog body found",
+        "\n".join(summary_lines)
+        if summary_lines
+        else "- TODO_VERIFY: no latest changelog body found",
     )
 
 
@@ -657,8 +698,12 @@ def format_social_proof(social_proof_entries: list[YamlMapping]) -> str:
         source = read_required_string(entry, "source", location)
         label = read_optional_string(entry, "label", "social proof")
         quote = read_required_string(entry, "quote", location)
-        status = read_optional_non_empty_string(entry, "status", "TODO_VERIFY", location)
-        verified_entries.append(f'- {label}: "{quote}" (source: {source}, status: {status})')
+        status = read_optional_non_empty_string(
+            entry, "status", "TODO_VERIFY", location
+        )
+        verified_entries.append(
+            f'- {label}: "{quote}" (source: {source}, status: {status})'
+        )
 
     if not verified_entries:
         return "- TODO_VERIFY: no sourced social proof configured"
@@ -666,7 +711,9 @@ def format_social_proof(social_proof_entries: list[YamlMapping]) -> str:
     return "\n".join(verified_entries)
 
 
-def render_templates(template_names: list[str], context: RenderContext) -> list[RenderedFile]:
+def render_templates(
+    template_names: list[str], context: RenderContext
+) -> list[RenderedFile]:
     rendered_files: list[RenderedFile] = []
 
     for template_name in template_names:
@@ -754,16 +801,12 @@ def evaluate_guardrails(
 
         warnings.extend(
             f"{rendered_file.name}: {unresolved_marker}"
-            for unresolved_marker in find_unresolved_markers(
-                rendered_file.content
-            )
+            for unresolved_marker in find_unresolved_markers(rendered_file.content)
             if UNRESOLVED_PLACEHOLDER_PREFIX not in unresolved_marker
         )
         hard_blocks.extend(
             f"{rendered_file.name}: {unresolved_marker}"
-            for unresolved_marker in find_unresolved_markers(
-                rendered_file.content
-            )
+            for unresolved_marker in find_unresolved_markers(rendered_file.content)
             if UNRESOLVED_PLACEHOLDER_PREFIX in unresolved_marker
         )
         hard_blocks.extend(
@@ -796,7 +839,10 @@ def evaluate_conditional_claim(
     if required_feature_id := read_optional_string(
         conditional_claim, "requires_feature_id", ""
     ):
-        if any(feature_record.feature_id == required_feature_id for feature_record in feature_records):
+        if any(
+            feature_record.feature_id == required_feature_id
+            for feature_record in feature_records
+        ):
             return None
         return message
 
@@ -875,7 +921,9 @@ def build_support_files(
     campaign_name = context["campaign"]["name"]
     campaign_mode = context["campaign"]["mode"]
     verification_todos = context["verification"]["todos"]
-    draft_file_list = "\n".join(f"- `{template_name}`" for template_name in template_names)
+    draft_file_list = "\n".join(
+        f"- `{template_name}`" for template_name in template_names
+    )
 
     readme_content = "\n".join(
         [
@@ -964,7 +1012,9 @@ def slugify(value: str) -> str:
     if slug := re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-"):
         return slug
     else:
-        raise SystemExit("Campaign name must contain at least one ASCII letter or number.")
+        raise SystemExit(
+            "Campaign name must contain at least one ASCII letter or number."
+        )
 
 
 if __name__ == "__main__":

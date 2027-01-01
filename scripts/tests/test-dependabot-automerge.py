@@ -11,7 +11,9 @@ from typing import TypedDict, cast
 
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/dependabot-automerge.yml"
+WORKFLOW = (
+    Path(__file__).resolve().parents[2] / ".github/workflows/dependabot-automerge.yml"
+)
 
 
 class Step(TypedDict, total=False):
@@ -40,9 +42,21 @@ class DependabotAutomergeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
             result = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", eligibility_script()],
-                env={**os.environ, "UPDATE_TYPE": update_type, "DEPENDENCY_NAMES": names,
-                     "GITHUB_OUTPUT": str(output)},
+                [
+                    "bash",
+                    "--noprofile",
+                    "--norc",
+                    "-euo",
+                    "pipefail",
+                    "-c",
+                    eligibility_script(),
+                ],
+                env={
+                    **os.environ,
+                    "UPDATE_TYPE": update_type,
+                    "DEPENDENCY_NAMES": names,
+                    "GITHUB_OUTPUT": str(output),
+                },
                 capture_output=True,
                 text=True,
                 check=False,
@@ -53,8 +67,12 @@ class DependabotAutomergeTest(unittest.TestCase):
 
     def test_allows_patch_and_minor(self) -> None:
         for update in ("patch", "minor"):
-            for names in ("actions/checkout", "org.junit.jupiter:junit-jupiter", "io.kotest:kotest-property-jvm",
-                          "github/codeql-action/analyze,github/codeql-action/init"):
+            for names in (
+                "actions/checkout",
+                "org.junit.jupiter:junit-jupiter",
+                "io.kotest:kotest-property-jvm",
+                "github/codeql-action/analyze,github/codeql-action/init",
+            ):
                 with self.subTest(update=update, names=names):
                     self.assert_eligible(f"version-update:semver-{update}", names, True)
 
@@ -64,8 +82,13 @@ class DependabotAutomergeTest(unittest.TestCase):
                 self.assert_eligible(update, "actions/checkout", False)
 
     def test_protects_toolchain_groups(self) -> None:
-        for dependency in ("jvm", "org.jetbrains.kotlin.jvm", "org.jetbrains.kotlin:kotlin-stdlib",
-                           "org.jetbrains.intellij.platform", "com.jetbrains.intellij.idea:ideaIC"):
+        for dependency in (
+            "jvm",
+            "org.jetbrains.kotlin.jvm",
+            "org.jetbrains.kotlin:kotlin-stdlib",
+            "org.jetbrains.intellij.platform",
+            "com.jetbrains.intellij.idea:ideaIC",
+        ):
             for names in (dependency, f"org.junit.jupiter:junit-jupiter, {dependency}"):
                 with self.subTest(names=names):
                     self.assert_eligible("version-update:semver-patch", names, False)
