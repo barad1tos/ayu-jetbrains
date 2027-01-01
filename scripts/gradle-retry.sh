@@ -16,11 +16,11 @@ trap 'rm -f "$LOG_FILE"' EXIT
 EXIT_CODE="${PIPESTATUS[0]}"
 
 if [ "$EXIT_CODE" -eq 0 ]; then
-  exit 0
+    exit 0
 fi
 
 if ! grep -qF "$FLAKE_SIGNATURE" "$LOG_FILE"; then
-  exit "$EXIT_CODE"
+    exit "$EXIT_CODE"
 fi
 
 echo "::warning::layoutIndex flake detected (com.intellij.java dropped from platform layout) — rebuilding project layout state and retrying once"

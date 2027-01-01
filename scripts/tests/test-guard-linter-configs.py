@@ -57,7 +57,14 @@ class ConfigGuardTest(unittest.TestCase):
 
     def git(self, *arguments: str) -> str:
         return subprocess.run(
-            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *arguments],
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                *arguments,
+            ],
             cwd=self.root,
             capture_output=True,
             text=True,
@@ -91,11 +98,19 @@ class ConfigGuardTest(unittest.TestCase):
         self.assert_allowed()
 
     def test_allows_empty_ignore_list(self) -> None:
-        self.stage("codecov.yml", CONFIG.replace('ignore:\n  - "licensing/**"\n  - "settings/**"', "ignore: []"))
+        self.stage(
+            "codecov.yml",
+            CONFIG.replace(
+                'ignore:\n  - "licensing/**"\n  - "settings/**"', "ignore: []"
+            ),
+        )
         self.assert_allowed()
 
     def test_allows_removing_ignore_section(self) -> None:
-        self.stage("codecov.yml", CONFIG.replace('ignore:\n  - "licensing/**"\n  - "settings/**"\n', ""))
+        self.stage(
+            "codecov.yml",
+            CONFIG.replace('ignore:\n  - "licensing/**"\n  - "settings/**"\n', ""),
+        )
         self.assert_allowed()
 
     def test_no_staged_protected_changes_are_a_noop(self) -> None:
@@ -120,7 +135,12 @@ class ConfigGuardTest(unittest.TestCase):
             '  - "settings/**"\n  - "licensing/**"',
         ):
             with self.subTest(replacement=replacement):
-                self.stage("codecov.yml", CONFIG.replace('  - "licensing/**"\n  - "settings/**"', replacement))
+                self.stage(
+                    "codecov.yml",
+                    CONFIG.replace(
+                        '  - "licensing/**"\n  - "settings/**"', replacement
+                    ),
+                )
                 self.assert_blocked()
 
     def test_rejects_other_settings_changes_alongside_removal(self) -> None:
@@ -189,7 +209,9 @@ class ConfigGuardTest(unittest.TestCase):
             WITH_IMPORTS.replace("2147483647", "5", 1),
             WITH_IMPORTS.replace("for_members = 2147483647", "for_members = 3"),
             WITH_IMPORTS.replace("unset", "java.util.*"),
-            WITH_IMPORTS.replace("ij_kotlin_packages_to_use_import_on_demand = unset\n", ""),
+            WITH_IMPORTS.replace(
+                "ij_kotlin_packages_to_use_import_on_demand = unset\n", ""
+            ),
             WITH_IMPORTS.replace(IMPORTS, IMPORTS * 2),
             WITH_IMPORTS + "ktlint_standard_no-wildcard-imports = disabled\n",
             EDITOR + IMPORTS,
@@ -201,7 +223,9 @@ class ConfigGuardTest(unittest.TestCase):
 
     def test_rejects_line_ending_changes_outside_imports(self) -> None:
         self.git("config", "--local", "core.autocrlf", "false")
-        self.stage(".editorconfig", WITH_IMPORTS.replace("root = true\n", "root = true\r\n"))
+        self.stage(
+            ".editorconfig", WITH_IMPORTS.replace("root = true\n", "root = true\r\n")
+        )
         self.assert_blocked()
 
     def test_rejects_adding_imports_twice(self) -> None:
@@ -236,7 +260,9 @@ class ConfigGuardTest(unittest.TestCase):
         ]
         self.assertEqual(1, len(hooks))
         hooks[0]["entry"] = shlex.join([sys.executable, str(GUARD)])
-        (self.root / ".pre-commit-config.yaml").write_text(yaml.safe_dump({"repos": [{"repo": "local", "hooks": hooks}]}))
+        (self.root / ".pre-commit-config.yaml").write_text(
+            yaml.safe_dump({"repos": [{"repo": "local", "hooks": hooks}]})
+        )
         self.git("add", ".pre-commit-config.yaml")
         return subprocess.run(
             ["pre-commit", "run", "guard-linter-configs"],
@@ -252,7 +278,9 @@ class ConfigGuardTest(unittest.TestCase):
                 self.git("rm", "-q", path)
                 result = self.run_hook()
                 self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
-                self.assertIn("Linter config modification blocked", result.stdout + result.stderr)
+                self.assertIn(
+                    "Linter config modification blocked", result.stdout + result.stderr
+                )
                 self.git("restore", "--staged", "--worktree", "--", path)
 
     def test_hook_allows_removal(self) -> None:
@@ -268,7 +296,9 @@ class ConfigGuardTest(unittest.TestCase):
         self.git("add", "codecov.yml")
         result = self.run_hook()
         self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertIn("Linter config modification blocked", result.stdout + result.stderr)
+        self.assertIn(
+            "Linter config modification blocked", result.stdout + result.stderr
+        )
 
     def test_rejects_new_config_without_a_baseline(self) -> None:
         self.git("rm", "-q", "codecov.yml")

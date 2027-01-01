@@ -50,7 +50,9 @@ class GenerateCampaignTest(unittest.TestCase):
         )
 
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("Generate private Ayu Islands marketing campaign drafts", result.stdout)
+        self.assertIn(
+            "Generate private Ayu Islands marketing campaign drafts", result.stdout
+        )
 
     def test_generates_drafts_with_summary_alias_placeholders(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -99,7 +101,9 @@ class GenerateCampaignTest(unittest.TestCase):
             generated_date = output_directory.name.removesuffix("-launch-plan")
             self.assertIn(f"Launch: Ayu Islands on {generated_date}", launch)
 
-            generated_files = {file_path.name for file_path in output_directory.iterdir()}
+            generated_files = {
+                file_path.name for file_path in output_directory.iterdir()
+            }
             self.assertEqual(
                 {
                     "CHECKLIST.md",
@@ -140,7 +144,9 @@ class GenerateCampaignTest(unittest.TestCase):
                 "follow-up.md: blocked phrase `guaranteed productivity`",
             )
 
-    def test_warning_only_guardrails_are_written_without_failing_generation(self) -> None:
+    def test_warning_only_guardrails_are_written_without_failing_generation(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             repository_root = Path(temporary_directory)
             make_repository(
@@ -154,7 +160,9 @@ class GenerateCampaignTest(unittest.TestCase):
                 "metric claim `10,000+ downloads` needs a source",
                 read_generated_file(output_directory, "FACT_CHECK.md"),
             )
-            self.assertIn("- Hard blocks: 0", read_generated_file(output_directory, "README.md"))
+            self.assertIn(
+                "- Hard blocks: 0", read_generated_file(output_directory, "README.md")
+            )
 
     def test_risky_phrases_are_written_as_warnings(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -354,9 +362,13 @@ class GenerateCampaignTest(unittest.TestCase):
             {"launch.md": "Pricing: {{ pricing.summary }}\n"},
             pricing=pricing,
         )
-        self.assert_success_file_contains(repository_root, "FACT_CHECK.md", expected_text)
+        self.assert_success_file_contains(
+            repository_root, "FACT_CHECK.md", expected_text
+        )
 
-    def test_conditional_claim_requires_feature_id_warns_when_feature_is_absent(self) -> None:
+    def test_conditional_claim_requires_feature_id_warns_when_feature_is_absent(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             self.assert_guardrail_fact_check_contains(
                 temporary_directory,
@@ -372,7 +384,9 @@ class GenerateCampaignTest(unittest.TestCase):
                 "external accent sources require released feature metadata",
             )
 
-    def test_conditional_claim_requires_feature_id_allows_released_feature(self) -> None:
+    def test_conditional_claim_requires_feature_id_allows_released_feature(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             repository_root = Path(temporary_directory)
             make_repository(
@@ -429,7 +443,9 @@ class GenerateCampaignTest(unittest.TestCase):
         self.assertIn("Warnings: ", result.stdout)
         self.assertIn("Hard blocks: 0", result.stdout)
         output_directory = generated_directory_from_stdout(result)
-        self.assertIn(output_directory, (expected_before, generated_directory(repository_root)))
+        self.assertIn(
+            output_directory, (expected_before, generated_directory(repository_root))
+        )
         return output_directory
 
     def assert_success_file_contains(
@@ -466,7 +482,9 @@ class GenerateCampaignTest(unittest.TestCase):
         self.assertIn("Hard blocks: ", result.stdout)
         if expected_stderr is not None:
             self.assertIn(expected_stderr, result.stderr)
-        fact_check = read_generated_file(generated_directory_from_stdout(result), "FACT_CHECK.md")
+        fact_check = read_generated_file(
+            generated_directory_from_stdout(result), "FACT_CHECK.md"
+        )
         self.assertIn(expected_text, fact_check)
         return fact_check
 
@@ -511,7 +529,9 @@ class GenerateCampaignTest(unittest.TestCase):
             {"launch.md": draft_content},
             guardrails=guardrails,
         )
-        return self.assert_success_file_contains(repository_root, "FACT_CHECK.md", expected_text)
+        return self.assert_success_file_contains(
+            repository_root, "FACT_CHECK.md", expected_text
+        )
 
     def assert_guardrail_config_fails(
         self,
@@ -581,7 +601,9 @@ class GenerateCampaignTest(unittest.TestCase):
                 draft_content="Public trial is open.\n",
             )
 
-    def test_conditional_claim_requires_must_be_mapping_even_when_inactive(self) -> None:
+    def test_conditional_claim_requires_must_be_mapping_even_when_inactive(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             self.assert_guardrail_config_fails(
                 temporary_directory,
@@ -595,7 +617,9 @@ class GenerateCampaignTest(unittest.TestCase):
                 "Expected `conditional_claims[0].requires` to be a YAML mapping",
             )
 
-    def test_conditional_claim_feature_id_must_be_scalar_even_when_inactive(self) -> None:
+    def test_conditional_claim_feature_id_must_be_scalar_even_when_inactive(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             self.assert_guardrail_config_fails(
                 temporary_directory,
@@ -641,8 +665,12 @@ class GenerateCampaignTest(unittest.TestCase):
             sentinel = output_directory / "README.md"
             sentinel.write_text("keep this review note\n", encoding="utf-8")
 
-            self.assert_generation_fails_with(repository_root, "Campaign output already exists")
-            self.assertEqual("keep this review note\n", sentinel.read_text(encoding="utf-8"))
+            self.assert_generation_fails_with(
+                repository_root, "Campaign output already exists"
+            )
+            self.assertEqual(
+                "keep this review note\n", sentinel.read_text(encoding="utf-8")
+            )
 
     def test_missing_local_marketing_config_reports_required_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -705,7 +733,9 @@ class GenerateCampaignTest(unittest.TestCase):
             result = run_generator(repository_root)
 
             self.assertEqual(0, result.returncode, result.stderr)
-            fact_check = read_generated_file(generated_directory_from_stdout(result), "FACT_CHECK.md")
+            fact_check = read_generated_file(
+                generated_directory_from_stdout(result), "FACT_CHECK.md"
+            )
             self.assertIn("failed to read CHANGELOG.md", fact_check)
             self.assertNotIn("Traceback", result.stderr)
 
@@ -785,7 +815,9 @@ class GenerateCampaignTest(unittest.TestCase):
             make_repository(
                 repository_root,
                 ["readme.md"],
-                {"readme.md": "This draft would be overwritten on case-insensitive filesystems.\n"},
+                {
+                    "readme.md": "This draft would be overwritten on case-insensitive filesystems.\n"
+                },
             )
 
             self.assert_generation_fails_with(
@@ -974,7 +1006,12 @@ def run_generator(repository_root: Path) -> subprocess.CompletedProcess[str]:
 
 def generated_directory(repository_root: Path) -> Path:
     local_date = datetime.now().astimezone().date().isoformat()
-    return repository_root.resolve() / ".marketing" / "generated" / f"{local_date}-launch-plan"
+    return (
+        repository_root.resolve()
+        / ".marketing"
+        / "generated"
+        / f"{local_date}-launch-plan"
+    )
 
 
 def read_generated_file(output_directory: Path, file_name: str) -> str:

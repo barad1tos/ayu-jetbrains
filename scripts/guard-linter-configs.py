@@ -49,7 +49,9 @@ def normalize(node: Node, ancestors: frozenset[int] = frozenset()) -> ConfigValu
     if isinstance(node, ScalarNode) and node.tag in SCALAR_TAGS:
         return ConfigValue(node.tag, node.value)
     if isinstance(node, SequenceNode) and node.tag == f"{YAML_PREFIX}seq":
-        return ConfigValue(node.tag, tuple(normalize(child, visited) for child in node.value))
+        return ConfigValue(
+            node.tag, tuple(normalize(child, visited) for child in node.value)
+        )
     if isinstance(node, MappingNode) and node.tag == f"{YAML_PREFIX}map":
         return normalize_mapping(node, visited)
     raise ValueError(f"Unsupported YAML node: {node.tag}")
@@ -103,7 +105,8 @@ def is_ignore_removal(before: str, after: str) -> bool:
     return (
         previous_config == staged_config
         and len(staged_ignores) < len(previous_ignores)
-        and tuple(item for item in previous_ignores if item in staged_ignores) == staged_ignores
+        and tuple(item for item in previous_ignores if item in staged_ignores)
+        == staged_ignores
     )
 
 
@@ -112,7 +115,9 @@ def is_kotlin_import_addition(before: str, after: str) -> bool:
     if before.count(KOTLIN_STYLE) != 1:
         return False
     existing = before.lower()
-    if any(line.partition(" = ")[0] in existing for line in KOTLIN_IMPORTS.splitlines()):
+    if any(
+        line.partition(" = ")[0] in existing for line in KOTLIN_IMPORTS.splitlines()
+    ):
         return False
     return after == before.replace(KOTLIN_STYLE, KOTLIN_STYLE + KOTLIN_IMPORTS, 1)
 
@@ -131,19 +136,31 @@ def git(root: Path, *arguments: str) -> str:
 def read_snapshots(root: Path, path: str) -> tuple[str, str]:
     base = git(root, "ls-tree", "HEAD", "--", path).split()
     staged = git(root, "ls-files", "--stage", "--", path).split()
-    if len(base) != 4 or len(staged) != 4 or base[0] != staged[0] or base[0] != "100644" or staged[2] != "0":
-        raise ValueError(f"{path} must remain an existing regular file with unchanged mode and no conflicts")
+    if (
+        len(base) != 4
+        or len(staged) != 4
+        or base[0] != staged[0]
+        or base[0] != "100644"
+        or staged[2] != "0"
+    ):
+        raise ValueError(
+            f"{path} must remain an existing regular file with unchanged mode and no conflicts"
+        )
     return git(root, "show", f"HEAD:{path}"), git(root, "show", f":{path}")
 
 
 def validate_change(path: str, before: str, after: str) -> str:
     if path == EDITORCONFIG:
         if not is_kotlin_import_addition(before, after):
-            raise ValueError("Only adding the complete Kotlin import rules to .editorconfig is allowed")
+            raise ValueError(
+                "Only adding the complete Kotlin import rules to .editorconfig is allowed"
+            )
         return "Allowed staged Kotlin import rules with all other settings unchanged"
     if path == CODECOV:
         if not is_ignore_removal(before, after):
-            raise ValueError("Only remove Codecov ignore entries and preserve other settings and ignore order")
+            raise ValueError(
+                "Only remove Codecov ignore entries and preserve other settings and ignore order"
+            )
         return "Allowed staged Codecov ignore removal with all other settings unchanged"
     raise ValueError(f"Changes to {path} are blocked")
 
@@ -151,14 +168,29 @@ def validate_change(path: str, before: str, after: str) -> str:
 def main() -> int:
     try:
         root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
-        changed = git(root, "diff", "--cached", "--name-only", "--no-renames", "HEAD", "--", *PROTECTED).splitlines()
+        changed = git(
+            root,
+            "diff",
+            "--cached",
+            "--name-only",
+            "--no-renames",
+            "HEAD",
+            "--",
+            *PROTECTED,
+        ).splitlines()
         if not changed:
             return 0
         if len(changed) != 1:
             raise ValueError("Changes to multiple protected configurations are blocked")
         path = changed[0]
         message = validate_change(path, *read_snapshots(root, path))
-    except (OSError, subprocess.SubprocessError, TypeError, ValueError, yaml.YAMLError) as error:
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        TypeError,
+        ValueError,
+        yaml.YAMLError,
+    ) as error:
         print(f"Linter config modification blocked: {error}", file=sys.stderr)
         return 1
     print(message)

@@ -71,7 +71,9 @@ class GradleRetryTest(unittest.TestCase):
                 encoding="utf-8",
             )
             gradle.chmod(0o755)
-            cached_index = root / ".intellijPlatform" / "ides" / "layoutIndex" / "preserved"
+            cached_index = (
+                root / ".intellijPlatform" / "ides" / "layoutIndex" / "preserved"
+            )
             cached_index.parent.mkdir(parents=True)
             cached_index.touch()
 
