@@ -5,6 +5,7 @@ import com.intellij.ui.JBColor
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.util.ui.JBUI
 import dev.ayuislands.accent.AccentElementId
+import dev.ayuislands.accent.AccentGroup
 import dev.ayuislands.accent.AyuVariant
 import dev.ayuislands.accent.WcagForeground
 import dev.ayuislands.glow.GlowRenderer
@@ -15,7 +16,6 @@ import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
-import java.awt.Point
 import java.awt.Rectangle
 import java.awt.RenderingHints
 import javax.swing.Box
@@ -123,10 +123,6 @@ class AyuIslandsPreviewPanel {
                     glowRenderer.ensureCache(accent, previewGlowStyle, previewGlowIntensity, previewGlowWidth)
                     glowRenderer.paintGlow(canvas, layout.editor, previewGlowWidth, GLOW_ARC_RADIUS * 2)
                 }
-                highlightedElement?.let { target ->
-                    val badge = ColorUtil.mix(surface, accent, LABEL_ALPHA / MAX_COLOR_VALUE)
-                    paintAnnotationLabel(canvas, target, label, badge, layout)
-                }
             }
 
             private fun rounded(
@@ -138,19 +134,32 @@ class AyuIslandsPreviewPanel {
                 canvas.color = fill
                 canvas.fillRoundRect(bounds.x, bounds.y, bounds.width, bounds.height, arc, arc)
                 if (outline) {
-                    canvas.color = ink
+                    canvas.color = marker
                     canvas.drawRoundRect(bounds.x, bounds.y, bounds.width - 1, bounds.height - 1, arc, arc)
                 }
             }
 
+            private fun active(id: AccentElementId): Boolean = id !in previewConflicts && previewToggles[id] != false
+
             private fun effect(
                 id: AccentElementId,
-                enabled: Color = accent,
-                alpha: Int = MAX_COLOR_CHANNEL,
+                enabled: Color,
+                neutral: Color = muted,
+            ): Color =
+                when {
+                    id in previewConflicts -> ColorUtil.mix(surface, accent, DIMMED_ALPHA / MAX_COLOR_VALUE)
+                    previewToggles[id] == false -> neutral
+                    else -> enabled
+                }
+
+            // Dim only background tints on hover. Text and strokes must retain their contrast.
+            private fun highlight(
+                id: AccentElementId,
+                alpha: Int,
             ): Color {
-                val dimmed = ColorUtil.mix(surface, accent, DIMMED_ALPHA / MAX_COLOR_VALUE)
-                val base = elementColor(id, enabled, dimmed, muted)
-                return ColorUtil.toAlpha(base, (alpha * elementAlpha(id)).toInt())
+                val dimmed = highlightedElement != null && highlightedElement != id
+                val strength = if (dimmed) DIMMED_ELEMENT_ALPHA.toDouble() else 1.0
+                return ColorUtil.mix(surface, effect(id, marker, surface), alpha / MAX_COLOR_VALUE * strength)
             }
 
             private fun indicator(
@@ -160,7 +169,8 @@ class AyuIslandsPreviewPanel {
             ): Color {
                 val fill = ColorUtil.alphaBlending(ColorUtil.toAlpha(accent, alpha), track)
                 val visible = WcagForeground.contrastRatio(fill, track) >= WcagForeground.TextTarget.ICON.minRatio
-                return effect(id, if (visible) fill else readableInk(accent, track, text))
+                val thumb = if (visible) fill else readableInk(accent, track, text)
+                return effect(id, thumb, ColorUtil.mix(track, text, LINE_TINT))
             }
 
             private fun paintTree(bounds: Rectangle) {
@@ -185,32 +195,74 @@ class AyuIslandsPreviewPanel {
                 val top = bounds.y + layout.tabHeight
                 val tabX = bounds.x + inset
                 val tabY = top - (layout.tabHeight - metrics.height) / 2 - metrics.descent
-                canvas.font = label
-                canvas.color = text
-                canvas.drawString(ACTIVE_TAB, tabX, tabY)
-                val tabWidth = metrics.stringWidth(ACTIVE_TAB)
                 canvas.color = line
                 canvas.drawLine(bounds.x, top, bounds.x + bounds.width - 1, top)
-                canvas.color = marker
-                val mark = JBUI.scale(TAB_MARK)
-                canvas.fillRect(tabX, top - mark, tabWidth, mark)
                 val hexX = bounds.x + bounds.width - inset - metrics.stringWidth(previewAccentHex)
-                val tagX = hexX - gap - metrics.stringWidth(TAG)
-                val next = tabX + tabWidth + inset
+                canvas.font = label
                 canvas.color = muted
-                if (next + metrics.stringWidth(OTHER_TAB) + gap <= tagX) canvas.drawString(OTHER_TAB, next, tabY)
                 canvas.drawString(previewAccentHex, hexX, tabY)
-                val tag = effect(AccentElementId.MATCHING_TAG, marker, TAG_HIGHLIGHT_ALPHA)
-                val tagFill = ColorUtil.alphaBlending(tag, surface)
-                canvas.color = tagFill
-                canvas.fillRect(tagX, tabY - metrics.ascent, metrics.stringWidth(TAG), metrics.height)
-                canvas.color = readableInk(text, tagFill, text)
-                canvas.drawString(TAG, tagX, tabY)
+                val tabWidth = metrics.stringWidth(ACTIVE_TAB)
+                val next = tabX + tabWidth + inset
+                val target = highlightedElement
+                if (target == null || paintAnnotation(target, next, hexX, bounds)) {
+                    canvas.font = label
+                    canvas.color = text
+                    canvas.drawString(ACTIVE_TAB, tabX, tabY)
+                    canvas.color = marker
+                    val mark = JBUI.scale(TAB_MARK)
+                    canvas.fillRect(tabX, top - mark, tabWidth, mark)
+                }
+                if (target == null && next + metrics.stringWidth(OTHER_TAB) + gap <= hexX) {
+                    canvas.color = muted
+                    canvas.drawString(OTHER_TAB, next, tabY)
+                }
                 paintCode(bounds, top)
                 val thumb = JBUI.scale(SCROLLBAR_WIDTH)
                 canvas.color = indicator(AccentElementId.SCROLLBAR, surface, SCROLLBAR_ALPHA)
                 val right = bounds.x + bounds.width - thumb - JBUI.scale(SCROLLBAR_PADDING)
                 canvas.fillRoundRect(right, top + inset, thumb, JBUI.scale(SCROLL_THUMB_HEIGHT), thumb, thumb)
+            }
+
+            /** Use the spare tab space for the hover label, never the code it identifies. */
+            private fun paintAnnotation(
+                target: AccentElementId,
+                next: Int,
+                hexX: Int,
+                bounds: Rectangle,
+            ): Boolean {
+                check(target.group != AccentGroup.CHROME) { "No editor preview for $target" }
+                canvas.font = label.deriveFont(Font.BOLD)
+                val font = canvas.fontMetrics
+                val labelWidth = font.stringWidth(target.displayName) + JBUI.scale(LABEL_PADDING_H)
+                val labelHeight = font.height + JBUI.scale(LABEL_PADDING_V)
+                val keepTab = next + labelWidth + gap <= hexX
+                val left = if (keepTab) next else bounds.x + inset
+                val top = bounds.y + maxOf(JBUI.scale(LABEL_CLAMP_MARGIN), (layout.tabHeight - labelHeight) / 2)
+                val badge = ColorUtil.mix(surface, accent, LABEL_ALPHA / MAX_COLOR_VALUE)
+                rounded(Rectangle(left, top, labelWidth, labelHeight), badge, JBUI.scale(LABEL_ARC))
+                canvas.color = WcagForeground.pickForeground(badge, WcagForeground.TextTarget.PRIMARY_TEXT)
+                canvas.drawString(
+                    target.displayName,
+                    left + JBUI.scale(LABEL_TEXT_OFFSET_X),
+                    top + font.ascent + JBUI.scale(LABEL_TEXT_OFFSET_Y),
+                )
+                return keepTab
+            }
+
+            private fun paintTokenBackground(
+                bounds: Rectangle,
+                id: AccentElementId,
+                fill: Color,
+                outlined: Boolean,
+            ) {
+                val arc = if (id == AccentElementId.INLAY_HINTS) gap else 0
+                val enabled = active(id)
+                rounded(bounds, fill, arc, outline = enabled && outlined)
+                if (enabled && !outlined) {
+                    val thickness = JBUI.scale(1)
+                    canvas.color = marker
+                    canvas.fillRect(bounds.x, bounds.y + bounds.height - thickness, bounds.width, thickness)
+                }
             }
 
             private fun paintCode(
@@ -223,12 +275,12 @@ class AyuIslandsPreviewPanel {
                 val base = top + (row - font.height) / 2 + font.ascent
                 val gutter = bounds.x + inset
                 val start = layout.codeX
-                val tint = effect(AccentElementId.CARET_ROW, marker, CARET_ROW_ALPHA)
-                val caret = ColorUtil.alphaBlending(tint, surface)
+                val caretId = AccentElementId.CARET_ROW
+                val caret = highlight(caretId, CARET_ROW_ALPHA)
                 canvas.color = caret
                 val trackWidth = JBUI.scale(SCROLLBAR_WIDTH + SCROLLBAR_PADDING) + gap
                 canvas.fillRect(bounds.x, top + row, bounds.width - trackWidth, row)
-                val number = effect(AccentElementId.CARET_ROW, ink)
+                val number = effect(caretId, ink)
                 repeat(AccentPreviewLayout.CODE_LINES) { index ->
                     canvas.color = if (index == 1) readableInk(number, caret, text) else muted
                     canvas.drawString((FIRST_LINE + index).toString(), gutter, base + row * index)
@@ -239,54 +291,68 @@ class AyuIslandsPreviewPanel {
                 fun token(
                     value: String,
                     color: Color = text,
-                    fill: Color? = null,
+                    background: Color = if (y == base + row) caret else surface,
                 ) {
-                    val length = font.stringWidth(value)
-                    val background = if (y == base + row) caret else surface
-                    val behind = if (fill == null) background else ColorUtil.alphaBlending(fill, background)
-                    if (fill != null) {
-                        canvas.color = behind
-                        canvas.fillRect(x, y - font.ascent, length, font.height)
-                    }
-                    canvas.color = readableInk(color, behind, text)
+                    canvas.color = readableInk(color, background, text)
                     canvas.drawString(value, x, y)
-                    x += length
+                    x += font.stringWidth(value)
                 }
 
-                token("fun ", KEYWORD)
-                token("accent", METHOD)
-                if (layout.fullCode) {
-                    token("(theme: ")
-                    token("Theme", TYPE)
-                    token(")")
-                } else {
-                    token("()")
+                fun marked(
+                    value: String,
+                    id: AccentElementId,
+                    tint: Int,
+                    color: Color,
+                ) {
+                    val bracket = id == AccentElementId.BRACKET_MATCH
+                    val outlined = bracket || id == AccentElementId.INLAY_HINTS
+                    val pad = if (outlined) layout.markPadding else 0
+                    val length = font.stringWidth(value) + 2 * pad
+                    val box = Rectangle(x, y - font.ascent, length, font.height)
+                    val fill = highlight(id, tint)
+                    paintTokenBackground(box, id, fill, outlined)
+                    if (bracket && active(id)) canvas.font = code.deriveFont(Font.BOLD)
+                    x += pad
+                    token(value, effect(id, color), fill)
+                    x += pad
+                    canvas.font = code
                 }
+
+                token("val ", KEYWORD)
+                token(layout.codeToken("tone", "c"))
+                x += layout.markPadding
                 val hintInk = ColorUtil.mix(text, ink, INLAY_HINT_ALPHA / MAX_COLOR_VALUE)
-                token(": Color", effect(AccentElementId.INLAY_HINTS, hintInk))
-                token(" {")
+                marked(": Color", AccentElementId.INLAY_HINTS, CARET_ROW_ALPHA, hintInk)
+                token(" = ")
+                token(layout.codeToken("theme.color", "hue"), METHOD)
+                marked("(", AccentElementId.BRACKET_MATCH, BRACKET_ALPHA, ink)
+                token("4", NUMBER)
+                marked(")", AccentElementId.BRACKET_MATCH, BRACKET_ALPHA, ink)
+
                 x = start
                 y += row
-                token("  val ", KEYWORD)
-                token("tone = ")
-                val search = effect(AccentElementId.SEARCH_RESULTS, marker, SEARCH_HIGHLIGHT_ALPHA)
-                token(if (layout.fullCode) "theme.color" else "hue", fill = search)
-                val bracket = effect(AccentElementId.BRACKET_MATCH, marker, BRACKET_ALPHA)
-                token("(", fill = bracket)
-                if (layout.fullCode) token("\"accent\"", STRING)
-                token(")", fill = bracket)
-                x = start
-                y += row
-                token("  return ", KEYWORD)
-                token("tone")
-                if (layout.fullCode) {
-                    token(".")
-                    token("withAlpha", METHOD)
-                    token("(")
-                    token("0.8", NUMBER)
-                    token(")")
+                token("val ", KEYWORD)
+                token(layout.codeToken("label = ", "s = "))
+                token("\"Accent\"", STRING)
+                if (active(caretId)) {
+                    canvas.color = marker
+                    canvas.fillRect(x, y - font.ascent, JBUI.scale(2), font.height)
                 }
-                canvas.drawString("}", start, y + row)
+
+                x = start
+                y += row
+                token("val ", KEYWORD)
+                token(layout.codeToken("html = ", "t = "))
+                token("\"", STRING)
+                marked("<b>", AccentElementId.MATCHING_TAG, TAG_HIGHLIGHT_ALPHA, STRING)
+                token(layout.codeToken($$"$label", $$"$s"), TYPE)
+                marked("</b>", AccentElementId.MATCHING_TAG, TAG_HIGHLIGHT_ALPHA, STRING)
+                token("\"", STRING)
+
+                x = start
+                y += row
+                marked("preview", AccentElementId.SEARCH_RESULTS, SEARCH_HIGHLIGHT_ALPHA, METHOD)
+                token(layout.codeToken("(tone, html)", "(c, t)"))
             }
 
             private fun paintControls(bounds: Rectangle) {
@@ -315,9 +381,9 @@ class AyuIslandsPreviewPanel {
                 val afterCheck = if (showLabel) checkEnd else checkLabel
                 val linkX = if (layout.stacked) afterCheck + inset else start
                 val linkY = baseline + pitch
-                canvas.color = effect(AccentElementId.LINKS, ink)
+                canvas.color = readableInk(effect(AccentElementId.LINKS, ink), surface, text)
                 canvas.drawString("Link", linkX, linkY)
-                if (highlightedElement == AccentElementId.LINKS) {
+                if (active(AccentElementId.LINKS)) {
                     val underline = linkY + JBUI.scale(LINK_UNDERLINE_OFFSET)
                     canvas.fillRect(linkX, underline, linkWidth, JBUI.scale(LINK_UNDERLINE_HEIGHT))
                 }
@@ -349,87 +415,6 @@ class AyuIslandsPreviewPanel {
             if (WcagForeground.contrastRatio(tinted, background) >= target.minRatio) return tinted
             if (WcagForeground.contrastRatio(text, background) >= target.minRatio) return text
             return WcagForeground.pickForeground(background, target)
-        }
-
-        private fun paintAnnotationLabel(
-            g2: Graphics2D,
-            target: AccentElementId,
-            codeFont: Font,
-            badge: Color,
-            layout: AccentPreviewLayout,
-        ) {
-            val labelText = target.displayName
-            val labelFont = codeFont.deriveFont(Font.BOLD)
-            g2.font = labelFont
-            val labelFm = g2.getFontMetrics(labelFont)
-            val labelWidth = labelFm.stringWidth(labelText) + JBUI.scale(LABEL_PADDING_H)
-            val labelHeight = labelFm.height + JBUI.scale(LABEL_PADDING_V)
-            val label = annotationPosition(target, layout)
-            val clampMargin = JBUI.scale(LABEL_CLAMP_MARGIN)
-            val clampedX =
-                label.x.coerceIn(clampMargin, maxOf(clampMargin, width - labelWidth - clampMargin))
-            val clampedY =
-                label.y.coerceIn(clampMargin, maxOf(clampMargin, height - labelHeight - clampMargin))
-            g2.color = badge
-            g2.fillRoundRect(clampedX, clampedY, labelWidth, labelHeight, LABEL_ARC, LABEL_ARC)
-            g2.color = WcagForeground.pickForeground(badge, WcagForeground.TextTarget.PRIMARY_TEXT)
-            g2.drawString(
-                labelText,
-                clampedX + JBUI.scale(LABEL_TEXT_OFFSET_X),
-                clampedY + labelFm.ascent + JBUI.scale(LABEL_TEXT_OFFSET_Y),
-            )
-        }
-
-        private fun elementAlpha(id: AccentElementId): Float {
-            val target = highlightedElement ?: return 1.0f
-            return if (id == target) 1.0f else DIMMED_ELEMENT_ALPHA
-        }
-
-        private fun elementColor(
-            id: AccentElementId,
-            accent: Color,
-            dimmed: Color,
-            muted: Color,
-        ): Color {
-            if (id in previewConflicts) return dimmed
-            return if (isEnabled(id)) accent else muted
-        }
-
-        private fun isEnabled(id: AccentElementId): Boolean = previewToggles[id] ?: true
-
-        private fun annotationPosition(
-            id: AccentElementId,
-            layout: AccentPreviewLayout,
-        ): Point {
-            val editor = layout.editor
-            val actions = layout.controls
-            val left = editor.x + layout.padding
-            val bottom = editor.y + editor.height - layout.lineHeight
-            return when (id) {
-                AccentElementId.INLAY_HINTS -> Point(layout.codeX, bottom)
-                AccentElementId.CARET_ROW,
-                AccentElementId.SEARCH_RESULTS,
-                AccentElementId.BRACKET_MATCH,
-                -> Point(left, editor.y)
-                AccentElementId.MATCHING_TAG -> Point(editor.x + editor.width / 2, bottom)
-                AccentElementId.SCROLLBAR -> Point(left, editor.y + layout.tabHeight)
-                AccentElementId.LINKS,
-                AccentElementId.PROGRESS_BAR,
-                -> Point(actions.x, if (layout.stacked) bottom else actions.y)
-                // CHROME-group elements (phase 40) are not rendered in the editor preview.
-                // Callers must filter by group before invoking — treat as a programming
-                // error rather than silently drawing off-screen.
-                AccentElementId.STATUS_BAR,
-                AccentElementId.MAIN_TOOLBAR,
-                AccentElementId.TOOL_WINDOW_STRIPE,
-                AccentElementId.NAV_BAR,
-                AccentElementId.PANEL_BORDER,
-                ->
-                    error(
-                        "CHROME-group AccentElementId $id has no preview annotation — " +
-                            "the preview panel shows VISUAL/INTERACTIVE elements only",
-                    )
-            }
         }
 
         private fun parseColor(hex: String): Color =
@@ -478,7 +463,6 @@ class AyuIslandsPreviewPanel {
         private val NUMBER = JBColor(0x763E96, 0xDFBFFF)
         private const val ACTIVE_TAB = "Palette.kt"
         private const val OTHER_TAB = "theme.json"
-        private const val TAG = "</>"
         private val FILE_NAMES = listOf("theme", ACTIVE_TAB, "Accent.kt", OTHER_TAB)
         private const val LINE_TINT = 0.12
         private const val MUTED_TINT = 0.24

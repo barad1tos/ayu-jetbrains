@@ -13,6 +13,7 @@ internal class AccentPreviewLayout(
 ) {
     val gap = JBUI.scale(GAP)
     val padding = JBUI.scale(AyuIslandsPreviewPanel.CODE_INDENT)
+    val markPadding = JBUI.scale(2)
     val tree: Rectangle?
     val editor: Rectangle
     val controls: Rectangle
@@ -20,7 +21,7 @@ internal class AccentPreviewLayout(
     val tabHeight: Int
     val lineHeight: Int
     val codeX: Int
-    val fullCode: Boolean
+    private val fullCode: Boolean
 
     init {
         val inside = width - 2 * gap
@@ -29,7 +30,9 @@ internal class AccentPreviewLayout(
         val controlInset = 2 * padding + JBUI.scale(CHECKBOX_SIZE) + gap
         val controlWidth = maxOf(labels.stringWidth("Checkbox") + controlInset, (width * CONTROL_SHARE).toInt())
         val gutter = code.stringWidth("13") + 2 * padding
-        val compact = code.stringWidth("fun accent(): Color {") + gutter + padding + gap
+        // The inlay and both brackets keep their horizontal padding with the accent off.
+        val markInsets = (2 * OUTLINED_TOKENS + 1) * markPadding
+        val compact = code.stringWidth("val c: Color = hue(4)") + markInsets + gutter + padding + gap
         val minimumEditor = maxOf(JBUI.scale(MIN_EDITOR), compact)
         stacked = inside - treeWidth - controlWidth - 2 * gap < minimumEditor
         val withTree = !stacked || inside - treeWidth - gap >= minimumEditor
@@ -48,8 +51,13 @@ internal class AccentPreviewLayout(
         tabHeight = JBUI.scale(if (stacked) COMPACT_TABS else AyuIslandsPreviewPanel.TAB_HEIGHT)
         lineHeight = (paneHeight - tabHeight) / CODE_LINES
         codeX = left + gutter
-        fullCode = codeX + code.stringWidth("  val tone = theme.color(\"accent\")") + padding <= right
+        fullCode = codeX + code.stringWidth("val tone: Color = theme.color(4)") + markInsets + padding <= right
     }
+
+    fun codeToken(
+        full: String,
+        compact: String,
+    ): String = if (fullCode) full else compact
 
     companion object {
         private const val GAP = 6
@@ -59,6 +67,7 @@ internal class AccentPreviewLayout(
         private const val COMPACT_TABS = 24
         private const val TRAY_HEIGHT = 36
         private const val TREE_PADDING_COUNT = 3
+        private const val OUTLINED_TOKENS = 3
         const val CODE_LINES = 4
         const val CHECKBOX_SIZE = 14
     }

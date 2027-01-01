@@ -347,7 +347,8 @@ class StudioAccentSectionTest {
                         }
                         hints[hex] = paint.inks.getValue(": Color")
                         if (hex == slate) assertTrue(hint.displayName in contrast)
-                        assertTrue(contrast.keys.containsAll(listOf("theme.color", "Palette.kt", "</>", "13")))
+                        val examples = listOf("theme.color", "Palette.kt", "<b>", "</b>", "13", "preview")
+                        assertTrue(contrast.keys.containsAll(examples))
                         for (token in contrast.keys) {
                             val ratio = contrast.getValue(token)
                             if (ratio < 4.5) failures.add("Text $token on $surface with $hex produced $ratio")
@@ -362,10 +363,15 @@ class StudioAccentSectionTest {
                             assertTrue(visible, "$target on $surface with $hex")
                             if (target == AccentElementId.SCROLLBAR) {
                                 val band = changed.filter { it / sample.width == sample.height / 2 }
-                                val thumb = Color(normal[band[band.size / 2]])
-                                val track = Color(normal[band.first() - 1])
-                                val ratio = WcagForeground.contrastRatio(thumb, track)
-                                assertTrue(ratio >= 3.0, "Scrollbar over caret line with $hex produced $ratio")
+                                preview.highlightedElement = hint
+                                val hovering = pixels(sample, 805)
+                                preview.highlightedElement = null
+                                for (frame in listOf(normal, hovering)) {
+                                    val thumb = Color(frame[band[band.size / 2]])
+                                    val track = Color(frame[band.first() - 1])
+                                    val ratio = WcagForeground.contrastRatio(thumb, track)
+                                    assertTrue(ratio >= 3.0, "Scrollbar over caret line with $hex produced $ratio")
+                                }
                             }
                         }
                     }
@@ -379,6 +385,73 @@ class StudioAccentSectionTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `each checkbox visibly changes its own mark even while the pointer stays on it`() {
+        SwingUtilities.invokeAndWait {
+            val preview = AyuIslandsPreviewPanel().apply { previewGlowEnabled = false }
+            val sample = preview.createComponent(leadingInset = 0)
+            val failures = mutableListOf<String>()
+            val themes = mapOf(0x1F2430 to 0xCCCAC2, 0xFFFFFF to 0x535763, 0x0D1017 to 0x9DA5B0)
+            for (surface in themes.keys) {
+                val previousText = UIManager.put("Label.foreground", Color(themes.getValue(surface)))
+                val previousSurface = UIManager.put("TextField.background", Color(surface))
+                try {
+                    for (accent in listOf("#F28779", "#8A9199")) {
+                        preview.previewAccentHex = accent
+                        for (width in listOf(785, 374)) {
+                            failures += indistinctMarks(preview, sample, width, surface)
+                        }
+                    }
+                } finally {
+                    UIManager.put("TextField.background", previousSurface)
+                    UIManager.put("Label.foreground", previousText)
+                }
+            }
+            assertTrue(failures.isEmpty(), failures.take(8).joinToString())
+        }
+    }
+
+    private fun indistinctMarks(
+        preview: AyuIslandsPreviewPanel,
+        sample: JComponent,
+        width: Int,
+        surface: Int,
+    ): List<String> {
+        val failures = mutableListOf<String>()
+        val owners = mutableMapOf<Int, AccentElementId>()
+        for (target in AccentElementId.entries.filter { it.group != AccentGroup.CHROME }) {
+            for (hovered in listOf(false, true)) {
+                preview.highlightedElement = target.takeIf { hovered }
+                val enabled = pixels(sample, width)
+                preview.previewToggles = mapOf(target to false)
+                val disabled = pixels(sample, width)
+                preview.previewToggles = emptyMap()
+                val difference = enabled.indices.filter { enabled[it] != disabled[it] }
+                val distinct =
+                    difference.count {
+                        WcagForeground.contrastRatio(Color(enabled[it]), Color(disabled[it])) >= 2.0
+                    }
+                // A visible stroke must change, not just a barely different tint or an antialiased edge.
+                if (distinct < JBUI.scale(12)) {
+                    val palette = "${surface.toString(16)} with ${preview.previewAccentHex}"
+                    failures += "$target on $palette, $width px, hover=$hovered"
+                }
+                if (hovered) {
+                    assertTrue(
+                        difference.all { owners[it] == target },
+                        "$target changed pixels outside its mark on hover",
+                    )
+                } else {
+                    assertTrue(difference.none { it in owners }, "$target repainted another effect")
+                    difference.forEach { owners[it] = target }
+                }
+                assertContentEquals(enabled, pixels(sample, width))
+            }
+        }
+        preview.highlightedElement = null
+        return failures
     }
 
     @Test
