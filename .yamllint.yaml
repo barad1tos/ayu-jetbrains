@@ -1,0 +1,13 @@
+# Prettier handles layout. Keep YAML checks compatible with GitHub Actions.
+rules:
+  anchors:
+    forbid-duplicated-anchors: true
+    forbid-unused-anchors: true
+  comments-indentation: enable
+  indentation:
+    spaces: 2
+  key-duplicates: enable
+  octal-values: enable
+  truthy:
+    # Validate scalar values while allowing the workflow trigger key "on".
+    check-keys: false

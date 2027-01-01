@@ -1,3 +1,5 @@
+minimum_prek_version: 0.6.2
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -15,7 +17,7 @@ repos:
         exclude: '^src/test/resources/whatsnew/v9\.9\.1/'
       - id: check-xml
       - id: check-added-large-files
-        args: ['--maxkb=500']
+        args: ["--maxkb=500"]
         # assets/ holds marketplace screenshots; slide-*.png under whatsnew/v*/
         # are release-showcase screenshots intentionally shipped at full quality.
         # Only the slide PNGs are excluded — any OTHER oversized file dropped
@@ -23,7 +25,7 @@ repos:
         exclude: '^(assets/|src/main/resources/whatsnew/v[0-9.]+/slide-[A-Za-z0-9-]+\.png$)'
       - id: check-merge-conflict
       - id: no-commit-to-branch
-        args: ['--branch', 'main']
+        args: ["--branch", "main"]
         # Fire on both pre-commit AND commit-msg stages so cherry-picks,
         # reverts, and amends on main are caught — not just plain `git commit`.
         # pre-commit stage alone misses cherry-pick because cherry-pick
@@ -36,7 +38,7 @@ repos:
     rev: v1.22.0
     hooks:
       - id: zizmor
-        args: ['--min-severity', 'medium']
+        args: ["--min-severity", "medium"]
 
   # Local hooks
   - repo: local
@@ -91,3 +93,74 @@ repos:
         language: system
         pass_filenames: false
         stages: [manual]
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e
+    hooks:
+      - id: gitleaks
+        groups: [base]
+
+  - repo: local
+    hooks:
+      - id: prettier-yaml
+        name: Format YAML with Prettier
+        entry: prettier
+        args:
+          [
+            --write,
+            --parser,
+            yaml,
+            --print-width,
+            "80",
+            --no-config,
+            --no-editorconfig,
+          ]
+        language: node
+        additional_dependencies: [prettier@3.10.3]
+        types: [file, yaml]
+        stage_fixed: true
+        groups: [yaml]
+      - id: ruff-format
+        name: Format Python with Ruff
+        entry: ruff format
+        language: python
+        additional_dependencies: [ruff==0.16.10]
+        types_or: [python, pyi]
+        stage_fixed: true
+        groups: [python]
+      - id: ruff-check
+        name: Lint Python with Ruff
+        entry: ruff check --no-fix
+        language: python
+        additional_dependencies: [ruff==0.16.10]
+        types_or: [python, pyi]
+        groups: [python]
+      - id: shellcheck
+        name: ShellCheck
+        entry: shellcheck
+        language: system
+        types: [shell]
+        exclude_types: [zsh]
+        groups: [shell]
+
+  - repo: https://github.com/adrienverge/yamllint
+    rev: cba56bcde1fdd01c1deb3f945e69764c291a6530
+    hooks:
+      - id: yamllint
+        args: [--strict]
+        groups: [yaml]
+
+  - repo: https://github.com/scop/pre-commit-shfmt
+    rev: f610ff2b04f2e83e576ee003a985cff981e338fe
+    hooks:
+      - id: shfmt
+        args: [--write, --indent=4, --case-indent]
+        stage_fixed: true
+        groups: [shell]
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca
+    hooks:
+      - id: actionlint
+        entry: bash -ec 'shellcheck --version && exec actionlint "$@"' --
+        groups: [github-actions]
