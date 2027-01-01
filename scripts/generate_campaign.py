@@ -1,11 +1,10 @@
-#!/usr/bin/env -S uv run --script --project scripts
 from __future__ import annotations
 
 import argparse
 import re
 import sys
 from dataclasses import dataclass
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from typing import TypeAlias, TypeGuard, cast
 
@@ -38,8 +37,8 @@ PLACEHOLDER_PATTERN: re.Pattern[str] = re.compile(r"{{\s*([a-zA-Z0-9_.-]+)\s*}}"
 RAW_PLACEHOLDER_PATTERN: re.Pattern[str] = re.compile(r"{{[^{}]*}}")
 MARKDOWN_HEADING_PATTERN: re.Pattern[str] = re.compile(r"^## \[?([^]\s]+)]?")
 METRIC_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b\d[\d,.]*\+?\s+(downloads|installs|reviews|users|stars)\b", re.I),
-    re.compile(r"\b(revenue|conversion)\b.{0,48}\b\d[\d,.%]*", re.I),
+    re.compile(r"\b\d[\d,.]*\+?\s+(downloads|installs|reviews|users|stars)\b", re.IGNORECASE),
+    re.compile(r"\b(revenue|conversion)\b.{0,48}\b\d[\d,.%]*", re.IGNORECASE),
 )
 SUPPORT_FILE_NAMES: frozenset[str] = frozenset(
     {"README.md", "FACT_CHECK.md", "CHECKLIST.md", "POSTING_PLAN.md"}
@@ -99,7 +98,8 @@ def main() -> int:
     guard_report = evaluate_guardrails(config_data, features_data, rendered_files)
 
     ensure_generated_output_root_is_safe()
-    output_directory = GENERATED_DIR / f"{date.today().isoformat()}-{campaign_name}"
+    generated_date = context["campaign"]["generated_date"]
+    output_directory = GENERATED_DIR / f"{generated_date}-{campaign_name}"
     if output_directory.exists():
         raise SystemExit(f"Campaign output already exists: {output_directory}")
     try:
@@ -350,7 +350,7 @@ def build_context(
     campaign = {
         "mode": mode,
         "name": campaign_name,
-        "generated_date": date.today().isoformat(),
+        "generated_date": datetime.now().astimezone().date().isoformat(),
         "description": read_optional_string(campaign_mode, "description", ""),
     }
     facts = {
@@ -914,23 +914,19 @@ def build_support_files(
             "",
         ]
     )
-    checklist_content = "\n".join(
-        [
-            "# Campaign Checklist",
-            "",
-            "## Before Publishing",
-            "",
-            verification_todos,
-            "",
-            "## Safety",
-            "",
-            "- Confirm all generated files are reviewable Markdown.",
-            "- Confirm no API posting integration is involved.",
-            "- Confirm no secrets or `.env` files were read.",
-            "- Confirm public claims match released features in `docs/features.yml`.",
-            "",
-        ]
-    )
+    checklist_content = f"""# Campaign Checklist
+
+## Before Publishing
+
+{verification_todos}
+
+## Safety
+
+- Confirm all generated files are reviewable Markdown.
+- Confirm no API posting integration is involved.
+- Confirm no secrets or `.env` files were read.
+- Confirm public claims match released features in `docs/features.yml`.
+"""
     posting_plan_content = "\n".join(
         [
             "# Posting Plan",

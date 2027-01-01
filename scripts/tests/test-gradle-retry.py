@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Behavior tests for the signature-gated Gradle retry wrapper."""
 
 from __future__ import annotations
