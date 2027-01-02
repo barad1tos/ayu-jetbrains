@@ -126,19 +126,48 @@ internal object EditorSchemeOverrides {
                 record: Record,
                 expected: Cell,
             ): Boolean {
-                val stored = observe(scheme, record)
-                if (stored == expected) return true
-                val original = sharedOriginal(target) ?: return false
+                if (observe(scheme, record) == expected) return true
                 return synchronized(lock) {
                     val entry = entry(record.metadataKey)
-                    omits(entry) &&
-                        confirmsOmission(
-                            expected,
-                            stored.metadata,
-                            snapshotEntry(target, entry),
-                            read(original, entry, isBaseline = true),
-                        )
+                    val liveValue = read(target, entry, isBaseline = defines(target, entry))
+                    matchesOmission(target, entry, expected, liveValue)
                 }
+            }
+
+            // After restart a default scheme can supply the omitted value through its parent.
+            fun resolveOmission(
+                target: AbstractColorsScheme,
+                record: Record,
+                current: Cell,
+            ): Cell {
+                if (classify(record, current) != Status.FOREIGN) return current
+                val entry = entry(record.metadataKey)
+                if (defines(target, entry)) return current
+                val effective = read(target, entry)
+                val inherited = observe(target, entry, effective)
+                if (classify(record, inherited) == Status.FOREIGN) return current
+                check(matchesOmission(target, entry, inherited, effective)) {
+                    "Could not confirm the omitted editor value for ${entry.metadataKey}"
+                }
+                return inherited
+            }
+
+            private fun matchesOmission(
+                target: AbstractColorsScheme,
+                entry: SchemeEntry,
+                expected: Cell,
+                liveValue: SchemeValue,
+            ): Boolean {
+                if (defines(scheme, entry)) return false
+                if (entry is SchemeEntry.AttributesEntry && entry.key.externalName in declaredAttributes) return false
+                val original = sharedOriginal(target) ?: return false
+                return confirmsOmission(
+                    expected,
+                    scheme.metaProperties.getProperty(entry.metadataKey),
+                    target.metaProperties.getProperty(entry.metadataKey),
+                    liveValue,
+                    read(original, entry, isBaseline = true),
+                )
             }
 
             private fun sharedOriginal(target: AbstractColorsScheme): AbstractColorsScheme? {
@@ -152,24 +181,26 @@ internal object EditorSchemeOverrides {
             }
 
             // An explicit inheritance marker is a user choice, even if it resolves to the same value.
-            private fun omits(entry: SchemeEntry): Boolean =
+            private fun defines(
+                source: AbstractColorsScheme,
+                entry: SchemeEntry,
+            ): Boolean =
                 when (entry) {
-                    is SchemeEntry.ColorEntry -> entry.key !in scheme.directlyDefinedColors
-                    is SchemeEntry.AttributesEntry ->
-                        entry.key.externalName !in declaredAttributes &&
-                            entry.key.externalName !in scheme.directlyDefinedAttributes
+                    is SchemeEntry.ColorEntry -> entry.key in source.directlyDefinedColors
+                    is SchemeEntry.AttributesEntry -> entry.key.externalName in source.directlyDefinedAttributes
                 }
         }
 
         fun confirmsOmission(
             expected: Cell,
             savedMetadata: String?,
-            live: CheckpointEntry,
+            liveMetadata: String?,
+            liveValue: SchemeValue,
             original: SchemeValue,
         ): Boolean =
             savedMetadata == expected.metadata &&
-                live.metadataValue == expected.metadata &&
-                live.directValue == original &&
+                liveMetadata == expected.metadata &&
+                liveValue == original &&
                 OverrideCodec.encodeValue(original) == expected.directValue
 
         fun isApplied(
@@ -201,11 +232,13 @@ internal object EditorSchemeOverrides {
             scheme: AbstractColorsScheme,
             record: Record,
             liveAttributes: LiveAttributes? = null,
+            saved: SavedScheme? = null,
         ): Status =
             synchronized(lock) {
                 val entry = entry(record.metadataKey)
                 val live = read(scheme, entry, isBaseline = true)
-                val current = observe(scheme, entry, live)
+                val direct = observe(scheme, entry, live)
+                val current = saved?.resolveOmission(scheme, record, direct) ?: direct
                 val status = classify(record, current, live, liveAttributes)
                 if (status != Status.OWNED) return status
 
@@ -227,21 +260,26 @@ internal object EditorSchemeOverrides {
                 val restoredOwner = restoreOwnerState(baseline, cached, live, restoreValue)
                 val desired = CheckpointEntry(restoreValue, restoredOwner, record.before.metadata)
                 scheme.setSaveNeeded(true)
-                if (!isBaselineValue(record, current, live, liveAttributes)) {
-                    writeComponent(scheme, entry, desired, RestoreComponent.VALUE)
-                }
-                val afterDirect = read(scheme, entry, isBaseline = true)
-                val afterValue = observe(scheme, entry, afterDirect)
-                if (classify(record, afterValue, afterDirect, liveAttributes) == Status.FOREIGN) return Status.FOREIGN
-                check(isBaselineValue(record, afterValue, afterDirect, liveAttributes)) {
-                    "Could not restore editor value for ${entry.metadataKey}"
-                }
+                val afterValue =
+                    if (isBaselineValue(record, current, live, liveAttributes)) {
+                        // A metadata-only rollback must leave an omitted original absent.
+                        direct
+                    } else {
+                        writeComponent(scheme, entry, desired, RestoreComponent.VALUE)
+                        val restored = read(scheme, entry, isBaseline = true)
+                        val cell = observe(scheme, entry, restored)
+                        if (classify(record, cell, restored, liveAttributes) == Status.FOREIGN) return Status.FOREIGN
+                        check(isBaselineValue(record, cell, restored, liveAttributes)) {
+                            "Could not restore editor value for ${entry.metadataKey}"
+                        }
+                        cell
+                    }
                 // Keep the live owner aligned even if the metadata setter writes and then fails.
                 writeComponent(scheme, entry, desired, RestoreComponent.OWNERSHIP)
                 if (afterValue.metadata != record.before.metadata) {
                     writeComponent(scheme, entry, desired, RestoreComponent.METADATA)
                 }
-                check(observe(scheme, entry) == record.before) {
+                check(observe(scheme, entry) == afterValue.copy(metadata = record.before.metadata)) {
                     "Could not restore editor metadata for ${entry.metadataKey}"
                 }
                 Status.RESTORED

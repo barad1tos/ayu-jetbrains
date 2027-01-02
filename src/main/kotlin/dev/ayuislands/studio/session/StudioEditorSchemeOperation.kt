@@ -126,7 +126,16 @@ internal class StudioEditorSchemeOperation private constructor(
                 identityReceipt.status == RestoreStatus.PENDING -> {
                     for (index in fields.indices) settle(index, RestoreStatus.RESTORED)
                 }
-                target != null -> restoreFields(target)
+                target != null -> {
+                    val saved =
+                        if (live == null && target.original != null) {
+                            editor.files.find(group.domain, group.schemeId).singleOrNull()
+                                ?: return@withContext RestoreContinuation.PENDING
+                        } else {
+                            null
+                        }
+                    restoreFields(target, saved)
+                }
             }
             if (fields.all { StudioReceiptPolicy.isTerminal(it.receipt) }) {
                 RestoreContinuation.REQUIRED
@@ -137,8 +146,11 @@ internal class StudioEditorSchemeOperation private constructor(
 
     override suspend fun accept() = Unit
 
-    private suspend fun restoreFields(target: AbstractColorsScheme) {
-        val observed = mutableMapOf<Recovery.Record, Recovery.Cell>()
+    private suspend fun restoreFields(
+        target: AbstractColorsScheme,
+        saved: Recovery.SavedScheme?,
+    ) {
+        val expected = mutableMapOf<Recovery.Record, Recovery.Cell>()
         val settled = mutableMapOf<Int, RestoreStatus>()
         var changed = false
         try {
@@ -148,21 +160,27 @@ internal class StudioEditorSchemeOperation private constructor(
                 if (resolve(editor.observe()) !== target) return
                 val before = Recovery.observe(target, record)
                 val prepared = live?.writes?.get(index)
-                val status = prepared?.restore(target) ?: Recovery.restore(target, record)
-                settled[index] =
-                    when (status) {
-                        Recovery.Status.RESTORED -> RestoreStatus.RESTORED
-                        Recovery.Status.FOREIGN -> RestoreStatus.FOREIGN
-                        Recovery.Status.OWNED -> error("The ${group.domain.owner} editor restore did not settle")
-                    }
+                val status = prepared?.restore(target) ?: Recovery.restore(target, record, saved = saved)
                 val after = Recovery.observe(target, record)
-                observed[record] = after
-                val restoredLiveAttributes =
-                    status == Recovery.Status.RESTORED && prepared?.changesLiveAttributes == true
-                changed = changed || before != after || restoredLiveAttributes
+                when (status) {
+                    Recovery.Status.RESTORED -> {
+                        // An omitted value must still resolve to the recorded baseline after saving.
+                        expected[record] = record.before
+                        settled[index] = RestoreStatus.RESTORED
+                        changed = changed || prepared?.changesLiveAttributes == true
+                    }
+
+                    Recovery.Status.FOREIGN -> {
+                        expected[record] = after
+                        settled[index] = RestoreStatus.FOREIGN
+                    }
+
+                    Recovery.Status.OWNED -> error("The ${group.domain.owner} editor restore did not settle")
+                }
+                changed = changed || before != after
             }
-            if (observed.isNotEmpty()) {
-                saveScheme(target, observed)
+            if (expected.isNotEmpty()) {
+                saveScheme(target, expected)
                 settled.forEach(::settle)
             }
         } finally {

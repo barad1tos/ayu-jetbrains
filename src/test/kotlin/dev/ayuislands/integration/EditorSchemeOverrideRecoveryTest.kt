@@ -109,6 +109,7 @@ import dev.ayuislands.studio.session.StudioChromeTintEditing
 import dev.ayuislands.studio.session.StudioEditorSchemeDomain
 import dev.ayuislands.studio.session.StudioEditorSchemeFiles
 import dev.ayuislands.studio.session.StudioEditorSchemeOperation
+import dev.ayuislands.studio.session.StudioEditorSchemeReceipts
 import dev.ayuislands.studio.session.StudioEditorSchemeTargets
 import dev.ayuislands.studio.session.StudioEditorSchemes
 import dev.ayuislands.studio.session.StudioElementEditing
@@ -2638,6 +2639,9 @@ class EditorSchemeOverrideRecoveryTest {
     fun studioFinishesRecoveryWhenTheEditorOmitsValuesMatchingTheOriginal() = verifyEditableRecovery()
 
     @Test
+    fun studioRestoresCustomValuesAfterApplyingTheOriginal() = verifyEditableRecovery(applyOriginal = true)
+
+    @Test
     fun studioKeepsRecoveryPendingWhenAnAttributeHasNoValue() =
         verifyEditableRecovery { xml ->
             val empty = Element("option").setAttribute("name", DefaultLanguageHighlighterColors.KEYWORD.externalName)
@@ -2648,13 +2652,25 @@ class EditorSchemeOverrideRecoveryTest {
     fun studioKeepsRecoveryPendingWhenTheSavedCopyLosesItsParent() =
         verifyEditableRecovery { xml -> assertTrue(xml.removeAttribute("parent_scheme")) }
 
-    private fun verifyEditableRecovery(corrupt: ((Element) -> Unit)? = null): Unit =
+    private fun verifyEditableRecovery(
+        applyOriginal: Boolean = false,
+        corrupt: ((Element) -> Unit)? = null,
+    ): Unit =
         runBlocking {
             val original = withContext(editorEdt) { prepareEditableCopy() }
             val text = DefaultLanguageHighlighterColors.KEYWORD
             val row = EditorColors.CARET_ROW_COLOR
             val originalText = assertNotNull(original.getAttributes(text))
             val originalRow = assertNotNull(original.getColor(row))
+            val customText = originalText.clone().apply { foregroundColor = Color.ORANGE }
+            val appliedText = if (applyOriginal) originalText else customText
+            val appliedRow = if (applyOriginal) originalRow else Color.ORANGE
+            if (applyOriginal) {
+                withContext(editorEdt) {
+                    scheme.setAttributes(text, customText)
+                    scheme.setColor(row, Color.ORANGE)
+                }
+            }
 
             val directory = temporaryFolder.newFolder("partial-scheme").toPath()
             val initial = catalogTestDocument()
@@ -2671,10 +2687,9 @@ class EditorSchemeOverrideRecoveryTest {
                             editorSchemes(scheme, io),
                         ) { target ->
                             val owner = EditorSchemeOwner.AlwaysOn
-                            val accent = originalText.clone().apply { foregroundColor = Color.ORANGE }
                             listOf(
-                                EditorSchemeOverrides.prepareAttributeOverride(target, owner, text, accent),
-                                EditorSchemeOverrides.prepareColorOverride(target, owner, row, Color.ORANGE),
+                                EditorSchemeOverrides.prepareAttributeOverride(target, owner, text, appliedText),
+                                EditorSchemeOverrides.prepareColorOverride(target, owner, row, appliedRow),
                             )
                         }
                     assertNotNull(operation)
@@ -2684,8 +2699,10 @@ class EditorSchemeOverrideRecoveryTest {
                 val reopened =
                     withContext(editorEdt) {
                         val saved = readSavedScheme()
-                        assertEquals(Color.ORANGE, saved.getColor(row))
-                        assertEquals(Color.ORANGE, saved.getAttributes(text).foregroundColor)
+                        assertEquals(appliedRow, saved.getColor(row))
+                        assertEquals(appliedText, saved.getAttributes(text))
+                        assertEquals(applyOriginal, text.externalName !in saved.directlyDefinedAttributes)
+                        assertEquals(applyOriginal, row !in saved.directlyDefinedColors)
                         schemeManager.addScheme(saved)
                         EditorSchemeOverrides.reset()
                         saved
@@ -2723,25 +2740,61 @@ class EditorSchemeOverrideRecoveryTest {
                     assertEquals(initial, assertIs<StoreLoad.Ready>(store.load()).document)
                 }
                 val saved = readSavedScheme()
-                assertEquals(originalText, reopened.getAttributes(text))
-                assertEquals(originalRow, reopened.getColor(row))
-                assertFalse(saved.directlyDefinedAttributes.containsKey(text.externalName))
-                assertFalse(saved.directlyDefinedColors.containsKey(row))
+                if (applyOriginal) {
+                    assertEquals(customText, saved.getAttributes(text))
+                    assertEquals(Color.ORANGE, saved.getColor(row))
+                } else {
+                    assertEquals(originalText, reopened.getAttributes(text))
+                    assertEquals(originalRow, reopened.getColor(row))
+                    assertFalse(saved.directlyDefinedAttributes.containsKey(text.externalName))
+                    assertFalse(saved.directlyDefinedColors.containsKey(row))
+                }
+                assertNull(saved.metaProperties[SchemeEntry.AttributesEntry(text).metadataKey])
+                assertNull(saved.metaProperties[SchemeEntry.ColorEntry(row).metadataKey])
                 assertNull(saved.metaProperties[ACCENT_SCHEME_ID])
             }
         }
+
+    @Test
+    fun omittedWriteDoesNotOwnLaterEditsOrExplicitInheritance() {
+        val original = prepareEditableCopy()
+        val row = EditorColors.CARET_ROW_COLOR
+        val color = assertNotNull(original.getColor(row))
+        scheme.setColor(row, Color.ORANGE)
+        val change = EditorSchemeOverrides.prepareColorOverride(scheme, EditorSchemeOwner.AlwaysOn, row, color)
+        val record = assertNotNull(change.recovery)
+        assertEquals(OverrideWriteResult.APPLIED, change.apply())
+        val stored = saveAndReload()
+        val saved = Recovery.SavedScheme(stored, emptySet())
+        EditorSchemeOverrides.reset()
+
+        val inherited = readSavedScheme().apply { setColor(row, AbstractColorsScheme.INHERITED_COLOR_MARKER) }
+        assertEquals(Recovery.Status.FOREIGN, Recovery.restore(inherited, record, saved = saved))
+        assertSame(AbstractColorsScheme.INHERITED_COLOR_MARKER, inherited.directlyDefinedColors[row])
+        val edited = readSavedScheme().apply { setColor(row, Color.GREEN) }
+        assertEquals(Recovery.Status.FOREIGN, Recovery.restore(edited, record, saved = saved))
+        assertEquals(Color.GREEN, edited.getColor(row))
+        val reassigned = readSavedScheme().apply { metaProperties.setProperty(record.metadataKey, "foreign") }
+        assertEquals(Recovery.Status.FOREIGN, Recovery.restore(reassigned, record, saved = saved))
+        assertEquals("foreign", reassigned.metaProperties[record.metadataKey])
+
+        val reopened = readSavedScheme()
+        stored.setColor(row, Color.GREEN)
+        assertFailsWith<IllegalStateException> { Recovery.restore(reopened, record, saved = saved) }
+        assertFalse(reopened.directlyDefinedColors.containsKey(row))
+        assertEquals(record.written.metadata, reopened.metaProperties.getProperty(record.metadataKey))
+    }
 
     @Test
     fun omissionRequiresTheExpectedValueAndBothOwnershipMarkers() {
         val value = EditorSchemeOverrides.SchemeValue.ColorValue(Color.CYAN)
         val other = EditorSchemeOverrides.SchemeValue.ColorValue(Color.ORANGE)
         val expected = Recovery.Cell("C,${Color.CYAN.rgb}", "owner")
-        val live = EditorSchemeOverrides.CheckpointEntry(value, null, expected.metadata)
-        assertTrue(Recovery.confirmsOmission(expected, "owner", live, value))
-        assertFalse(Recovery.confirmsOmission(expected, null, live, value))
-        assertFalse(Recovery.confirmsOmission(expected, "owner", live.copy(metadataValue = null), value))
-        assertFalse(Recovery.confirmsOmission(expected, "owner", live, other))
-        assertFalse(Recovery.confirmsOmission(expected, "owner", live.copy(directValue = other), other))
+        assertTrue(Recovery.confirmsOmission(expected, "owner", "owner", value, value))
+        assertFalse(Recovery.confirmsOmission(expected, null, "owner", value, value))
+        assertFalse(Recovery.confirmsOmission(expected, "owner", null, value, value))
+        assertFalse(Recovery.confirmsOmission(expected, "owner", "owner", value, other))
+        assertFalse(Recovery.confirmsOmission(expected, "owner", "owner", other, other))
     }
 
     private fun AbstractColorsScheme.confirms(
@@ -3207,14 +3260,94 @@ class EditorSchemeOverrideRecoveryTest {
     }
 
     @Test
+    fun interruptedWriteRestoresMetadataForAnOmittedOriginal() {
+        val original = prepareEditableCopy()
+        val row = EditorColors.CARET_ROW_COLOR
+        val color = assertNotNull(original.getColor(row))
+        val record = interruptColorWrite(row)
+        val stored = saveAndReload()
+        assertFalse(stored.directlyDefinedColors.containsKey(row))
+        assertEquals(record.written.metadata, stored.metaProperties.getProperty(record.metadataKey))
+        EditorSchemeOverrides.reset()
+
+        val reopened = readSavedScheme()
+        val saved = Recovery.SavedScheme(stored, emptySet())
+        assertEquals(Recovery.Status.RESTORED, Recovery.restore(reopened, record, saved = saved))
+        assertFalse(reopened.directlyDefinedColors.containsKey(row))
+        schemeManager.addScheme(reopened)
+        val recovered = saveAndReload()
+        assertEquals(color, recovered.getColor(row))
+        assertFalse(recovered.directlyDefinedColors.containsKey(row))
+        assertNull(recovered.metaProperties.getProperty(record.metadataKey))
+    }
+
+    @Test
+    fun studioConfirmsAnOmittedOriginalAfterRestoringOnlyMetadata() = verifyMetadataRollback(loseParent = false)
+
+    @Test
+    fun studioRejectsParentLossWhenRestoringOnlyMetadata() = verifyMetadataRollback(loseParent = true)
+
+    private fun verifyMetadataRollback(loseParent: Boolean): Unit =
+        runBlocking {
+            val row = EditorColors.CARET_ROW_COLOR
+            val transactionId = UUID.randomUUID().toString()
+            val schemeId = UUID.randomUUID().toString()
+            val domain = StudioEditorSchemeDomain.ACCENT
+            val record =
+                withContext(editorEdt) {
+                    prepareEditableCopy()
+                    scheme.metaProperties.setProperty(ACCENT_SCHEME_ID, schemeId)
+                    interruptColorWrite(row)
+                }
+            val receipts =
+                StudioEditorSchemeReceipts
+                    .capture(domain, transactionId, schemeId, enroll = false, records = listOf(record))
+                    .run { listOf(identity.copy(status = RestoreStatus.OWNED), fields.single().receipt) }
+            val reopened =
+                withContext(editorEdt) {
+                    val stored = saveAndReload()
+                    assertFalse(stored.directlyDefinedColors.containsKey(row))
+                    schemeManager.addScheme(stored)
+                    EditorSchemeOverrides.reset()
+                    stored
+                }
+            val save = {
+                saveApplicationSettings()
+                if (loseParent) {
+                    val file = savedSchemeFile()
+                    val xml = JDOMUtil.load(file)
+                    assertTrue(xml.removeAttribute("parent_scheme"))
+                    file.writeText(JDOMUtil.writeElement(xml))
+                }
+            }
+            Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { io ->
+                val editor = editorSchemes(reopened, io, save)
+                val operation = StudioEditorSchemeOperation.reattach(domain, transactionId, receipts, editorEdt, editor)
+                if (loseParent) {
+                    val failure = assertFailsWith<IllegalStateException> { operation.restore(emptyList()) }
+                    assertEquals("Could not confirm the saved ACCENT scheme", failure.message)
+                    assertEquals(receipts, operation.receipts)
+                } else {
+                    operation.restore(emptyList())
+                    assertEquals(RestoreStatus.RESTORED, operation.receipts.last().status)
+                    assertNull(readSavedScheme().metaProperties[record.metadataKey])
+                }
+            }
+        }
+
+    private fun interruptColorWrite(key: ColorKey): Recovery.Record {
+        schemeManager.save()
+        val prepared = EditorSchemeOverrides.prepareColorOverride(scheme, EditorSchemeOwner.AlwaysOn, key, Color.ORANGE)
+        scheme.failOnColor = key
+        assertFailsWith<IllegalStateException> { prepared.apply() }
+        return assertNotNull(prepared.recovery)
+    }
+
+    @Test
     fun recoveryRestoresMetadataWhenApplyStopsBeforeSettingColor() {
         val key = ColorKey.createColorKey("AYU_TEST_RECOVERY_COLOR")
         scheme.setColor(key, Color.BLUE)
-        schemeManager.save()
-        val prepared = EditorSchemeOverrides.prepareColorOverride(scheme, EditorSchemeOwner.AlwaysOn, key, Color.ORANGE)
-        val recovery = assertNotNull(prepared.recovery)
-        scheme.failOnColor = key
-        assertFailsWith<IllegalStateException> { prepared.apply() }
+        val recovery = interruptColorWrite(key)
         val reloaded = saveAndReload()
         assertEquals(Color.BLUE, reloaded.getColor(key))
         assertEquals(recovery.written.metadata, reloaded.metaProperties.getProperty(recovery.metadataKey))
