@@ -350,6 +350,19 @@ jobs:
         run: python3 scripts/tests/test-verify-bytecode.py
       - name: Build plugin JAR
         run: scripts/gradle-retry.sh buildPlugin
+      - name: Verify repeatable plugin packaging
+        run: |
+          test -s build/proguard/obfuscated.jar
+          sha256sum build/distributions/*.zip > "$RUNNER_TEMP/plugin.sha256"
+          ./gradlew instrumentedJar --rerun buildPlugin
+          sha256sum -c "$RUNNER_TEMP/plugin.sha256"
+      - name: Verify ProGuard preserves the base JAR
+        run: |
+          ./gradlew jar --rerun
+          sha256sum build/libs/*-base.jar > "$RUNNER_TEMP/base.sha256"
+          # A cache hit would restore the output without running ProGuard's task actions.
+          ./gradlew proguard --rerun
+          sha256sum -c "$RUNNER_TEMP/base.sha256"
       - name: Verify bytecode freshness
         run: python3 scripts/verify-bytecode.py
       - name: Verify ProGuard keep rules
