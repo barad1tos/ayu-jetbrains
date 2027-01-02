@@ -678,27 +678,22 @@ kover {
     }
 }
 
+// In-place obfuscation left both the base JAR and mixed instrumented classes under the old cache keys.
+listOf("jar", "instrumentedJar").forEach { taskName ->
+    tasks.named(taskName) {
+        inputs.property("ayuJarLayout", "separate-proguard-output")
+    }
+}
+
 val proguardTask: TaskProvider<proguard.gradle.ProGuardTask> =
     tasks.register<proguard.gradle.ProGuardTask>("proguard") {
         group = "build"
         description = "Obfuscate JAR with ProGuard"
-        dependsOn("jar")
 
-        val jarTask = tasks.named<Jar>("jar").get()
-        val jarFile = jarTask.archiveFile.get().asFile
-        val tempOut =
-            layout.buildDirectory
-                .file("proguard/obfuscated.jar")
-                .get()
-                .asFile
+        injars(tasks.named<Jar>("jar").flatMap { it.archiveFile })
+        outjars(layout.buildDirectory.file("proguard/obfuscated.jar"))
 
-        injars(jarFile)
-        outjars(tempOut)
-
-        val javaHome =
-            org.gradle.internal.jvm.Jvm
-                .current()
-                .javaHome.absolutePath
+        val javaHome = providers.systemProperty("java.home").get()
         libraryjars(
             mapOf("jarfilter" to "!**.jar", "filter" to "!module-info.class"),
             "$javaHome/jmods/java.base.jmod",
@@ -711,10 +706,6 @@ val proguardTask: TaskProvider<proguard.gradle.ProGuardTask> =
         libraryjars(configurations.getByName("compileClasspath"))
 
         configuration(file("proguard-rules.pro"))
-
-        doLast {
-            tempOut.copyTo(jarFile, overwrite = true)
-        }
     }
 
 tasks.named("prepareSandbox") {
