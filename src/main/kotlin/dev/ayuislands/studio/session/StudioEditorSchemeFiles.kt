@@ -5,6 +5,7 @@ import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.openapi.editor.colors.impl.EditorColorsSchemeImpl
 import com.intellij.openapi.util.JDOMUtil
+import dev.ayuislands.theme.EditorSchemeOverrides.Recovery
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.jdom.JDOMException
@@ -22,12 +23,12 @@ internal class StudioEditorSchemeFiles(
     suspend fun find(
         domain: StudioEditorSchemeDomain,
         id: String,
-    ): List<EditorColorsSchemeImpl> =
+    ): List<Recovery.SavedScheme> =
         withContext(ioDispatcher) {
             if (Files.notExists(directory)) return@withContext emptyList()
             try {
                 Files.newDirectoryStream(directory, "*$extension").use { files ->
-                    files.map(::readScheme).filter { it.metaProperties[domain.metadataKey] == id }
+                    files.mapNotNull { readScheme(it, domain, id) }
                 }
             } catch (failure: IOException) {
                 throw IllegalStateException("Could not verify saved editor schemes", failure)
@@ -36,12 +37,31 @@ internal class StudioEditorSchemeFiles(
 
     suspend fun save() = withContext(ioDispatcher) { saveSettings() }
 
-    private fun readScheme(path: Path): EditorColorsSchemeImpl =
-        try {
-            EditorColorsSchemeImpl(null).apply { readExternal(JDOMUtil.load(path)) }
-        } catch (failure: JDOMException) {
-            throw IllegalStateException("Could not parse the saved editor scheme", failure)
-        }
+    private fun readScheme(
+        path: Path,
+        domain: StudioEditorSchemeDomain,
+        id: String,
+    ): Recovery.SavedScheme? {
+        val xml =
+            try {
+                JDOMUtil.load(path)
+            } catch (failure: JDOMException) {
+                throw IllegalStateException("Could not parse the saved editor scheme", failure)
+            }
+        val scheme = EditorColorsSchemeImpl(null).apply { readExternal(xml) }
+        if (scheme.metaProperties[domain.metadataKey] != id) return null
+
+        // readExternal drops attribute options with neither a value nor an inheritance marker.
+        val roots = if (xml.name == "scheme") listOf(xml) else xml.getChildren("scheme")
+        val declaredAttributes =
+            roots
+                .asSequence()
+                .flatMap { it.getChildren("attributes") }
+                .flatMap { it.getChildren("option") }
+                .mapNotNull { it.getAttributeValue("name") }
+                .toSet()
+        return Recovery.SavedScheme(scheme, declaredAttributes)
+    }
 
     companion object {
         fun ide(

@@ -210,8 +210,10 @@ internal class StudioEditorSchemeOperation private constructor(
         }
         editor.files.save()
         val saved = editor.files.find(group.domain, group.schemeId).singleOrNull()
-        check(saved != null && expected.all { (record, value) -> Recovery.observe(saved, record) == value }) {
-            "Could not confirm the saved ${group.domain.owner} scheme"
+        withContext(nativeContext) {
+            check(saved != null && expected.all { saved.matches(target, it.key, it.value) }) {
+                "Could not confirm the saved ${group.domain.owner} scheme"
+            }
         }
     }
 
@@ -351,7 +353,7 @@ internal class StudioEditorSchemeOperation private constructor(
 
         private fun changedWrites(prepared: List<PreparedOverride>): List<PreparedOverride> =
             prepared.filter { candidate ->
-                candidate.recovery?.let { it.before != it.written || candidate.changesLiveAttributes } == true
+                candidate.recovery?.run { before != written || candidate.changesLiveAttributes } == true
             }
 
         private fun selectId(
