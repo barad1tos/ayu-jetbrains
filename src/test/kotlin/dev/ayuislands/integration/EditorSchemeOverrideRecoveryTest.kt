@@ -2791,11 +2791,15 @@ class EditorSchemeOverrideRecoveryTest {
         val value = EditorSchemeOverrides.SchemeValue.ColorValue(Color.CYAN)
         val other = EditorSchemeOverrides.SchemeValue.ColorValue(Color.ORANGE)
         val expected = Recovery.Cell("C,${Color.CYAN.rgb}", "owner")
-        assertTrue(Recovery.confirmsOmission(expected, "owner", "owner", value, value))
-        assertFalse(Recovery.confirmsOmission(expected, null, "owner", value, value))
-        assertFalse(Recovery.confirmsOmission(expected, "owner", null, value, value))
-        assertFalse(Recovery.confirmsOmission(expected, "owner", "owner", value, other))
-        assertFalse(Recovery.confirmsOmission(expected, "owner", "owner", other, other))
+        val record = Recovery.Record("key", expected, expected.copy(metadata = "pending"))
+        assertTrue(Recovery.confirmsOmission(expected, "owner", "owner", value))
+        assertFalse(Recovery.confirmsOmission(expected, null, "owner", value))
+        assertFalse(Recovery.confirmsOmission(expected, "owner", null, value))
+        assertFalse(Recovery.confirmsOmission(expected, "owner", "owner", other))
+        assertTrue(Recovery.confirmsOmission(expected, "pending", "owner", value, record))
+        assertFalse(Recovery.confirmsOmission(expected, "pending", null, value, record))
+        val unrelated = record.copy(before = expected.copy(metadata = "other"))
+        assertFalse(Recovery.confirmsOmission(expected, "pending", "owner", value, unrelated))
     }
 
     private fun AbstractColorsScheme.confirms(
@@ -3275,6 +3279,9 @@ class EditorSchemeOverrideRecoveryTest {
         val saved = Recovery.SavedScheme(stored, emptySet())
         assertEquals(Recovery.Status.RESTORED, Recovery.restore(reopened, record, saved = saved))
         assertFalse(reopened.directlyDefinedColors.containsKey(row))
+        assertFalse(saved.matches(reopened, record, record.before))
+        stored.metaProperties.setProperty(record.metadataKey, "foreign")
+        assertFailsWith<IllegalStateException> { Recovery.restore(reopened, record, saved = saved) }
         schemeManager.addScheme(reopened)
         val recovered = saveAndReload()
         assertEquals(color, recovered.getColor(row))
@@ -3283,7 +3290,7 @@ class EditorSchemeOverrideRecoveryTest {
     }
 
     @Test
-    fun studioWaitsForAUniqueSavedCopyBeforeRestoringOnlyMetadata() = verifyMetadataRollback(loseParent = false)
+    fun studioRetriesMetadataRollbackAfterDuplicateAndFailedSave() = verifyMetadataRollback(loseParent = false)
 
     @Test
     fun studioRejectsParentLossWhenRestoringOnlyMetadata() = verifyMetadataRollback(loseParent = true)
@@ -3335,6 +3342,15 @@ class EditorSchemeOverrideRecoveryTest {
                     assertEquals(receipts, operation.receipts)
                     assertEquals(record.written.metadata, reopened.metaProperties[record.metadataKey])
                     assertTrue(duplicate.delete())
+
+                    val offline = editorSchemes(reopened, io, save = { error("Save interrupted") })
+                    val interrupted =
+                        StudioEditorSchemeOperation.reattach(domain, transactionId, receipts, editorEdt, offline)
+                    val failure = assertFailsWith<IllegalStateException> { interrupted.restore(emptyList()) }
+                    assertEquals("Save interrupted", failure.message)
+                    assertEquals(receipts, interrupted.receipts)
+                    assertNull(reopened.metaProperties[record.metadataKey])
+                    assertEquals(record.written.metadata, readSavedScheme().metaProperties[record.metadataKey])
 
                     operation.restore(emptyList())
                     assertEquals(RestoreStatus.RESTORED, operation.receipts.last().status)

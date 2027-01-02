@@ -146,7 +146,7 @@ internal object EditorSchemeOverrides {
                 val effective = read(target, entry)
                 val inherited = observe(target, entry, effective)
                 if (classify(record, inherited) == Status.FOREIGN) return current
-                check(matchesOmission(target, entry, inherited, effective)) {
+                check(matchesOmission(target, entry, inherited, effective, record)) {
                     "Could not confirm the omitted editor value for ${entry.metadataKey}"
                 }
                 return inherited
@@ -157,16 +157,18 @@ internal object EditorSchemeOverrides {
                 entry: SchemeEntry,
                 expected: Cell,
                 liveValue: SchemeValue,
+                rollback: Record? = null,
             ): Boolean {
                 if (defines(scheme, entry)) return false
                 if (entry is SchemeEntry.AttributesEntry && entry.key.externalName in declaredAttributes) return false
                 val original = sharedOriginal(target) ?: return false
+                if (liveValue != read(original, entry, isBaseline = true)) return false
                 return confirmsOmission(
                     expected,
                     scheme.metaProperties.getProperty(entry.metadataKey),
                     target.metaProperties.getProperty(entry.metadataKey),
                     liveValue,
-                    read(original, entry, isBaseline = true),
+                    rollback,
                 )
             }
 
@@ -196,12 +198,15 @@ internal object EditorSchemeOverrides {
             savedMetadata: String?,
             liveMetadata: String?,
             liveValue: SchemeValue,
-            original: SchemeValue,
-        ): Boolean =
-            savedMetadata == expected.metadata &&
+            rollback: Record? = null,
+        ): Boolean {
+            // Before a retry, the live rollback can be one save ahead of the file.
+            val pendingSave =
+                rollback != null && expected == rollback.before && savedMetadata == rollback.written.metadata
+            return (savedMetadata == expected.metadata || pendingSave) &&
                 liveMetadata == expected.metadata &&
-                liveValue == original &&
-                OverrideCodec.encodeValue(original) == expected.directValue
+                OverrideCodec.encodeValue(liveValue) == expected.directValue
+        }
 
         fun isApplied(
             scheme: AbstractColorsScheme,
