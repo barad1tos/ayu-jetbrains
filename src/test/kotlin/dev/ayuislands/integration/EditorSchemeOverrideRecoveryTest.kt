@@ -100,6 +100,7 @@ import dev.ayuislands.studio.session.ApplySettlement
 import dev.ayuislands.studio.session.OwnerAcceptance
 import dev.ayuislands.studio.session.OwnerApply
 import dev.ayuislands.studio.session.OwnerRollback
+import dev.ayuislands.studio.session.RestoreContinuation
 import dev.ayuislands.studio.session.StudioAccentEditing
 import dev.ayuislands.studio.session.StudioAccentObservation
 import dev.ayuislands.studio.session.StudioApplyLease
@@ -3282,7 +3283,7 @@ class EditorSchemeOverrideRecoveryTest {
     }
 
     @Test
-    fun studioConfirmsAnOmittedOriginalAfterRestoringOnlyMetadata() = verifyMetadataRollback(loseParent = false)
+    fun studioWaitsForAUniqueSavedCopyBeforeRestoringOnlyMetadata() = verifyMetadataRollback(loseParent = false)
 
     @Test
     fun studioRejectsParentLossWhenRestoringOnlyMetadata() = verifyMetadataRollback(loseParent = true)
@@ -3328,6 +3329,13 @@ class EditorSchemeOverrideRecoveryTest {
                     assertEquals("Could not confirm the saved ACCENT scheme", failure.message)
                     assertEquals(receipts, operation.receipts)
                 } else {
+                    val file = savedSchemeFile()
+                    val duplicate = file.copyTo(file.resolveSibling("duplicate.${file.extension}"))
+                    assertEquals(RestoreContinuation.PENDING, operation.restore(emptyList()))
+                    assertEquals(receipts, operation.receipts)
+                    assertEquals(record.written.metadata, reopened.metaProperties[record.metadataKey])
+                    assertTrue(duplicate.delete())
+
                     operation.restore(emptyList())
                     assertEquals(RestoreStatus.RESTORED, operation.receipts.last().status)
                     assertNull(readSavedScheme().metaProperties[record.metadataKey])

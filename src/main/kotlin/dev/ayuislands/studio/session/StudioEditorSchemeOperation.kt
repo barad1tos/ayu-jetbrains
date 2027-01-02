@@ -126,16 +126,7 @@ internal class StudioEditorSchemeOperation private constructor(
                 identityReceipt.status == RestoreStatus.PENDING -> {
                     for (index in fields.indices) settle(index, RestoreStatus.RESTORED)
                 }
-                target != null -> {
-                    val saved =
-                        if (live == null && target.original != null) {
-                            editor.files.find(group.domain, group.schemeId).singleOrNull()
-                                ?: return@withContext RestoreContinuation.PENDING
-                        } else {
-                            null
-                        }
-                    restoreFields(target, saved)
-                }
+                target != null -> restoreRegisteredScheme(target)
             }
             if (fields.all { StudioReceiptPolicy.isTerminal(it.receipt) }) {
                 RestoreContinuation.REQUIRED
@@ -145,6 +136,16 @@ internal class StudioEditorSchemeOperation private constructor(
         }
 
     override suspend fun accept() = Unit
+
+    private suspend fun restoreRegisteredScheme(target: AbstractColorsScheme) {
+        val saved =
+            if (live == null && target.original != null) {
+                editor.files.find(group.domain, group.schemeId).singleOrNull() ?: return
+            } else {
+                null
+            }
+        restoreFields(target, saved)
+    }
 
     private suspend fun restoreFields(
         target: AbstractColorsScheme,
