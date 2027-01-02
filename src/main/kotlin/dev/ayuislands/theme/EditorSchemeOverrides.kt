@@ -6,6 +6,7 @@ import com.intellij.openapi.editor.colors.EditorColorsScheme
 import com.intellij.openapi.editor.colors.TextAttributesKey
 import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme
 import com.intellij.openapi.editor.markup.TextAttributes
+import com.intellij.openapi.options.Scheme
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.util.JDOMUtil
 import com.intellij.ui.ColorUtil
@@ -115,6 +116,98 @@ internal object EditorSchemeOverrides {
             record: Record,
         ): Cell = synchronized(lock) { observe(scheme, entry(record.metadataKey)) }
 
+        /** The editor can omit direct values equal to the original of an editable scheme. */
+        class SavedScheme(
+            private val scheme: AbstractColorsScheme,
+            private val declaredAttributes: Set<String>,
+        ) {
+            fun matches(
+                target: AbstractColorsScheme,
+                record: Record,
+                expected: Cell,
+            ): Boolean {
+                if (observe(scheme, record) == expected) return true
+                return synchronized(lock) {
+                    val entry = entry(record.metadataKey)
+                    val liveValue = read(target, entry, isBaseline = defines(target, entry))
+                    matchesOmission(target, entry, expected, liveValue)
+                }
+            }
+
+            // After restart a default scheme can supply the omitted value through its parent.
+            fun resolveOmission(
+                target: AbstractColorsScheme,
+                record: Record,
+                current: Cell,
+            ): Cell {
+                if (classify(record, current) != Status.FOREIGN) return current
+                val entry = entry(record.metadataKey)
+                if (defines(target, entry)) return current
+                val effective = read(target, entry)
+                val inherited = observe(target, entry, effective)
+                if (classify(record, inherited) == Status.FOREIGN) return current
+                check(matchesOmission(target, entry, inherited, effective, record)) {
+                    "Could not confirm the omitted editor value for ${entry.metadataKey}"
+                }
+                return inherited
+            }
+
+            private fun matchesOmission(
+                target: AbstractColorsScheme,
+                entry: SchemeEntry,
+                expected: Cell,
+                liveValue: SchemeValue,
+                rollback: Record? = null,
+            ): Boolean {
+                if (defines(scheme, entry)) return false
+                if (entry is SchemeEntry.AttributesEntry && entry.key.externalName in declaredAttributes) return false
+                val original = sharedOriginal(target) ?: return false
+                if (liveValue != read(original, entry, isBaseline = true)) return false
+                return confirmsOmission(
+                    expected,
+                    scheme.metaProperties.getProperty(entry.metadataKey),
+                    target.metaProperties.getProperty(entry.metadataKey),
+                    liveValue,
+                    rollback,
+                )
+            }
+
+            private fun sharedOriginal(target: AbstractColorsScheme): AbstractColorsScheme? {
+                val original = target.original ?: return null
+                val parent = target.parentScheme ?: return null
+                // IDEA exposes the editable copy and keeps its default or bundled original hidden.
+                if (original.isVisible || target.name != Scheme.EDITABLE_COPY_PREFIX + original.name) return null
+                if (parent !== original && parent !== original.parentScheme) return null
+                if (scheme.name != target.name || scheme.parentScheme !== parent) return null
+                return original.takeIf { scheme.original === it }
+            }
+
+            // An explicit inheritance marker is a user choice, even if it resolves to the same value.
+            private fun defines(
+                source: AbstractColorsScheme,
+                entry: SchemeEntry,
+            ): Boolean =
+                when (entry) {
+                    is SchemeEntry.ColorEntry -> entry.key in source.directlyDefinedColors
+                    is SchemeEntry.AttributesEntry -> entry.key.externalName in source.directlyDefinedAttributes
+                }
+        }
+
+        fun confirmsOmission(
+            expected: Cell,
+            savedMetadata: String?,
+            liveMetadata: String?,
+            liveValue: SchemeValue,
+            rollback: Record? = null,
+        ): Boolean {
+            // Before a retry, the live rollback can be one save ahead of the file.
+            val pendingSave =
+                rollback != null && expected == rollback.before && savedMetadata == rollback.written.metadata
+            return (savedMetadata == expected.metadata || pendingSave) &&
+                liveMetadata == expected.metadata &&
+                OverrideCodec.encodeValue(liveValue) == expected.directValue
+        }
+
         fun isApplied(
             scheme: AbstractColorsScheme,
             record: Record,
@@ -144,11 +237,13 @@ internal object EditorSchemeOverrides {
             scheme: AbstractColorsScheme,
             record: Record,
             liveAttributes: LiveAttributes? = null,
+            saved: SavedScheme? = null,
         ): Status =
             synchronized(lock) {
                 val entry = entry(record.metadataKey)
                 val live = read(scheme, entry, isBaseline = true)
-                val current = observe(scheme, entry, live)
+                val direct = observe(scheme, entry, live)
+                val current = saved?.resolveOmission(scheme, record, direct) ?: direct
                 val status = classify(record, current, live, liveAttributes)
                 if (status != Status.OWNED) return status
 
@@ -170,21 +265,26 @@ internal object EditorSchemeOverrides {
                 val restoredOwner = restoreOwnerState(baseline, cached, live, restoreValue)
                 val desired = CheckpointEntry(restoreValue, restoredOwner, record.before.metadata)
                 scheme.setSaveNeeded(true)
-                if (!isBaselineValue(record, current, live, liveAttributes)) {
-                    writeComponent(scheme, entry, desired, RestoreComponent.VALUE)
-                }
-                val afterDirect = read(scheme, entry, isBaseline = true)
-                val afterValue = observe(scheme, entry, afterDirect)
-                if (classify(record, afterValue, afterDirect, liveAttributes) == Status.FOREIGN) return Status.FOREIGN
-                check(isBaselineValue(record, afterValue, afterDirect, liveAttributes)) {
-                    "Could not restore editor value for ${entry.metadataKey}"
-                }
+                val afterValue =
+                    if (isBaselineValue(record, current, live, liveAttributes)) {
+                        // A metadata-only rollback must leave an omitted original absent.
+                        direct
+                    } else {
+                        writeComponent(scheme, entry, desired, RestoreComponent.VALUE)
+                        val restored = read(scheme, entry, isBaseline = true)
+                        val cell = observe(scheme, entry, restored)
+                        if (classify(record, cell, restored, liveAttributes) == Status.FOREIGN) return Status.FOREIGN
+                        check(isBaselineValue(record, cell, restored, liveAttributes)) {
+                            "Could not restore editor value for ${entry.metadataKey}"
+                        }
+                        cell
+                    }
                 // Keep the live owner aligned even if the metadata setter writes and then fails.
                 writeComponent(scheme, entry, desired, RestoreComponent.OWNERSHIP)
                 if (afterValue.metadata != record.before.metadata) {
                     writeComponent(scheme, entry, desired, RestoreComponent.METADATA)
                 }
-                check(observe(scheme, entry) == record.before) {
+                check(observe(scheme, entry) == afterValue.copy(metadata = record.before.metadata)) {
                     "Could not restore editor metadata for ${entry.metadataKey}"
                 }
                 Status.RESTORED
@@ -370,8 +470,8 @@ internal object EditorSchemeOverrides {
             val schemeStates: Map<SchemeEntry, OverrideState> = states[scheme] ?: return
 
             var firstFailure: Throwable? = null
-            for ((entry, state) in schemeStates.toList()) {
-                val failure = restoreEntry(scheme, owner, entry, state) ?: continue
+            schemeStates.toMap().forEach {
+                val failure = restoreEntry(scheme, owner, it.key, it.value) ?: return@forEach
                 firstFailure = combineUiFailures(firstFailure, failure)
             }
             if (schemeStates.isEmpty()) states.remove(scheme)
@@ -652,27 +752,20 @@ internal object EditorSchemeOverrides {
                     return
                 }
                 state = EntryState.RELINQUISHING
-                val observed = snapshotEntry(scheme, entry)
-                if (observed.overrideState != expected.overrideState &&
-                    observed.overrideState != beforeWrite?.overrideState
-                ) {
-                    state = EntryState.RELINQUISHED
-                    return
-                }
-                val owner =
-                    observed.overrideState?.owner ?: run {
-                        state = EntryState.RELINQUISHED
-                        return
+                with(snapshotEntry(scheme, entry)) {
+                    val owner = overrideState?.owner ?: return@with
+                    if (overrideState != expected.overrideState && overrideState != beforeWrite?.overrideState) {
+                        return@with
                     }
-                val released = OverrideState.Relinquished(owner)
-                expected = expected.copy(overrideState = released)
-                writeComponent(scheme, entry, expected, RestoreComponent.OWNERSHIP)
-                val metadata = observed.metadataValue
-                if (metadata == expected.metadataValue || metadata == beforeWrite?.metadataValue) {
-                    val encoded = OverrideCodec.encode(released)
-                    beforeWrite = expected.copy(metadataValue = metadata)
-                    expected = expected.copy(metadataValue = encoded)
-                    if (metadata != encoded) writeComponent(scheme, entry, expected, RestoreComponent.METADATA)
+                    val released = OverrideState.Relinquished(owner)
+                    expected = expected.copy(overrideState = released)
+                    writeComponent(scheme, entry, expected, RestoreComponent.OWNERSHIP)
+                    if (metadataValue == expected.metadataValue || metadataValue == beforeWrite?.metadataValue) {
+                        val encoded = OverrideCodec.encode(released)
+                        beforeWrite = expected.copy(metadataValue = metadataValue)
+                        expected = expected.copy(metadataValue = encoded)
+                        if (metadataValue != encoded) writeComponent(scheme, entry, expected, RestoreComponent.METADATA)
+                    }
                 }
                 state = EntryState.RELINQUISHED
             }
@@ -763,9 +856,9 @@ internal object EditorSchemeOverrides {
                 val failures = mutableListOf<RuntimeException>()
                 val schemeStates = states.getOrPut(checkpoint.scheme) { mutableMapOf() }
                 var cancellation: RuntimeException? = null
-                checkpoint.entries.forEach { (entry, saved) ->
+                checkpoint.entries.forEach {
                     try {
-                        failures += restoreCheckpointEntry(checkpoint.scheme, schemeStates, entry, saved)
+                        failures += restoreCheckpointEntry(checkpoint.scheme, schemeStates, it.key, it.value)
                     } catch (failure: RuntimeException) {
                         if (!failure.isCancellation()) throw failure
                         cancellation = cancellation.record(failure)
@@ -850,16 +943,16 @@ internal object EditorSchemeOverrides {
             if (attempt { validateChain(checkpoints) }) {
                 val blocked = IdentityHashMap<EditorColorsScheme, MutableSet<SchemeEntry>>()
                 checkpoints.asReversed().forEach { checkpoint ->
-                    val original = checkpoint.original
-                    val blockedEntries = blocked.getOrPut(original.scheme) { mutableSetOf() }
-                    if (original.entries.keys.any { it in blockedEntries }) {
+                    val keys = checkpoint.original.entries.keys
+                    val blockedEntries = blocked.getOrPut(checkpoint.original.scheme) { mutableSetOf() }
+                    if (keys.any { it in blockedEntries }) {
                         failures +=
                             IllegalStateException("Syntax preview restore is blocked by an incomplete newer preview")
-                        blockedEntries += original.entries.keys
+                        blockedEntries += keys
                     } else if (restoreCheckpoint(checkpoint)) {
                         completed += checkpoint
                     } else {
-                        blockedEntries += original.entries.keys
+                        blockedEntries += keys
                     }
                 }
             }
@@ -869,12 +962,13 @@ internal object EditorSchemeOverrides {
         private fun validateChain(checkpoints: List<PreviewCheckpoint>) {
             val projected = IdentityHashMap<EditorColorsScheme, MutableMap<SchemeEntry, CheckpointEntry>>()
             checkpoints.asReversed().forEach { checkpoint ->
-                val original = checkpoint.original
-                val entries = projected.getOrPut(original.scheme) { mutableMapOf() }
-                original.entries.forEach { (entry, saved) ->
-                    val observed = entries.getOrPut(entry) { snapshotEntry(original.scheme, entry) }
+                val scheme = checkpoint.original.scheme
+                val entries = projected.getOrPut(scheme) { mutableMapOf() }
+                checkpoint.original.entries.forEach {
+                    val entry = it.key
+                    val observed = entries.getOrPut(entry) { snapshotEntry(scheme, entry) }
                     checkOwned(entry, observed, checkpoint.expected.getValue(entry))
-                    entries[entry] = saved
+                    entries[entry] = it.value
                 }
             }
         }
@@ -1028,12 +1122,12 @@ internal object EditorSchemeOverrides {
                             }
                         }
                 val selected =
-                    attributes.asSequence().mapNotNull { (key, selectedAttributes) ->
-                        val entry = SchemeEntry.AttributesEntry(key)
-                        val value = SchemeValue.AttributesValue(selectedAttributes)
+                    attributes.asSequence().mapNotNull {
+                        val entry = SchemeEntry.AttributesEntry(it.key)
+                        val value = SchemeValue.AttributesValue(it.value)
                         prepareChange(scheme, owner, entry, ObservationMode.SYNTAX) { before ->
-                            if (key.externalName in materializedKeys) {
-                                planOverride(owner, value, before).takeIf { it.desired != null }
+                            if (entry.key.externalName in materializedKeys) {
+                                planOverride(owner, value, before).takeIf { plan -> plan.desired != null }
                             } else {
                                 planSyntaxBaseline(value, before)
                             }
@@ -1194,11 +1288,14 @@ internal object EditorSchemeOverrides {
             before: OverrideObservation,
             plan: OverridePlan,
         ): Recovery.Record? {
-            val desired = plan.desired ?: return null
+            val written =
+                plan.desired?.run {
+                    Recovery.Cell(OverrideCodec.encodeValue(directValue), metadataValue)
+                } ?: return null
             return Recovery.Record(
                 entry.metadataKey,
                 Recovery.Cell(OverrideCodec.encodeValue(checkNotNull(before.directValue)), before.metadata),
-                Recovery.Cell(OverrideCodec.encodeValue(desired.directValue), desired.metadataValue),
+                written,
             )
         }
 
@@ -1401,7 +1498,9 @@ internal object EditorSchemeOverrides {
             for (scheme in states.keys.toList()) {
                 if (isTargeted && scheme !in activeAttributes) continue
                 val schemeStates: Map<SchemeEntry, OverrideState> = states[scheme].orEmpty()
-                for ((entry, state) in schemeStates.toList()) {
+                schemeStates.toMap().forEach {
+                    val entry = it.key
+                    val state = it.value
                     val activeKeyNames = activeAttributes[scheme]
                     val shouldRemove =
                         state is OverrideState.Relinquished &&
@@ -1443,9 +1542,11 @@ internal object EditorSchemeOverrides {
         checkpoints.prepare()
         hydrate(target)
         hydrate(canonical)
-        for ((entry, state) in states[canonical].orEmpty()) {
-            if (states[target]?.containsKey(entry) == true) continue
-            if (state is OverrideState.Owned && read(target, entry) != state.lastWritten) continue
+        states[canonical].orEmpty().forEach {
+            val entry = it.key
+            val state = it.value
+            if (states[target]?.containsKey(entry) == true) return@forEach
+            if (state is OverrideState.Owned && read(target, entry) != state.lastWritten) return@forEach
             val inherited =
                 when (state) {
                     is OverrideState.Owned ->
